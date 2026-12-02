@@ -378,6 +378,9 @@ extern "C" int bbgpu_init(const BbGpuConfig* config) {
         while (window->PollEvents()) {
             SDL_Delay(2);
         }
+        // B4S, 2026-12-02: on Android SDL's quit event means the activity is being destroyed (finished, or
+        // recreated by Android); said in the game log, where LOG_INFO lines do not go.
+        std::printf("B4S: SDL quit event (the window closed or the activity is being destroyed): the game ends\n");
         LOG_INFO(Frontend, "Window closed by user - performing clean teardown");
         runtime_audio_shutdown();
         std::fflush(stdout);

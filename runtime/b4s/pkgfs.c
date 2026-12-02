@@ -31,6 +31,8 @@
 #ifndef HWCAP_AES
 #define HWCAP_AES (1 << 3)
 #endif
+#elif defined(__x86_64__)
+#include <immintrin.h> /* AES-NI: only for the PC tests (tools/app/pkgtest), which read 30 GB */
 #endif
 
 #define SECTOR 0x1000u
@@ -260,8 +262,34 @@ CE static void ce_xts(const Layer *l, uint8_t *p, size_t len, uint64_t sector) {
 }
 #endif
 
+#if defined(__x86_64__)
+/* The same with AES-NI (AESDEC adds the round key after the round, AESD before it: the same schedule). */
+__attribute__((target("aes,sse2"))) static void ce_xts(const Layer *l, uint8_t *p, size_t len, uint64_t sector) {
+    __m128i dk[11], tk[11];
+    for (int i = 0; i < 11; ++i) {
+        dk[i] = _mm_loadu_si128((const __m128i *)(l->data_dk + 16 * i));
+        tk[i] = _mm_loadu_si128((const __m128i *)(l->tweak_ek + 16 * i));
+    }
+    for (size_t off = 0; off < len; off += SECTOR, ++sector) {
+        __m128i t = _mm_xor_si128(_mm_set_epi64x(0, (long long)sector), tk[0]);
+        for (int i = 1; i < 10; ++i) t = _mm_aesenc_si128(t, tk[i]);
+        t = _mm_aesenclast_si128(t, tk[10]);
+        uint64_t lo = (uint64_t)_mm_cvtsi128_si64(t), hi = (uint64_t)_mm_cvtsi128_si64(_mm_unpackhi_epi64(t, t));
+        for (size_t u = 0; u < SECTOR; u += 16) {
+            uint8_t *b = p + off + u;
+            const __m128i tw = _mm_set_epi64x((long long)hi, (long long)lo);
+            __m128i x = _mm_xor_si128(_mm_xor_si128(_mm_loadu_si128((const __m128i *)b), tw), dk[0]);
+            for (int i = 1; i < 10; ++i) x = _mm_aesdec_si128(x, dk[i]);
+            x = _mm_aesdeclast_si128(x, dk[10]);
+            _mm_storeu_si128((__m128i *)b, _mm_xor_si128(x, tw));
+            tweak_next(&lo, &hi);
+        }
+    }
+}
+#endif
+
 static void xts_decrypt(const Layer *l, uint8_t *p, size_t len, uint64_t sector) {
-#if defined(__aarch64__)
+#if defined(__aarch64__) || defined(__x86_64__)
     if (use_ce) {
         ce_xts(l, p, len, sector);
         return;
@@ -273,8 +301,12 @@ static void xts_decrypt(const Layer *l, uint8_t *p, size_t len, uint64_t sector)
 /* The crypto instructions give the portable code's result on a test sector, or are not used. */
 static void choose_aes(void) {
     use_ce = 0;
+#if defined(__aarch64__) || defined(__x86_64__)
 #if defined(__aarch64__)
     if (!(getauxval(AT_HWCAP) & HWCAP_AES)) {
+#else
+    if (!__builtin_cpu_supports("aes")) {
+#endif
         printf("pkgfs: this CPU has no AES instructions: portable AES (slower loading)\n");
         return;
     }
@@ -460,7 +492,7 @@ static void cache_put(uint32_t layer, uint64_t block, const uint8_t *data, uint3
     pthread_mutex_unlock(&c->lock);
 }
 
-int64_t b4s_pkgfs_read(const B4sPkgNode *n, void *buffer, uint64_t size, uint64_t offset) {
+static int64_t read_node(const B4sPkgNode *n, void *buffer, uint64_t size, uint64_t offset) {
     if (!active || !n) return -EBADF;
     if (n->type != 1) return -EISDIR;
     if (offset >= n->size || !size) return 0;
@@ -505,6 +537,51 @@ int64_t b4s_pkgfs_read(const B4sPkgNode *n, void *buffer, uint64_t size, uint64_
     }
     __atomic_add_fetch(&stat_bytes, size, __ATOMIC_RELAXED);
     return (int64_t)size;
+}
+
+/* B4S, 2026-12-02 (0.1.2): what the reads do, for testers' logs (a Free Battle load that never ended on a
+ * tester's phone, read from the .pkg files): a failed read is logged once per file with its offset, length and
+ * reason; every 10 s while the game reads, one line with the reads, the bytes, the errors and the slowest. */
+static uint64_t win_reads, win_bytes, win_errors, win_slowest_ns, win_start_ns, total_errors; /* __atomic builtins */
+static uint8_t *error_logged; /* per node */
+
+static uint64_t mono_ns(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
+}
+
+int64_t b4s_pkgfs_read(const B4sPkgNode *n, void *buffer, uint64_t size, uint64_t offset) {
+    const uint64_t t0 = mono_ns();
+    const int64_t r = read_node(n, buffer, size, offset);
+    const uint64_t t1 = mono_ns(), took = t1 - t0;
+    __atomic_add_fetch(&win_reads, 1, __ATOMIC_RELAXED);
+    if (r > 0) __atomic_add_fetch(&win_bytes, (uint64_t)r, __ATOMIC_RELAXED);
+    uint64_t slow = __atomic_load_n(&win_slowest_ns, __ATOMIC_RELAXED);
+    while (took > slow && !__atomic_compare_exchange_n(&win_slowest_ns, &slow, took, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+    }
+    if (r < 0 && n && active) {
+        __atomic_add_fetch(&win_errors, 1, __ATOMIC_RELAXED);
+        const uint64_t all = __atomic_add_fetch(&total_errors, 1, __ATOMIC_RELAXED);
+        const uint32_t i = (uint32_t)(n - nodes);
+        if (all <= 64 && error_logged && i < node_count && !__atomic_exchange_n(&error_logged[i], 1, __ATOMIC_RELAXED)) {
+            printf("pkgfs: reading %.*s failed at %llu, %llu bytes: %s (%lld)\n", (int)n->path_len, n->path,
+                   (unsigned long long)offset, (unsigned long long)size, strerror((int)-r), (long long)r);
+        }
+    }
+    uint64_t start = __atomic_load_n(&win_start_ns, __ATOMIC_RELAXED);
+    if (!start) {
+        __atomic_compare_exchange_n(&win_start_ns, &start, t1, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+    } else if (t1 - start >= 10000000000ull &&
+               __atomic_compare_exchange_n(&win_start_ns, &start, t1, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+        const uint64_t reads = __atomic_exchange_n(&win_reads, 0, __ATOMIC_RELAXED);
+        const uint64_t bytes = __atomic_exchange_n(&win_bytes, 0, __ATOMIC_RELAXED);
+        const uint64_t errors = __atomic_exchange_n(&win_errors, 0, __ATOMIC_RELAXED);
+        const uint64_t slowest = __atomic_exchange_n(&win_slowest_ns, 0, __ATOMIC_RELAXED);
+        printf("pkgfs: %llu reads in %.0f s, %.1f MB, errors %llu, slowest %.1f ms\n", (unsigned long long)reads,
+               (t1 - start) / 1e9, bytes / 1e6, (unsigned long long)errors, slowest / 1e6);
+    }
+    return r;
 }
 
 /* ------------------------------------------------------------------------------------------------ tree */
@@ -680,6 +757,7 @@ static int load_index(const char *path) {
         nodes[i].next_sibling = parent->first_child;
         parent->first_child = i;
     }
+    error_logged = calloc(node_count, 1);
     uint32_t size = 1;
     while (size < node_count * 2) size <<= 1;
     buckets = malloc(size * sizeof *buckets);
@@ -796,7 +874,7 @@ int b4s_pkgfs_init(const char *index_path, const char *sources) {
     uint64_t files = 0, bytes = 0;
     for (uint32_t i = 0; i < node_count; ++i) if (nodes[i].type == 1) ++files, bytes += nodes[i].size;
     printf("pkgfs: the game is read from %u package(s): %llu files, %.2f GB; %d files checked; AES %s; %.0f ms\n",
-           layer_count, (unsigned long long)files, bytes / 1e9, checks, use_ce ? "ARMv8 instructions" : "portable",
+           layer_count, (unsigned long long)files, bytes / 1e9, checks, use_ce ? "CPU instructions" : "portable",
            (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6);
     return 0;
 }

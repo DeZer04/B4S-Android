@@ -86,6 +86,11 @@ void Semaphore::Refresh() {
         if (counter < this_tick) {
             return;
         }
+#ifdef B4S_ANDROID
+        if (counter > this_tick) {
+            b4s_gpu_progress(); // B4S: the GPU finished a submission (b4s/gpu_stall.c)
+        }
+#endif
     } while (!gpu_tick.compare_exchange_weak(this_tick, counter, std::memory_order_release,
                                              std::memory_order_relaxed));
 }
@@ -109,16 +114,11 @@ void Semaphore::Wait(u64 tick) {
     };
 
 #ifdef B4S_ANDROID
-    // B4S, 2026-12-02: a submission the GPU has not finished after 3 s, with the app in front, is a
-    // stall ("GPU macet", b4s/gpu_stall.c): the first wait has that timeout, the rest none.
-    const u32 epoch = b4s_gpu_stall_epoch();
-    const auto started = std::chrono::steady_clock::now();
-    u64 timeout = B4S_GPU_STALL_NS;
-    bool stalled = false;
-    const auto waited_ns = [&] {
-        return u64(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started)
-                       .count());
-    };
+    // B4S, 2026-12-02: waited in 1 s steps; 3 s without any GPU progress, with the app in front, is a
+    // stall ("GPU macet", b4s/gpu_stall.c).
+    B4sStallWatch watch;
+    b4s_stall_watch_begin(&watch);
+    const u64 timeout = 1'000'000'000ull;
 #else
     const u64 timeout = WAIT_TIMEOUT;
 #endif
@@ -129,12 +129,8 @@ void Semaphore::Wait(u64 tick) {
             break;
         }
 #ifdef B4S_ANDROID
-        if (result == vk::Result::eTimeout && timeout != WAIT_TIMEOUT) {
-            if (b4s_gpu_stall_counts(epoch)) {
-                stalled = true;
-                b4s_gpu_stall_note("a GPU submission (fence)", waited_ns());
-            }
-            timeout = WAIT_TIMEOUT;
+        if (result == vk::Result::eTimeout) {
+            b4s_stall_watch_check(&watch, "a GPU submission (fence)");
             continue;
         }
 #endif
@@ -144,9 +140,7 @@ void Semaphore::Wait(u64 tick) {
         }
     }
 #ifdef B4S_ANDROID
-    if (stalled) {
-        b4s_gpu_stall_recovered("a GPU submission (fence)", waited_ns());
-    }
+    b4s_stall_watch_end(&watch, "a GPU submission (fence)");
 #endif
     Refresh();
 }

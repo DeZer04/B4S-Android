@@ -97,6 +97,28 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
     // makes a new swapchain on the next surface (SDL's stock glue only covers EGL).
     public static native void b4sNativeSurface(Surface surface);
 
+    /** B4S: a line in the game's log (b4s/app_android.c), for what the activity and its surface go through. */
+    public static native void b4sNativeLog(String line);
+
+    public static void b4sLog(String line) {
+        if (SDLActivity.mBrokenLibraries) {
+            Log.i("B4S", line);
+            return;
+        }
+        try {
+            b4sNativeLog(line);
+        } catch (UnsatisfiedLinkError e) {
+            Log.i("B4S", line);
+        }
+    }
+
+    /** B4S: an SDL call on the UI thread that took long (they lock SDL's activity mutex), in the game's log. */
+    private static long b4sStep(String what, long since) {
+        final long now = android.os.SystemClock.uptimeMillis();
+        if (now - since > 200) b4sLog(what + " took " + (now - since) + " ms on the UI thread");
+        return now;
+    }
+
     private static void b4sSurface(Surface surface) {
         if (SDLActivity.mBrokenLibraries) {
             return;
@@ -119,21 +141,28 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
     @Override
     public void surfaceCreated(SurfaceHolder holder) {
         Log.v("SDL", "surfaceCreated()");
+        b4sLog("surfaceCreated");
+        final long t = android.os.SystemClock.uptimeMillis();
         SDLActivity.onNativeSurfaceCreated();
+        b4sStep("SDL onNativeSurfaceCreated", t);
     }
 
     // Called when we lose the surface
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
         Log.v("SDL", "surfaceDestroyed()");
+        b4sLog("surfaceDestroyed");
         b4sSurface(null);  // B4S: first, while the surface is still valid
 
         // Transition to pause, if needed
+        long t = android.os.SystemClock.uptimeMillis();
         SDLActivity.mNextNativeState = SDLActivity.NativeState.PAUSED;
         SDLActivity.handleNativeState();
+        t = b4sStep("SDL pause (surfaceDestroyed)", t);
 
         mIsSurfaceReady = false;
         SDLActivity.onNativeSurfaceDestroyed();
+        b4sStep("SDL onNativeSurfaceDestroyed", t);
     }
 
     // Called when the surface is resized
@@ -145,6 +174,12 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
         if (SDLActivity.mSingleton == null) {
             return;
         }
+        // B4S, 2026-12-02 (0.1.2): the renderer gets the new surface first, before SDL's calls below (each
+        // locks SDL's activity mutex): a game held at its flip in the background comes back even if one of
+        // them waits. 0.1.1 handed it over last, and two phones never saw it after a trip to the background.
+        b4sLog("surfaceChanged " + width + "x" + height);
+        b4sSurface(holder.getSurface());
+        long t = android.os.SystemClock.uptimeMillis();
 
         mWidth = width;
         mHeight = height;
@@ -170,7 +205,9 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
         Log.v("SDL", "Window size: " + width + "x" + height);
         Log.v("SDL", "Device size: " + nDeviceWidth + "x" + nDeviceHeight);
         SDLActivity.nativeSetScreenResolution(width, height, nDeviceWidth, nDeviceHeight, density, mDisplay.getRefreshRate());
+        t = b4sStep("SDL nativeSetScreenResolution", t);
         SDLActivity.onNativeResize();
+        t = b4sStep("SDL onNativeResize", t);
 
         // Prevent a screen distortion glitch,
         // for instance when the device is in Landscape and a Portrait App is resumed.
@@ -213,13 +250,14 @@ public class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
 
         /* If the surface has been previously destroyed by onNativeSurfaceDestroyed, recreate it here */
         SDLActivity.onNativeSurfaceChanged();
+        t = b4sStep("SDL onNativeSurfaceChanged", t);
 
         /* Surface is ready */
         mIsSurfaceReady = true;
-        b4sSurface(holder.getSurface());  // B4S
 
         SDLActivity.mNextNativeState = SDLActivity.NativeState.RESUMED;
         SDLActivity.handleNativeState();
+        b4sStep("SDL resume (surfaceChanged)", t);
     }
 
     // Window inset

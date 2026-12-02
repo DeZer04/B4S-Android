@@ -67,8 +67,14 @@ final class AppFiles {
     static final int[] DISPLAY_LINES = {720, 540, 1080, 0, -1};
     static final int DISPLAY_GAME = 4;
 
-    /** The frame rate: the game's own choice per screen, or its 30 fps mode everywhere, paced. */
-    static final String[] FPS_NAMES = {"Bawaan game (menu 60, battle 30)", "Kunci 30 FPS di semua layar (stabil, lebih dingin)"};
+    /**
+     * The frame rate ("fps", the index is saved): the game's own choice per screen, or presentation capped at 30
+     * (B4S_FRAME_CAP=30). B4S, 2026-12-02 (0.1.2): the cap alone; the game keeps its variable time step, so its
+     * speed stays right below 30 fps. Up to 0.1.1 index 1 also set B4S_FPS30 (the game's own 30 fps mode, a fixed
+     * 1/29.97 s step: slow motion on a phone that cannot hold 30, 24.7 fps = 83 % speed in a tester's log);
+     * the saved 1 now means the cap only (the migration), and that mode is gameFps30's own setting.
+     */
+    static final String[] FPS_NAMES = {"Bawaan game (menu 60, battle 30)", "Kunci 30 FPS (batas tampilan; kecepatan game tetap normal)"};
 
     static final String DRIVER_BUNDLED = "bundled";
     static final String DRIVER_SYSTEM = "system";
@@ -172,6 +178,23 @@ final class AppFiles {
         return clamp(prefs(c).getInt("fps", 0), FPS_NAMES.length);
     }
 
+    /** The game's own 30 fps mode everywhere (B4S_FPS30, a fixed time step: slow motion below 30 fps). Off by default. */
+    static boolean gameFps30(Context c) {
+        return prefs(c).getBoolean("game_fps30", false);
+    }
+
+    /** Presentation capped at 30 (B4S_FRAME_CAP=30): "Kunci 30 FPS", and always with the game's own 30 fps mode. */
+    static boolean frameCap30(Context c) {
+        return fpsChoice(c) == 1 || gameFps30(c);
+    }
+
+    /** For the logs (device.txt, game.log's device line): which frame rate setting is in force. */
+    static String frameRateDescription(Context c) {
+        if (gameFps30(c)) return "the game's own 30 fps mode (B4S_FPS30: fixed time step) + 30 fps cap";
+        if (fpsChoice(c) == 1) return "30 fps cap only (B4S_FRAME_CAP=30; the game's variable time step)";
+        return "the game's own choice (no cap, variable time step)";
+    }
+
     /** The menus' background movie target at the game's resolution (prepareMenuTargetMod). */
     static boolean menuTarget(Context c) {
         return prefs(c).getBoolean("menu_target", true);
@@ -262,7 +285,12 @@ final class AppFiles {
     static String effectiveDriver(Context c) {
         final String choice = driverChoice(c);
         if (!DRIVER_AUTO.equals(choice)) return choice;
-        return DeviceInfo.turnipVerified(DeviceInfo.gpuName(c)) ? DRIVER_BUNDLED : DRIVER_SYSTEM;
+        final String gpu = DeviceInfo.gpuName(c);
+        if (DeviceInfo.turnipVerified(gpu)) return DRIVER_BUNDLED;
+        // B4S, 2026-12-02 (0.1.2): never the phone's own driver when it lacks Vulkan 1.3 (the renderer stops at
+        // once: a Poco X6's Qualcomm driver is 1.1); on an Adreno, Turnip is the better bet then.
+        if (!DeviceInfo.systemVulkanUsable(c) && DeviceInfo.isAdreno(gpu)) return DRIVER_BUNDLED;
+        return DRIVER_SYSTEM;
     }
 
     private static int clamp(int v, int n) {

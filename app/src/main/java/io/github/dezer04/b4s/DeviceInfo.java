@@ -100,6 +100,12 @@ final class DeviceInfo {
         return new int[] {best >>> 22, (best >>> 12) & 0x3ff};
     }
 
+    /** The phone's own driver has the Vulkan 1.3 the renderer needs. */
+    static boolean systemVulkanUsable(Context c) {
+        final int[] vk = systemVulkan(c);
+        return vk[0] > 1 || (vk[0] == 1 && vk[1] >= 3);
+    }
+
     static long ramMb(Context c) {
         final ActivityManager am = c.getSystemService(ActivityManager.class);
         if (am == null) return 0;
@@ -155,6 +161,7 @@ final class DeviceInfo {
             for (DriverManager.Installed i : DriverManager.list()) s.append("installed driver: ").append(i.label()).append('\n');
         }
         final File recomp = new File(c.getApplicationInfo().nativeLibraryDir, "librecomp.so");
+        s.append("frame rate: ").append(AppFiles.frameRateDescription(c)).append('\n');
         s.append("native code: ").append(AppFiles.safeMode(c) ? "OFF (Mode aman: FEX only)" : "on")
                 .append(", librecomp.so ").append(recomp.isFile() ? recomp.length() + " bytes" : "missing").append('\n');
         s.append("game source: ").append(GameSource.load(c).describeForLog(c)).append('\n');

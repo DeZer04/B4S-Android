@@ -151,8 +151,12 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
             final File mods = AppFiles.prepareMenuTargetMod(this);
             if (mods != null) setenv("BB_MODS_DIR", mods.getPath());
         }
-        if (AppFiles.fpsChoice(this) == 1) {
+        // B4S, 2026-12-02 (0.1.2): "Kunci 30 FPS" is the cap alone (the game's time step stays variable, so it
+        // keeps its speed below 30 fps); the game's own 30 fps mode (a fixed step) only as its own setting.
+        if (AppFiles.gameFps30(this)) {
             setenv("B4S_FPS30", "1");       // the game's own 30 fps mode on every screen (b4s/loader.c)
+        }
+        if (AppFiles.frameCap30(this)) {
             setenv("B4S_FRAME_CAP", "30");  // flips held to 30 and presents paced (videoout driver, swapchain)
             // The surface asks the panel for a mode 30 divides evenly, when it has one (60, 90 at worst is
             // left to the system); B4S, 2026-12-02: a panel without one is left alone.
@@ -217,7 +221,8 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         s.append(android.os.Build.MANUFACTURER).append(' ').append(android.os.Build.MODEL)
                 .append(", Android API ").append(android.os.Build.VERSION.SDK_INT)
                 .append("; app ").append(BuildConfig.VERSION_NAME).append(" (").append(BuildConfig.VERSION_CODE).append(')')
-                .append("; GPU driver: ").append(AppFiles.driverDescription(this));
+                .append("; GPU driver: ").append(AppFiles.driverDescription(this))
+                .append("; frame rate: ").append(AppFiles.frameRateDescription(this));
         try {
             if (android.os.Build.VERSION.SDK_INT >= 31) {
                 final android.app.GameManager gm = getSystemService(android.app.GameManager.class);
@@ -260,6 +265,8 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
     protected void onCreate(Bundle savedInstanceState) {
         prepareEnvironment();
         super.onCreate(savedInstanceState);
+        org.libsdl.app.SDLSurface.b4sLog("onCreate (" + (savedInstanceState != null ? "recreated by Android" : "new") + ")");
+        startWatchdog();
         nativeReady = !SDLActivity.mBrokenLibraries;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         // env.txt B4S_SUSTAINED=1 (A/B): the system's sustained performance mode, where the phone
@@ -377,12 +384,108 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
 
     @Override
     protected void onDestroy() {
+        final boolean finishing = isFinishing();
+        org.libsdl.app.SDLSurface.b4sLog("onDestroy (finishing " + finishing + ", changing configurations "
+                + isChangingConfigurations() + ")");
+        // B4S, 2026-12-02 (0.1.2): Android destroying the game without its leave (a configuration change the
+        // manifest does not take, the system reclaiming it): the game cannot carry on in a new activity (SDL's
+        // quit ends it), so say why for the launcher's notice (CrashReport) instead of vanishing.
+        if (!finishing) CrashReport.destroyedByAndroid(this, Process.myPid(), isChangingConfigurations());
+        watchdogStop = true;
         super.onDestroy();
         // The runtime starts once per process; the next game start gets a fresh one. Noted first, so the
         // launcher does not take this kill for a crash (CrashReport).
-        if (isFinishing()) {
+        if (finishing) {
             CrashReport.leavingOnPurpose(this, Process.myPid());
             Process.killProcess(Process.myPid());
         }
+    }
+
+    // --- B4S, 2026-12-02 (0.1.2): what Android does to the game, in its log -------------------------------
+
+    @Override
+    protected void onPause() {
+        org.libsdl.app.SDLSurface.b4sLog("onPause");
+        super.onPause();
+    }
+
+    @Override
+    protected void onResume() {
+        org.libsdl.app.SDLSurface.b4sLog("onResume");
+        super.onResume();
+    }
+
+    @Override
+    protected void onStop() {
+        org.libsdl.app.SDLSurface.b4sLog("onStop");
+        super.onStop();
+    }
+
+    @Override
+    protected void onStart() {
+        org.libsdl.app.SDLSurface.b4sLog("onStart");
+        super.onStart();
+    }
+
+    @Override
+    protected void onNewIntent(android.content.Intent intent) {
+        org.libsdl.app.SDLSurface.b4sLog("onNewIntent (back to the running game)");
+        super.onNewIntent(intent);
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        org.libsdl.app.SDLSurface.b4sLog("window focus " + hasFocus);
+        super.onWindowFocusChanged(hasFocus);
+    }
+
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration config) {
+        org.libsdl.app.SDLSurface.b4sLog("configuration changed: " + config);
+        super.onConfigurationChanged(config);
+    }
+
+    @Override
+    public void onTrimMemory(int level) {
+        org.libsdl.app.SDLSurface.b4sLog("onTrimMemory " + level);
+        super.onTrimMemory(level);
+    }
+
+    private volatile boolean watchdogStop;
+    private volatile long uiAlive;
+
+    /**
+     * The UI thread watchdog: Android ends a game whose UI thread does not take input for 5 s (ANR). Every
+     * second a ping goes to the UI thread; when it has not run for 3 s, the UI thread's Java stack goes to the
+     * game log (once per stall), so a stuck call (a JNI call that waits for the game) is named.
+     */
+    private void startWatchdog() {
+        final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
+        uiAlive = android.os.SystemClock.uptimeMillis();
+        final Thread t = new Thread(() -> {
+            boolean reported = false;
+            while (!watchdogStop) {
+                ui.post(() -> uiAlive = android.os.SystemClock.uptimeMillis());
+                try {
+                    Thread.sleep(1000);
+                } catch (InterruptedException e) {
+                    return;
+                }
+                final long stuck = android.os.SystemClock.uptimeMillis() - uiAlive;
+                if (stuck > 3000 && !reported) {
+                    reported = true;
+                    final StringBuilder sb = new StringBuilder("UI thread stuck for " + stuck + " ms at:");
+                    for (StackTraceElement e : android.os.Looper.getMainLooper().getThread().getStackTrace()) {
+                        sb.append("\n    ").append(e);
+                    }
+                    org.libsdl.app.SDLSurface.b4sLog(sb.toString());
+                } else if (stuck < 1500 && reported) {
+                    reported = false;
+                    org.libsdl.app.SDLSurface.b4sLog("UI thread answers again");
+                }
+            }
+        }, "b4s:ui-watchdog");
+        t.setDaemon(true);
+        t.start();
     }
 }

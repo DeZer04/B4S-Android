@@ -37,6 +37,9 @@
 #include "video_core/amdgpu/pm4_cmds.h"
 #include "video_core/renderdoc.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
+#ifdef B4S_ANDROID
+#include "../../../../b4s/gpu_stall.h" // B4S: runtime/b4s (not on bbgpu's include path)
+#endif
 
 extern "C" int runtime_memory_vma_info(uintptr_t address, int* prot, int* type, uintptr_t* end);
 
@@ -1167,8 +1170,16 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
 
     const auto base_addr = reinterpret_cast<uintptr_t>(dcb.data());
     const std::size_t dcb_dwords = dcb.size();
+#ifdef B4S_ANDROID
+    u32 b4s_packets = 0; // B4S: the GPU thread's progress, for the stall watch (b4s/gpu_stall.c)
+#endif
     while (!dcb.empty()) {
         ProcessCommands();
+#ifdef B4S_ANDROID
+        if ((++b4s_packets & 63) == 0) {
+            b4s_gpu_progress();
+        }
+#endif
 
         const auto* header = reinterpret_cast<const PM4Header*>(dcb.data());
         const u32 type = header->type;
@@ -1868,8 +1879,16 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
 
     auto base_addr = reinterpret_cast<VAddr>(acb.data());
     size_t acb_size = acb.size_bytes();
+#ifdef B4S_ANDROID
+    u32 b4s_packets = 0; // B4S: the GPU thread's progress, for the stall watch (b4s/gpu_stall.c)
+#endif
     while (!acb.empty()) {
         ProcessCommands();
+#ifdef B4S_ANDROID
+        if ((++b4s_packets & 63) == 0) {
+            b4s_gpu_progress();
+        }
+#endif
         if (rasterizer) {
             rasterizer->DrainDrawPipe(Vulkan::DrawPipe::ReasonCompute); // engine: compute work uses the caches
         }

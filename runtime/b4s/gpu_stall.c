@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 /* gpu/shim/window.cpp: the app's background trips * 2, plus 1 while in the background (absent in the adb
@@ -22,6 +23,17 @@ extern uint32_t bbgpu_android_background_epoch(void) __attribute__((weak));
 
 static _Atomic uint32_t stalls;
 static _Atomic uint64_t worst_ns;
+static _Atomic uint64_t progress;
+
+void b4s_gpu_progress(void) {
+    atomic_fetch_add_explicit(&progress, 1, memory_order_relaxed);
+}
+
+static uint64_t now_ns(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
+}
 
 uint32_t b4s_gpu_stall_epoch(void) {
     return bbgpu_android_background_epoch ? bbgpu_android_background_epoch() : 0;
@@ -78,6 +90,35 @@ void b4s_gpu_stall_note(const char *what, uint64_t waited_ns) {
         fflush(stdout);
     }
     write_marker(what, kind, label, waited_ns, n);
+}
+
+void b4s_stall_watch_begin(B4sStallWatch *w) {
+    w->epoch = b4s_gpu_stall_epoch();
+    w->start_ns = w->window_ns = now_ns();
+    w->window_count = atomic_load_explicit(&progress, memory_order_relaxed);
+    w->noted = 0;
+}
+
+/* A window of 3 s with no progress, the app in front all along, is a stall. Progress (or a trip to the
+ * background) starts a new window. */
+int b4s_stall_watch_check(B4sStallWatch *w, const char *what) {
+    if (w->noted) return 0;
+    const uint64_t now = now_ns();
+    if (now - w->window_ns < B4S_GPU_STALL_NS) return 0;
+    const uint64_t count = atomic_load_explicit(&progress, memory_order_relaxed);
+    if (count == w->window_count && b4s_gpu_stall_counts(w->epoch)) {
+        w->noted = 1;
+        b4s_gpu_stall_note(what, now - w->start_ns);
+        return 1;
+    }
+    w->epoch = b4s_gpu_stall_epoch();
+    w->window_ns = now;
+    w->window_count = count;
+    return 0;
+}
+
+void b4s_stall_watch_end(const B4sStallWatch *w, const char *what) {
+    if (w->noted) b4s_gpu_stall_recovered(what, now_ns() - w->start_ns);
 }
 
 void b4s_gpu_stall_recovered(const char *what, uint64_t waited_ns) {

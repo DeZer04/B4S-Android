@@ -51,7 +51,8 @@
 
         <!-- The game runs in its own process: the native runtime starts once per process (the guest
              address window, FEX, the renderer), so leaving the game ends that process and the next
-             start is fresh. -->
+             start is fresh. B4S, 2026-12-02 (0.1.2): it takes every configuration change itself
+             (density, colorMode, ... too): Android recreating it would end the game (SDL's quit). -->
         <activity
             android:name=".GameActivity"
             android:exported="false"
@@ -61,6 +62,6 @@
             android:resizeableActivity="false"
             android:preferMinimalPostProcessing="true"
             android:theme="@style/GameTheme"
-            android:configChanges="layoutDirection|locale|fontScale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation" />
+            android:configChanges="layoutDirection|locale|fontScale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation|density|colorMode|touchscreen|mcc|mnc|fontWeightAdjustment|grammaticalGender" />
     </application>
 </manifest>

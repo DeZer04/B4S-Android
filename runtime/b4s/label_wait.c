@@ -103,19 +103,13 @@ uint64_t b4s_label_wait(const volatile uint32_t *label, uint32_t expected) {
         atomic_fetch_add_explicit(&waiters, 1, memory_order_seq_cst);
         atomic_thread_fence(memory_order_seq_cst);
         int timed_out = 0;
-        /* B4S, 2026-12-02: over 3 s with the app in front is a GPU stall ("GPU macet", gpu_stall.c). */
-        const uint32_t epoch = b4s_gpu_stall_epoch();
-        int stall = 0; /* 1 noted, -1 not counted (a trip to the background) */
+        /* B4S: 3 s without any GPU progress, the app in front, is a GPU stall ("GPU macet", gpu_stall.c). */
+        B4sStallWatch watch;
+        b4s_stall_watch_begin(&watch);
         for (;;) {
             const uint32_t seen = atomic_load_explicit(word, memory_order_seq_cst);
             if (seen == expected) break;
-            if (!stall) {
-                const uint64_t waited = now_ns() - start;
-                if (waited >= B4S_GPU_STALL_NS) {
-                    stall = b4s_gpu_stall_counts(epoch) ? 1 : -1;
-                    if (stall > 0) b4s_gpu_stall_note("a GPU label the game waits for", waited);
-                }
-            }
+            b4s_stall_watch_check(&watch, "a GPU label the game waits for");
             if (atomic_load_explicit(&futex_broken, memory_order_relaxed)) {
                 const struct timespec nap = {0, 100000}; /* 0.1 ms polls */
                 nanosleep(&nap, NULL);
@@ -135,7 +129,7 @@ uint64_t b4s_label_wait(const volatile uint32_t *label, uint32_t expected) {
         }
         atomic_fetch_sub_explicit(&waiters, 1, memory_order_release);
         if (timed_out) atomic_fetch_add_explicit(&st_late, 1, memory_order_relaxed);
-        if (stall > 0) b4s_gpu_stall_recovered("a GPU label the game waits for", now_ns() - start);
+        b4s_stall_watch_end(&watch, "a GPU label the game waits for");
     }
     const uint64_t now = now_ns(), waited = now - start;
     atomic_fetch_add_explicit(&st_wait_ns, waited, memory_order_relaxed);
@@ -148,6 +142,7 @@ uint64_t b4s_label_wait(const volatile uint32_t *label, uint32_t expected) {
 
 /* The renderer, after writing a label of num_bytes (4 or 8) at address. */
 void b4s_label_written(void *address, uint32_t num_bytes) {
+    b4s_gpu_progress(); /* a label the GPU side wrote (gpu_stall.c) */
     if (!atomic_load_explicit(&enabled, memory_order_relaxed)) return;
     atomic_thread_fence(memory_order_seq_cst); /* the label's store before the read of the counter */
     if (!atomic_load_explicit(&waiters, memory_order_relaxed)) return;

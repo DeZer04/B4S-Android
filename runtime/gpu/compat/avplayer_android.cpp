@@ -16,6 +16,7 @@
 #include <media/NdkMediaDataSource.h>
 #include <media/NdkMediaExtractor.h>
 #include <media/NdkMediaFormat.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <sys/resource.h>
@@ -922,12 +923,94 @@ ssize_t PkgReadAt(void* node, off64_t offset, void* buffer, size_t size) {
         return 0;
     }
     const int64_t n = b4s_pkgfs_read(static_cast<const B4sPkgNode*>(node), buffer, size, u64(offset));
-    return n > 0 ? ssize_t(n) : -1; // -1: an error or the end
+    // B4S, 2026-12-02 (0.1.2): 0 at the end, as a file's pread gives (the NDK's doc says -1, but the layers
+    // that split a read into chunks take a -1 after some bytes for an error); -1 only for an error.
+    return n >= 0 ? ssize_t(n) : -1;
 }
 ssize_t PkgSize(void* node) {
     return ssize_t(b4s_pkgfs_size(static_cast<const B4sPkgNode*>(node)));
 }
 void PkgClose(void*) {}
+
+/// B4S, 2026-12-02 (0.1.2): the copies of packaged movies (CachedMovieCopy) keep under this many bytes.
+constexpr u64 kMovieCacheBytes = 768ull << 20;
+
+/// The oldest copies go until `incoming` more bytes fit under kMovieCacheBytes.
+void TrimMovieCache(const std::string& dir, u64 incoming) {
+    struct Entry {
+        std::string path;
+        u64 size;
+        time_t mtime;
+    };
+    std::vector<Entry> all;
+    u64 total = 0;
+    if (DIR* d = opendir(dir.c_str())) {
+        while (const dirent* e = readdir(d)) {
+            if (e->d_name[0] == '.') {
+                continue;
+            }
+            const std::string path = dir + "/" + e->d_name;
+            struct stat st{};
+            if (stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode)) {
+                all.push_back({path, u64(st.st_size), st.st_mtime});
+                total += u64(st.st_size);
+            }
+        }
+        closedir(d);
+    }
+    std::sort(all.begin(), all.end(), [](const Entry& a, const Entry& b) { return a.mtime < b.mtime; });
+    for (const auto& e : all) {
+        if (total + incoming <= kMovieCacheBytes) {
+            break;
+        }
+        unlink(e.path.c_str());
+        total -= e.size;
+    }
+}
+
+/// B4S, 2026-12-02 (0.1.2): a packaged movie as a file in the app's own storage (B4S_PRIVATE_DIR/movies), for
+/// MediaExtractor's fd source when the custom source falls short: a tester's phone (Xiaomi, Android 16) found
+/// one track of cs-bg_00.mp4's two through it, and the character select waited for its video for ever (the
+/// bytes were right: tools/app/pkgtest/pkgfs_verify.c). Kept (up to kMovieCacheBytes) for the next time.
+std::string CachedMovieCopy(const B4sPkgNode* node, const char* guest) {
+    const char* root = std::getenv("B4S_PRIVATE_DIR");
+    if (!root || !*root) {
+        return {};
+    }
+    const std::string dir = std::string(root) + "/movies";
+    mkdir(dir.c_str(), 0700);
+    const char* base = std::strrchr(guest, '/');
+    const std::string path = dir + "/" + (base ? base + 1 : guest);
+    const u64 size = b4s_pkgfs_size(node);
+    struct stat st{};
+    if (stat(path.c_str(), &st) == 0 && u64(st.st_size) == size) {
+        return path;
+    }
+    TrimMovieCache(dir, size);
+    const std::string tmp = path + ".tmp";
+    const int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        return {};
+    }
+    std::vector<u8> buffer(1 << 20);
+    bool ok = true;
+    for (u64 at = 0; ok && at < size;) {
+        const int64_t n = b4s_pkgfs_read(node, buffer.data(), buffer.size(), at);
+        ok = n > 0;
+        for (int64_t done = 0; ok && done < n;) {
+            const ssize_t w = write(fd, buffer.data() + done, size_t(n - done));
+            ok = w > 0;
+            done += w > 0 ? w : 0;
+        }
+        at += ok ? u64(n) : 0;
+    }
+    ok = close(fd) == 0 && ok;
+    if (!ok || rename(tmp.c_str(), path.c_str()) != 0) {
+        unlink(tmp.c_str());
+        return {};
+    }
+    return path;
+}
 
 s32 PS4_SYSV_ABI AddSource(AvPlayerHandle handle, const char* filename) {
     const auto p = Find(handle);
@@ -953,9 +1036,37 @@ s32 PS4_SYSV_ABI AddSource(AvPlayerHandle handle, const char* filename) {
         AMediaDataSource_setGetSize(p->source, PkgSize);
         AMediaDataSource_setClose(p->source, PkgClose);
         p->extractor = AMediaExtractor_new();
-        if (AMediaExtractor_setDataSourceCustom(p->extractor, p->source) != AMEDIA_OK) {
-            std::printf("[AvPlayer] %s: not a playable movie (read from the package)\n", filename);
-            return -1;
+        const bool custom = AMediaExtractor_setDataSourceCustom(p->extractor, p->source) == AMEDIA_OK;
+        const size_t found = custom ? AMediaExtractor_getTrackCount(p->extractor) : 0;
+        if (found < 2) {
+            // B4S (0.1.2): a movie has its picture and its sound; fewer tracks through the custom source
+            // (or none): a copy in the app's files, read as a file.
+            const std::string copy = CachedMovieCopy(packaged, filename);
+            const int fd = copy.empty() ? -1 : open(copy.c_str(), O_RDONLY | O_CLOEXEC);
+            if (fd >= 0 && fstat(fd, &st) == 0) {
+                AMediaExtractor_delete(p->extractor);
+                AMediaDataSource_delete(p->source);
+                p->source = nullptr;
+                p->fd = fd;
+                p->extractor = AMediaExtractor_new();
+                if (AMediaExtractor_setDataSourceFd(p->extractor, p->fd, 0, st.st_size) != AMEDIA_OK) {
+                    std::printf("[AvPlayer] %s: not a playable movie (copy %s)\n", filename, copy.c_str());
+                    return -1;
+                }
+                std::printf("[AvPlayer] %s: %zu track(s) through the package source; played from a copy (%s), "
+                            "%zu tracks\n",
+                            filename, found, copy.c_str(), AMediaExtractor_getTrackCount(p->extractor));
+            } else {
+                if (fd >= 0) {
+                    close(fd);
+                }
+                if (!custom) {
+                    std::printf("[AvPlayer] %s: not a playable movie (read from the package)\n", filename);
+                    return -1;
+                }
+                std::printf("[AvPlayer] %s: %zu track(s) through the package source, no copy possible\n", filename,
+                            found);
+            }
         }
     } else {
         p->fd = open(host, O_RDONLY | O_CLOEXEC);

@@ -142,6 +142,13 @@ phone, with progress in the same sheet; skip on later preparations unless the dr
 Selama main: tombol Back = keluar (ada konfirmasi). Pengaturan (resolusi, 30 FPS, tombol sentuh, dll.) ada
 di tab **Pengaturan** dan berlaku di start berikutnya.
 
+Mulai 0.1.2:
+- **Kunci 30 FPS** hanya membatasi tampilan, jadi kecepatan game tetap normal walau fps turun.
+- **Lanjutan › Mode 30 fps bawaan game** membuat game jadi lambat (slow-mo) kalau HP tidak kuat 30 fps. Biarkan mati
+  kecuali diminta.
+- Kalau game masih berjalan di latar belakang, layar awal menampilkan **Lanjutkan Game** (kembali ke game yang sama)
+  dan **Main Ulang** (tutup lalu mulai dari awal).
+
 **Kalau ada masalah**
 - Tekan **Kirim Log** (di layar awal, di tab Pengaturan, atau di pesan error) lalu kirim zip-nya ke
   pengembang lewat Telegram/WhatsApp/email. Isinya: game.log, log sebelumnya, info HP (device.txt), laporan
@@ -298,3 +305,154 @@ AES, and the logos ran at 60 fps. Then:
    - Otomatis now picks the phone's driver.
    - If the OOM remains, the Check line names the failing call: send that log.
    - Then try Unduh driver › `a8xx-turnip-gen8-V29.zip`.
+
+## 0.1.2 (2026-12-02 night): versionCode 3
+
+APK `build/apk/b4s-0.1.2-android-arm64.apk`:
+- 53.5 MB, sha256 `01abd04e552a0cbc9813d19a33db70184d7506922acfae057949ff850e156bc3`;
+- libmain `ee3dca8a…c6f137` (rn4qsla);
+- librecomp `b3ae278c…` (md5, unchanged).
+
+| Report | 0.1.2 |
+|---|---|
+| Free Battle loads for ever when read from the .pkg (the same tester's extracted copy works) | (l) movie track fix + full byte-for-byte check of pkgfs, read logging |
+| The game is gone after a trip to the background, or the phone reports it as not responding | (i) lifecycle logging, the UI-thread watchdog, a "destroyed by Android" notice, **Lanjutkan Game** / **Main Ulang** |
+| "GPU macet" during loading screens | (j) a stall counts only when the GPU makes no progress |
+| The phone's own driver on a phone with Vulkan below 1.3 | (k) marked unusable, never picked by Otomatis, crash notice offers **Pakai Turnip** |
+| Slow motion with 30 FPS locked | (m) "Kunci 30 FPS" only caps presentation; the game's own 30 fps mode is a separate advanced setting |
+
+### (l) The endless Free Battle loading (read mode)
+
+- **What the logs show** (Xiaomi, Android 16):
+  - from the .pkg: `[AvPlayer] … cs-bg_00.mp4 … 1 streams`, then `start, 0 video and 0 audio buffers`;
+  - extracted, same tester: 2 streams and 8 video buffers.
+
+  The character select's background movie lost its video track, so the game waits for a frame that never comes.
+- **The file:** `cs-bg_00.mp4` has its `moov` at the end and two tracks, sound then video. The video track's last chunk
+  ends at the end of the file (`build/launcher-tmp/mp4tracks.py`). All 153 movies of the game have 2 tracks.
+- **The bytes are right:** `tools/app/pkgtest/pkgfs_verify.c` builds the native `pkgfs.c` on x86-64 (a new AES-NI path
+  stands in for the ARMv8 one; both are checked against the portable AES at start). It compares every file of the index
+  with the extracted folder and reports any file found only in the folder. Each file is read:
+  - whole, with a chunk size that changes from file to file (4 MiB, 1 MiB + 17, 64 KiB, 100003, 7777, and 1 byte for
+    tiny files);
+  - around each 64 KiB block boundary of the first and last blocks;
+  - at the last byte and the exact end;
+  - with zero-length reads and reads past EOF (they must give 0);
+  - plus random reads.
+
+  Result (real base + v1.02 packages against the extracted `CUSA01159/uroot`, WSL, 4 threads, 48 min): **PASS — 7,885
+  files, 30.02 GB byte for byte, 378,480 edge reads, 0 mismatches, 0 files only in the folder.** The rebuilt tool with
+  0.1.2's logging read `cs-bg_00.mp4` again: PASS, plus the line `pkgfs: 17 reads in 11 s, 26.0 MB, errors 0, …`.
+  A cut-short package copy (`build/launcher-tmp/err_test.c`, synthetic packages) gives -5 (EIO) at once, one
+  `pkgfs: reading … failed` line per file, and no hang.
+- **Cause (most likely, not proven on a phone):** packaged movies go through `AMediaExtractor_setDataSourceCustom`.
+  Its `readAt` returned -1 at the end of the file (`n > 0 ? n : -1`). MediaExtractor's chunked reads treat a -1 after
+  some bytes as an error, and the track that ends there was dropped.
+- **Fix (two layers, `avplayer_android.cpp`):**
+  1. `readAt` returns 0 at the end, like `pread`, and -1 only on a read error.
+  2. If the custom source still finds fewer than 2 tracks (or none), the movie is copied once from the package into
+     `files/movies/` and played through `setDataSourceFd`, the path extract mode uses. The log says
+     `played from a copy`. The copies are kept for the next run, oldest removed first, under 768 MB in total. Since
+     every movie has 2 tracks, a healthy custom source never copies anything.
+- **Logging and robustness (`pkgfs.c`):**
+  - The first failed read of each file is logged, up to 64 files: `pkgfs: reading <path> failed at <offset>, <n> bytes:
+    <reason> (<code>)`.
+  - Every 10 s while the game reads, one line: `pkgfs: N reads in 10 s, X MB, errors E, slowest S ms`.
+  - Errors reach the game as a negative errno: `-EIO` for a package shorter than the index or a block that does not
+    decompress, or pread's own error. `runtime_file.c` passes them on instead of returning short data.
+  - No read loops for ever: `pread_full` retries only on EINTR, and a 0-byte pread inside the file is an error.
+
+### (i) Background and return
+
+- **Why the game was lost:** when Android destroys `GameActivity` (a configuration change the manifest does not take,
+  or the system reclaiming it), SDL sends its quit event. `bb:window` then ends the process with exit 0, so it looked
+  like a normal exit. Now:
+  - the manifest takes the remaining configuration changes (`density`, `colorMode`, `touchscreen`, `mcc`, `mnc`,
+    `fontWeightAdjustment`, `grammaticalGender`), so they no longer recreate the activity;
+  - `onDestroy` without finishing writes `files/crash/destroyed` (pid and whether a configuration change caused it).
+    The launcher's notice then says "Android membuat ulang layar game…" or "Android menutup layar game saat di latar
+    belakang…";
+  - the native side logs `B4S: SDL quit event (the window closed or the activity is being destroyed): the game ends`.
+- **The UI thread never waits for the game:**
+  - The surface goes to the renderer first in `surfaceChanged` and `surfaceDestroyed` (`b4sNativeSurface`: a short
+    mutex, no wait for the render thread), before SDL's own calls.
+  - SDL's JNI calls on the UI thread take `Android_ActivityMutex`. Any of them that takes over 200 ms is logged (`SDL …
+    took N ms on the UI thread`).
+  - A watchdog thread (`b4s:ui-watchdog`) logs the UI thread's Java stack after 3 s without an answer. Android declares
+    an ANR at 5 s.
+- **The lifecycle in game.log:** lines start with `B4S UI:` (`onCreate (new|recreated by Android)`, `onPause`,
+  `onStop`, `onStart`, `onResume`, `onNewIntent`, window focus, configuration changes, `onTrimMemory`, the surface
+  callbacks).
+- **Launcher:** while the `:game` process runs, the start screen says "Game masih berjalan di latar belakang".
+  - **Lanjutkan Game** brings back the same `GameActivity` (singleTask).
+  - **Main Ulang** asks first, ends that process, waits 800 ms and starts a new game.
+- **Not proven:** the Adreno 830 "not responding" report stalled inside the driver (`bb:Present` in an ioctl, Stable
+  Turnip v2). The watchdog and the lifecycle lines will show where the UI thread waits the next time.
+
+### (j) GPU stalls only without GPU progress
+
+- `gpu_stall.c` keeps a progress counter, bumped by:
+  - the command processor (`liverpool.cpp`, every 64 packets of graphics or compute);
+  - a fence that advanced (`vk_semaphore.cpp`);
+  - a written GPU label (`label_wait.c`).
+- A wait (label or fence, `B4sStallWatch`) counts as a stall only after a full 3 s window with no progress at all and
+  no trip to the background. Long loading frames with the GPU busy no longer count.
+- The `… went on after X s` line stays.
+- Tested on Linux (`build/launcher-tmp/st2/watch_test.c`): a progressing wait stays quiet, a stuck one is reported once,
+  a background trip resets it.
+
+### (k) The phone's own driver below Vulkan 1.3
+
+- `DeviceInfo.systemVulkanUsable`: the system driver reports Vulkan 1.3 or newer.
+- **Pengaturan › Driver GPU** lists it as "Driver bawaan HP (tidak bisa: hanya Vulkan X.Y, game butuh 1.3)". Picking it
+  asks "Tetap Pakai?".
+- **Otomatis** never picks it then: an Adreno gets Turnip.
+- **The crash notice:** after `Vulkan 1.3 is required, but only X is supported`, it says (in Indonesian) that the driver
+  in use has only Vulkan X and offers **Pakai Turnip** on an Adreno. **Coba Driver bawaan HP** is offered only when
+  that driver has 1.3.
+
+### (m) 30 FPS without slow motion
+
+- **The report:** with "Kunci 30 FPS" the game ran slow. That setting also set `B4S_FPS30`, the game's own 30 fps mode,
+  which steps a fixed 1/29.97 s per frame. The tester's battle step stayed at 1.00 at ~24.7 fps, i.e. 83 % speed.
+  Unlocked, the step varied (1.39–1.57) and the speed was right.
+- **Now:**
+  - "Kunci 30 FPS" sets only `B4S_FRAME_CAP=30` (and `B4S_FRAME_RATE=30` where the panel has such a mode). The game keeps
+    its variable time step.
+  - The game's own mode is **Lanjutan › Mode 30 fps bawaan game** (pref `game_fps30`, off by default). It sets
+    `B4S_FPS30=1` together with the cap, the 0.1.0–0.1.1 behaviour.
+- **Migration:** the saved `fps=1` now means the cap only, so testers who had it on get the cap without slow motion.
+- **Logs:** device.txt has `frame rate: …`, and game.log's `B4S: device:` line ends with `; frame rate: …`. The values:
+  - "the game's own choice";
+  - "30 fps cap only (B4S_FRAME_CAP=30; the game's variable time step)";
+  - "the game's own 30 fps mode (B4S_FPS30: fixed time step) + 30 fps cap".
+
+  With the game's mode on, the loader still prints `B4S: the game's 30 fps mode everywhere (B4S_FPS30)`.
+
+### Phone checklist for 0.1.2
+
+1. **(l) Read mode, tester's path:** Free Battle › character select › battle.
+   - game.log: `cs-bg_00.mp4 … 2 streams` and video buffers > 0.
+   - If the custom source fails anyway: `played from a copy (…/files/movies/cs-bg_00.mp4), 2 tracks`, and the screen
+     goes on.
+   - `pkgfs: N reads in 10 s …` lines appear while loading, with `errors 0` and no `pkgfs: reading … failed`.
+   - Compare the Free Battle loading time with extract mode.
+2. **(i)** In menu, battle, a movie and loading:
+   - Home and back (recents), lock and unlock, rotate, toggle dark mode, change the font size in Settings.
+   - Each time: the same game comes back. game.log has the `B4S UI:` lines and no `SDL quit event`.
+   - With the game in the background, open the launcher: "Lanjutkan Game" returns to it; "Main Ulang" asks, then starts
+     fresh.
+   - If the game is lost anyway, the launcher's notice says which: Android recreated it, or the system closed it.
+   - If a `UI thread stuck for … ms at:` stack appears, send that log.
+3. **(j)** Long loads (Free Battle, story) with the stall detector: no `GPU macet` line on the X6. On the Adreno 830
+   with Turnip, real stalls are still reported.
+4. **(k)** On a phone whose own driver is Vulkan 1.1 (the Poco X6's Qualcomm driver):
+   - Driver GPU shows "tidak bisa: hanya Vulkan 1.1", and picking it asks first.
+   - Forcing it shows the Indonesian notice with **Pakai Turnip**.
+   - Otomatis stays on Turnip.
+5. **(m)** With "Kunci 30 FPS" on, a battle runs at normal speed even below 30 fps (compare a timed action or the
+   in-game clock with unlocked). device.txt and the device line say `30 fps cap only`, and there is no `B4S_FPS30` line.
+   With **Mode 30 fps bawaan game** on: the `B4S_FPS30` line appears, and below 30 fps the game slows (expected).
+6. **Upgrade over 0.1.1:**
+   - A saved "Kunci 30 FPS" stays selected and now means the cap only.
+   - `app_test.sh` / `app_bench.sh` (`--ez autostart true`) work as before.

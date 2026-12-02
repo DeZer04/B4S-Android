@@ -65,6 +65,36 @@ final class CrashReport {
         int stallCount;
         /** It ended with a crash or an error (Mode aman and the other driver are worth a try). */
         boolean failed;
+        /** The driver in use had no Vulkan 1.3 ("Vulkan 1.3 is required" in the log): only Turnip helps. */
+        boolean vulkanTooOld;
+    }
+
+    /**
+     * GameActivity, destroyed by Android without its leave (a configuration change, the system reclaiming it):
+     * the game ends with it (SDL's quit), so the launcher says why (a file: see leavingOnPurpose).
+     */
+    static void destroyedByAndroid(Context c, int pid, boolean changingConfigurations) {
+        try {
+            AppFiles.writeText(new File(dir(c), "destroyed"), pid + "\n" + changingConfigurations + "\n");
+        } catch (IOException e) {
+            Log.w(TAG, "cannot note the destroy", e);
+        }
+    }
+
+    /** The destroy note of the run with this pid, removed: "config" or "system", or null. */
+    private static String destroyedNote(Context c, int pid) {
+        final File f = new File(dir(c), "destroyed");
+        final String text = AppFiles.readText(f);
+        if (text == null) return null;
+        //noinspection ResultOfMethodCallIgnored
+        f.delete();
+        final String[] lines = text.split("\n");
+        try {
+            if (Integer.parseInt(lines[0].trim()) != pid) return null;
+        } catch (NumberFormatException e) {
+            return null;
+        }
+        return lines.length > 1 && lines[1].trim().equals("true") ? "config" : "system";
     }
 
     /** The run's end when it was abnormal or the GPU stalled, and not shown yet; else null. */
@@ -83,7 +113,17 @@ final class CrashReport {
             if (newest == null || newest.getTimestamp() <= prefs.getLong("crash_seen_ms", 0)) return null;
             prefs.edit().putLong("crash_seen_ms", newest.getTimestamp()).apply();
             final Report r = new Report();
-            r.what = describe(newest, leftPid(c), logHint());
+            final String hint = logHint();
+            r.vulkanTooOld = hint != null && hint.startsWith(VULKAN_TOO_OLD);
+            r.what = describe(newest, leftPid(c), hint);
+            // Android destroyed the game's activity (0.1.1 lost games this way after a trip to the background):
+            // its exit looks normal (SDL's quit, exit 0), so the note says what happened.
+            final String destroyed = destroyedNote(c, newest.getPid());
+            if (destroyed != null && r.what == null) {
+                r.what = destroyed.equals("config")
+                        ? "Android membuat ulang layar game (perubahan konfigurasi), dan game ikut berhenti. Kirim log supaya bisa diperbaiki."
+                        : "Android menutup layar game saat di latar belakang, dan game ikut berhenti. Kirim log supaya bisa diperbaiki.";
+            }
             r.failed = r.what != null;
             readStall(c, newest.getPid(), r);
             if (r.what == null && r.stallDriver == null) return null;
@@ -154,10 +194,18 @@ final class CrashReport {
      * What the end of game.log says about an error exit, for the player; null when nothing known is there.
      * The run's log is still game.log here (GameActivity rotates it at the next start).
      */
+    static final String VULKAN_TOO_OLD = "Driver GPU yang dipakai hanya";
+
     private static String logHint() {
         if (!AppFiles.hasFileAccess()) return null;
         final String tail = AppFiles.logTail(80);
         if (tail == null) return null;
+        // "Vulkan 1.3 is required, but only 1.1 is supported by device!" (vk_instance.cpp)
+        final java.util.regex.Matcher vk = java.util.regex.Pattern.compile("Vulkan 1\\.3 is required, but only ([0-9.]+)").matcher(tail);
+        if (vk.find()) {
+            return VULKAN_TOO_OLD + " Vulkan " + vk.group(1) + "; game butuh Vulkan 1.3. Pakai driver Turnip (Pengaturan > "
+                    + "Driver GPU).";
+        }
         if (tail.contains("ErrorSurfaceLostKHR") || tail.contains("Failed to create swapchain")
                 || tail.contains("Swapchain presentation failed")) {
             return "Layar game hilang saat pindah aplikasi dan renderer (Vulkan swapchain) berhenti. Versi ini mestinya "

@@ -74,6 +74,8 @@ public final class LauncherActivity extends Activity {
     private ImageView icon;
     private TextView status;
     private LinearLayout primary;
+    /** "Main Ulang": shown while a game still runs in the background (Lanjutkan brings that one back). */
+    private LinearLayout restart;
     private int tab = TAB_GAME;
     private boolean landscapeLayout;
     /** A preparation or a file check runs: no Play, no second one. */
@@ -169,9 +171,16 @@ public final class LauncherActivity extends Activity {
                         + (AppFiles.safeMode(this) ? " · Mode aman" : "");
                 button = "Main";
         }
+        // B4S, 2026-12-02 (0.1.2): a game still running in the background is brought back as it is.
+        final boolean alive = gameProcess() != 0;
+        if (alive) {
+            line = "Game masih berjalan di latar belakang.";
+            button = "Lanjutkan Game";
+        }
+        restart.setVisibility(alive && !busy ? View.VISIBLE : View.GONE);
         if (busy) line = "Sedang bekerja…";
         status.setText(line);
-        status.setTextColor(st == State.READY && !busy ? Ui.SUCCESS : Ui.SECONDARY);
+        status.setTextColor((st == State.READY || alive) && !busy ? Ui.SUCCESS : Ui.SECONDARY);
         Ui.label(primary).setText(button);
         primary.setAlpha(busy ? 0.4f : 1f);
         showIcon();
@@ -181,6 +190,10 @@ public final class LauncherActivity extends Activity {
 
     private void onPrimary() {
         if (busy) return;
+        if (gameProcess() != 0) {
+            launch(); // the running game, as it was (GameActivity is singleTask)
+            return;
+        }
         switch (state()) {
             case NO_ACCESS:
                 requireAccess();
@@ -226,6 +239,9 @@ public final class LauncherActivity extends Activity {
         card.addView(version, Ui.matchWidth(dp(2)));
         primary = Ui.button(this, "Main", Ui.PRIMARY, v -> onPrimary());
         card.addView(primary, Ui.matchWidth(dp(16)));
+        restart = Ui.button(this, "Main Ulang", Ui.PLAIN, v -> confirmRestart());
+        restart.setVisibility(View.GONE);
+        card.addView(restart, Ui.matchWidth(dp(8)));
         status = Ui.text(this, "", 13, Ui.SECONDARY);
         status.setGravity(Gravity.CENTER);
         card.addView(status, Ui.matchWidth(dp(10)));
@@ -850,6 +866,30 @@ public final class LauncherActivity extends Activity {
         startActivity(new Intent(this, GameActivity.class));
     }
 
+    /** Ends the game in the background (after asking) and starts a new one. */
+    private void confirmRestart() {
+        final int pid = gameProcess();
+        if (pid == 0) {
+            refresh();
+            return;
+        }
+        new Sheet(this, "Main ulang?", "Game yang berjalan di latar belakang ditutup dan dimulai dari awal. Progres sejak save "
+                + "terakhir hilang.")
+                .action("Main Ulang", null, true, false, () -> {
+                    CrashReport.leavingOnPurpose(this, pid);
+                    android.os.Process.killProcess(pid);
+                    busy = true;
+                    refresh();
+                    // The old process must be gone before the new game starts in a process of its own.
+                    main.postDelayed(() -> {
+                        busy = false;
+                        refresh();
+                        if (state() == State.READY) play();
+                    }, 800);
+                })
+                .action("Batal", null, false, false, null).show();
+    }
+
     /** The game's process (":game") while it runs, else 0. */
     private int gameProcess() {
         final android.app.ActivityManager am = getSystemService(android.app.ActivityManager.class);
@@ -899,7 +939,14 @@ public final class LauncherActivity extends Activity {
         s.action("Kirim Log", null, true, false, () -> LogShare.share(this));
         final boolean onSystem = AppFiles.DRIVER_SYSTEM.equals(AppFiles.effectiveDriver(this));
         final String gpu = AppFiles.prefs(this).getString("gpu_name", "");
-        if (!onSystem) {
+        if (r.vulkanTooOld && DeviceInfo.isAdreno(gpu)) {
+            // B4S (0.1.2): the driver in use had no Vulkan 1.3; Turnip has it on an Adreno.
+            s.action("Pakai Turnip", "Driver Turnip bawaan aplikasi (Vulkan 1.3+). Bisa diganti lagi di Pengaturan > Driver GPU.",
+                    true, false, () -> {
+                        AppFiles.prefs(this).edit().putString("driver", AppFiles.DRIVER_BUNDLED).apply();
+                        refresh();
+                    });
+        } else if (!onSystem && DeviceInfo.systemVulkanUsable(this)) {
             s.action("Coba Driver bawaan HP", "Pakai driver GPU dari HP ini. Bisa diganti lagi di Pengaturan > Driver GPU.",
                     false, false, () -> {
                         AppFiles.prefs(this).edit().putString("driver", AppFiles.DRIVER_SYSTEM).apply();

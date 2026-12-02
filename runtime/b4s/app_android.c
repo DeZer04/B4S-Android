@@ -71,6 +71,26 @@ JNIEXPORT void JNICALL Java_io_github_dezer04_b4s_GameActivity_nativeSetTouchSta
     runtime_pad_set_touch((uint32_t)buttons, lx, ly, rx, ry);
 }
 
+/* B4S, 2026-12-02 (0.1.2): a line in the game's log from Java (GameActivity's lifecycle, SDLSurface's callbacks,
+ * the UI thread watchdog), so a tester's log shows what Android did. Written to the log's descriptor at once (no
+ * stdio lock a stuck thread could hold) and to logcat. */
+JNIEXPORT void JNICALL Java_org_libsdl_app_SDLSurface_b4sNativeLog(JNIEnv *env, jclass cls, jstring line) {
+    (void)cls;
+    const char *text = line ? (*env)->GetStringUTFChars(env, line, NULL) : NULL;
+    if (!text) return;
+    char buf[2048];
+    int n = snprintf(buf, sizeof buf, "B4S UI: %s\n", text);
+    __android_log_write(ANDROID_LOG_INFO, TAG, text);
+    (*env)->ReleaseStringUTFChars(env, line, text);
+    if (n <= 0) return;
+    if (n >= (int)sizeof buf) {
+        n = (int)sizeof buf - 1;
+        buf[n - 1] = '\n';
+    }
+    const ssize_t written = write(2, buf, (size_t)n);
+    (void)written;
+}
+
 /* SDLSurface: the surface after surfaceChanged, null as surfaceDestroyed starts. */
 JNIEXPORT void JNICALL Java_org_libsdl_app_SDLSurface_b4sNativeSurface(JNIEnv *env, jclass cls, jobject surface) {
     (void)cls;

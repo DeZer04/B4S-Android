@@ -39,7 +39,8 @@ final class SettingsPage {
                 AppFiles.patchChoice(a)));
         card.addView(choice("Resolusi layar", "Ukuran gambar yang dikirim ke layar.", AppFiles.DISPLAY_NAMES, "display",
                 AppFiles.displayChoice(a)));
-        card.addView(choice("Frame rate", null, AppFiles.FPS_NAMES, "fps", AppFiles.fpsChoice(a)));
+        card.addView(choice("Frame rate", "Kunci 30 FPS hanya membatasi tampilan: lebih stabil dan lebih dingin, kecepatan game "
+                + "tetap normal walau fps turun.", AppFiles.FPS_NAMES, "fps", AppFiles.fpsChoice(a)));
         card.addView(driverChoice());
         card.addView(toggle("Film latar menu di resolusi game", "Menu lebih ringan.", "menu_target", AppFiles.menuTarget(a)));
 
@@ -50,6 +51,12 @@ final class SettingsPage {
                 "thermal_gov", AppFiles.thermalGovernor(a)));
         card.addView(toggle("Statistik performa di log", "Baris GPU dan frame per detik di game.log (untuk laporan).",
                 "gpu_stats", AppFiles.gpuStats(a)));
+
+        // B4S, 2026-12-02 (0.1.2): the game's own 30 fps mode, apart from the cap (AppFiles.FPS_NAMES).
+        card.addView(Ui.caption(a, "Lanjutan"));
+        card.addView(toggle("Mode 30 fps bawaan game", "Lebih halus kalau HP selalu kuat 30 fps, tapi game jadi lambat (slow-mo) "
+                + "kalau fps turun di bawah 30 (juga saat HP panas). Otomatis mengunci tampilan ke 30 FPS. Biarkan mati kalau ragu.",
+                "game_fps30", AppFiles.gameFps30(a)));
 
         card.addView(Ui.caption(a, "Kontrol"));
         card.addView(toggle("Tombol sentuh di layar", "Disembunyikan otomatis saat gamepad dipakai.", "touch", AppFiles.touchControls(a)));
@@ -97,13 +104,17 @@ final class SettingsPage {
             names.add(d.label());
         }
         values.add(AppFiles.DRIVER_SYSTEM);
-        names.add("Driver bawaan HP");
+        final int[] vk = DeviceInfo.systemVulkan(a);
+        final boolean systemOk = DeviceInfo.systemVulkanUsable(a);
+        names.add(systemOk ? "Driver bawaan HP (Vulkan " + vk[0] + "." + vk[1] + ")"
+                : "Driver bawaan HP (tidak bisa: hanya Vulkan " + vk[0] + "." + vk[1] + ", game butuh 1.3)");
         final String current = AppFiles.driverChoice(a);
         final int at = values.indexOf(current);
         // What "Otomatis" comes to here (the GPU's name from the launcher's query).
         final String gpu = AppFiles.prefs(a).getString("gpu_name", "");
         final String used = AppFiles.DRIVER_AUTO.equals(current)
-                ? (DeviceInfo.turnipVerified(gpu) ? "Dipakai: Turnip bawaan" : "Dipakai: driver bawaan HP") + (gpu.isEmpty() ? "" : " (" + gpu + ")")
+                ? (AppFiles.DRIVER_BUNDLED.equals(AppFiles.effectiveDriver(a)) ? "Dipakai: Turnip bawaan" : "Dipakai: driver bawaan HP")
+                        + (gpu.isEmpty() ? "" : " (" + gpu + ")")
                 : at < 0 ? "Driver yang dipilih tidak ada lagi: Turnip bawaan dipakai bila bisa" : null;
         final LinearLayout row = row("Driver GPU", at >= 0 ? names.get(at) : current, used);
         row.setOnClickListener(v -> {
@@ -111,7 +122,16 @@ final class SettingsPage {
                     + AppFiles.customDriverDir() + ".");
             for (int i = 0; i < names.size(); i++) {
                 final int pick = i;
-                s.option(names.get(i), i == at, () -> pickDriver(values.get(pick)));
+                s.option(names.get(i), i == at, () -> {
+                    if (AppFiles.DRIVER_SYSTEM.equals(values.get(pick)) && !systemOk) {
+                        new Sheet(a, "Driver bawaan HP tidak bisa dipakai", "Driver HP ini hanya Vulkan " + vk[0] + "." + vk[1]
+                                + "; game butuh Vulkan 1.3, jadi game akan langsung berhenti. Tetap pakai?")
+                                .action("Tetap Pakai", null, false, true, () -> pickDriver(values.get(pick)))
+                                .action("Batal", null, true, false, null).show();
+                        return;
+                    }
+                    pickDriver(values.get(pick));
+                });
             }
             s.action("Unduh driver…", "Daftar build Turnip dari GitHub (" + DriverManager.REPO_URL.replace("https://github.com/", "")
                     + "), termasuk build untuk Adreno 8xx.", false, false, () -> showDownloads(false));
