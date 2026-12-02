@@ -74,7 +74,7 @@ int main() {
     W64(desc + 0x10, reinterpret_cast<std::uint64_t>(entries[ctx])); // the list entries: copied for the marker
     W32(desc + 0x18, 40 + ctx);
     for (int i = 0; i < 2 * (40 + ctx); ++i) {
-      entries[ctx][i] = 0x1000u * ctx + i;
+      entries[ctx][i] = i & 1 ? 0 : 0x1000u * ctx + i; // sort keys; null commands (not copied)
     }
     W64(gfx + 0, begin);
     // context 2's buffer has only 10 dwords left: no room (the Gnm methods need more than the packet)

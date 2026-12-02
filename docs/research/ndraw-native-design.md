@@ -623,3 +623,51 @@ copy sequence of §15.4 needs the GPU agent.
 
 A native run keeps what the PM4 before it left in these. They are expected to be the same values; the image
 compare would show it if not.
+
+## 16. M2 interfaces, agreed with GPU (2026-12-03; LIFT's part pending)
+
+Components shared by the nDraw front end and the PM4 path. GPU wires PM4's `Pipeline::BindResources` to them
+behind a toggle once they exist.
+
+**Descriptor-set cache (`runtime/gpu/shim/bbport_desc_cache.{h,cpp}`, owner DRAW)**
+- Each pipeline gets two sets. Set 0 holds images and samplers and is cached. Set 1 holds the buffers and is
+  pushed per draw. Every other image goes in set 1, never in the cached set 0:
+  - storage (written) images;
+  - feedback-loop / GENERAL-layout images;
+  - a depth target sampled while attached.
+- The call is `VkDescriptorSet Get(VkDescriptorSetLayout, std::span<const ImageSlot>, std::span<const
+  SamplerSlot>, u64 record_tick)`. The slots are:
+  - `ImageSlot {binding, VkImageView, VkImageLayout, u64 view_serial}`;
+  - `SamplerSlot {binding, VkSampler}`.
+- **View identity:** every view carries a 64-bit serial taken from one global `std::atomic<u64>` when its creator
+  makes it. The creators are TextureCache, SceneTargets proxies, upscaler redirects, FSR output and
+  NullResources.
+  - A creator that is missed costs a cache miss, never a wrong hit.
+  - So no destruction hooks are needed.
+- **Immutability:** a cached set is written (`vkUpdateDescriptorSets`) on the owner thread before any bind of it
+  is recorded, and never again.
+- **Retire:** `Retire(completed_tick)` keys on the tick of the submission the bind was recorded into
+  (`scheduler.CurrentTick()` at record time), not the tick at which the recording closure runs.
+- **Threading:** one owner thread at a time.
+  - That is the GPU command thread, or stage B with `BB_DRAW_PIPE=1`.
+  - If nDraw ever records on another thread while PM4 is live, we need per-thread caches or a lock.
+- **Pipeline cache:** the pipeline-cache key carries the layout split. The layouts come from
+  `GraphicsPipeline::BuildDescSetLayout` (buffers, images, samplers today), so LIFT's renumbering has to cover
+  both front ends.
+
+**CB ring:** one host-visible ring shared with the PM4 stream buffer (GPU's `BB_TBR_HOIST` uses it too).
+- First step: push set 1 with **exact per-draw ranges**. An out-of-range CB read then returns 0 under
+  robustness, as on GCN.
+- Dynamic offsets with a fixed range per binding would read the next CB's bytes instead. They come later, only if
+  shader reads are shown never to go past their CB.
+
+**Pipeline-by-object cache:** nDraw only. The key is the VsShader*, PsShader*, fetch shader, the InputLayout
+content hash, the strides, the blend / depth-stencil / raster ids and variant, the primitive type, the RT/DSV
+format words, the sample count and the renderer's specialization bits.
+
+**M3:** GPU's PassOps / BeginPlannedPass / EndPlannedPass. DRAW does not touch vk_scheduler.
+
+**Pending from LIFT:**
+- set-0 bindings fixed by (stage, class, API slot);
+- the set-1 buffer layout;
+- whether the flag is per Profile or per Info.

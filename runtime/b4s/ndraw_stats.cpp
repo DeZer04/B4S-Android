@@ -1285,8 +1285,11 @@ bool WriteMarker(uint64_t srender, uint32_t ctx, uint64_t list, uint32_t count, 
   }
   // The run's list entries, copied: the half of the flattened list the executor reads now is rewritten by
   // sRender::render two iterations later, while the GPU command thread may still be decoding this command
-  // buffer (its objects in cDraw's block stay until its own label: feasibility doc §12.9).
-  const uint64_t bytes = 16ull * count;
+  // buffer (its objects in cDraw's block stay until its own label: feasibility doc §12.9). The commands too
+  // (0x40 bytes each, a type-4 clear's inner command and a type-5 reference's target with them, the copies'
+  // pointers redirected): the shadow run (2026-12-03) found type-5 targets whose fields had changed by the time
+  // the GPU command thread read them (a shared draw updated in place, inferred).
+  const uint64_t bytes = 16ull * count + 0x80ull * count;
   EntryRing& ring = g_entry_rings[ctx & 3];
   if (!ring.bytes) {
     ring.bytes.reset(new uint8_t[kEntryRing]);
@@ -1302,7 +1305,29 @@ bool WriteMarker(uint64_t srender, uint32_t ctx, uint64_t list, uint32_t count, 
   }
   uint8_t* copy = ring.bytes.get() + ring.at;
   ring.at += (bytes + 15) & ~uint64_t(15);
-  memcpy(copy, reinterpret_cast<const void*>(list), bytes);
+  memcpy(copy, reinterpret_cast<const void*>(list), 16ull * count);
+  uint8_t* objects = copy + 16ull * count;
+  const auto copy_command = [&](uint64_t command) {
+    uint8_t* c = objects;
+    memcpy(c, reinterpret_cast<const void*>(command), 0x40);
+    objects += 0x40;
+    return c;
+  };
+  for (uint32_t i = 0; i < count; ++i) {
+    const uint64_t command = R64(list + 16ull * i + 8);
+    if (!command) {
+      continue;
+    }
+    uint8_t* c = copy_command(command);
+    const uint32_t type = (R32(command) >> 16) & 0xf;
+    const uint32_t field = type == 4 ? 0x20 : type == 5 ? 0x30 : 0; // the inner command / the reference's target
+    if (field && R64(command + field)) {
+      const uint64_t inner = reinterpret_cast<uint64_t>(copy_command(R64(command + field)));
+      memcpy(c + field, &inner, 8);
+    }
+    const uint64_t at = reinterpret_cast<uint64_t>(c);
+    memcpy(copy + 16ull * i + 8, &at, 8);
+  }
   const uint64_t entries = reinterpret_cast<uint64_t>(copy);
   const uint32_t packet[kDwords] = {
     0xC0001000u | ((kDwords - 2) << 16), // type-3 NOP

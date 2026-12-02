@@ -168,8 +168,13 @@ int main() {
     const std::uint64_t copy = p[5] | std::uint64_t(p[6]) << 32;
     CHECK(p[7] == e.count && p[8] == 0 && p[9] == 77);
     CHECK((p[10] | std::uint64_t(p[11]) << 32) == g_gfx);
-    CHECK(copy && copy != list + 16 * e.first &&
-          !memcmp(reinterpret_cast<const void*>(copy), reinterpret_cast<const void*>(list + 16 * e.first), 16 * e.count));
+    CHECK(copy && copy != list + 16 * e.first);
+    for (std::uint32_t i = 0; copy && i < e.count; ++i) { // the keys, and copies of the commands
+      const std::uint64_t entry = list + 16 * (e.first + i), copied = copy + 16 * i;
+      const std::uint64_t command = R64(entry + 8), copied_command = R64(copied + 8);
+      CHECK(R64(copied) == R64(entry) && copied_command != command &&
+            !memcmp(reinterpret_cast<const void*>(copied_command), reinterpret_cast<const void*>(command), 0x40));
+    }
     p += 12;
     if (e.version == 2) {
       CHECK(*p == 0xE0E0u + pm4); // the run's PM4 right after its marker
