@@ -117,6 +117,9 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         final File recomp = new File(getApplicationInfo().nativeLibraryDir, "librecomp.so");
         if (AppFiles.safeMode(this)) setenv("B4S_RECOMP", "none");
         else if (recomp.isFile()) setenv("B4S_RECOMP", recomp.getPath());
+        // The boot image the loader reads: the bridge names exports from it and sends the game's libc string
+        // functions to the phone's libc (without it, a bundled module only finds one next to librecomp.so).
+        setenv("B4S_RECOMP_BOOT", new File(AppFiles.bootDir(), "boot-linked.bin").getPath());
         openPackages();
         // The GPU driver: the bundled Turnip (or the player's) through libadrenotools, whose hooks are
         // in nativeLibraryDir; without one, the phone's own driver (Vulkan 1.3 or newer is needed).
