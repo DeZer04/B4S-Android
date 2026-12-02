@@ -1593,6 +1593,13 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const PreparedDraw* pre
 
 void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw* used_prepared,
                             bool is_indexed, u32 index_offset) {
+    // B4S BB_SECTIONS=1 without the draw pipe: this thread (the GPU command thread) is timed.
+    if (!sections_thread_set) [[unlikely]] {
+        sections_thread_set = true;
+        if (!draw_pipe) {
+            BbSections::recording_thread = BbSections::Enabled();
+        }
+    }
     BB_SECTION(DrawRecord);
     MaybeEarlySubmit(); // B4S BB_EARLY_SUBMIT: before anything of this draw is recorded
     buffer_cache.NewPacket();
@@ -1817,7 +1824,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     UpdateDynamicState(pipeline, is_indexed);
     // B4S (BB_TBR_STATS): a new pass on the images of the open one without a clear (a depth-write
     // or stencil toggle: another depth view and layout; BB_TBR_DEPTHRW keeps them).
-    if (Tbr::Stats() && scheduler.WillBeginRendering(state)) {
+    if (Tbr::stats_on && scheduler.WillBeginRendering(state)) {
         std::array<u32, AmdGpu::NUM_COLOR_BUFFERS + 1> images{};
         for (u32 cb = 0; cb < state.num_color_attachments && cb < AmdGpu::NUM_COLOR_BUFFERS; ++cb) {
             images[cb] = cb_descs[cb].first ? cb_descs[cb].first.index + 1 : 0;
@@ -2849,6 +2856,7 @@ void Rasterizer::ResolveVertexBuffers(const GraphicsPipeline* pipeline,
     std::array<PartBinding, MaxVertexBufferCount> parts{};
     bool any_part = false;
     if (vertex_part_draw.valid && Tbr::Hoist() && guest_buffers.size() <= parts.size()) {
+        BB_SECTION(VertexParts);
         // The elements a binding can fetch: by vertex index (DrawVertexRange), or per instance
         // (firstInstance + instance / divisor; divisor 0: firstInstance alone). The index list is
         // read only once a binding needs it: a V# the CPU has not written (static meshes in the

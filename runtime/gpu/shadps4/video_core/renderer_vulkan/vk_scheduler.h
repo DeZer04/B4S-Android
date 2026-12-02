@@ -757,7 +757,7 @@ struct SubmitStats {
     // time, could have been shown earlier, latched after the GPU finished (margin), interval, and
     // shown before or after their present returned.
     std::atomic<u64> acquire_ns{0}, max_acquire_ns{0}, presents{0}, presents_gpu_busy{0},
-        presents_gpu_drained{0};
+        presents_gpu_drained{0}, present_busy_ns{0}, present_idle_ns{0};
     std::atomic<u64> shown{0}, shown_late_ns{0}, shown_held_ns{0}, shown_margin_ns{0},
         shown_interval_ns{0}, shown_intervals{0}, shown_before_return{0},
         shown_before_return_ns{0}, shown_after_return{0}, shown_after_return_ns{0};

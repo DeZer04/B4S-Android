@@ -638,6 +638,7 @@ private:
         bool is_indexed;
         u32 index_offset;
     } vertex_part_draw{};
+    bool sections_thread_set = false; ///< B4S BB_SECTIONS: DrawRecord marked its thread
     /// B4S BB_TBR_STATS: the images (index + 1) of the pass begun last (image_flips).
     std::array<u32, AmdGpu::NUM_COLOR_BUFFERS + 1> last_pass_images{};
     /// The vertex indices a direct draw can fetch, [first, last] (indexed: its index values, read

@@ -20,6 +20,7 @@
 #include <functional>
 
 #include "bbport_copy.h"
+#include "bbport_sections.h"
 #include "bbport_frame_memory.h"
 #include "video_core/renderer_vulkan/vk_gpu_profiler.h"
 #include "bbport_timeline.h"
@@ -189,6 +190,7 @@ Scheduler::Scheduler(const Instance& instance, bool threaded_recording)
     // B4S (BB_TBR_STATS): the game's passes only (the presenter has a scheduler of its own).
     if (threaded_recording && Tbr::Stats()) {
         tbr_stats = std::make_unique<TbrStats>();
+        Tbr::stats_on = true;
     }
     // The variables are read now: each prints a line when it is on.
     Tbr::MergeClears();
@@ -546,11 +548,13 @@ void Scheduler::TbrNoteBegin(Tbr::PassEnd after, bool resume, u32 clears, u32 st
         const double ring_mb = per_frame(Tbr::ring_copy_bytes.exchange(0)) / 1e6;
         const double parts = per_frame(Tbr::part_copies.exchange(0));
         const double parts_mb = per_frame(Tbr::part_copy_bytes.exchange(0)) / 1e6;
+        const double inlined = per_frame(Tbr::inline_copies.exchange(0));
+        const double inlined_mb = per_frame(Tbr::inline_copy_bytes.exchange(0)) / 1e6;
         std::printf("TBR: guest copies per frame: %.0f (%.2f MB); into the stream ring %.0f "
                     "(%.2f MB; BB_TBR_HOIST vertex parts %.0f, %.2f MB), into staging %.0f "
-                    "(%.2f MB); by binding: %s\n",
+                    "(%.2f MB); taken when decoded (BB_COPY_INLINE) %.0f (%.2f MB); by binding: %s\n",
                     count, bytes, ring, ring_mb, parts, parts_mb, count - ring, bytes - ring_mb,
-                    by_binding.c_str());
+                    inlined, inlined_mb, by_binding.c_str());
     }
     // The image barriers that ended a pass (Runtime::FlushBarriers), by kind, and the most frequent
     // kinds with their layouts: what BB_TBR_BARRIER could leave out, what needs moving before a pass.
@@ -818,6 +822,7 @@ void Scheduler::WaitHostCopiesFor(u64 address, u64 size) {
 }
 
 void Scheduler::WaitHostCopies() {
+    BB_SECTION(CopyWait);
     u64 sources_seen;
     {
         std::scoped_lock lk{host_copy_sources_mutex};
@@ -1667,6 +1672,9 @@ void Scheduler::ReportSubmitStats() {
         const double presents = double(s.presents.exchange(0));
         const double busy = double(s.presents_gpu_busy.exchange(0));
         const double drained = double(s.presents_gpu_drained.exchange(0));
+        const double busy_ms = double(s.present_busy_ns.exchange(0)) / 1e6 / std::max(busy, 1.0);
+        const double idle_ms =
+            double(s.present_idle_ns.exchange(0)) / 1e6 / std::max(presents - busy, 1.0);
         const double shown = double(s.shown.exchange(0));
         const double shown_n = std::max(shown, 1.0);
         const double late = double(s.shown_late_ns.exchange(0)) / 1e6 / shown_n;
@@ -1682,13 +1690,47 @@ void Scheduler::ReportSubmitStats() {
             double(s.shown_after_return_ns.exchange(0)) / 1e6 / std::max(after, 1.0);
         std::printf("Present: acquire %.2f ms/frame (max %.2f); %.0f%% of presents began with the "
                     "game's submitted GPU work unfinished, %.0f%% of those returned after it "
-                    "finished; frames shown (VK_GOOGLE_display_timing, paced) %.1f/frame: %.2f ms "
+                    "finished (a present took %.2f ms with work queued, %.2f ms without); frames shown (VK_GOOGLE_display_timing, paced) %.1f/frame: %.2f ms "
                     "after the desired time, %.2f ms after the earliest possible, latched %.2f ms "
                     "after the GPU finished them, %.2f ms apart; shown before their present "
                     "returned %.0f (by %.2f ms), after %.0f (by %.2f ms)\n",
                     acquire, max_acquire, presents > 0 ? 100.0 * busy / presents : 0.0,
-                    busy > 0 ? 100.0 * drained / busy : 0.0, shown / frames, late, held, margin,
+                    busy > 0 ? 100.0 * drained / busy : 0.0, busy_ms, idle_ms, shown / frames,
+                    late, held, margin,
                     interval, before, before_ms, after, after_ms);
+    }
+    // B4S BB_SECTIONS=1 without the draw pipe: the GPU command thread's time by part of a draw
+    // (inclusive: "draw" holds the others), and what WaitAsync ran on the waiting thread itself.
+    if (BbSections::Enabled()) {
+        static std::array<u64, BbSections::Count> last_cycles{};
+        static u64 last_draws = BbStats::draws.load(std::memory_order_relaxed);
+        static u64 last_tsc = __rdtsc();
+        static auto last_time = now;
+        const u64 tsc = __rdtsc();
+        const double seconds = std::chrono::duration<double>(now - last_time).count();
+        const u64 all_draws = BbStats::draws.load(std::memory_order_relaxed);
+        const double draws = double(std::max<u64>(all_draws - last_draws, 1));
+        const double tsc_hz = seconds > 0 ? double(tsc - last_tsc) / seconds : 1.0;
+        std::string parts;
+        for (u32 i = 0; i < BbSections::Count; ++i) {
+            const u64 c = BbSections::cycles[i].load(std::memory_order_relaxed);
+            const double us = 1e6 * double(c - last_cycles[i]) / tsc_hz / draws;
+            last_cycles[i] = c;
+            if (us >= 0.005) {
+                char part[64];
+                std::snprintf(part, sizeof(part), "%s%s %.2f", parts.empty() ? "" : ", ",
+                              BbSections::Names[i], us);
+                parts += part;
+            }
+        }
+        last_draws = all_draws;
+        last_tsc = tsc;
+        last_time = now;
+        const auto waiter = BbCopy::TakeWaiterWork();
+        std::printf("Sections (GPU command thread, us per draw, inclusive): %s; the waiting thread "
+                    "ran %.0f of its own copies (%.2f MB) and %.0f queued batches per frame\n",
+                    parts.empty() ? "none" : parts.c_str(), double(waiter.own_items) / frames,
+                    double(waiter.own_bytes) / 1e6 / frames, double(waiter.tasks) / frames);
     }
     std::fflush(stdout);
 }

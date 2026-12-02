@@ -938,7 +938,7 @@ void Runtime::FlushBarriers() {
         return;
     }
 
-    if (!image_barriers.empty() && scheduler.IsRendering() && Tbr::Stats()) {
+    if (!image_barriers.empty() && scheduler.IsRendering() && Tbr::stats_on) {
         NotePassBarriers(std::span<const vk::ImageMemoryBarrier2>(image_barriers.data(),
                                                                   image_barriers.size()));
     }

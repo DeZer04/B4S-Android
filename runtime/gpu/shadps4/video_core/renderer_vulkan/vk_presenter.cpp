@@ -1225,6 +1225,7 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
                    !s.max_present_ns.compare_exchange_weak(max, ns, std::memory_order_relaxed)) {
             }
             s.presents.fetch_add(1, std::memory_order_relaxed);
+            (gpu_busy ? s.present_busy_ns : s.present_idle_ns).fetch_add(ns, std::memory_order_relaxed);
             if (gpu_busy) {
                 s.presents_gpu_busy.fetch_add(1, std::memory_order_relaxed);
                 work->Refresh();

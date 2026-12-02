@@ -42,4 +42,11 @@ void WaitAsync();
 /// Callbacks run in the order they were registered.
 void AfterCopies(std::function<void()> callback);
 
+/// B4S (diagnostics, BB_FRAME_STATS): work WaitAsync() did on the waiting thread itself, since the
+/// last call: copies of its own batch, and queued tasks (batches) it took from the copy threads.
+struct WaiterWork {
+    unsigned long long own_items, own_bytes, tasks;
+};
+WaiterWork TakeWaiterWork();
+
 } // namespace BbCopy

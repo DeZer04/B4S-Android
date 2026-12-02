@@ -233,6 +233,9 @@ private:
     /// The BDA page table entries of the blocks in `ranges` point into `arena`.
     void WriteBdaEntries(const Buffer* arena, const IntervalList<>& ranges);
     bool dense_arenas = false;
+    /// B4S BB_COPY_INLINE=<bytes> (0: off): guest copies of at most this size run when decoded
+    /// (SmallGuestCopy), not queued for the recording thread or the copy threads.
+    u64 copy_inline_max = 0;
 
     /// `in_place`: bind what can be in place even when Garlic (texture data, read once into an
     /// image: a VRAM copy of it would only cost an upload).

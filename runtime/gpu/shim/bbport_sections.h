@@ -34,6 +34,10 @@ enum Id : std::uint32_t {
     EnsureResident,
     ObtainStream,  ///< ObtainBuffer's copy of a small read-only buffer into the stream buffer
     ObtainVram,    ///< ObtainBuffer's VRAM path (SynchronizeMemory)
+    // B4S, 2026-12-03 (agent GPU): parts of the GPU command thread's time without the draw pipe.
+    VertexParts,   ///< BB_TBR_HOIST: the vertex parts of a draw (index scan, ObtainReadPart)
+    GuestCopy,     ///< BufferCache::SmallGuestCopy: queueing a guest copy (or running it)
+    CopyWait,      ///< Scheduler::WaitHostCopies: waiting for the copies (helping the copy threads)
     Count,
 };
 inline constexpr const char* Names[Count] = {
@@ -41,7 +45,8 @@ inline constexpr const char* Names[Count] = {
     "buffers",      "textures",    "begin render",  "vertex",       "index",
     "emit vertex",  "dynamic",     "dispatch",      "HLE shader",   "ObtainBuffer",
     "flush",        "motion",      "descriptors",   "kick",         "preupload",
-    "EnsureResident", "stream copy", "VRAM path",
+    "EnsureResident", "stream copy", "VRAM path", "vertex parts", "guest copy",
+    "copy wait",
 };
 inline std::array<std::atomic<std::uint64_t>, Count> cycles{};
 
@@ -52,7 +57,8 @@ inline bool Enabled() {
     }();
     return on;
 }
-/// Set on the draw recording thread (DrawPipe::Run): only its time is counted.
+/// Set on the draw recording thread (DrawPipe::Run): only its time is counted. B4S: without the
+/// draw pipe, on the GPU command thread (Rasterizer::DrawRecord), printed with the "Submit:" line.
 inline thread_local bool recording_thread = false;
 
 struct Scope {

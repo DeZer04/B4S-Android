@@ -482,6 +482,14 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
       gds_buffer{instance, 0, GDS_BUFFER_SIZE, MemoryType::Stream, "GDS Buffer"},
       memory_semaphore{instance} {
     integrated_gpu = instance.IsIntegrated();
+    if (const char* env = std::getenv("BB_COPY_I\nINE"); env && env[0]) {
+        copy_inline_max = std::strtoull(env, nullptr, 10);
+        if (copy_inline_max) {
+            std::printf("GPU: BB_COPY_I\nINE=%llu: guest copies up to that size run when decoded "
+                        "(no queue, no source note)\n",
+                        static_cast<unsigned long long>(copy_inline_max));
+        }
+    }
     // engine: the PC memory model needs the game's direct memory in dma-buf chunks the runtime can
     // map at any offset (BbGuestMemory::Usable), and an AMD GPU for now (PcModelGpu). Without
     // them it is off, as BB_GUEST_IN_PLACE=0.
@@ -643,9 +651,22 @@ void BufferCache::RunGuestCopy(const BbCopy::Item& item) {
 // idle most of the time); PoolSmallCopies (toggle 524288) batches them for the copy threads.
 // Each source is noted once the copy is queued (a WaitHostCopies started after the note covers it).
 void BufferCache::SmallGuestCopy(const BbCopy::Item& item) {
+    BB_SECTION(GuestCopy);
     // B4S (BB_TBR_STATS): what the copies are ("TBR: guest copies").
     Vulkan::Tbr::NoteGuestCopy(item.size,
-                               item.extra == reinterpret_cast<u64>(static_cast<Buffer*>(&stream_buffer)));
+                               item.extra == reinterpret_cast<u64>(static_cast<Buffer*>(&stream_buffer)),
+                               copy_inline_max && item.size <= copy_inline_max);
+    // B4S BB_COPY_INLINE=<bytes> (default off): a small copy (the constant buffers: ~6k a frame in
+    // battle, ~200 B each) is taken now, when the draw is decoded, as BB_DECODE_COPIES does for every
+    // copy: the decode order is the hardware's (command processor writes before it are in, later
+    // ones are not), and the guest wrote the data before submitting it. No closure, no batch, no
+    // source note: nothing is left for a label or a WRITE_DATA to wait for. The ring space was
+    // reserved (and waited for) before, as for a deferred copy. Larger copies go as before, so a
+    // label still waits for those (the bound on how far decoding runs ahead stays).
+    if (copy_inline_max && item.size <= copy_inline_max) {
+        item.run(item);
+        return;
+    }
     // B4S BB_DECODE_COPIES=1 (default off; docs/research/pm4-cpu-path.md): the snapshot is taken
     // here, when the draw is decoded, as the hardware would read it then. Nothing is left pending:
     // no source note (WRITE_DATA/DMA need not wait), and an end-of-pipe label decoded later no
@@ -1516,7 +1537,7 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
         memo = {first_block, last_block, ResidencyGeneration()};
         return;
     }
-    BbStats::Timer timer{BbStats::t_resident};
+    BbStats::SysTimer timer{BbStats::t_resident, BbStats::k_resident_us};
     if (dense_arenas) {
         // B4S: the arena's memory is there already: the blocks only get their BDA entries.
         for (const auto& range : bind_ranges) {

@@ -513,3 +513,50 @@ pass"; the draws after it continue the pass.
 - the share into the stream ring, and of that BB_TBR_HOIST's vertex parts;
 - the share into staging;
 - the split by binding (vertex, index, shader buffers, indirect, other).
+
+## The copy pool on the GPU thread; toggles' cost per draw; tiny copies (2026-12-03, agent GPU; built, not run)
+
+**Cycles, not µs (verified from the logs):** GPU-thread µs/draw follows the big cores' cap. In
+battle, µs/draw × the cap gives:
+
+| run | cycles per draw |
+|---|---|
+| m-ctl (light env, 2352 MHz) | 36.2k |
+| d7-copies, mask 0 (all toggles, 2054 MHz) | 34.5k |
+| d7-copies, mask 524288 (all toggles, 2054 MHz) | 38.3k |
+
+- So the toggles together cost no GPU-thread time. The 16.8 vs 15.4 µs/draw gap is the 2.05 vs
+  2.35 GHz cap.
+- The pool costs about 11 % more cycles per draw (within one session, so a fair comparison).
+
+**Why the pool adds GPU-thread time (code):**
+- WaitAsync runs the waiting thread's own batch (up to 256 copies) on that thread.
+- WaitAll helps with queued batches.
+- So at each label the GPU command thread does copies itself: CPU time counted per draw, in place of
+  blocked time (host copies 17.4 % → 2.1 %).
+- The thread is now idle 26 % of the frame (16.8 % before). It waits for the game's next submission.
+
+**What the frame now is (inferred from d7-copies):** decode about 23 ms → one end-of-frame submission →
+the GPU about 28 ms (the presenter's "waited for the frame") → present about 19 ms. The GPU starts a frame
+only once it is decoded (the profile's 24.9 ms of "GPU idle between submissions").
+
+- The recording thread is free now (idle 24 ms), so BB_EARLY_SUBMIT should pay.
+- But the present on Turnip (one queue) returns only after the work queued before it has finished
+  (verified: 100 % of presents that began with work queued). It does that under submit_mutex, so an
+  early submit that meets a present waits for it (es150: queue lock 2.6 → 7.7 ms).
+- The new Present line splits the present's time with and without queued work.
+
+**New (4d8fd8e6):**
+- **`BB_COPY_INLINE=<bytes>`:** copies up to that size run when the draw is decoded. No closure, no
+  batch, no source note, nothing for a label to wait for: a decode-time snapshot like
+  BB_DECODE_COPIES, but only for small copies. Larger copies keep the label's back-pressure. For the
+  ~6k shader-buffer copies per frame (about 200 B each) and the index copies, use 1024.
+- **`BB_COPY_BATCH=<copies>`** (default 256): smaller batches start the copy threads sooner, so less is
+  left for the GPU thread at the label.
+- **`BB_SECTIONS=1`** now times the GPU command thread without the draw pipe. A line "Sections (GPU
+  command thread, us per draw, inclusive)" covers draw, bind, buffers, textures, begin render, vertex,
+  index, ObtainBuffer, vertex parts (HOIST), guest copy, copy wait…, plus what the waiting thread ran
+  itself.
+- The TBR counters check a plain flag (no guard load-acquire per call).
+- Copy-ahead coalescing of tiny copies across draws is not done. It needs reset rules at every CP
+  write and label; BB_COPY_INLINE removes the same queue items more simply.

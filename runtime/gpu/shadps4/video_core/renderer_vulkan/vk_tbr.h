@@ -166,8 +166,12 @@ inline void NoteBarrierPair(u64 key) {
     }
 }
 
+/// Stats() read once by the Scheduler's constructor: a plain bool for the per-copy and per-draw
+/// counters (a function-local static's guard is a load-acquire on every call).
+inline bool stats_on = false;
+
 inline void Count(std::atomic<u64>& counter, u64 n = 1) {
-    if (Stats()) {
+    if (stats_on) {
         counter.fetch_add(n, std::memory_order_relaxed);
     }
 }
@@ -177,9 +181,15 @@ inline void Count(std::atomic<u64>& counter, u64 n = 1) {
 /// the stream ring, and of them BB_TBR_HOIST's vertex parts (ObtainReadPart).
 inline std::array<std::atomic<u64>, u32(Upload::Count)> guest_copies{}, guest_copy_bytes{};
 inline std::atomic<u64> ring_copies{0}, ring_copy_bytes{0}, part_copies{0}, part_copy_bytes{0};
+/// BB_COPY_INLINE: the copies taken when decoded.
+inline std::atomic<u64> inline_copies{0}, inline_copy_bytes{0};
 
-inline void NoteGuestCopy(u64 size, bool into_ring) {
-    if (Stats()) {
+inline void NoteGuestCopy(u64 size, bool into_ring, bool inlined) {
+    if (stats_on) {
+        if (inlined) {
+            inline_copies.fetch_add(1, std::memory_order_relaxed);
+            inline_copy_bytes.fetch_add(size, std::memory_order_relaxed);
+        }
         const u8 origin = upload_origin.load(std::memory_order_relaxed);
         const u32 i = origin < u32(Upload::Count) ? origin : 0;
         guest_copies[i].fetch_add(1, std::memory_order_relaxed);
@@ -193,7 +203,7 @@ inline void NoteGuestCopy(u64 size, bool into_ring) {
 
 /// A buffer copy or update about to end the open render pass (`rendering`), by upload kind.
 inline void NotePassUpload(bool rendering) {
-    if (rendering && Stats()) {
+    if (rendering && stats_on) {
         const u8 origin = upload_origin.load(std::memory_order_relaxed);
         pass_uploads[origin < u32(Upload::Count) ? origin : 0].fetch_add(1,
                                                                         std::memory_order_relaxed);

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "bbport_copy.h"
+#include <cstdio>
 #include "bbport_threads.h"
 
 #include <algorithm>
@@ -20,6 +21,27 @@ namespace BbCopy {
 namespace {
 
 thread_local bool in_copy_thread = false;
+
+// B4S: WaitAsync's own work (TakeWaiterWork), relaxed counters.
+std::atomic<unsigned long long> waiter_own_items{0}, waiter_own_bytes{0}, waiter_tasks{0};
+
+// B4S BB_COPY_BATCH=<copies> (default 256): a thread's batch of small copies goes to the copy
+// threads once it holds this many (or 512 KiB). Smaller batches start the copies sooner, so fewer
+// are left for the GPU command thread to run itself when a label waits for them.
+std::size_t BatchItems() {
+    static const std::size_t items = [] {
+        const char* env = std::getenv("BB_COPY_BATCH");
+        const long value = env && env[0] ? std::strtol(env, nullptr, 10) : 256;
+        const std::size_t clamped = value < 1 ? 1 : value > 4096 ? 4096 : std::size_t(value);
+        if (clamped != 256) {
+            std::printf("GPU: BB_COPY_BATCH=%zu: small guest copies go to the copy threads in "
+                        "batches of %zu\n",
+                        clamped, clamped);
+        }
+        return clamped;
+    }();
+    return items;
+}
 
 class Pool {
 public:
@@ -83,6 +105,7 @@ public:
                 Task task = std::move(async_tasks.front());
                 async_tasks.pop_front();
                 lk.unlock();
+                waiter_tasks.fetch_add(1, std::memory_order_relaxed);
                 RunAsync(task);
                 lk.lock();
                 continue;
@@ -239,6 +262,8 @@ struct Batch {
     unsigned long long bytes = 0;
 };
 thread_local Batch batch;
+// B4S: the batch limit, read once per thread (a function-local static's guard is a load-acquire).
+thread_local std::size_t batch_items = 0;
 
 } // namespace
 
@@ -277,7 +302,10 @@ void QueueCopy(const Item& item) {
     // Smaller batches (32 items / 64 KiB, done before the next fence) measured slower.
     batch.items.push_back(item);
     batch.bytes += item.size;
-    if (batch.bytes >= 512 * 1024 || batch.items.size() >= 256) {
+    if (batch_items == 0) [[unlikely]] {
+        batch_items = BatchItems();
+    }
+    if (batch.bytes >= 512 * 1024 || batch.items.size() >= batch_items) {
         FlushBatch();
     }
 }
@@ -293,10 +321,18 @@ void WaitAsync() {
         for (const auto& item : batch.items) {
             item.run(item);
         }
+        waiter_own_items.fetch_add(batch.items.size(), std::memory_order_relaxed);
+        waiter_own_bytes.fetch_add(batch.bytes, std::memory_order_relaxed);
         batch.items.clear();
         batch.bytes = 0;
     }
     GetPool().WaitAll();
+}
+
+WaiterWork TakeWaiterWork() {
+    return {waiter_own_items.exchange(0, std::memory_order_relaxed),
+            waiter_own_bytes.exchange(0, std::memory_order_relaxed),
+            waiter_tasks.exchange(0, std::memory_order_relaxed)};
 }
 
 void ParallelFor(std::size_t count, const std::function<void(std::size_t)>& task) {
