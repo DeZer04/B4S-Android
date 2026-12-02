@@ -15,6 +15,8 @@
 #include "bbport_ce_stats.h"
 #include "bbport_timeline.h"
 #include "bbport_copy.h"
+#include "bbport_frame_memory.h"
+#include "bbport_ndraw.h"
 #include "bbport_toggles.h"
 #include <cstdio>
 #include <boost/preprocessor/stringize.hpp>
@@ -512,6 +514,17 @@ void RunEventWriteEop(Vulkan::Rasterizer& rasterizer, const u8* data) {
         // The draw recording thread does not wait: the Vulkan recording thread signals the
         // fence after the copies queued before it.
         rasterizer.SignalAfterHostCopies([eop, seq] { SignalEop(eop, seq); });
+    } else if (BbFrameMemory::Classifying()) {
+        // B4S BB_EARLY_LABEL (gpu/shim/bbport_frame_memory.h): only the copies of earlier frames and
+        // those reading memory the game may rewrite at once; this frame's copies from memory that
+        // rotates every third frame may still be pending.
+        const bool frame_label = BbFrameMemory::IsFrameLabel(
+            eop.data_sel.Value() != DataSelect::None ? reinterpret_cast<u64>(eop.Address<u8>()) : 0);
+        u64 skipped = 0;
+        const int kind = rasterizer.WaitHostCopiesForLabel(frame_label, skipped);
+        BbFrameMemory::NoteLabel(static_cast<BbFrameMemory::Label>(kind), skipped, frame_label);
+        rasterizer.WaitDeferredSignals();
+        SignalEop(eop, seq);
     } else {
         // Labels are written in order: not before the ones deferred to the recording thread.
         rasterizer.WaitHostCopies();
@@ -567,6 +580,11 @@ void RunDmaData(Vulkan::Rasterizer& rasterizer, const u8* data) {
 }
 
 void SignalFlip(Vulkan::Rasterizer& rasterizer, const u8*) {
+    // B4S BB_EARLY_LABEL: the host copies issued so far belong to this frame and earlier ones.
+    if (BbFrameMemory::Classifying()) {
+        rasterizer.NoteFrameBoundary();
+        BbFrameMemory::Refresh();
+    }
     rasterizer.WaitDeferredSignals();
     rasterizer.GetPipelineCache().MaybeSavePipelineCache();
     Platform::IrqC::Instance()->Signal(Platform::InterruptId::GfxFlip);
@@ -1275,6 +1293,11 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                     }
                     break;
                 }
+                case BbNdraw::MarkerMagic: // B4S B4S_NDRAW_NATIVE: a chunk of the game's executor
+                    if (BbNdraw::Active()) {
+                        BbNdraw::OnMarker(nop->data_block, nop->header.count.Value() + 1);
+                    }
+                    break;
                 default:
                     break;
                 }

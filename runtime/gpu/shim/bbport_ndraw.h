@@ -1,0 +1,46 @@
+// B4S nDraw native front end, renderer side (docs/research/ndraw-native-design.md). B4S_NDRAW_NATIVE:
+//   unset/0  off: nothing here runs;
+//   shadow   M1 step 1: the game's executor 0xdbf170 still writes its PM4, but the wrapper (b4s/ndraw_stats.cpp)
+//            first puts a marker NOP (MarkerMagic) for its chunk into the context's command buffer. At the
+//            marker this walks the chunk the way the executor will and records, per draw, the state the PM4
+//            path must end up with (registers from the nDraw state objects, draw parameters, shader addresses,
+//            the T#/S#/CB V# the draw binds). Every following PM4 draw is compared with it (Rasterizer::Draw):
+//            register by register, and after pipeline selection the descriptors the shaders read. Counts and
+//            the first differences go to the stats window ("Native shadow:" line, videoout/driver.cpp). Nothing
+//            is drawn natively; zero visual risk.
+// The GPU command thread calls all of this (the draw pipe off; with it on the compare is skipped).
+#pragma once
+#include <cstdint>
+
+namespace AmdGpu {
+union Regs;
+}
+namespace Vulkan {
+class GraphicsPipeline;
+}
+
+namespace BbNdraw {
+
+enum class Mode : int { Off = 0, Shadow = 1 };
+Mode GetMode();
+inline bool Active() {
+    return GetMode() != Mode::Off;
+}
+
+/// The marker's first payload dword (PM4 NOP), then: version (1), sRender (2 dwords), the chunk's list entries
+/// (2), their count, the context index, the frame number. Written by b4s/ndraw_stats.cpp.
+constexpr std::uint32_t MarkerMagic = 0x4E445257u;
+constexpr std::uint32_t MarkerDwords = 9;
+
+/// The decoder reached a marker: `payload` = the NOP's data block, `dwords` long.
+void OnMarker(const std::uint32_t* payload, std::uint32_t dwords);
+/// A PM4 draw packet, before the renderer filters it: compares the registers and draw parameters with the
+/// next expected draw of the current chunk.
+void OnDraw(const AmdGpu::Regs& regs, bool indexed, std::uint32_t index_offset);
+/// Its pipeline (after GetGraphicsPipeline): compares the descriptors the stages fetch.
+void OnPipeline(const Vulkan::GraphicsPipeline* pipeline);
+
+/// The stats window's line.
+void Report(double frames, double seconds);
+
+} // namespace BbNdraw

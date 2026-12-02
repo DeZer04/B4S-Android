@@ -113,7 +113,7 @@ void Runtime::TickFrame() {
 
 void Runtime::CopyBuffer(const VideoCore::Buffer* src, const VideoCore::Buffer* dst,
                          std::span<const vk::BufferCopy> copies) {
-    scheduler.EndRendering();
+    scheduler.EndRendering(Tbr::PassEnd::BufferCopy);
 
     // engine: many regions (HLE copy shaders) are tracked as one bounding range per buffer:
     // conservative for barriers, and two tree lookups instead of two per region.
@@ -163,7 +163,7 @@ void Runtime::CopyBuffer(const VideoCore::Buffer* src, const VideoCore::Buffer* 
 }
 
 void Runtime::FillBuffer(const VideoCore::Buffer* dst, u64 offset, u64 size, u32 value) {
-    scheduler.EndRendering();
+    scheduler.EndRendering(Tbr::PassEnd::BufferWrite);
 
     if (IsBufferAccessed(dst, offset, size, true)) {
         FlushBarriers();
@@ -182,7 +182,7 @@ void Runtime::CopyFromGuestChunk(vk::Buffer src, const VideoCore::Buffer* dst,
     if (copies.empty()) {
         return;
     }
-    scheduler.EndRendering();
+    scheduler.EndRendering(Tbr::PassEnd::BufferCopy);
     bool needs_flush = false;
     for (const auto& copy : copies) {
         needs_flush |= IsBufferAccessed(dst, copy.dstOffset, copy.size, true);
@@ -204,7 +204,7 @@ void Runtime::UpdateBuffer(const VideoCore::Buffer* dst, u64 offset, std::span<c
     if (data.empty()) {
         return;
     }
-    scheduler.EndRendering();
+    scheduler.EndRendering(Tbr::PassEnd::BufferWrite);
     if (IsBufferAccessed(dst, offset, data.size(), true)) {
         FlushBarriers();
     }
@@ -221,7 +221,7 @@ void Runtime::UpdateBuffer(const VideoCore::Buffer* dst, u64 offset, std::span<c
 }
 
 void Runtime::InlineData(VideoCore::Buffer* dst, u64 offset, u32 value) {
-    scheduler.EndRendering();
+    scheduler.EndRendering(Tbr::PassEnd::BufferWrite);
 
     if (IsBufferAccessed(dst, offset, sizeof(value), true)) {
         FlushBarriers();
@@ -272,7 +272,7 @@ Runtime::TransferMark::~TransferMark() {
 void Runtime::UploadImage(VideoCore::Image* dst, const VideoCore::Buffer* src,
                           std::span<const vk::BufferImageCopy> upload_copies) {
     SetBackingSamples(dst, dst->info.num_samples, false);
-    scheduler.EndRendering();
+    scheduler.EndRendering(Tbr::PassEnd::ImageUpload);
     const TransferMark mark{*this, "image upload", *dst};
 
     bool needs_flush =
@@ -304,7 +304,7 @@ void Runtime::UploadImage(VideoCore::Image* dst, const VideoCore::Buffer* src,
 void Runtime::DownloadImage(VideoCore::Image* src, const VideoCore::Buffer* dst,
                             std::span<const vk::BufferImageCopy> download_copies) {
     SetBackingSamples(src, src->info.num_samples);
-    scheduler.EndRendering();
+    scheduler.EndRendering(Tbr::PassEnd::ImageUpload);
     const TransferMark mark{*this, "image download", *src};
 
     bool needs_flush =
@@ -415,7 +415,7 @@ void Runtime::CopyImage(VideoCore::Image* src, VideoCore::Image* dst) {
         regions.push_back(region);
     }
 
-    scheduler.EndRendering();
+    scheduler.EndRendering(Tbr::PassEnd::ImageCopy);
 
     bool needs_flush =
         Transit(src, vk::ImageLayout::eTransferSrcOptimal, vk::PipelineStageFlagBits2::eCopy,
@@ -460,7 +460,7 @@ void Runtime::CopyImageWithBuffer(VideoCore::Image* src, VideoCore::Image* dst,
     };
     const auto copy_size = BufferImageCopySize(buffer_copy, src->info.pixel_format);
 
-    scheduler.EndRendering();
+    scheduler.EndRendering(Tbr::PassEnd::ImageCopy);
 
     bool needs_flush =
         Transit(src, vk::ImageLayout::eTransferSrcOptimal, vk::PipelineStageFlagBits2::eCopy,
@@ -531,7 +531,7 @@ void Runtime::CopyMip(VideoCore::Image* src, VideoCore::Image* dst, u32 mip, u32
     SetBackingSamples(dst, dst->info.num_samples);
     SetBackingSamples(src, src->info.num_samples);
 
-    scheduler.EndRendering();
+    scheduler.EndRendering(Tbr::PassEnd::ImageCopy);
 
     bool needs_flush =
         Transit(src, vk::ImageLayout::eTransferSrcOptimal, vk::PipelineStageFlagBits2::eCopy,
@@ -588,7 +588,7 @@ void Runtime::CopyColorAndDepth(VideoCore::Image* src, VideoCore::Image* dst) {
 
 void Runtime::CopyDepthStencil(VideoCore::Image* src, VideoCore::Image* dst,
                                const VideoCore::SubresourceRange& sub_range) {
-    scheduler.EndRendering();
+    scheduler.EndRendering(Tbr::PassEnd::ImageCopy);
 
     bool needs_flush =
         Transit(src, vk::ImageLayout::eTransferSrcOptimal, vk::PipelineStageFlagBits2::eCopy,
@@ -633,7 +633,7 @@ void Runtime::ResolveImage(VideoCore::Image* src, VideoCore::Image* dst,
                            const VideoCore::SubresourceRange& src_range,
                            const VideoCore::SubresourceRange& dst_range) {
     SetBackingSamples(dst, 1, false);
-    scheduler.EndRendering();
+    scheduler.EndRendering(Tbr::PassEnd::ImageCopy);
 
     const bool needs_resolve = src->backing->num_samples != 1;
     const auto dst_stage =
@@ -702,7 +702,8 @@ void Runtime::ResolveImage(VideoCore::Image* src, VideoCore::Image* dst,
 
 void Runtime::ClearImage(VideoCore::Image* dst, const VideoCore::SubresourceRange& range,
                          const vk::ClearValue& clear_value) {
-    scheduler.EndRendering();
+    scheduler.EndRendering(Tbr::PassEnd::ImageClear);
+    Tbr::Count(Tbr::image_clears); // BB_TBR_STATS: how often a load op could take its place
 
     const bool needs_flush =
         Transit(dst, vk::ImageLayout::eTransferDstOptimal, vk::PipelineStageFlagBits2::eClear,
@@ -759,7 +760,7 @@ void Runtime::SetBackingSamples(VideoCore::Image* image, u32 num_samples, bool c
     }
 
     if (copy_backing) {
-        scheduler.EndRendering();
+        scheduler.EndRendering(Tbr::PassEnd::ImageCopy);
         ASSERT(image->info.resources.levels == 1 && image->info.resources.layers == 1);
 
         // Transition current backing to shader read layout
@@ -892,7 +893,10 @@ void Runtime::FlushBarriers() {
         return;
     }
 
-    scheduler.EndRendering();
+    scheduler.EndRendering(image_barriers.empty() ? Tbr::PassEnd::BufferBarrier
+                                                     : Tbr::PassEnd::ImageBarrier);
+    Tbr::Count(Tbr::barriers);
+    Tbr::Count(Tbr::image_barriers, image_barriers.size());
     scheduler.Record([memory = memory_barrier, has_memory = dep_info.memoryBarrierCount != 0,
                       images = scheduler.RecordData(std::span<const vk::ImageMemoryBarrier2>(
                           image_barriers.data(), image_barriers.size()))](vk::CommandBuffer cmdbuf) {

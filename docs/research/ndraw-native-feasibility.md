@@ -541,8 +541,8 @@ State record (offsets verified, slot counts inferred):
   - Per draw it copies the caller's command template (0x30 or 0x40 B by type) into frame memory, sets +8
     RT set, +0x10 state set and +0x18 binding, and appends {sort key, command} to the recorder's entry list
     (+0x68, count +0x70).
-  - The geometry pointer and the counts come from the template, so geometry objects belong to the caller
-    (meshes; inferred: persistent).
+  - The geometry pointer and the counts come from the template. Geometry objects are nonetheless built per
+    frame in cDraw's blocks (phone statistics, §12.3), so the template is itself per-frame data.
 - **Lists.** sRender::render flattens the recorder's entries (0xdbcfb0, nested lists expanded
   recursively) into sRender + 0x8678c0 + (buffer << 22); buffer = [+0x67898] alternates per frame.
   - When byte [sRender + buffer + 0x17] is set, it splits the list into [+0x11009ac + buffer·4] = 3 equal
@@ -558,8 +558,8 @@ State record (offsets verified, slot counts inferred):
   - Per frame (rebuilt, triple-buffered): list entries, commands (except cached ones), RT sets, state
     sets, bindings with their resource arrays, and the dynamic VB/IB contents.
   - Persistent (asset or scene lifetime): RTVs/DSVs and their Gnm structs, textures and T#s, samplers,
-    blend/depth/raster state objects, passes and shader objects, input layouts, VBs/IBs, and (inferred)
-    geometry objects.
+    blend/depth/raster state objects, passes and shader objects, input layouts, VBs/IBs. (Geometry objects:
+    per frame, measured; §12.3.)
   - CB data: only addresses are in the resource arrays; their allocator (nDraw::CBufferSystem) was not
     traced.
   - The shadow decoder measures the per-frame share of each class.
@@ -659,3 +659,170 @@ Offline tools:
   PM4 path (option C) captures much of the gain at a fraction of the cost. Option A's extra value is then
   mainly in skipping the per-draw rebinding that the binding and geometry helpers always emit, and in pass
   merging.
+
+## 12. Lever 2 (2026-12-02): the end-of-frame label without the wait for this frame's host copies
+
+Agent DRAW. Same method as §11. "Verified" = read in the disassembly or the renderer source; "inferred" =
+not traced to the end. Code: `runtime/gpu/shim/bbport_frame_memory.{h,cpp}`, the BB_EARLY_LABEL parts of
+`vk_scheduler.{h,cpp}`, `vk_rasterizer.h`, `liverpool.cpp`, `buffer_cache.cpp` and `videoout/driver.cpp`.
+
+### 12.1 Which label the main thread waits for (verified)
+
+- **It is an end-of-pipe event, not an end-of-shader one.** The frame end 0xdbf800 (on the last context)
+  writes two `EVENT_WRITE_EOP` packets (header 0xC0044700) through the DCB methods 0xee9920 and 0xee99f0:
+  1. a GPU timestamp to [sRender+0x11008e0];
+  2. the **frame label**: the 32-bit frame number [sRender+0x6789c] to [sRender+0x11008c8].
+
+  The frame begin 0xdbed50 writes a third EOP, a timestamp to [sRender+0x11008d8], at the start of context
+  0. The game emits no `EVENT_WRITE_EOS`: a scan of the eboot finds the opcode-0x48 header only as bytes
+  inside other instructions, and the 12 Gnm imports it calls emit none.
+- After the label comes the flip: the PatchedFlip NOP that `sceGnmSubmitAndFlipCommandBuffers` appends.
+- The main thread spins on the label in 0xdbec30, from present 0xdbfdf0, before it submits the next frame
+  (0xdbce00).
+- In the renderer, the frame's EOPs run `RunEventWriteEop` (`liverpool.cpp`). With the draw pipe off (the
+  default) it runs on the GPU command thread: `WaitHostCopies`, `WaitDeferredSignals`, `SignalEop`.
+- The end timestamp, the first EOP at the end of the frame, does the full wait. That is the "1/frame" of
+  "blocked: host copies". The label right after it finds nothing pending.
+- `RunEventWriteEos` is not involved in this game.
+- With `BB_ASYNC_SUBMIT` (the default) the submission goes out on the recording thread, so this wait is the
+  only one that holds the GPU command thread at the end of the frame.
+
+### 12.2 What the wait protects (verified in the renderer source)
+
+`WaitHostCopies` waits for two kinds of copy:
+- **Recorder copies** (`Scheduler::RecordHostCopy`): snapshots of guest memory that the recording thread
+  takes when it reaches them. These are small read-only buffers going to the stream buffer (constants,
+  inline vertices and indices) and the staging of small buffer and texture uploads.
+- **Copy-thread copies** (`BbCopy`): uploads of 1 MiB and more.
+
+Every copy notes its source (`NoteHostCopySource`). Once the game has seen a label, it may rewrite what the
+frame read, so a copy that is still pending would read the next data.
+
+### 12.3 The game's frame protocol and how its memory rotates (verified)
+
+- **Frame begin 0xdbfb90** (main thread, start of each frame):
+  - increments the frame number +0x6789c;
+  - flips the buffer index +0x67898;
+  - points the context descriptors at the GfxContexts sRender + 0x1081960 + buffer·0x3f7a0 + i·0xcb20;
+  - sets [+0x1067948] = [+0x11008a0 + (frame % 3)·8];
+  - maps the dynamic VertexBuffer and IndexBuffer of frame % 3 into +0x1067910 and +0x1067918.
+
+  The command buffers are therefore double-buffered by GfxContext (each GfxContext's DCB is reset to its
+  own base every time it is used).
+- **Present 0xdbfdf0** waits for the label of the previous frame (0xdbec30), unmaps that frame's dynamic
+  VB/IB, and submits.
+- The cDraw allocator 0xdc2100 uses the block of frame % 3, and the frame begin increments the frame number
+  before the frame's allocations.
+- With one frame in flight, frame F begins only after the game has seen label F − 2. So memory reused every
+  third frame (the slot of F written again from frame begin F + 3 on) is rewritten only after the game has
+  seen label F + 1.
+
+| Memory | Reuse distance |
+|---|---|
+| cDraw blocks (+0x678a0, three; size +0x678bc) | 3 frames |
+| dynamic VBs (+0x10678e0/e8/f0) and IBs (+0x10678f8, +0x1067900, +0x1067908); GPU address +0x20, size +0x18 | 3 frames |
+| command buffers (GfxContexts) | 2 frames |
+| textures, static buffers, anything updated in place | unknown: treated as fixed |
+| [+0x11008a0] ×3 (per frame % 3) | 3 frames, but the size is unknown: logged, not used |
+| the flattened list (+0x8678c0, 2 × 4 MB) | 2 frames, but no host copy reads it: only the guest executor does |
+| constant buffers | about half per frame in cDraw's blocks (3), about half persistent (see below) |
+
+**Where the constant buffers are (measured).** The phase-1 statistics from the phone (battle, 2026-12-02,
+`build/phone-logs/20261202-ndraw/game.log`) give per frame `cbufs 1758 distinct (46 % also in the previous
+frame / 53 % in cDraw frame memory; 10411 uses)`. So:
+- about half the CB addresses are per-frame data in the depth-3 blocks;
+- the other half are persistent addresses, outside every rotating region, reused frame after frame. They
+  are static material constants or buffers updated in place: not traced (inferred).
+
+The same lines correct §11.4 on geometry objects: `geoms 511 (0 % / 100 %)` per frame, so they are built per
+frame in cDraw's blocks, not persistent.
+
+Consequence: every frame has copies from non-rotating memory. A label that waits whenever such a copy is
+pending would never be early. Hence the hybrid below.
+
+### 12.4 The rule (BB_EARLY_LABEL=1 and =strict)
+
+**Copies.** Each copy is classified by its source when it is issued (`Classify`: inside one of the nine
+rotating regions, or "fixed"):
+- `BB_EARLY_LABEL=1` (the hybrid): a copy of fixed memory is taken right away, on the GPU command thread
+  at decode time, as `BB_DECODE_COPIES` does for every copy. Copies above `BB_DECODE_COPIES_MAX` go to the
+  copy threads, which every label waits for. Only copies of depth-3 memory stay deferred to the recording
+  thread.
+- `BB_EARLY_LABEL=strict`: nothing is snapshotted; a pending copy of fixed memory forces the full wait.
+
+
+- **Frame label of frame F** (its address is read from [sRender+0x11008c8]). It waits for:
+  - every recorder copy issued before the flip of F − 1 (all of frame F − 1);
+  - every recorder copy of fixed memory;
+  - the copy threads.
+
+  Frame F's copies from depth-3 memory may still be pending.
+- **The other end-of-pipe writes** (the two timestamps, which the game reads after the label) wait for what
+  the last frame label waited for: copies before the flip of F − 2, plus fixed memory and the copy threads.
+  Under the single "before the last flip" rule, the begin-frame timestamp of F, which comes right after flip
+  F − 1, would wait for all of frame F − 1's copies and serialize decoding and recording again.
+- **If a copy of fixed memory is among the last ones** (strict only; the hybrid never leaves one pending),
+  the full wait runs, as today.
+- **Back-pressure.** At most `BB_DECODE_COPIES_LAG` (default 1) submissions stay queued for the recording
+  thread (`Rasterizer::Flush`, as with `BB_DECODE_COPIES`). A frame whose copies were all snapshotted would
+  otherwise leave nothing to bound the backlog.
+
+Safety:
+- After label F the game rewrites the frame-F slot of depth-3 memory only from frame begin F + 3 on, which
+  follows label F + 1.
+- Label F + 1 waits for all of frame F's copies.
+- The recorder is therefore never more than one frame behind, which also bounds the backlog (like
+  `BB_DECODE_COPIES_LAG=1`).
+
+`tools/ndraw/test/early_label_sim.py` models this protocol with random timings (20 runs each):
+- No source is overwritten before its copy, with any rule, while the command buffers count as fixed.
+- With half the copies from fixed memory, the strict rule waits at every frame label; the hybrid is early
+  at every one.
+- With the command buffers wrongly taken as rotating, the model shows tens of thousands of wrong copies:
+  depth 2 is not enough.
+
+Not covered (inferred, unchanged from today):
+- memory the GPU reads in place (`BB_GUEST_IN_PLACE`);
+- the guest's own non-label waits (`sceGnmSubmitDone`; the GPU-idle signal, which never waited for host
+  copies).
+
+### 12.5 The simpler variant: the label written by the recording thread
+
+This is the RecorderFences path (`SignalAfterHostCopies` without blocking the GPU command thread). Expected:
+no gain in this game, so it is not built.
+- The label is written when the recorder reaches it, which is when today's wait ends anyway.
+- The flip NOP right after it must not overtake it. `SignalFlip` and the decode loop call
+  `WaitDeferredSignals`, so the GPU command thread would block at the flip instead of the label.
+- The game submits the next frame only after it sees the label, so there is no next frame for the command
+  thread to decode meanwhile.
+
+### 12.6 Relation to BB_DECODE_COPIES (pm4-cpu-path.md §3.2)
+
+- `BB_DECODE_COPIES=1` (with `BB_DECODE_COPIES_LAG`) snapshots every small copy on the GPU command thread
+  at decode time. It is memory-safe without any knowledge of the game, and it removes the same wait, but it
+  moves all of the memcpy onto the command thread.
+- `BB_EARLY_LABEL=1` snapshots only the copies of non-rotating memory (about half the CB copies in battle)
+  and leaves the depth-3 ones on the recorder. It is the same mechanism for the risky half, and deferred
+  copies only where the game's own triple buffering makes them safe. It costs the command thread less than
+  `BB_DECODE_COPIES`, which matters on the X6 (16.7 µs/draw on that thread).
+- On the 8 Elite (command thread 4-5 µs/draw, the recorder the critical path), `BB_DECODE_COPIES` may be the
+  better arm, because it takes all the memcpy off the recorder.
+- Nothing is known to be broken in `BB_DECODE_COPIES`. It is off by default because it changes ordering
+  (labels before the frame is recorded) and its closure audit was by reading. The new `decode-time
+  snapshots` figure in the stats window (`BB_FRAME_STATS=1`) gives its cost on the command thread: count,
+  KB and ms per frame.
+- Both share the back-pressure bound (`BB_DECODE_COPIES_LAG`, default 1; 2 for the second arm).
+  `BB_FRAMES_AHEAD=2` (better than 3 on the phone) is independent and stays as it is.
+
+### 12.7 What to measure, and notes for phase 2
+
+- `BB_EARLY_LABEL=stats` changes nothing but logs the decision. The `Early labels:` line in the stats window
+  gives frame labels per frame that would be early or would wait, the deferred copy sources by class, and the
+  largest fixed sources by MiB.
+- With `BB_EARLY_LABEL=1` the same line adds the decode-time snapshots (count, KB, ms on the command
+  thread). Recurring fixed sources point to more rotating memory that could stay deferred (for example the
+  +0x11008a0 buffers, once their size is known).
+- Phase 2 (a CB ring and object-identity caches): per-frame constants and geometry live in the three
+  depth-3 blocks and the dynamic VB/IB, and the command buffers alternate by parity. A native front end can
+  copy CB data at capture time into its own ring, and can key persistent objects by pointer, but not the
+  per-frame ones (§11.4).

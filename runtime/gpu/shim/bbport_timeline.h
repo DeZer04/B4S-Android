@@ -27,6 +27,12 @@ enum Event : std::uint32_t {
     FrameRetired,      ///< arg: frame
     DecoderIdleBegin,  ///< the GPU command thread has nothing to decode
     DecoderIdleEnd,
+    // B4S, 2026-12-02 (agent GPU): where submissions really go out, and the recording thread.
+    QueueSubmitBegin,  ///< arg: tick, arg2: ns waited for Scheduler::submit_mutex
+    QueueSubmitEnd,    ///< arg: tick, arg2: ns in vkQueueSubmit
+    RecorderIdleBegin, ///< a Vulkan recording thread has nothing to record (arg: its index)
+    RecorderIdleEnd,
+    EarlySubmit,       ///< BB_EARLY_SUBMIT: arg: tick, arg2: draws since the last submission
 };
 
 struct Entry {

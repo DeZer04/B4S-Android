@@ -162,6 +162,15 @@ public:
             scheduler.WaitHostCopiesFor(address, size);
         }
     }
+    /// B4S BB_EARLY_LABEL (gpu/shim/bbport_frame_memory.h): before an end-of-pipe label, the host
+    /// copies it must wait for (Scheduler::WaitHostCopiesForLabel); at a flip, the frame boundary.
+    int WaitHostCopiesForLabel(bool frame_label, u64& skipped) {
+        DrainDrawPipe();
+        return scheduler.WaitHostCopiesForLabel(frame_label, skipped);
+    }
+    void NoteFrameBoundary() {
+        scheduler.NoteFrameBoundary();
+    }
     /// Notes the guest memory a host copy issued now reads (see Scheduler::NoteHostCopySource).
     void NoteHostCopySource(VAddr address, u64 size) {
         scheduler.NoteHostCopySource(address, size);
@@ -263,6 +272,10 @@ public:
     u64 Flush();
     void Finish();
     void OnSubmit();
+    /// B4S (BB_EARLY_SUBMIT=N): at a draw boundary, sends what is recorded so far to the GPU once N
+    /// draws have gone by since the last submission, so the GPU starts a frame before its
+    /// recording ends (vk_rasterizer.cpp).
+    void MaybeEarlySubmit();
 
     PipelineCache& GetPipelineCache() {
         return pipeline_cache;
@@ -731,6 +744,13 @@ private:
     vk::ImageView DisplayFsr(VideoCore::ImageId id, vk::ImageView game_view, vk::Format view_format,
                              vk::ComponentMapping mapping);
     u32 preupload_frame = ~0u; ///< bbport: frame of the last background pre-upload
+    /// B4S BB_EARLY_SUBMIT: draws since the submission of tick early_tick went out, early
+    /// submissions in frame early_frame, and the last draw's target bases (a hash).
+    u64 early_tick = 0;
+    u32 early_draws = 0;
+    u32 early_frame = ~0u;
+    u32 early_in_frame = 0;
+    u64 early_targets = 0;
     bool PendingWriteOverlaps(VAddr address, u64 size);
     /// Stage B: the ring bindings of the stages of the packet being recorded.
     struct RingStage {

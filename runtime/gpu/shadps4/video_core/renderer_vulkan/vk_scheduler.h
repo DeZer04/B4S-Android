@@ -29,6 +29,7 @@
 #include "video_core/renderer_vulkan/vk_breadcrumbs.h"
 #include "video_core/renderer_vulkan/vk_resource_pool.h"
 #include "video_core/renderer_vulkan/vk_semaphore.h"
+#include "video_core/renderer_vulkan/vk_tbr.h"
 
 namespace tracy {
 class VkCtxScope;
@@ -67,6 +68,30 @@ struct RenderState {
     }
 };
 static_assert(std::has_unique_object_representations_v<RenderState>);
+
+/// B4S (BB_TBR_MERGE): `state` without its clears (load ops and clear values): two states that are
+/// equal this way draw into the same attachments.
+inline RenderState WithoutClears(RenderState state) noexcept {
+    for (auto& cb : state.color_attachments) {
+        cb.clear_value = {};
+        cb.is_clear = 0;
+    }
+    auto& db = state.depth_stencil_attachment;
+    db.clear_value = {};
+    db.depth_clear = false;
+    db.stencil_clear = false;
+    return state;
+}
+
+/// Whether a pass begun with `state` clears any of its attachments.
+inline bool HasClears(const RenderState& state) noexcept {
+    bool clears = state.depth_stencil_attachment.depth_clear ||
+                  state.depth_stencil_attachment.stencil_clear;
+    for (u32 i = 0; i < state.num_color_attachments && i < state.color_attachments.size(); ++i) {
+        clears |= state.color_attachments[i].is_clear != 0;
+    }
+    return clears;
+}
 
 struct SubmitInfo {
     std::array<vk::Semaphore, 4> wait_semas;
@@ -714,6 +739,18 @@ private:
     CommandBase* last{};
 };
 
+/// B4S (BB_FRAME_STATS): where the GPU waits for work. The game's submissions (they go out from
+/// the recording thread) with the copies they wait for, the queue lock (the presenter submits and
+/// presents under it) and vkQueueSubmit; the other schedulers' (the presenter's); the recording
+/// threads' time; BB_EARLY_SUBMIT. Printed every 5 s ("Submit:", Scheduler::ReportSubmitStats).
+struct SubmitStats {
+    std::atomic<u64> submits{0}, copy_wait_ns{0}, lock_ns{0}, submit_ns{0}, max_submit_ns{0};
+    std::atomic<u64> other_submits{0}, other_lock_ns{0}, other_submit_ns{0};
+    std::atomic<u64> present_ns{0}, max_present_ns{0};
+    std::atomic<u64> recorder_commands_ns{0}, recorder_ordered_ns{0}, recorder_idle_ns{0};
+    std::atomic<u64> early{0}, early_draws{0};
+};
+
 class Scheduler {
 public:
     /// `threaded_recording`: Vulkan commands passed to Record() are recorded by a worker thread.
@@ -752,6 +789,13 @@ public:
 
     /// Ends current rendering scope.
     [[gnu::noinline]] void EndRendering();
+    /// B4S: EndRendering() with the reason BB_TBR_STATS reports when the same pass begins again.
+    void EndRendering(Tbr::PassEnd reason) {
+        if (is_rendering) {
+            pass_end_reason = reason;
+        }
+        EndRendering();
+    }
     /// BB_PASS_BREAK_TRACE=1 (diagnostics): who ended a render pass that began again with the same
     /// state (a break: its attachments stored and loaded again), every 5 s.
     static void TracePassBreak(void* caller);
@@ -944,12 +988,25 @@ public:
 
     /// engine: guest memory [address, address + size) a host copy issued now will read (the
     /// source of a deferred upload or rename). WaitHostCopiesFor waits only for these.
-    void NoteHostCopySource(u64 address, u64 size);
+    /// `copy_threads`: the copy runs on the copy threads (BbCopy), not on the recording thread.
+    void NoteHostCopySource(u64 address, u64 size, bool copy_threads = false);
     /// Waits for the host copies when one of them may still read [address, address + size): a
     /// write there (the command processor's WRITE_DATA/DMA) must not change what they copy.
     /// Writes elsewhere do not wait (the hardware's command processor writes do not wait for
     /// earlier draws either).
     void WaitHostCopiesFor(u64 address, u64 size);
+
+    /// B4S BB_EARLY_LABEL (gpu/shim/bbport_frame_memory.h): the GPU command thread at a flip, the
+    /// boundary between two frames' host copies.
+    void NoteFrameBoundary();
+    /// B4S BB_EARLY_LABEL, before an end-of-pipe write: waits for every recorder copy reading memory
+    /// that does not rotate every third frame, for the copy threads, and for the copies issued before
+    /// the last frame boundary (`frame_label`: the game's frame label) or the one before it (another
+    /// end-of-pipe write: it tells the game no more than the last frame label did); the full
+    /// WaitHostCopies when a copy from fixed memory is among the last ones. Stats mode: the full wait,
+    /// after the same decision. Returns the decision (BbFrameMemory::Label) and in `skipped` the
+    /// recorder copies left pending.
+    int WaitHostCopiesForLabel(bool frame_label, u64& skipped);
 
     /// Runs `copy` on a recording thread in order with the commands, the other host copies and
     /// the signals of SignalAfterHostCopies (the threads spin for work anyway, so small copies cost no wakeup);
@@ -990,7 +1047,14 @@ public:
 
     /// Whether BeginRendering(state) would start a new render pass.
     [[nodiscard]] bool WillBeginRendering(const RenderState& state) const {
-        return !(is_rendering && render_state == state);
+        return !(is_rendering && (render_state == state || ContinuesPass(state)));
+    }
+
+    /// B4S (BB_TBR_MERGE): the open pass, begun with a clear, goes on for `state`: the same
+    /// attachments without a clear (the clear is done; a new begin would store and load them).
+    [[nodiscard]] bool ContinuesPass(const RenderState& state) const {
+        return is_rendering && Tbr::MergeClears() && !HasClears(state) &&
+               WithoutClears(render_state) == WithoutClears(state);
     }
 
     /// CommandBuffer() calls that waited for a recording thread (BB_FRAME_STATS).
@@ -998,6 +1062,11 @@ public:
     /// Command buffer segments submitted (BB_FRAME_STATS: segments per submission).
     static inline std::atomic<u64> recorded_segments{0};
     static inline std::atomic<u64> recorded_submissions{0};
+
+    /// B4S (BB_FRAME_STATS): where the GPU waits for work (SubmitStats, above the class).
+    static inline SubmitStats submit_stats;
+    /// Prints the "Submit:" line when 5 s have passed (the game's submitting thread).
+    static void ReportSubmitStats();
 
     /// Returns the current command buffer tick.
     [[nodiscard]] u64 CurrentTick() const noexcept {
@@ -1192,6 +1261,18 @@ private:
     size_t split_bytes = 0;            ///< segment length at which the stream is cut
     bool resume_rendering = false;     ///< a cut closed the render pass with render_state
     void* pass_end_caller = nullptr;   ///< BB_PASS_BREAK_TRACE: who ended the last render pass
+    /// B4S (BB_TBR_STATS): why the open pass is ending (EndRendering(reason)), why the last one
+    /// ended and where; the counters of the game's scheduler (the presenter's is not counted).
+    Tbr::PassEnd pass_end_reason = Tbr::PassEnd::Other;
+    Tbr::PassEnd last_end_reason = Tbr::PassEnd::Other;
+    void* last_end_caller = nullptr;
+    struct TbrStats;
+    std::unique_ptr<TbrStats> tbr_stats;
+    void TbrNoteBegin(Tbr::PassEnd after, bool resume, u32 clears, u32 stores_skipped);
+    void TbrNoteEnd(Tbr::PassEnd reason, void* caller) {
+        last_end_reason = reason;
+        last_end_caller = caller;
+    }
     std::unique_ptr<RecordChunk> record_chunk;
     std::vector<std::unique_ptr<RecordChunk>> full_chunks;
     std::unique_ptr<RecordChunk> ordered_chunk;
@@ -1241,6 +1322,13 @@ private:
     u64 host_copy_source_seq = 0;
     u64 host_copy_sources_done = 0;  ///< notes up to this one are copied
     u64 host_copy_big_seq = 0;       ///< last note too large for the table (counts as everywhere)
+    /// B4S BB_EARLY_LABEL (under host_copy_sources_mutex): host_copies_issued when the last copy from
+    /// fixed memory was noted, host_copies_issued and host_copy_source_seq at the last frame boundary.
+    u64 label_fixed_copy = 0;
+    u64 label_boundary_copy = 0, label_boundary_prev_copy = 0;
+    u64 label_boundary_source = 0, label_boundary_prev_source = 0;
+    /// Sleeps until the recording thread's host copies up to `target` are done (WaitHostCopies' wait).
+    void WaitRecorderCopies(u64 target);
     std::atomic<u64> deferred_signals_issued{0}; ///< by the thread recording (A or B)
     std::atomic<u32> producer_tid{0};                 ///< ProducerScope: the thread inside
     std::atomic<const char*> producer_where{nullptr}; ///< and where

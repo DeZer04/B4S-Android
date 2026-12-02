@@ -10,6 +10,8 @@
 #include "video_core/renderer_vulkan/ui_composition.h"
 #include "bbport_timeline.h"
 #include "bbport_pm4_fast.h"
+#include "bbport_frame_memory.h"
+#include "bbport_ndraw.h"
 #include "bbport_sections.h"
 #include "bbport_ce_stats.h"
 #include "bbport_toggles.h"
@@ -1531,6 +1533,12 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const PreparedDraw* pre
     // engine: with the draw pipeline this thread only selects the pipeline and hands the draw
     // to the recording thread (DrawRecord there); draws FilterDraw handles itself run here.
     const bool pipelined = UseDrawPipe();
+    // B4S B4S_NDRAW_NATIVE=shadow: the state the game's nDraw objects imply for this draw, compared
+    // (bbport_ndraw.h; not with the draw pipe, whose registers run ahead of this point).
+    const bool ndraw_shadow = BbNdraw::Active() && !pipelined;
+    if (ndraw_shadow) {
+        BbNdraw::OnDraw(Regs(), is_indexed, index_offset);
+    }
     if (pipelined && !FilterDrawPasses() &&
         !BbToggle::Disabled(BbToggle::PipelinedMemoryWrites)) {
         PostDraw(nullptr, nullptr, false, 0);
@@ -1554,6 +1562,9 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const PreparedDraw* pre
     if (!pipeline) {
         return;
     }
+    if (ndraw_shadow) {
+        BbNdraw::OnPipeline(pipeline);
+    }
     if (pipelined && FilterDrawPasses()) {
         PostDraw(pipeline, used_prepared, is_indexed, index_offset);
         return;
@@ -1564,6 +1575,7 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const PreparedDraw* pre
 void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw* used_prepared,
                             bool is_indexed, u32 index_offset) {
     BB_SECTION(DrawRecord);
+    MaybeEarlySubmit(); // B4S BB_EARLY_SUBMIT: before anything of this draw is recorded
     buffer_cache.NewPacket();
     if (DrawPipe::OnStageB()) {
         FrameCapture::Poll();
@@ -2162,11 +2174,19 @@ u64 Rasterizer::Flush() {
     // commands are recorded): otherwise, with recording the slower side, its backlog, the chunk
     // memory and the input latency would grow without bound. Counted as "blocked: recorder".
     // Only on the GPU command thread (never a recording thread: it would wait for itself).
-    if (BbPm4::DecodeCopies() && OnStageA()) {
-        const u64 lag = BbPm4::DecodeCopiesLag();
-        if (current_tick > lag) {
+    // B4S BB_EARLY_LABEL (1 or strict): the same bound (a frame whose copies were all snapshotted at decode
+    // leaves its label nothing to wait for).
+    // The lag counts these submissions (a guest submission's end), not the scheduler's ticks: extra
+    // submissions inside a frame (BB_EARLY_SUBMIT) must not tighten it to a part of the current frame.
+    if ((BbPm4::DecodeCopies() || BbFrameMemory::GetMode() >= BbFrameMemory::Mode::Strict) && OnStageA()) {
+        static constexpr u32 History = 8;
+        static std::array<u64, History> flush_ticks{};
+        static u64 flushes = 0;
+        flush_ticks[flushes++ % History] = current_tick;
+        const u64 lag = std::min<u64>(BbPm4::DecodeCopiesLag(), History - 1);
+        if (flushes > lag) {
             BbStats::WaitTimer timer{BbStats::sync_recording_ns};
-            scheduler.WaitSubmitted(current_tick - lag);
+            scheduler.WaitSubmitted(flush_ticks[(flushes - 1 - lag) % History]);
         }
     }
     return current_tick;
@@ -2176,6 +2196,70 @@ void Rasterizer::Finish() {
     DrainDrawPipe();
     PublishSignals();
     scheduler.Finish();
+}
+
+void Rasterizer::MaybeEarlySubmit() {
+    // B4S (BB_EARLY_SUBMIT=N, default off): a frame went to the GPU in one submission at its end,
+    // so the GPU waited for the whole frame to be decoded and recorded ("between submissions: GPU
+    // idle"). Here, at a draw boundary (nothing of the next draw recorded yet: each draw records
+    // its own pipeline, descriptors, buffers and dynamic state), the work recorded so far goes out
+    // once N draws have passed since the last submission. At most BB_EARLY_SUBMIT_MAX (3) a frame
+    // (a submission costs the driver ~0.1 ms). Only where no render pass is open or the draw's
+    // targets differ from the last draw's: a submission ends the open pass, which a tiler would
+    // store and load again.
+    static const u32 every = [] {
+        const char* env = std::getenv("BB_EARLY_SUBMIT");
+        const u32 n = env ? u32(std::max(0, std::atoi(env))) : 0u;
+        if (n) {
+            std::printf("GPU: BB_EARLY_SUBMIT=%u: a submission after every %u draws, at pass "
+                        "boundaries\n", n, n);
+        }
+        return n;
+    }();
+    if (!every) {
+        return;
+    }
+    static const u32 cap = [] {
+        const char* env = std::getenv("BB_EARLY_SUBMIT_MAX");
+        return env ? u32(std::max(0, std::atoi(env))) : 3u;
+    }();
+    const u64 tick = scheduler.CurrentTick();
+    if (tick != early_tick) {
+        early_tick = tick; // a submission went out since (this one's or any other)
+        early_draws = 0;
+    }
+    const u32 frame = BbStats::frame_number.load(std::memory_order_relaxed);
+    if (frame != early_frame) {
+        early_frame = frame;
+        early_in_frame = 0;
+    }
+    // The bases of the color and depth targets the draw renders to (a pass boundary when they
+    // change; a guess: the render state is decided later, this only avoids splitting passes).
+    const auto& regs = Regs();
+    u64 targets = regs.depth_buffer.DepthValid() ? regs.depth_buffer.DepthAddress() : 0;
+    for (u32 cb = 0; cb < AmdGpu::NUM_COLOR_BUFFERS; ++cb) {
+        targets = targets * 0x100000001b3ull ^ (regs.color_buffers[cb] ? regs.color_buffers[cb].Address() : 0);
+    }
+    const bool new_targets = targets != early_targets;
+    early_targets = targets;
+    if (++early_draws <= every || early_in_frame >= cap ||
+        (scheduler.IsRendering() && !new_targets)) {
+        return;
+    }
+    ++early_in_frame;
+    if (BbStats::enabled) {
+        Scheduler::submit_stats.early.fetch_add(1, std::memory_order_relaxed);
+        Scheduler::submit_stats.early_draws.fetch_add(early_draws - 1, std::memory_order_relaxed);
+    }
+    BbTimeline::Note(BbTimeline::EarlySubmit, tick, early_draws - 1);
+    // Flush() without its end-of-frame bound on the recording thread's backlog.
+    DrainDrawPipe();
+    PublishSignals();
+    last_flush_ns.store(std::chrono::steady_clock::now().time_since_epoch().count(),
+                        std::memory_order_relaxed);
+    SubmitInfo info{};
+    scheduler.Flush(info);
+    BbTimeline::Note(BbTimeline::VulkanSubmit, tick, DrawPipe::OnStageB() ? 1 : 0);
 }
 
 void Rasterizer::OnSubmit() {
@@ -3883,6 +3967,7 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
         } else if (image->binding.is_bound) {
             ASSERT_MSG(!image->binding.force_general,
                        "Having image both as storage and render target is unsupported");
+            Tbr::Count(Tbr::feedback_draws); // B4S (BB_TBR_STATS): each one ends its pass
             runtime.FlushBarriers();
             needs_barrier |=
                 runtime.Transit(image,

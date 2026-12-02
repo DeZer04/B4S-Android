@@ -3,6 +3,9 @@
 # x86-64 machine with clang and python3, then tools/ndraw/ndraw_decode.py on the capture it wrote: the
 # runtime's per-frame lines must match the decoder's (the first captured frame's "also in the previous
 # frame" counts excepted: the decoder has no frame before it) and the counts test_ndraw.cpp expects.
+# Then BB_EARLY_LABEL: runtime/gpu/shim/bbport_frame_memory.cpp on a fake image and sRender
+# (test_frame_memory.cpp), and the model of the early labels against the game's frame protocol
+# (early_label_sim.py).
 # OUT (default /tmp/b4s-ndraw-test) holds the build and the capture.
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -53,3 +56,16 @@ print(f'{"FAILED" if bad else "passed"}: {len(decoded)} captured frames compared
       f'{len(expect)} frames checked against the expected counts, {bad} differences')
 sys.exit(1 if bad else 0)
 PY
+
+echo "== BB_EARLY_LABEL: the frame memory classification"
+clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -I"$ROOT/runtime/gpu/shim" \
+  "$ROOT/runtime/gpu/shim/bbport_frame_memory.cpp" "$HERE/test_frame_memory.cpp" -o "$OUT/test_frame_memory" -lpthread
+"$OUT/test_frame_memory"
+echo "== BB_EARLY_LABEL: the model"
+python3 -I "$HERE/early_label_sim.py"
+
+echo "== B4S_NDRAW_NATIVE: the marker"
+clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -DB4S_NDRAW_TEST \
+  -I"$ROOT/runtime/b4s" -I"$ROOT/runtime/recomp/include" \
+  "$ROOT/runtime/b4s/ndraw_stats.cpp" "$HERE/test_marker.cpp" -o "$OUT/test_marker" -lpthread
+"$OUT/test_marker"

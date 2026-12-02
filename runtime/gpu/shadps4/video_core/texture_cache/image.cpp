@@ -465,11 +465,93 @@ ImageView& Image::FindView(const ImageViewInfo& view_info, bool ensure_guest_sam
     return (*slot_image_views)[view_id];
 }
 
+namespace {
+// B4S (BB_TBR_BARRIER): whether an access writes the image. The rasterizer passes a depth
+// attachment's full access mask with a read-only layout too: no draw writes depth there (a
+// writing draw gets a writable layout), so attachment writes in read-only layouts do not count.
+bool WritesImage(vk::AccessFlags2 access, vk::ImageLayout layout) {
+    using A = vk::AccessFlagBits2;
+    if (layout == vk::ImageLayout::eDepthStencilReadOnlyOptimal ||
+        layout == vk::ImageLayout::eDepthReadOnlyOptimal ||
+        layout == vk::ImageLayout::eShaderReadOnlyOptimal) {
+        access &= ~(A::eDepthStencilAttachmentWrite | A::eColorAttachmentWrite);
+    }
+    constexpr vk::AccessFlags2 writes = A::eTransferWrite | A::eShaderWrite |
+                                        A::eShaderStorageWrite | A::eColorAttachmentWrite |
+                                        A::eDepthStencilAttachmentWrite | A::eMemoryWrite |
+                                        A::eHostWrite;
+    return static_cast<bool>(access & writes);
+}
+
+// Whether reads at `stage` of types `access` are in what an earlier barrier made visible
+// (`have`): eAllCommands holds every stage, eAllGraphics the graphics ones, eMemoryRead and
+// eShaderRead their parts.
+bool ReadsCovered(const Image::State& have, vk::PipelineStageFlags2 stage,
+                  vk::AccessFlags2 access) {
+    using S = vk::PipelineStageFlagBits2;
+    using A = vk::AccessFlagBits2;
+    if (!(have.pl_stage & S::eAllCommands)) {
+        if (have.pl_stage & S::eAllGraphics) {
+            stage &= ~(S::eAllGraphics | S::eDrawIndirect | S::eIndexInput |
+                       S::eVertexAttributeInput | S::eVertexInput | S::eVertexShader |
+                       S::eGeometryShader | S::eFragmentShader | S::eEarlyFragmentTests |
+                       S::eLateFragmentTests | S::eColorAttachmentOutput);
+        }
+        if (stage & ~have.pl_stage) {
+            return false;
+        }
+    }
+    // Only reads: the writes left in `access` are nominal (WritesImage).
+    access &= ~(A::eDepthStencilAttachmentWrite | A::eColorAttachmentWrite);
+    if (have.access_mask & A::eMemoryRead) {
+        return true;
+    }
+    if (have.access_mask & A::eShaderRead) {
+        access &= ~(A::eShaderSampledRead | A::eShaderStorageRead);
+    }
+    return !(access & ~have.access_mask);
+}
+} // namespace
+
 void Image::GetBarriers(Barriers& barriers, vk::ImageLayout dst_layout, vk::AccessFlags2 dst_mask,
                         vk::PipelineStageFlags2 dst_stage,
                         std::optional<SubresourceRange> subres_range) {
     auto& last_state = backing->state;
     auto& subresource_states = backing->subresource_states;
+
+    // B4S (BB_TBR_BARRIER): a read after reads in the same layout. Once a barrier after the last
+    // write made the data visible to its stages and access types, it needs no barrier (it is no
+    // hazard). A barrier that is needed covers the earlier reads too (nothing wrote in between),
+    // and the state keeps their stages for the next barrier's source: a read-only depth attachment
+    // the same draws sample gets one barrier, not two per draw (each ending the render pass).
+    // Returns true when `state` needed no barrier or got the widened one.
+    const bool elide = Vulkan::Tbr::ElideBarriers();
+    const auto read_after_read = [&](State& state, const vk::ImageSubresourceRange& range) {
+        if (!elide || state.layout != dst_layout || WritesImage(state.access_mask, state.layout) ||
+            WritesImage(dst_mask, dst_layout)) {
+            return false;
+        }
+        if (ReadsCovered(state, dst_stage, dst_mask)) {
+            Vulkan::Tbr::Count(Vulkan::Tbr::elided_barriers);
+            return true;
+        }
+        barriers.emplace_back(vk::ImageMemoryBarrier2{
+            .srcStageMask = state.pl_stage,
+            .srcAccessMask = state.access_mask,
+            .dstStageMask = dst_stage | state.pl_stage,
+            .dstAccessMask = dst_mask | state.access_mask,
+            .oldLayout = state.layout,
+            .newLayout = dst_layout,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = GetImage(),
+            .subresourceRange = range,
+        });
+        state.access_mask |= dst_mask;
+        state.pl_stage |= dst_stage;
+        Vulkan::Tbr::Count(Vulkan::Tbr::widened_barriers);
+        return true;
+    };
 
     const bool needs_partial_transition =
         subres_range &&
@@ -543,6 +625,16 @@ void Image::GetBarriers(Barriers& barriers, vk::ImageLayout dst_layout, vk::Acce
                                      vk::AccessFlagBits2::eMemoryWrite;
         const bool is_write = static_cast<bool>(last_state.access_mask & write_flags);
         if (last_state.layout == dst_layout && last_state.access_mask == dst_mask && !is_write) {
+            return;
+        }
+        // (Partial transitions keep the barriers they had: only whole images are tracked here.)
+        if (read_after_read(last_state, vk::ImageSubresourceRange{
+                                            .aspectMask = aspect_mask,
+                                            .baseMipLevel = 0,
+                                            .levelCount = VK_REMAINING_MIP_LEVELS,
+                                            .baseArrayLayer = 0,
+                                            .layerCount = VK_REMAINING_ARRAY_LAYERS,
+                                        })) {
             return;
         }
 

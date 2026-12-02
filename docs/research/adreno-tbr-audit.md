@@ -154,3 +154,129 @@ Decisions:
   write flips). Keep `nolrz` as an env.txt default if it holds in both runs.
 - **E beats A and the 2048² begins/frame drop toward ~2:** the reopen cost is confirmed, and #2(b) becomes
   code. Check that the CPU side did not lose more (`GPU thread` ms in the Stall lines).
+
+## Implemented (2026-12-02 evening, agent GPU; not yet run on a phone)
+
+Each change has its own variable and is off by default; off, the recorded commands are the same as
+before. The variables are documented in `renderer_vulkan/vk_tbr.h`; each prints a `GPU: BB_TBR_...=1:`
+line at start when on.
+
+| Variable | What it does | Where |
+|---|---|---|
+| `BB_TBR_MERGE=1` | A pass begun with a clear continues for the next draws with the same attachments (#7, and the reopen half of #2). MaybeSplit cuts passes of ≥ 1 Mpx only after 32 × `split_bytes` instead of 4 × (#2b). | `Scheduler::BeginRendering`, `ContinuesPass`, `WillBeginRendering`, `MaybeSplit` |
+| `BB_TBR_STORE=1` | `STORE_OP_NONE` for a depth or stencil aspect whose layout is read-only and that is not cleared (#5). | `Scheduler::BeginRendering` |
+| `BB_TBR_BARRIER=1` | No image barrier between reads of one image in one layout once an earlier barrier made them visible; a needed read→read barrier is widened to the earlier reads. | `Image::GetBarriers` (whole-image transitions only) |
+| `BB_TBR_STATS=1` | Every 5 s: passes per frame, why passes were begun again (R3/R4), load/store ops, barriers. Diagnostics only. | `Scheduler::TbrNoteBegin`, reasons from `Runtime`, the profiler, cuts and submissions |
+
+**Why passes were reopened after a clear (verified in the code).**
+- `RenderState` equality is a memcmp that includes `is_clear`/`depth_clear`/`stencil_clear` and the
+  clear values.
+- The draw that sees the clear (CMASK/HTILE meta clear, or `DB_RENDER_CONTROL.depth_clear_enable`:
+  nDraw's type-4 clear draw) gets a state with the clear. `TouchMeta` resets the meta flag, so the next
+  draw's state has none.
+- `BeginRendering` therefore ended the pass after one draw and began it again with `LOAD`: on a tiler
+  that is a store and a load of every attachment. Per frame that happens about 6.5 times (the ndraw
+  statistics: 6.5 depth/stencil clears, all first in their pass), once per cleared shadow map among them.
+- With `BB_TBR_MERGE` the clear state is replaced by the plain one without a new begin.
+- Unchanged:
+  - a clear on attachments that are already being drawn to still ends the pass and begins one with
+    `CLEAR`;
+  - a pass split by anything else still begins with `LOAD`.
+
+**STORE_OP_NONE is safe (verified).**
+- The depth layout comes from `desc.view_info.is_storage` (= depth write enable) and stencil enable
+  (`BeginRenderingFull`). The layout is part of `RenderState`.
+- So a draw that writes depth or stencil has a writable layout, and with it another state and another
+  pass.
+- In a read-only layout nothing in the pass writes that aspect, and `NONE` keeps the memory as it was.
+- Cleared aspects keep `STORE`.
+- Inferred, not checked in Mesa: whether Turnip's LRZ treats a not-stored depth differently. The
+  `BB_TBR_STORE` arm alone shows it.
+
+**The barrier elision is safe (reasoning).**
+- Read after read is no hazard.
+- An earlier barrier after the last write made the data available. One whose destination held the
+  new read's stages and access types also made it visible to them.
+- A read the earlier barrier did not cover gets one barrier, widened to the earlier reads. The state
+  keeps the union of the stages, so a later write or layout change waits for all the reads.
+- Writes are any write access, except attachment writes in `DEPTH_STENCIL_READ_ONLY`,
+  `DEPTH_READ_ONLY` and `SHADER_READ_ONLY`. The rasterizer passes the attachment's full mask with
+  read-only depth layouts, but those writes cannot happen.
+- Case it targets: a read-only depth attachment that the same draws also sample. Before, each such
+  draw had two barriers (sampled ↔ attachment access) and therefore its own pass.
+- Partial (subresource) transitions are unchanged.
+
+**The ~100 tiny passes: what is known.**
+- vs `3cd93830` with ps `528e73bf`/`9686d143` is a sprite shader. Verified from the PC port's shader
+  cache SPIR-V (`user/cache/CUSA01159/0x...3cd93830_0_v9.spv`, disassembled with spirv-dis): the VS has
+  3 attributes and 2 outputs; each PS has one sampled image (`fs_img0`), one sampler and 2 inputs.
+  Inferred: UI or effect sprites.
+- What ends each pass is not known yet. Code reading leaves two likely causes:
+  1. **A buffer upload per draw.** With `BB_GUEST_IN_PLACE` off (the phone default), V#s larger than
+     128 KiB go through `SynchronizeMemory`. nDraw's V# runs from the draw's offset to the end of the
+     dynamic VB. Each upload is a `CopyBuffer` that calls `EndRendering` first, and the draw's read
+     then needs a barrier.
+  2. **A draw that samples its own target** (feedback loop: `BeginRenderingFull` flushes barriers, two
+     barriers per draw).
+- `BB_TBR_STATS` settles it. Look for "begun again at 960x540: ... (buffer copy N / image barrier N /
+  ...)" and "feedback draws N".
+- If it is uploads, the fix is to move the copy and its barrier in front of the pass. That needs a
+  "pass prologue" in the recording stream (a command buffer submitted before the pass's segment, or
+  holding the pass's chunks). Not done here: it touches the ordered host-copy/signal machinery.
+
+**Corrections to the sections above (verified):**
+- `MaybeSplit` cuts nothing on the phone. `RecordingThreadCount()` is 1 unless
+  `BB_VK_RECORD_THREADS` is set, and `MaybeSplit` returns while there are fewer than 2 workers.
+  - So the A/B arm E (`BB_VK_SEGMENT_KB=1024`) is a no-op.
+  - Cuts come from direct segments only (`EnterDirectMode`: `CommandBuffer()` callers inside a pass).
+    `BB_TBR_STATS` counts them as "cut".
+- `ClearImage` (#7's second half) is rare in battle (no dispatches; fast clear elimination only clears
+  targets nothing drew into). It is counted ("image clears") instead of folded.
+- No `DONT_CARE` store (#6). At record time nothing can prove that no later pass, sample or copy reads
+  the attachment: a reopen with `LOAD` after a `DONT_CARE` store would show garbage shadows. A planned
+  pass over the whole nDraw list (agent DRAW, ndraw-native-design.md M3) can prove it.
+- Not done: `VK_RENDERING_SUSPENDING_BIT`. Turnip disables LRZ across suspend/resume
+  (optimize-roadmap-agy.md).
+
+**Phone A/B (Free Battle Osaka, 540p + 512² shadows, cool start, each arm twice in alternating order):**
+```
+A  BB_GPU_PROFILE=1 BB_FRAME_STATS=1 BB_TBR_STATS=1
+B  A + BB_TBR_MERGE=1 BB_TBR_STORE=1 BB_TBR_BARRIER=1
+C  A + BB_TBR_MERGE=1          D  A + BB_TBR_STORE=1          E  A + BB_TBR_BARRIER=1
+F  B without BB_GPU_PROFILE and BB_TBR_STATS (fps only: the profiler's timestamps serialize the GPU)
+```
+Compare, from the last two blocks of each arm:
+- `TBR:` lines: passes per frame, "begun again", "merged", "stores skipped", "elided".
+- `GPU profile:` total ms/frame and the begins per frame of the 512x512, 960x540 and 480x270 labels.
+- `GPU stats` / `Frame stats` fps.
+
+Visual checks:
+- shadows on characters and ground (no black or missing ground);
+- post effects: bloom, DOF, fog;
+- motion blur on fast camera turns;
+- water;
+- HUD and text;
+- the first frames after a scene change.
+
+## GPU idle between submissions (2026-12-02 night, agent GPU; built, not run)
+
+**What the logs show (battle, verified from game.log and stat-samples.txt):**
+- No thread is saturated: SDLThread 72 %, GpuComm 51–56 %, VkRecorder 36–44 %.
+- GpuComm is blocked on host copies 37–69 % of the time, once a frame (the end-of-frame label wait,
+  DRAW's lever 2), and on GPU ticks 0 %.
+- So the CPU chain from one frame label to the next (decode, then waiting for the recording thread)
+  sets the frame time. The GPU gets each frame in one submission at its end and then has 37 ms of work
+  in a ~54 ms period.
+- Inferred: the idle is mostly a consequence of that chain. Removing the label wait (DRAW) should turn
+  the GPU into the limit, and then early submission and GPU-time cuts start to count.
+
+**Added:**
+- **`BB_EARLY_SUBMIT=N`** (`Rasterizer::MaybeEarlySubmit`, top of `DrawRecord`): after N draws since
+  the last submission, the recorded work goes out. At most `BB_EARLY_SUBMIT_MAX` (default 3) times a
+  frame, only where no pass is open or the guest targets changed.
+- **"Submit:" line every 5 s with `BB_FRAME_STATS=1`:** game submissions, copy waits, queue-lock waits,
+  `vkQueueSubmit` time (max), the presenter's submissions and present time, the recording thread's
+  command/ordered-task/idle ms.
+- **Timeline events** `QueueSubmitBegin/End`, `RecorderIdleBegin/End`, `EarlySubmit`.
+- **`tools/phone/timeline_report.py`** for `BB_TIMELINE` files. It gives the GPU starved time per frame
+  and what the threads did meanwhile.

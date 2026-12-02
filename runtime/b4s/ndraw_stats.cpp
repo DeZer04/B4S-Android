@@ -21,6 +21,12 @@
 // else the folder of B4S_LOG_FILE (the app: /sdcard/B4S/logs), else the working folder. Bytes are copied
 // through a pipe (write() fails with EFAULT instead of faulting), so a bad pointer cannot crash a capture.
 //
+// B4S_NDRAW_NATIVE (shadow; docs/research/ndraw-native-design.md): before the executor writes its PM4 for a
+// chunk, the wrapper puts a private NOP (payload gpu/shim/bbport_ndraw.h MarkerMagic: sRender, the chunk's
+// entries and count, the context, the frame) into the context's command buffer at the cursor, as the Gnm
+// methods do (end at GfxContext +8, cursor +0x10); the renderer compares the PM4 draws that follow with the
+// state the chunk's objects imply. A chunk whose buffer has no room for it gets no marker (counted).
+//
 // Guest layouts (image offsets; "verified" = read in the disassembly, see the doc):
 //   sRender +0x1100900 + i*0x20: context i {+8 GfxContext*, +0x10 entries, +0x18 count u32}; +0x678a0:
 //     3 pointers to cDraw's per-frame memory (by frame number % 3; bump allocator 0xdc2100, reset by
@@ -633,7 +639,8 @@ struct FrameSums {
 struct State {
   std::mutex mutex;
   B4SRecompFn original = nullptr;
-  int level = 0; // B4S_NDRAW_STATS: 1 summaries, 2 also a line per frame
+  int level = 0; // B4S_NDRAW_STATS: 1 summaries, 2 also a line per frame (0: no walk, markers only)
+  bool markers = false; // B4S_NDRAW_NATIVE
   Seen seen[kNumCats];
   // the open frame
   bool open = false;
@@ -983,8 +990,41 @@ void Observe(uint64_t srender, uint32_t ctx) {
 }
 
 // The wrapper of 0xdbf170 (rdi = sRender*, esi = context index): the walk, then the executor unchanged.
+// B4S_NDRAW_NATIVE: the marker NOP ahead of the executor's own packets for this chunk.
+std::atomic<uint64_t> g_markers_skipped {0};
+void WriteMarker(uint64_t srender, uint32_t ctx) {
+  const uint64_t desc = srender + kCtxDesc + 0x20ull * ctx;
+  const uint64_t gfx = R64(desc + 8); // the GfxContext; its command buffer at +0: end +8, cursor +0x10
+  if (!gfx) {
+    return;
+  }
+  const uint64_t cursor = R64(gfx + 0x10), end = R64(gfx + 8);
+  constexpr uint32_t kDwords = 10; // header + MarkerDwords (bbport_ndraw.h)
+  if (cursor > end || (end - cursor) / 4 <= kDwords) {
+    if (!g_markers_skipped.fetch_add(1, std::memory_order_relaxed)) {
+      Warn("ndraw: no room for a marker in a command buffer (the chunk is not compared; counted, first only)");
+    }
+    return;
+  }
+  const uint64_t entries = R64(desc + 0x10);
+  const uint32_t packet[kDwords] = {
+    0xC0001000u | ((kDwords - 2) << 16), // type-3 NOP
+    0x4E445257u, 1u, uint32_t(srender), uint32_t(srender >> 32), uint32_t(entries), uint32_t(entries >> 32),
+    R32(desc + 0x18), ctx, R32(srender + 0x6789c)};
+  memcpy(reinterpret_cast<void*>(cursor), packet, sizeof packet);
+  const uint64_t next = cursor + sizeof packet;
+  memcpy(reinterpret_cast<void*>(gfx + 0x10), &next, 8);
+}
+
 void Executor(B4SRecompCtx* c) {
-  Observe(c->gpr[B4S_RDI], uint32_t(c->gpr[B4S_RSI]));
+  const uint64_t srender = c->gpr[B4S_RDI];
+  const uint32_t ctx = uint32_t(c->gpr[B4S_RSI]);
+  if (g->level > 0) {
+    Observe(srender, ctx);
+  }
+  if (g->markers) {
+    WriteMarker(srender, ctx);
+  }
   g->original(c);
 }
 
@@ -993,13 +1033,16 @@ void Executor(B4SRecompCtx* c) {
 extern "C" void b4s_ndraw_init(void) {
   const char* stats = getenv("B4S_NDRAW_STATS");
   const char* dump = getenv("B4S_NDRAW_DUMP");
+  const char* native = getenv("B4S_NDRAW_NATIVE");
   const int level = stats ? atoi(stats) : 0;
   const long frames = dump ? atol(dump) : 0;
-  if (level <= 0 && frames <= 0) {
+  const bool markers = native && *native && native[0] != '0';
+  if (level <= 0 && frames <= 0 && !markers) {
     return;
   }
   auto* s = new State;
-  s->level = std::max(level, 1);
+  s->level = level > 0 || frames > 0 ? std::max(level, 1) : 0;
+  s->markers = markers;
   if (frames > 0) {
     s->dump_frames = uint32_t(std::min(frames, 1000L));
     if (const char* dir = getenv("B4S_NDRAW_DUMP_DIR"); dir && *dir) {
@@ -1017,14 +1060,23 @@ extern "C" void b4s_ndraw_init(void) {
   }
   g = s;
   if (b4s_recomp_bridge_wrap(kExecutor, Executor, &s->original) < 0) {
-    Warn("ndraw: B4S_NDRAW_STATS/B4S_NDRAW_DUMP need B4S_RECOMP with the executor 0x%llx in the module: off",
+    Warn("ndraw: B4S_NDRAW_STATS/B4S_NDRAW_DUMP/B4S_NDRAW_NATIVE need B4S_RECOMP with the executor 0x%llx in the "
+         "module: off",
          (unsigned long long)kExecutor);
     g = nullptr;
     delete s;
     return;
   }
-  Log("ndraw: statistics on (B4S_NDRAW_STATS=%d): the executor 0x%llx is walked before it runs; a summary every 5 s%s",
-      s->level, (unsigned long long)kExecutor, s->level >= 2 ? " and a line per frame" : "");
+  if (s->markers) {
+    Log("ndraw: B4S_NDRAW_NATIVE=%s: a marker ahead of each chunk of the executor 0x%llx (the renderer compares "
+        "the draws after it)",
+        native, (unsigned long long)kExecutor);
+  }
+  if (s->level > 0) {
+    Log("ndraw: statistics on (B4S_NDRAW_STATS=%d): the executor 0x%llx is walked before it runs; a summary every 5 "
+        "s%s",
+        s->level, (unsigned long long)kExecutor, s->level >= 2 ? " and a line per frame" : "");
+  }
   if (s->dump_frames) {
     char at[64] = "";
     if (s->dump_at >= 0) {

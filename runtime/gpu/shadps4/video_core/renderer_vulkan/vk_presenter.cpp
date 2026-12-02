@@ -1154,8 +1154,20 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     {
         std::scoped_lock submit_lock{Scheduler::submit_mutex};
         LowLatency::PresentStart(latency_id);
+        // B4S (BB_FRAME_STATS): time in vkQueuePresentKHR, under the lock the game's submissions
+        // need too ("Submit:" line).
+        const auto present_start = std::chrono::steady_clock::now();
         if (!swapchain.Present(latency_id) && window.GetWidth() != 0 && window.GetHeight() != 0) {
             swapchain.Recreate(window.GetWidth(), window.GetHeight());
+        }
+        if (BbStats::enabled) {
+            auto& s = Scheduler::submit_stats;
+            const u64 ns = u64((std::chrono::steady_clock::now() - present_start).count());
+            s.present_ns.fetch_add(ns, std::memory_order_relaxed);
+            u64 max = s.max_present_ns.load(std::memory_order_relaxed);
+            while (ns > max &&
+                   !s.max_present_ns.compare_exchange_weak(max, ns, std::memory_order_relaxed)) {
+            }
         }
         LowLatency::PresentEnd(latency_id);
     }

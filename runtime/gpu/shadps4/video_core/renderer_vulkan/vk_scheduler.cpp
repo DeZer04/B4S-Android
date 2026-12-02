@@ -9,6 +9,7 @@
 #include <unordered_map>
 #include <cstring>
 #include <string>
+#include <utility>
 #ifndef _WIN32
 #include <dlfcn.h>
 #if !defined(__ANDROID__) || __ANDROID_API__ >= 33 // B4S: execinfo is API 33+ on bionic
@@ -19,7 +20,9 @@
 #include <functional>
 
 #include "bbport_copy.h"
+#include "bbport_frame_memory.h"
 #include "video_core/renderer_vulkan/vk_gpu_profiler.h"
+#include "bbport_timeline.h"
 #include "bbport_toggles.h"
 #include "bbport_wait_trace.h"
 #include "common/assert.h"
@@ -33,6 +36,22 @@
 namespace Vulkan {
 
 std::mutex Scheduler::submit_mutex;
+
+/// B4S (BB_TBR_STATS): render pass counters of the game's scheduler, on its recording side.
+struct Scheduler::TbrStats {
+    using Reasons = std::array<u64, u32(Tbr::PassEnd::Count)>;
+    u64 begins = 0;
+    u64 merged = 0;  ///< BB_TBR_MERGE: draws after a clear that continued its pass
+    u64 resumed = 0; ///< passes begun again after a cut, with LOAD
+    u64 clears = 0;  ///< attachments begun with LOAD_OP_CLEAR
+    u64 stores_skipped = 0; ///< BB_TBR_STORE: depth/stencil aspects not stored
+    Reasons begun_after{}; ///< begins by the reason the pass before ended (TargetChange: new)
+    std::unordered_map<u32, Reasons> by_size; ///< the same for passes begun again, by size
+    std::unordered_map<void*, u64> other_callers; ///< who ended passes begun again ("other")
+    u32 frame = BbStats::frame_number.load(std::memory_order_relaxed);
+    std::chrono::steady_clock::time_point since = std::chrono::steady_clock::now();
+    std::array<u64, 6> outside{}; ///< the Tbr:: counters at the last report
+};
 
 namespace {
 // engine: ProducerScope state of this thread: the producer function it is in (any scheduler).
@@ -167,6 +186,14 @@ Scheduler::Scheduler(const Instance& instance, bool threaded_recording)
     AllocateWorkerCommandBuffers();
     priority_pending_ops_thread =
         std::jthread(std::bind_front(&Scheduler::PriorityPendingOpsThread, this));
+    // B4S (BB_TBR_STATS): the game's passes only (the presenter has a scheduler of its own).
+    if (threaded_recording && Tbr::Stats()) {
+        tbr_stats = std::make_unique<TbrStats>();
+    }
+    // The variables are read now: each prints a line when it is on.
+    Tbr::MergeClears();
+    Tbr::StoreNone();
+    Tbr::ElideBarriers();
 }
 
 Scheduler::~Scheduler() {
@@ -188,18 +215,35 @@ void Scheduler::BeginRendering(const RenderState& new_state) {
     if (is_rendering && render_state == new_state) {
         return;
     }
+    // B4S (BB_TBR_MERGE): the draws after the clear that began this pass continue it. The clear
+    // state differs from theirs only in its load ops: ending the pass here stored every attachment
+    // and the next begin loaded it again (a cleared shadow map: twice its size in memory traffic).
+    if (ContinuesPass(new_state)) {
+        render_state = new_state;
+        if (tbr_stats) {
+            ++tbr_stats->merged;
+        }
+        return;
+    }
     // engine: a cut of the command stream (MaybeSplit) closed this render pass; it continues
     // in the next command buffer without clearing its attachments again.
     const bool resume = resume_rendering && !is_rendering && render_state == new_state;
     if (!is_rendering && render_state == new_state && pass_end_caller) {
         TracePassBreak(pass_end_caller);
     }
+    // BB_TBR_STATS: a pass with the attachments of the last one is that one begun again; why the
+    // last one ended says what split them.
+    Tbr::PassEnd begun_after = Tbr::PassEnd::TargetChange;
+    if (tbr_stats && WithoutClears(render_state) == WithoutClears(new_state)) {
+        begun_after = is_rendering ? Tbr::PassEnd::ClearInPass : last_end_reason;
+    }
     resume_rendering = false;
-    EndRendering();
+    EndRendering(Tbr::PassEnd::TargetChange);
     CarrySuspend(false);
     is_rendering = true;
     render_state = new_state;
 
+    u32 clears = 0;
     std::array<vk::RenderingAttachmentInfo, 8> color_attachments;
     for (u32 i = 0; i < render_state.num_color_attachments; ++i) {
         const auto& cb = render_state.color_attachments[i];
@@ -211,15 +255,38 @@ void Scheduler::BeginRendering(const RenderState& new_state) {
             .storeOp = vk::AttachmentStoreOp::eStore,
             .clearValue = vk::ClearValue{.color = vk::ClearColorValue{.uint32 = cb.clear_value}},
         };
+        clears += cb.is_clear && !resume && cb.image_view ? 1 : 0;
     }
 
     const auto& db = render_state.depth_stencil_attachment;
+    // B4S (BB_TBR_STORE): an aspect in a read-only layout is not written by the pass (a draw that
+    // writes it needs a writable layout: another render state, another pass), so STORE_OP_NONE
+    // keeps its contents without the store (Vulkan 1.3 core; a tiler skips writing GMEM back).
+    // Not with a clear: that writes it.
+    auto depth_store = vk::AttachmentStoreOp::eStore;
+    auto stencil_store = vk::AttachmentStoreOp::eStore;
+    if (Tbr::StoreNone()) {
+        const auto layout = db.image_layout;
+        const bool depth_read_only = layout == vk::ImageLayout::eDepthReadOnlyOptimal ||
+                                     layout == vk::ImageLayout::eDepthStencilReadOnlyOptimal ||
+                                     layout == vk::ImageLayout::eDepthReadOnlyStencilAttachmentOptimal;
+        const bool stencil_read_only =
+            layout == vk::ImageLayout::eStencilReadOnlyOptimal ||
+            layout == vk::ImageLayout::eDepthStencilReadOnlyOptimal ||
+            layout == vk::ImageLayout::eDepthAttachmentStencilReadOnlyOptimal;
+        if (depth_read_only && !db.depth_clear) {
+            depth_store = vk::AttachmentStoreOp::eNone;
+        }
+        if (stencil_read_only && !db.stencil_clear) {
+            stencil_store = vk::AttachmentStoreOp::eNone;
+        }
+    }
     const vk::RenderingAttachmentInfo depth_attachment = {
         .imageView = db.image_view,
         .imageLayout = db.image_layout,
         .loadOp = db.depth_clear && !resume ? vk::AttachmentLoadOp::eClear
                                             : vk::AttachmentLoadOp::eLoad,
-        .storeOp = vk::AttachmentStoreOp::eStore,
+        .storeOp = depth_store,
         .clearValue =
             vk::ClearValue{.depthStencil = vk::ClearDepthStencilValue{.depth = std::bit_cast<float>(
                                                                           db.clear_value[0])}},
@@ -229,10 +296,17 @@ void Scheduler::BeginRendering(const RenderState& new_state) {
         .imageLayout = db.image_layout,
         .loadOp = db.stencil_clear && !resume ? vk::AttachmentLoadOp::eClear
                                               : vk::AttachmentLoadOp::eLoad,
-        .storeOp = vk::AttachmentStoreOp::eStore,
+        .storeOp = stencil_store,
         .clearValue = vk::ClearValue{.depthStencil =
                                          vk::ClearDepthStencilValue{.stencil = db.clear_value[1]}},
     };
+    if (tbr_stats) {
+        clears += db.has_depth && db.depth_clear && !resume ? 1 : 0;
+        clears += db.has_stencil && db.stencil_clear && !resume ? 1 : 0;
+        const u32 skipped = (db.has_depth && depth_store == vk::AttachmentStoreOp::eNone ? 1 : 0) +
+                            (db.has_stencil && stencil_store == vk::AttachmentStoreOp::eNone ? 1 : 0);
+        TbrNoteBegin(begun_after, resume, clears, skipped);
+    }
 
     const vk::RenderingInfo rendering_info = {
         .renderArea =
@@ -278,10 +352,117 @@ void Scheduler::EndRendering() {
     if (trace) {
         pass_end_caller = __builtin_return_address(0);
     }
+    if (tbr_stats) {
+        TbrNoteEnd(pass_end_reason, __builtin_return_address(0));
+    }
+    pass_end_reason = Tbr::PassEnd::Other;
     CarrySuspend(true);
     is_rendering = false;
     Record([](vk::CommandBuffer cmdbuf) { cmdbuf.endRendering(); });
     CarryResume(false);
+}
+
+void Scheduler::TbrNoteBegin(Tbr::PassEnd after, bool resume, u32 clears, u32 stores_skipped) {
+    auto& s = *tbr_stats;
+    ++s.begins;
+    s.resumed += resume ? 1 : 0;
+    s.clears += clears;
+    s.stores_skipped += stores_skipped;
+    ++s.begun_after[u32(after)];
+    if (after != Tbr::PassEnd::TargetChange) {
+        ++s.by_size[u32(render_state.width) << 16 | render_state.height][u32(after)];
+        if (after == Tbr::PassEnd::Other && last_end_caller) {
+            ++s.other_callers[last_end_caller];
+        }
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (now - s.since < std::chrono::seconds(5)) {
+        return;
+    }
+    const u32 frame = BbStats::frame_number.load(std::memory_order_relaxed);
+    const double frames = std::max<u32>(frame - s.frame, 1);
+    const std::array<u64, 6> outside = {
+        Tbr::barriers.load(std::memory_order_relaxed),
+        Tbr::image_barriers.load(std::memory_order_relaxed),
+        Tbr::elided_barriers.load(std::memory_order_relaxed),
+        Tbr::widened_barriers.load(std::memory_order_relaxed),
+        Tbr::feedback_draws.load(std::memory_order_relaxed),
+        Tbr::image_clears.load(std::memory_order_relaxed),
+    };
+    const auto per_frame = [&](u64 n) { return double(n) / frames; };
+    const auto reasons = [&](const TbrStats::Reasons& counts) {
+        std::string text;
+        for (u32 i = 0; i < counts.size(); ++i) {
+            if (counts[i] && i != u32(Tbr::PassEnd::TargetChange)) {
+                char part[64];
+                std::snprintf(part, sizeof(part), "%s%s %.1f", text.empty() ? "" : ", ",
+                              Tbr::PassEndNames[i], per_frame(counts[i]));
+                text += part;
+            }
+        }
+        return text.empty() ? std::string{"none"} : text;
+    };
+    u64 again = 0;
+    for (u32 i = 0; i < s.begun_after.size(); ++i) {
+        again += i != u32(Tbr::PassEnd::TargetChange) ? s.begun_after[i] : 0;
+    }
+    std::printf("TBR: %.1f render passes/frame over %.0f frames: %.1f new attachments, %.1f begun "
+                "again (%s); merged %.1f draws after a clear (BB_TBR_MERGE); load ops: %.1f clears, "
+                "%.1f resumed; stores skipped %.1f (BB_TBR_STORE); barriers %.1f (image %.1f), "
+                "elided %.1f, widened %.1f (BB_TBR_BARRIER); feedback draws %.1f; image clears "
+                "%.1f\n",
+                per_frame(s.begins), frames,
+                per_frame(s.begun_after[u32(Tbr::PassEnd::TargetChange)]), per_frame(again),
+                reasons(s.begun_after).c_str(), per_frame(s.merged), per_frame(s.clears),
+                per_frame(s.resumed), per_frame(s.stores_skipped),
+                per_frame(outside[0] - s.outside[0]), per_frame(outside[1] - s.outside[1]),
+                per_frame(outside[2] - s.outside[2]), per_frame(outside[3] - s.outside[3]),
+                per_frame(outside[4] - s.outside[4]), per_frame(outside[5] - s.outside[5]));
+    // The sizes with the most passes begun again (the shadow maps, the 960x540 passes).
+    std::vector<std::pair<u64, u32>> sizes;
+    for (const auto& [size, counts] : s.by_size) {
+        u64 total = 0;
+        for (const u64 n : counts) {
+            total += n;
+        }
+        sizes.emplace_back(total, size);
+    }
+    std::ranges::sort(sizes, std::greater{});
+    for (size_t i = 0; i < std::min<size_t>(sizes.size(), 4); ++i) {
+        const u32 size = sizes[i].second;
+        std::printf("TBR: begun again at %ux%u: %.1f/frame (%s)\n", size >> 16, size & 0xffff,
+                    per_frame(sizes[i].first), reasons(s.by_size[size]).c_str());
+    }
+    if (!s.other_callers.empty()) {
+        std::vector<std::pair<u64, void*>> top;
+        for (const auto& [address, count] : s.other_callers) {
+            top.emplace_back(count, address);
+        }
+        std::ranges::sort(top, std::greater{});
+        std::string text;
+        for (size_t i = 0; i < std::min<size_t>(top.size(), 6); ++i) {
+#ifdef _WIN32
+            struct { const char* dli_fname; void* dli_fbase; } info{nullptr, nullptr};
+#else
+            Dl_info info{};
+            dladdr(top[i].second, &info);
+#endif
+            char part[160];
+            std::snprintf(part, sizeof(part), "%s%s+0x%lx %.1f", text.empty() ? "" : ", ",
+                          info.dli_fname ? info.dli_fname : "?",
+                          static_cast<unsigned long>(reinterpret_cast<uintptr_t>(top[i].second) -
+                                                     reinterpret_cast<uintptr_t>(info.dli_fbase)),
+                          per_frame(top[i].first));
+            text += part;
+        }
+        std::printf("TBR: begun again after an EndRendering() without a reason, from: %s\n",
+                    text.c_str());
+    }
+    std::fflush(stdout);
+    s = TbrStats{};
+    s.frame = frame;
+    s.since = now;
+    s.outside = outside;
 }
 
 void Scheduler::TracePassBreak(void* caller) {
@@ -413,14 +594,23 @@ u32 HostCopySlotOf(u64 granule, u32 slots) {
 }
 } // namespace
 
-void Scheduler::NoteHostCopySource(u64 address, u64 size) {
+void Scheduler::NoteHostCopySource(u64 address, u64 size, bool copy_threads) {
     if (size == 0) {
         return;
     }
+    // B4S BB_EARLY_LABEL: whether the game may rewrite the source right after the frame's label.
+    const bool fixed = BbFrameMemory::Classifying() && [&] {
+        const auto cls = BbFrameMemory::Classify(address, size);
+        BbFrameMemory::NoteSource(cls, address, size);
+        return cls == BbFrameMemory::Fixed;
+    }();
     const u64 first = address >> HostCopyGranuleShift;
     const u64 last = (address + size - 1) >> HostCopyGranuleShift;
     std::scoped_lock lk{host_copy_sources_mutex};
     const u64 seq = ++host_copy_source_seq;
+    if (fixed && !copy_threads) { // the copy threads' copies: a label always waits for them (WaitAsync)
+        label_fixed_copy = host_copies_issued;
+    }
     if (last - first >= HostCopyMaxGranules) {
         host_copy_big_seq = seq;
         return;
@@ -473,13 +663,59 @@ void Scheduler::WaitHostCopies() {
             s.host_copy_sources_done = std::max(s.host_copy_sources_done, seen);
         }
     } forget{*this, sources_seen};
-    if (host_copies_done.load(std::memory_order_acquire) < host_copies_issued) {
+    WaitRecorderCopies(host_copies_issued);
+    BbStats::WaitTimer timer{BbStats::copy_threads_wait_ns};
+    BbCopy::WaitAsync();
+}
+
+void Scheduler::NoteFrameBoundary() {
+    std::scoped_lock lk{host_copy_sources_mutex};
+    label_boundary_prev_copy = std::exchange(label_boundary_copy, host_copies_issued);
+    label_boundary_prev_source = std::exchange(label_boundary_source, host_copy_source_seq);
+}
+
+int Scheduler::WaitHostCopiesForLabel(bool frame_label, u64& skipped) {
+    using BbFrameMemory::Label;
+    skipped = 0;
+    const u64 issued = host_copies_issued;
+    if (host_copies_done.load(std::memory_order_acquire) >= issued) {
+        WaitHostCopies(); // the copy threads only
+        return static_cast<int>(Label::Clean);
+    }
+    u64 target, boundary_source;
+    {
+        std::scoped_lock lk{host_copy_sources_mutex};
+        target = std::max(label_fixed_copy, frame_label ? label_boundary_copy : label_boundary_prev_copy);
+        boundary_source = frame_label ? label_boundary_source : label_boundary_prev_source;
+    }
+    if (target >= issued) {
+        WaitHostCopies(); // a copy from fixed memory is among the last ones
+        return static_cast<int>(Label::Waited);
+    }
+    skipped = issued - target;
+    if (BbFrameMemory::GetMode() == BbFrameMemory::Mode::Stats) {
+        WaitHostCopies(); // BB_EARLY_LABEL=stats: would have been early
+        return static_cast<int>(Label::Early);
+    }
+    // The copies of earlier frames, and of this frame up to its last one from fixed memory.
+    WaitRecorderCopies(target);
+    {
+        BbStats::WaitTimer timer{BbStats::copy_threads_wait_ns};
+        BbCopy::WaitAsync();
+    }
+    // Sources noted before the boundary are copied now (WaitHostCopiesFor need not wait for them).
+    std::scoped_lock lk{host_copy_sources_mutex};
+    host_copy_sources_done = std::max(host_copy_sources_done, boundary_source);
+    return static_cast<int>(Label::Early);
+}
+
+void Scheduler::WaitRecorderCopies(u64 target) {
+    if (host_copies_done.load(std::memory_order_acquire) < target) {
         BbStats::WaitTimer timer{BbStats::host_copies_wait_ns};
         BbStats::host_copy_waits.fetch_add(1, std::memory_order_relaxed);
         KickRecording(true);
         // B4S: sleeps on the counter (RecordHostCopy notifies) instead of a sched_yield loop: on the
         // X6 this thread spent ~60 % of a big core in the kernel here (2026-12-02 battle profile).
-        const u64 target = host_copies_issued;
         {
             std::scoped_lock lk{host_copy_wait_mutex};
             ++host_copy_waiters;
@@ -497,8 +733,6 @@ void Scheduler::WaitHostCopies() {
             }
         }
     }
-    BbStats::WaitTimer timer{BbStats::copy_threads_wait_ns};
-    BbCopy::WaitAsync();
 }
 
 void Scheduler::KickRecording(bool force) {
@@ -529,10 +763,17 @@ void Scheduler::MaybeSplit() {
     // Cutting inside a render pass closes and reopens it: only after a longer stretch
     // Keep 2-player co-op splitscreen viewports batched in the same render pass segment
     const size_t bytes = segment_bytes + CurrentChunk().Size();
-    if (bytes < (is_rendering ? 4 * split_bytes : split_bytes)) {
+    // B4S (BB_TBR_MERGE): on a tiler a cut stores and loads every attachment (37.7 MB for a
+    // 2048x2048 R32F + D32S8 shadow map): passes of 1 Mpx or more are cut after 8x the length.
+    const bool big_pass = is_rendering && Tbr::MergeClears() &&
+                          u32(render_state.width) * render_state.height >= (1u << 20);
+    if (bytes < (is_rendering ? (big_pass ? 32 : 4) * split_bytes : split_bytes)) {
         return;
     }
     if (is_rendering) {
+        if (tbr_stats) {
+            TbrNoteEnd(Tbr::PassEnd::Cut, nullptr);
+        }
         CarrySuspend(true);
         Record([](vk::CommandBuffer cmdbuf) { cmdbuf.endRendering(); });
         is_rendering = false;
@@ -688,6 +929,9 @@ void Scheduler::EnterDirectMode() {
     if (own_segment && async_submit && current_segment + 2 < MaxSegments &&
         !BbToggle::Disabled(BbToggle::ThreadedRecording)) {
         if (is_rendering) {
+            if (tbr_stats) {
+                TbrNoteEnd(Tbr::PassEnd::Cut, __builtin_return_address(0));
+            }
             CarrySuspend(true);
             Record([](vk::CommandBuffer cmdbuf) { cmdbuf.endRendering(); });
             is_rendering = false;
@@ -728,6 +972,9 @@ void Scheduler::EnterDirectMode() {
 
 void Scheduler::LeaveDirectSegment() {
     if (is_rendering) {
+        if (tbr_stats) {
+            TbrNoteEnd(Tbr::PassEnd::Cut, nullptr);
+        }
         CarrySuspend(true);
         current_cmdbuf.endRendering();
         is_rendering = false;
@@ -761,7 +1008,15 @@ void Scheduler::RecorderThread(std::stop_token stoken, u32 index) {
     const auto has_work = [&] {
         return !worker.queue.empty() || OrderedReady();
     };
+    // B4S (BB_FRAME_STATS): this thread's time recording commands, running ordered tasks (host
+    // copies, signals, submissions) and waiting for work (the "Submit:" line).
+    const bool stats = BbStats::enabled;
+    using Clock = std::chrono::steady_clock;
+    const auto ns_since = [](Clock::time_point since) {
+        return u64(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - since).count());
+    };
     while (true) {
+        const auto idle_since = stats ? Clock::now() : Clock::time_point{};
         // The thread of the segment being recorded spins briefly before sleeping: its next
         // chunk usually follows within microseconds, and a sleeping thread costs the producer
         // a wake-up syscall per kick. With few hardware threads (Steam Deck: 8) the spin would
@@ -791,7 +1046,9 @@ void Scheduler::RecorderThread(std::stop_token stoken, u32 index) {
             std::unique_lock lk{recorder_mutex};
             if (!has_work()) {
                 worker.sleeping = true;
+                BbTimeline::Note(BbTimeline::RecorderIdleBegin, index);
                 worker.cv.wait(lk, stoken, has_work);
+                BbTimeline::Note(BbTimeline::RecorderIdleEnd, index);
                 worker.sleeping = false;
                 if (!has_work()) {
                     return; // stop requested
@@ -812,9 +1069,18 @@ void Scheduler::RecorderThread(std::stop_token stoken, u32 index) {
                 worker.busy = true;
             }
         }
+        const auto busy_since = stats ? Clock::now() : Clock::time_point{};
+        if (stats) {
+            submit_stats.recorder_idle_ns.fetch_add(u64((busy_since - idle_since).count()),
+                                                    std::memory_order_relaxed);
+        }
         if (!ordered.empty()) {
             for (auto& task : ordered) {
                 task->Execute({});
+            }
+            if (stats) {
+                submit_stats.recorder_ordered_ns.fetch_add(ns_since(busy_since),
+                                                           std::memory_order_relaxed);
             }
             std::scoped_lock lk{recorder_mutex};
             for (auto& task : ordered) {
@@ -832,6 +1098,10 @@ void Scheduler::RecorderThread(std::stop_token stoken, u32 index) {
             cmdbuf = BeginCommandBuffer(*worker.pool);
         }
         chunk->Execute(cmdbuf);
+        if (stats) {
+            submit_stats.recorder_commands_ns.fetch_add(ns_since(busy_since),
+                                                        std::memory_order_relaxed);
+        }
         {
             std::scoped_lock lk{recorder_mutex};
             ++chunk->batch->recorded[chunk->segment];
@@ -954,7 +1224,9 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
         SubmitAsync(info);
         return;
     }
+    const auto lock_start = std::chrono::steady_clock::now();
     std::scoped_lock lk{submit_mutex};
+    const auto lock_end = std::chrono::steady_clock::now();
     const u64 signal_value = work_semaphore.NextTick();
 
 #if TRACY_GPU_ENABLED
@@ -969,7 +1241,7 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
         on_submit(info);
     }
 
-    EndRendering();
+    EndRendering(Tbr::PassEnd::Submit);
     CarrySuspend(false);
     if (auto* profiler = GpuProfiler::Get(); profiler && profiler->Records(this)) {
         // Until the next submission's first timestamp: mostly the GPU waiting for it.
@@ -1027,11 +1299,22 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
         operation();
     }
     ImGui::Core::TextureManager::Submit();
+    const auto submit_start = std::chrono::steady_clock::now();
     auto submit_result = instance.GetGraphicsQueue().submit(submit_info, info.fence);
     if (submit_result == vk::Result::eErrorDeviceLost) {
         Breadcrumbs::ReportDeviceLost("submit");
     }
     ASSERT_MSG(submit_result != vk::Result::eErrorDeviceLost, "Device lost during submit");
+    // B4S (BB_FRAME_STATS): the other schedulers' submissions (the presenter's), on the same
+    // queue and lock as the game's.
+    if (BbStats::enabled) {
+        auto& s = submit_stats;
+        s.other_submits.fetch_add(1, std::memory_order_relaxed);
+        s.other_lock_ns.fetch_add(u64((lock_end - lock_start).count()), std::memory_order_relaxed);
+        s.other_submit_ns.fetch_add(
+            u64((std::chrono::steady_clock::now() - submit_start).count()),
+            std::memory_order_relaxed);
+    }
     submitted_tick.store(signal_value, std::memory_order_release);
     submitted_tick.notify_all();
 
@@ -1049,7 +1332,7 @@ void Scheduler::SubmitAsync(SubmitInfo& info) {
     if (on_submit) {
         on_submit(info);
     }
-    EndRendering();
+    EndRendering(Tbr::PassEnd::Submit);
     CarrySuspend(false);
     if (auto* profiler = GpuProfiler::Get(); profiler && profiler->Records(this)) {
         profiler->Mark(0x5B317ull, [] { return std::string{"(between submissions: GPU idle)"}; });
@@ -1071,6 +1354,8 @@ void Scheduler::SubmitAsync(SubmitInfo& info) {
     // Goes out once the commands handed over before it are recorded (an ordered task: in order
     // with the other submissions and after the copies and signals queued before it).
     RecordOrdered([this, submitted = batch, info = std::move(info), signal_value]() mutable {
+        using Clock = std::chrono::steady_clock;
+        const auto task_start = Clock::now();
         BbCopy::WaitAsync();
         std::array<vk::CommandBuffer, MaxSegments> cmdbufs;
         u32 num_cmdbufs = 0;
@@ -1104,7 +1389,13 @@ void Scheduler::SubmitAsync(SubmitInfo& info) {
             .pSignalSemaphores = info.signal_semas.data(),
         };
         {
+            // B4S (BB_FRAME_STATS, BB_TIMELINE): the copies waited for, the queue lock (the
+            // presenter presents under it) and vkQueueSubmit itself.
+            const auto lock_start = Clock::now();
             std::scoped_lock lk{submit_mutex};
+            const auto submit_start = Clock::now();
+            BbTimeline::Note(BbTimeline::QueueSubmitBegin, signal_value,
+                             u64((submit_start - lock_start).count()));
             for (auto& operation : info.before_submit) {
                 operation();
             }
@@ -1113,16 +1404,73 @@ void Scheduler::SubmitAsync(SubmitInfo& info) {
                 Breadcrumbs::ReportDeviceLost("submit");
             }
             ASSERT_MSG(result != vk::Result::eErrorDeviceLost, "Device lost during submit");
+            const auto submit_end = Clock::now();
+            BbTimeline::Note(BbTimeline::QueueSubmitEnd, signal_value,
+                             u64((submit_end - submit_start).count()));
+            if (BbStats::enabled) {
+                auto& s = submit_stats;
+                const u64 submit_ns = u64((submit_end - submit_start).count());
+                s.submits.fetch_add(1, std::memory_order_relaxed);
+                s.copy_wait_ns.fetch_add(u64((lock_start - task_start).count()),
+                                         std::memory_order_relaxed);
+                s.lock_ns.fetch_add(u64((submit_start - lock_start).count()),
+                                    std::memory_order_relaxed);
+                s.submit_ns.fetch_add(submit_ns, std::memory_order_relaxed);
+                u64 max = s.max_submit_ns.load(std::memory_order_relaxed);
+                while (submit_ns > max &&
+                       !s.max_submit_ns.compare_exchange_weak(max, submit_ns,
+                                                              std::memory_order_relaxed)) {
+                }
+            }
         }
         submitted_tick.store(signal_value, std::memory_order_release);
         submitted_tick.notify_all();
         std::scoped_lock lk{recorder_mutex};
         free_batches.push_back(submitted);
     });
+    if (BbStats::enabled) {
+        ReportSubmitStats();
+    }
     KickRecording(true);
     AllocateWorkerCommandBuffers();
     CarryResume(false);
     PopPendingOperations();
+}
+
+void Scheduler::ReportSubmitStats() {
+    static auto since = std::chrono::steady_clock::now();
+    static u32 frame = BbStats::frame_number.load(std::memory_order_relaxed);
+    const auto now = std::chrono::steady_clock::now();
+    if (now - since < std::chrono::seconds(5)) {
+        return;
+    }
+    const u32 current = BbStats::frame_number.load(std::memory_order_relaxed);
+    const double frames = std::max<u32>(current - frame, 1);
+    frame = current;
+    since = now;
+    auto& s = submit_stats;
+    const auto ms = [&](std::atomic<u64>& ns) { return double(ns.exchange(0)) / 1e6 / frames; };
+    const auto per_frame = [&](std::atomic<u64>& n) { return double(n.exchange(0)) / frames; };
+    const double submits = per_frame(s.submits);
+    const double early = per_frame(s.early);
+    const double early_draws = per_frame(s.early_draws);
+    const double copy_wait = ms(s.copy_wait_ns), lock = ms(s.lock_ns), submit = ms(s.submit_ns);
+    const double max_submit = double(s.max_submit_ns.exchange(0)) / 1e6;
+    const double other = per_frame(s.other_submits);
+    const double other_lock = ms(s.other_lock_ns), other_submit = ms(s.other_submit_ns);
+    const double present = ms(s.present_ns);
+    const double max_present = double(s.max_present_ns.exchange(0)) / 1e6;
+    const double commands = ms(s.recorder_commands_ns), ordered = ms(s.recorder_ordered_ns),
+                 idle = ms(s.recorder_idle_ns);
+    std::printf("Submit: %.1f/frame (BB_EARLY_SUBMIT %.1f, after %.0f draws each); per frame: copies "
+                "waited %.2f ms, queue lock %.2f ms, vkQueueSubmit %.2f ms (max %.2f); presenter: "
+                "%.1f submissions, lock %.2f ms, vkQueueSubmit %.2f ms, present %.2f ms (max "
+                "%.2f); recording thread: commands %.1f ms, ordered tasks %.1f ms (copies, "
+                "signals, submissions), waiting for work %.1f ms\n",
+                submits, early, early > 0 ? early_draws / early : 0.0, copy_wait, lock, submit,
+                max_submit, other, other_lock, other_submit, present, max_present, commands,
+                ordered, idle);
+    std::fflush(stdout);
 }
 
 void Scheduler::PriorityPendingOpsThread(std::stop_token stoken) {

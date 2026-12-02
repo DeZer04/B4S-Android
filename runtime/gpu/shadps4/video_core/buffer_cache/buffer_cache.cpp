@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <magic_enum/magic_enum.hpp>
 #include "bbport_copy.h"
+#include "bbport_frame_memory.h"
 #include "bbport_pm4_fast.h"
 #include "bbport_toggles.h"
 #include "bbport_sections.h"
@@ -649,13 +650,23 @@ void BufferCache::SmallGuestCopy(const BbCopy::Item& item) {
     // locked source note and the recording thread's copy. Copies above BB_DECODE_COPIES_MAX
     // (staging of texture/buffer uploads) go to the copy threads instead: labels and the
     // submission wait for those (BbCopy::WaitAsync), not for the recording thread.
-    if (BbPm4::DecodeCopies()) {
+    // B4S BB_EARLY_LABEL=1 (gpu/shim/bbport_frame_memory.h): a source outside the game's memory that rotates
+    // every third frame is snapshotted here as well, so a frame's label never waits for it.
+    if (BbPm4::DecodeCopies() ||
+        (BbFrameMemory::GetMode() == BbFrameMemory::Mode::Early &&
+         BbFrameMemory::Classify(item.source, item.size) == BbFrameMemory::Fixed)) {
         if (item.size <= BbPm4::DecodeCopiesMax()) {
-            item.run(item);
+            if (BbStats::enabled) { // the cost on this thread (Frame stats: "decode-time snapshots")
+                const u64 start = BbFrameMemory::Ticks();
+                item.run(item);
+                BbFrameMemory::NoteSnapshot(item.size, BbFrameMemory::Ticks() - start);
+            } else {
+                item.run(item);
+            }
             return;
         }
         BbCopy::Async([item] { item.run(item); });
-        scheduler.NoteHostCopySource(item.source, item.size);
+        scheduler.NoteHostCopySource(item.source, item.size, true);
         return;
     }
     if (!scheduler.IsRecordingDeferred()) {
@@ -670,6 +681,8 @@ void BufferCache::SmallGuestCopy(const BbCopy::Item& item) {
         scheduler.RecordHostCopy([item] { item.run(item); });
     } else {
         BbCopy::QueueCopy(item);
+        scheduler.NoteHostCopySource(item.source, item.size, true);
+        return;
     }
     scheduler.NoteHostCopySource(item.source, item.size);
 }
@@ -1219,7 +1232,7 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBufferForImage(VAddr device_add
                 SmallGuestCopy(item);
             } else {
                 BbCopy::Async([item] { item.run(item); });
-                scheduler.NoteHostCopySource(item.source, item.size);
+                scheduler.NoteHostCopySource(item.source, item.size, true);
             }
         }
         return {staging.buffer, staging.offset};
@@ -2712,7 +2725,7 @@ const Buffer* BufferCache::UploadCopies(const Buffer* arena, std::span<vk::Buffe
                 staging.Flush();
             });
             for (const auto& copy : *group) {
-                scheduler.NoteHostCopySource(copy.source, copy.size);
+                scheduler.NoteHostCopySource(copy.source, copy.size, true);
             }
         };
         for (auto& copy : copies) {
