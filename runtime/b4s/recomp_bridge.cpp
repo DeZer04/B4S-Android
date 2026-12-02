@@ -603,6 +603,24 @@ inline B4SRecompFn Lookup(uint64_t address) {
   }
 }
 
+// A function whose bytes differ from what it was lifted from runs under FEX: b4s_recomp_call must not find
+// its recompiled copy either (the key stays, so probing for the others is unchanged).
+void Unmap(uint64_t address) {
+  MapSlot* map = g.map;
+  if (!map) {
+    return;
+  }
+  for (uint64_t i = (address * 0x9E3779B97F4A7C15ull) >> g.shift;; i = (i + 1) & g.mask) {
+    if (map[i].key == address) {
+      map[i].fn = nullptr;
+      return;
+    }
+    if (!map[i].key) {
+      return;
+    }
+  }
+}
+
 // [address, address + bytes) inside one readable mapping of the image?
 bool Readable(uint64_t address, uint64_t bytes) {
   for (const Range& r : g.mappings) {
@@ -1126,6 +1144,7 @@ uint32_t PatchEntries(bool sized) {
         continue;
       }
       if (!e.checked && Fnv1a(e.guest, e.size) != e.fnv1a) {
+        Unmap(e.guest);
         if (++differ <= 16) {
           char item[24];
           snprintf(item, sizeof item, " 0x%llx", (unsigned long long)offset);
@@ -1162,8 +1181,8 @@ uint32_t PatchEntries(bool sized) {
     }
   }
   if (differ) {
-    Warn("recomp: %u functions differ from the loaded image (the loader's patches, or another eboot): their entries stay "
-         "under FEX, but recompiled callers still call them directly:%s%s",
+    Warn("recomp: %u functions differ from the loaded image (the loader's patches, or another eboot): they run under "
+         "FEX (entry and b4s_recomp_call), except where recompiled callers call them directly:%s%s",
          differ, differ_list.c_str(), differ > 16 ? " ..." : "");
   }
   if (!sized && !chosen.empty()) {
