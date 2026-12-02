@@ -53,6 +53,12 @@ extern "C" void b4s_cpu_hle_begin(uint32_t index, uint64_t, B4SHleScope* scope) 
   scope->index = index;
 }
 extern "C" void b4s_cpu_hle_end(const B4SHleScope*) {}
+// The bridge's host-libc routes (natively linked libc functions run as host functions) stay off in the
+// tests (difftest sets B4S_RECOMP_HOST_LIBC=0): the native side runs the guest's libc, whose register
+// leftovers a host function would not reproduce. No stub to hand out.
+extern "C" uint64_t b4s_host_stub(const void*, const char*) {
+  return 0;
+}
 // recomp_bridge.S's job on arm64; CallHle passes the stack arguments from rsp + 24.
 extern "C" void b4s_recomp_host_call(const void*, const uint64_t gpr[8], const void* vec, const uint64_t* stack, uint64_t,
                                      uint64_t ret[6]) {

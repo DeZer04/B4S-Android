@@ -2,13 +2,16 @@
  *
  * dt_native_call() runs guest x86-64 code natively with the full register state from dt_in and captures the
  * state after it returns into dt_out:
- *   - saves the host's callee-saved registers, MXCSR and stack pointer;
+ *   - saves the host's callee-saved registers, MXCSR and stack pointer, and loads the x87 state from the
+ *     FXSAVE image dt_fx_in (difftest.c builds it from the input's x87 state: fninit's state for a test
+ *     run, the generated code's state for a callee run natively or an escape continuation);
  *   - loads ymm0-15, MXCSR, RFLAGS (popfq on the host stack) and then all 16 GPRs including rsp (plain movs,
  *     which leave the flags alone), all RIP-relative so no register is needed as a base;
  *   - jumps to dt_target. The caller has already stored the return address (dt_native_landing) at [rsp], as
  *     a `call` would have, so the guest's `ret` lands below with rsp = input rsp + 8;
  *   - dt_native_landing stores all GPRs (RIP-relative), switches back to the host stack (a mov: flags kept),
- *     then saves RFLAGS, ymm0-15 and MXCSR, and returns to the C caller.
+ *     then saves RFLAGS, ymm0-15, MXCSR and the x87 state (FXSAVE to dt_fx_out), resets the x87 unit
+ *     (fninit) and returns to the C caller.
  * Faults inside the guest code are handled by difftest.c's signal handler (sigaltstack + siglongjmp).
  * Layout of DtState: gpr[16] at 0, rflags at 128, mxcsr at 136, ymm[16] (32 bytes each) at 160.
  */
@@ -30,6 +33,7 @@ dt_native_call:
     sub $8, %rsp
     stmxcsr (%rsp)
     mov %rsp, dt_host_rsp(%rip)
+    fxrstor dt_fx_in(%rip)
 
     vmovdqu dt_in+YMM(0)(%rip), %ymm0
     vmovdqu dt_in+YMM(1)(%rip), %ymm1
@@ -108,6 +112,8 @@ dt_native_landing:
     vmovdqu %ymm14, dt_out+YMM(14)(%rip)
     vmovdqu %ymm15, dt_out+YMM(15)(%rip)
     stmxcsr dt_out+MXCSR(%rip)
+    fxsave dt_fx_out(%rip)
+    fninit
     ldmxcsr (%rsp)
     add $8, %rsp
     pop %r15

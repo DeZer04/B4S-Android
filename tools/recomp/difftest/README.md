@@ -16,10 +16,10 @@ only the harness.
 | Part | What it does |
 |---|---|
 | Loader (`difftest.c`) | Maps the linked boot image (BBPROBE5, read the same way as `runtime/b4s/loader.c`) at `0x800000000` with `MAP_FIXED_NOREPLACE` and applies its relocations. Libc imports that are linked natively point into the image. Other function imports point to a PROT_NONE trap slot (16 bytes each). Each data import gets one page of fixed pseudo-random bytes (`--data-import-na`: trap pages instead). Segment protections are applied (code R+X, data R+W). |
-| Native runner (`dt_tramp.S`) | Saves the host's callee-saved registers and MXCSR. Loads ymm0-15, MXCSR, RFLAGS (popfq) and all 16 GPRs including rsp, using RIP-relative moves only. Then jumps to the function. The return address at `[rsp]` is `dt_native_landing`. There the code stores every GPR, switches back to the host stack, which leaves the flags alone, and saves RFLAGS, ymm and MXCSR. |
+| Native runner (`dt_tramp.S`) | Saves the host's callee-saved registers and MXCSR. Loads the x87 state with FXRSTOR (from an image the C side builds), then ymm0-15, MXCSR, RFLAGS (popfq) and all 16 GPRs including rsp, using RIP-relative moves only. Then jumps to the function. The return address at `[rsp]` is `dt_native_landing`. There the code stores every GPR, switches back to the host stack, which leaves the flags alone, and saves RFLAGS, ymm, MXCSR and the x87 state (FXSAVE), then runs `fninit`. |
 | Generated runner | Fills `B4SRecompCtx` with the same registers, flags, MXCSR and ymm. The same return address is already at `[rsp]` (the caller has pushed it). Then it calls `g_<hex>(ctx)`. |
 | `b4s_recomp_call` (test version) | Counts the call. An import trap is emulated (see below). Any other target runs natively, as the runtime's FEX fallback would: the return address the caller pushed is swapped for the landing pad, the call runs, the original address is put back, and the state is copied into the ctx. So non-leaf functions are tested with unlifted callees run natively. A function the list marks as a leaf (`L`) fails with `unexpected-call` if it calls this. |
-| `b4s_recomp_escape` (test version) | Records the escape. The rest of the function runs natively from that guest address; it returns through the landing pad. The state is then compared, and a pass counts as `pass-escape`. `--no-escape-native` stops the case with status `escape` instead. |
+| `b4s_recomp_escape` (test version) | Records the escape. ABI 3 modules set `escape_rsp`: as the runtime does, the code runs natively from that guest address until it returns to the escaping function's caller (the return address at `[escape_rsp]` is swapped for the landing pad meanwhile). The harness then leaves the ctx as after that return and returns, so a generated caller goes on in generated code. Older modules: the rest of the whole test runs natively and returns through the landing pad. A pass counts as `pass-escape`. `--no-escape-native` stops the case with status `escape` instead. |
 | Import calls | Both sides emulate an import call the same way: `rax = rdx = 0` and `xmm0 = xmm1 = 0` (bits 127:0), and the callee pops the return address. Each call is logged (import, rdi rsi rdx rcx r8 r9 rsp, xmm0-3) and the two logs must match: classes `import-calls` and `import-args`. `--import-na` makes such a case "not applicable" instead. Calls into arena data are emulated and logged the same way: these are function pointers the inputs made up, such as virtual calls through random objects. |
 | Faults | SIGSEGV/SIGBUS/SIGILL/SIGFPE/SIGTRAP and the per-run CPU timer (SIGVTALRM) end a run through `siglongjmp` (on an alternate signal stack). If both runs fault with the same signal, the case is not applicable. For SIGSEGV/SIGBUS the fault address must also match. Any other combination is a failure, with two exceptions that are also not applicable: `fault-order` and `misaligned` (see the n/a reasons below). |
 | Isolation | Each function runs in its own `fork()`ed child, and results come back through shared memory. A child that dies, for example because the generated code corrupted the harness or overran the per-function timeout, is reported as `crash` with the seed it was on. |
@@ -33,6 +33,7 @@ Inputs are deterministic per (function, seed); `--seed S` reruns exactly one cas
 - **Flavours** (`seed / 4 % 5`): 0 is mixed. 1 is float-heavy: memory and xmm hold more NaN (quiet, signalling, with payloads), ±inf, denormals and ±2^31. 2 is equality-heavy: registers and memory come mostly from 4 pool values, so compare-equal branches get taken. 3 is pointer-heavy: object graphs. 4 is pointers only: every qword of memory is a 16-byte-aligned arena pointer, which gives non-leaf code deep object graphs.
 - **xmm/ymm:** f32 or f64 lanes from edge and random values; the upper 128 bits are random, to catch missing VEX zeroing.
 - **Flags and MXCSR:** CF PF AF ZF SF OF are random. MXCSR is 0x1F80; `--mxcsr-modes` adds FTZ/DAZ and other rounding modes in one seed of eight.
+- **x87:** fninit's state, which the ABI has at a call: an empty stack and control word 0x037F. `--x87-modes` uses other rounding or precision control in one seed of eight.
 - **Globals:** the list's `g=` gives the image offsets the function addresses RIP-relatively in data segments. Even seeds give each of them an arena pointer (3/4) or a random value. Odd seeds keep the loaded values, except that null globals are usually replaced.
 - **Pointer retry:** if the native run faults within 64 KiB of the value of a non-pointer input register, that register becomes an arena pointer and the seed is retried, up to 6 times.
 
@@ -44,6 +45,7 @@ Hard differences fail the case:
 - CF PF ZF SF OF DF;
 - the low and high halves of ymm0-15;
 - the MXCSR control bits;
+- the x87 state (contract ABI 2, `B4SRecompCtx.x87`): fcw, fsw without bit 15 (B mirrors ES), the abridged tag byte, and the 80 bits of every register the original left tagged. Classes: `x87:fcw`; `x87:top`, `x87:cc` and `x87:fsw-exc` for fsw's TOP, condition codes and exception flags; `x87:ftw`; `x87:st`, or `x87-nan` when both values are NaNs. ABI 1 modules and bridge mode skip it, and so does `--no-x87`;
 - the image's writable segments, the data-import pages, the guest stack at and above the entry rsp, and every arena page either run touched;
 - the import call logs.
 
@@ -51,7 +53,8 @@ Soft differences are reported but do not fail the case:
 
 - `af`;
 - `flags-undef`: a flag that `candidates.py` found the function may leave undefined at a return (shift by more than 1 leaves OF undefined; mul/imul leave SF ZF AF PF; bt, bsf, div...);
-- `stack-dead`: bytes below the entry rsp, which are the callee's dead frame.
+- `stack-dead`: bytes below the entry rsp, which are the callee's dead frame;
+- `x87-env`: in a function that stores an x87 environment (fnstenv/fnsave), memory where only the generated side holds zeros. These are the instruction and data pointer fields (env bytes 12..23), which the contract does not model.
 
 ## Usage (on the x86-64 host)
 
@@ -80,7 +83,7 @@ This mode tests BRIDGE's runtime side (`runtime/b4s/recomp_bridge.cpp`, read-onl
 - **HLE calls:** every import trap counts as a resolved HLE stub. The host function logs the call the way the native import emulation does and returns zeros in x0, x1, q0 and q1.
 - **FEX callbacks:** `backend::RunCallback` runs the x86 code natively, so the bridge's state conversions are compared against native execution. Those conversions cover registers, compacted flags, ymm, MXCSR and rsp bookkeeping.
 
-So callees in the table run recompiled too, and whole call trees are compared (outside bridge mode, a callee reached through `b4s_recomp_call` runs natively). When the bridge loads the table, it writes the entry patches into the image. The harness puts the original code back afterwards, so the native side is untouched.
+So callees in the table run recompiled too, and whole call trees are compared (outside bridge mode, a callee reached through `b4s_recomp_call` runs natively). The bridge's host-libc routes stay off (`B4S_RECOMP_HOST_LIBC=0`), because the native side runs the guest's own libc. When the bridge loads the table, it writes the entry patches into the image. The harness puts the original code back afterwards, so the native side is untouched.
 
 Functions with escapes are skipped, using the manifest's `escapes` field, because the bridge aborts at an escape. Results go to `results/<out>-bridge-latest.*`; `latest.*` is left alone.
 
@@ -89,6 +92,7 @@ The harness itself:
 ```
 difftest --image boot-linked.bin [--list FILE | --fn HEX...] [--seeds N] [--seed S] [--jobs J] [--out FILE]
          [--verbose] [--no-fork] [--no-escape-native] [--import-na] [--data-import-na] [--twin] [--flags-soft]
+         [--no-x87] [--x87-modes]
          [--mxcsr-modes] [--native-ms 300] [--gen-ms 3000] [--child-s 300] [--details 3] [--print-table]
 ```
 
@@ -148,8 +152,11 @@ n/a reasons:
 | `import`, `data-import` | With `--import-na` or `--data-import-na`. |
 | `native-sigill` | The host CPU lacks an instruction, for example AMD SSE4a on Intel. |
 | `arena-overflow` | More than 4096 arena pages were touched. |
-| `misaligned` | The native side took a #GP on an instruction that needs aligned memory (movaps, vmovdqa, legacy SSE m128...), and the generated side did something else. The inputs gave it a misaligned pointer, which the game never does. Capstone (`DT_CAPSTONE`, which `run.sh` points at the wheel's `libcapstone.so`) decodes the instruction. |
+| `misaligned` | The native side took a #GP on an instruction that needs aligned memory (movaps, vmovdqa, legacy SSE m128, cmpxchg16b...), and the generated side did something else. The inputs gave it a misaligned pointer, which the game never does. Capstone (`DT_CAPSTONE`, which `run.sh` points at the wheel's `libcapstone.so`) decodes the instruction. |
+| `reserved-bits` | The native side took a #GP on ldmxcsr, fxrstor or xrstor, because the inputs gave the instruction reserved bits. |
+| `fp-unmasked` | The native side took a floating-point trap (SIGFPE with an FPE_FLT code), which the inputs unmasked through a random control word that guest code loaded. The game keeps FP exceptions masked, and the generated code does not model the traps. |
 | `escape-at-fault` | The generated code stopped at `b4s_recomp_escape` (with `--no-escape-native`, or in bridge mode) on the very instruction where the original faults: a division by zero, or a misaligned movaps. |
+| `noreturn-call` | An emulated import call (or arena call) returned to the code after a call the lifter knows never returns, such as `__stack_chk_fail`, and the generated code stopped there with an escape. |
 | `fault-order` | Both sides took SIGSEGV/SIGBUS, either within 64 KiB of each other (the same bad object) or both at wild addresses (null, unmapped or non-canonical; compiled code that addresses through rsp/rbp gets SIGBUS there). Only the first faulting access differs; the contract lets the compiler reorder relaxed `B4S_LDU`/`B4S_STU` accesses. |
 
 ## Files
@@ -167,7 +174,8 @@ n/a reasons:
 
 - **Random inputs only:** a path that needs a specific value can be missed (for example a sum that must be exactly 0). Equality-heavy seeds and pool values make such paths more likely; they don't guarantee them.
 - **Undefined flags:** flags left undefined are found per function by a path-insensitive analysis at its returns. Intel and AMD set undefined flags differently, and no correct caller reads them.
-- **Not compared:** the x87 control and status words, and the MXCSR exception status bits (a lifter does not track them).
+- **Not compared:** the MXCSR exception status bits (a lifter does not track them).
+- **x87 hand-over:** a callee run natively and an escape continuation start with the generated code's x87 state (`B4SRecompCtx.x87`, via FXRSTOR). The x87 instruction and data pointers are not part of the contract and are not compared.
 - **No guest TLS:** `fs` is the host's. Eboot code never uses `fs:`, but the linked libc does. Non-leaf tests that reach libc code which uses TLS read the harness's TLS, which is the same on both sides.
 - **Host CPU:** the native side runs on the test host's CPU (Intel). Jaguar-only instructions (SSE4a) cannot run natively; none occur in the leaf functions.
 - **Memory ordering:** the tests are single-threaded, so TSO and `lock` semantics are checked only for their single-thread results.

@@ -3,8 +3,9 @@
  * Runs a guest function natively (the image's x86-64 code, on an x86-64 Linux host) and its generated C
  * (g_<hex>, from the lifter's b4s_recomp_table) on the same inputs and compares everything afterwards: all
  * GPRs, CF PF ZF SF OF DF (AF and flags the function leaves undefined are reported as soft differences),
- * ymm0-15, MXCSR control bits, memory (the image's writable segments, the scratch arena, the guest stack)
- * and the sequence of import calls with their arguments.
+ * ymm0-15, MXCSR control bits, the x87 state (contract ABI 2: fcw, fsw, abridged tags and the tagged
+ * registers, from FXSAVE), memory (the image's writable segments, the scratch arena, the guest stack) and
+ * the sequence of import calls with their arguments.
  *
  *   - The linked boot image (BBPROBE5, as runtime/b4s/loader.c reads it) is mapped at 0x800000000 with its
  *     relocations. Natively linked libc imports point into the image; the other function imports point into
@@ -88,6 +89,7 @@ typedef struct DtState {
     uint32_t mxcsr, pad;
     uint64_t pad2[2];
     B4SVec ymm[16] __attribute__((aligned(32)));
+    B4SX87 x87; /* not touched by dt_tramp.S: it goes through dt_fx_in / dt_fx_out (FXRSTOR / FXSAVE) */
 } DtState;
 _Static_assert(offsetof(DtState, rflags) == 128, "DtState layout");
 _Static_assert(offsetof(DtState, mxcsr) == 136, "DtState layout");
@@ -95,8 +97,11 @@ _Static_assert(offsetof(DtState, ymm) == 160, "DtState layout");
 
 DtState dt_in __attribute__((aligned(64)));
 DtState dt_out __attribute__((aligned(64)));
+uint8_t dt_fx_in[512] __attribute__((aligned(64)));  /* FXRSTOR image: x87 state from dt_in.x87 */
+uint8_t dt_fx_out[512] __attribute__((aligned(64))); /* FXSAVE after the guest code returned */
 uint64_t dt_target, dt_host_rsp;
 void dt_native_call(void);
+static void native_call(void); /* dt_native_call with the x87 state converted (below) */
 extern char dt_native_landing[];
 
 static const char *const GPR_NAME[16] = {"rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi",
@@ -109,8 +114,8 @@ extern const unsigned b4s_recomp_abi __attribute__((weak));
 
 static struct {
     int seeds, jobs, verbose, only_seed, escape_native, twin, mxcsr_modes, max_details, fork, import_na, data_import_na;
-    int flags_soft, native_ms, gen_ms, child_s;
-} cfg = {24, 1, 0, -1, 1, 0, 0, 3, 1, 0, 0, 0, 300, 3000, 300};
+    int flags_soft, native_ms, gen_ms, child_s, x87, x87_modes;
+} cfg = {24, 1, 0, -1, 1, 0, 0, 3, 1, 0, 0, 0, 300, 3000, 300, 1, 0};
 
 static __attribute__((noreturn, format(printf, 1, 2))) void die(const char *fmt, ...) {
     va_list ap;
@@ -279,8 +284,9 @@ static int code_readable(uint64_t a, uint64_t n) {
             return 1;
     return 0;
 }
-/* Does the instruction at guest rip require 16/32-byte aligned memory (so a #GP there is a misaligned
- * pointer from the inputs)? */
+/* Can the instruction at guest rip raise #GP for an operand value alone (so a native #GP there comes from
+ * the inputs, not from anything the game does)? 1: it needs 16/32-byte aligned memory (movaps & co.,
+ * legacy SSE m128, cmpxchg16b); 2: it rejects reserved bits (ldmxcsr, fxrstor, xrstor). 0: neither. */
 static int aligned_access_at(uint64_t rip) {
     if (!cs_disasm_fn) return 0;
     uint64_t n = 15;
@@ -295,6 +301,16 @@ static int aligned_access_at(uint64_t rip) {
     const char *m = insn->mnemonic;
     const int mem = strstr(insn->op_str, "xmmword ptr") || strstr(insn->op_str, "ymmword ptr");
     int r = 0;
+    static const char *const RESERVED[] = {"ldmxcsr", "vldmxcsr", "fxrstor", "fxrstor64", "xrstor", "xrstor64"};
+    for (size_t i = 0; i < sizeof RESERVED / sizeof *RESERVED; ++i)
+        if (!strcmp(m, RESERVED[i])) {
+            cs_free_fn(insn, 1);
+            return 2;
+        }
+    if (!strcmp(m, "cmpxchg16b") || !strcmp(m, "lock cmpxchg16b")) {
+        cs_free_fn(insn, 1);
+        return 1;
+    }
     for (size_t i = 0; i < sizeof ALIGNED / sizeof *ALIGNED; ++i)
         if (!strcmp(m, ALIGNED[i])) r = mem;
     if (!r && m[0] != 'v' && strstr(insn->op_str, "xmmword ptr")) { /* legacy SSE m128 operands must be aligned */
@@ -533,6 +549,7 @@ static const char *where(uint64_t a, char *buf, size_t n) {
 typedef struct {
     int index;       /* import index, -1: a call into the arena */
     uint64_t target; /* the trap slot or the arena address */
+    uint64_t ret;    /* the return address the emulated callee returns to */
     uint64_t regs[7]; /* rdi rsi rdx rcx r8 r9 rsp at the call */
     uint8_t xmm[4][16];
 } ImportCall;
@@ -568,6 +585,7 @@ static void on_signal(int sig, siginfo_t *si, void *ucv) {
         const uint64_t rsp = (uint64_t)gr[REG_RSP];
         uint64_t ret;
         memcpy(&ret, (void *)rsp, 8); /* rsp is valid: the call just pushed there */
+        c->ret = ret;
         gr[REG_RIP] = (greg_t)ret;
         gr[REG_RSP] = (greg_t)(rsp + 8);
         gr[REG_RAX] = gr[REG_RDX] = 0;
@@ -653,7 +671,7 @@ static void run_native(uint64_t target, const DtState *in, Outcome *o) {
     if (!sigsetjmp(j, 1)) {
         active_jmp = &j;
         arm_timer(cfg.native_ms);
-        dt_native_call();
+        native_call();
         disarm_timer();
         active_jmp = NULL;
         o->kind = RK_OK;
@@ -670,12 +688,42 @@ static B4SRecompCtx gctx __attribute__((aligned(64)));
 static sigjmp_buf gen_jmp;
 static Outcome *gen_o;
 static uint64_t gen_target;
+static unsigned module_abi; /* the generated module's b4s_recomp_abi (0: --twin) */
+
+/* The x87 state of DtState (contract layout: physical registers, st(i) = r[(TOP + i) & 7]) to and from an
+ * FXSAVE image (fcw at 0, fsw at 2, abridged tags at 4, MXCSR at 24, st(0)..st(7) at 32 + 16 i). */
+static void x87_to_fx(const DtState *s, uint8_t *fx) {
+    memset(fx, 0, 512);
+    memcpy(fx, &s->x87.fcw, 2);
+    memcpy(fx + 2, &s->x87.fsw, 2);
+    fx[4] = s->x87.ftw;
+    const uint32_t mxcsr = s->mxcsr & 0xFFFF;
+    memcpy(fx + 24, &mxcsr, 4);
+    const unsigned top = (s->x87.fsw >> 11) & 7;
+    for (unsigned i = 0; i < 8; ++i) memcpy(fx + 32 + 16 * i, s->x87.r[(top + i) & 7], 10);
+}
+static void fx_to_x87(const uint8_t *fx, B4SX87 *x) {
+    memset(x, 0, sizeof *x);
+    memcpy(&x->fcw, fx, 2);
+    memcpy(&x->fsw, fx + 2, 2);
+    x->ftw = fx[4];
+    const unsigned top = (x->fsw >> 11) & 7;
+    for (unsigned i = 0; i < 8; ++i)
+        if (x->ftw & (1u << ((top + i) & 7))) memcpy(x->r[(top + i) & 7], fx + 32 + 16 * i, 10);
+}
+/* Every native run: dt_in (with its x87 state) in, dt_out (with the x87 state FXSAVE saw) out. */
+static void native_call(void) {
+    x87_to_fx(&dt_in, dt_fx_in);
+    dt_native_call();
+    fx_to_x87(dt_fx_out, &dt_out.x87);
+}
 
 static void state_to_ctx(const DtState *s, B4SRecompCtx *c) {
     memcpy(c->gpr, s->gpr, sizeof c->gpr);
     c->rflags = s->rflags;
     c->mxcsr = s->mxcsr;
     memcpy(c->ymm, s->ymm, sizeof c->ymm);
+    c->x87 = s->x87;
 }
 static void ctx_to_state(const B4SRecompCtx *c, DtState *s) {
     memset(s, 0, sizeof *s);
@@ -683,6 +731,7 @@ static void ctx_to_state(const B4SRecompCtx *c, DtState *s) {
     s->rflags = c->rflags;
     s->mxcsr = c->mxcsr;
     memcpy(s->ymm, c->ymm, sizeof s->ymm);
+    s->x87 = c->x87;
 }
 static __attribute__((noreturn)) void gen_abort(int code) {
     disarm_timer();
@@ -705,6 +754,7 @@ void b4s_recomp_call(B4SRecompCtx *c, uint64_t target) {
         ImportCall *ic = &ilog[nilog++];
         ic->index = is_import_trap(target) ? (int)((target - FTRAP_BASE) / 16) : -1;
         ic->target = target;
+        memcpy(&ic->ret, (void *)c->gpr[B4S_RSP], 8);
         for (int i = 0; i < 6; ++i) ic->regs[i] = c->gpr[ARG_REG[i]];
         ic->regs[6] = c->gpr[B4S_RSP];
         for (int i = 0; i < 4; ++i) memcpy(ic->xmm[i], c->ymm[i].u8, 16);
@@ -721,21 +771,41 @@ void b4s_recomp_call(B4SRecompCtx *c, uint64_t target) {
     ctx_to_state(c, &dt_in);
     sanitize_flags(&dt_in);
     dt_target = target;
-    dt_native_call();
+    native_call();
     memcpy((void *)slot, &ret, 8);
     state_to_ctx(&dt_out, c);
 }
-/* Test version of b4s_recomp_escape: continue natively from rip (the guest returns through the landing pad
- * at the original return address), or stop the case (--no-escape-native). Never returns. */
+/* Test version of b4s_recomp_escape, or the case stops here (--no-escape-native).
+ * ABI 3 (c->escape_rsp set): as the runtime does, run natively from rip until the code returns to the
+ * escaping function's caller (the return address at [escape_rsp] is swapped for the landing pad meanwhile),
+ * leave c as after that return and return; the generated function then returns at once, and a generated
+ * caller goes on in generated code.
+ * Before ABI 3: the rest of the whole test runs natively (it returns through the landing pad at the test's
+ * own return address); never returns. */
 void b4s_recomp_escape(B4SRecompCtx *c, uint64_t rip) {
     Outcome *o = gen_o;
     if (!o) die("b4s_recomp_escape outside a generated run");
     if (!o->escapes++) o->escape_rip = rip;
     if (!cfg.escape_native) gen_abort(3);
+    if (module_abi >= 3 && c->escape_rsp) {
+        const uint64_t slot = c->escape_rsp, land = (uint64_t)dt_native_landing;
+        uint64_t ret;
+        memcpy(&ret, (void *)slot, 8);
+        memcpy((void *)slot, &land, 8);
+        ctx_to_state(c, &dt_in);
+        sanitize_flags(&dt_in);
+        dt_target = rip;
+        native_call();
+        memcpy((void *)slot, &ret, 8);
+        state_to_ctx(&dt_out, c);
+        c->rip = ret;
+        o->escaped_native = 1;
+        return;
+    }
     ctx_to_state(c, &dt_in);
     sanitize_flags(&dt_in);
     dt_target = rip;
-    dt_native_call();
+    native_call();
     o->st = dt_out;
     o->escaped_native = 1;
     gen_abort(4);
@@ -754,9 +824,11 @@ void dt_bridge_run_native(uint64_t gpr[16], uint64_t *rflags, uint32_t *mxcsr, B
     dt_in.rflags = *rflags;
     dt_in.mxcsr = *mxcsr;
     memcpy(dt_in.ymm, ymm, sizeof dt_in.ymm);
+    memset(&dt_in.x87, 0, sizeof dt_in.x87); /* the bridge has no x87 state yet: fninit's */
+    dt_in.x87.fcw = 0x037F;
     sanitize_flags(&dt_in);
     dt_target = target;
-    dt_native_call();
+    native_call();
     memcpy(gpr, dt_out.gpr, sizeof dt_out.gpr);
     *rflags = (dt_out.rflags & (FLAGS_IN | B4S_DF)) | 2;
     *mxcsr = dt_out.mxcsr;
@@ -767,6 +839,7 @@ void dt_bridge_import(uint32_t index, const uint64_t gpr[8], const void *vec, ui
     ImportCall *ic = &ilog[nilog++];
     ic->index = (int)index;
     ic->target = FTRAP_BASE + 16 * (uint64_t)index;
+    memcpy(&ic->ret, (const void *)rsp, 8);
     for (int i = 0; i < 6; ++i) ic->regs[i] = gpr[i];
     ic->regs[6] = rsp;
     for (int i = 0; i < 4; ++i) memcpy(ic->xmm[i], (const uint8_t *)vec + 16 * i, 16);
@@ -802,7 +875,7 @@ static int item_cmp(const void *a, const void *b) {
  * native side runs the original code, the generated side enters through b4s_recomp_test_enter, which only
  * needs the bridge's bookkeeping. Without the module's own b4s_recomp_src, the harness passes one built
  * from the list's sizes (s=) and the image's bytes, as the module would (the bridge's proposal). */
-static void bridge_setup(const Item *items, size_t n) {
+static void bridge_setup(const Item *items, size_t n, const char *image_path) {
     size_t count = 0;
     while (b4s_recomp_table[count].fn) ++count;
     const B4SRecompSrcInfo *src = b4s_recomp_src;
@@ -830,6 +903,8 @@ static void bridge_setup(const Item *items, size_t n) {
             memcpy(saved[i], (void *)(IMAGE_BASE + segs[i].addr), segs[i].size);
         }
     unsetenv("B4S_RECOMP_FUNCS");
+    setenv("B4S_RECOMP_BOOT", image_path, 1);  /* export names for the bridge's messages */
+    setenv("B4S_RECOMP_HOST_LIBC", "0", 1);    /* no host-libc routes: see dt_bridge.cpp */
     if (b4s_recomp_bridge_load_table(b4s_recomp_table, b4s_recomp_abi, src, NULL, "difftest"))
         die("the bridge did not take the table");
     for (uint64_t i = 0; i < nseg; ++i)
@@ -851,7 +926,7 @@ static void twin_fn(B4SRecompCtx *c) {
     ctx_to_state(c, &dt_in);
     sanitize_flags(&dt_in);
     dt_target = gen_target;
-    dt_native_call();
+    native_call();
     state_to_ctx(&dt_out, c);
 }
 
@@ -928,6 +1003,10 @@ static void gen_input(const Item *it, int seed, Input *in) {
     in->st.rflags = (rnext(&rin) & FLAGS_IN) | 0x202;
     static const uint32_t MODES[] = {0x9FC0, 0x3F80, 0x5F80, 0x7F80, 0x1FC0, 0x9F80};
     in->st.mxcsr = cfg.mxcsr_modes && seed % 8 == 7 ? MODES[rbelow(&rin, sizeof MODES / sizeof *MODES)] : 0x1F80;
+    /* x87: fninit's state (empty stack, control word 0x037F, as the ABI has at a call); --x87-modes: another
+     * rounding or precision control in one seed of eight */
+    static const uint16_t FCW[] = {0x0F7F, 0x077F, 0x0B7F, 0x027F, 0x007F};
+    in->st.x87.fcw = cfg.x87_modes && seed % 8 == 6 ? FCW[rbelow(&rin, sizeof FCW / sizeof *FCW)] : 0x037F;
     for (int i = 0; i < 16; ++i) {
         B4SVec *v = &in->st.ymm[i];
         switch (flavor == FLAVOR_FLOAT ? rbelow(&rin, 2) * 3 : rbelow(&rin, 4)) {
@@ -1082,6 +1161,27 @@ static int same_fault(const Outcome *a, const Outcome *b) {
     if (a->sig.sig == SIGSEGV || a->sig.sig == SIGBUS) return a->sig.addr == b->sig.addr;
     return 1; /* SIGFPE / SIGILL / SIGTRAP: the faulting instruction's address differs by construction */
 }
+/* Does the tested function store an x87 environment (fnstenv / fnsave)? Then memory where only the generated
+ * side holds zeros is the environment's instruction/data pointer fields, which the contract does not model. */
+static int cur_has_fenv;
+static int has_fenv_store(uint64_t off, unsigned size) {
+    if (!cs_disasm_fn || !size || !code_readable(IMAGE_BASE + off, size)) return 0;
+    CsInsn *insn = NULL;
+    const size_t n = cs_disasm_fn(cs_handle, (const uint8_t *)(IMAGE_BASE + off), size, IMAGE_BASE + off, 0, &insn);
+    int found = 0;
+    for (size_t i = 0; i < n && !found; ++i)
+        found = !strcmp(insn[i].mnemonic, "fnstenv") || !strcmp(insn[i].mnemonic, "fstenv") ||
+                !strcmp(insn[i].mnemonic, "fnsave") || !strcmp(insn[i].mnemonic, "fsave");
+    if (n) cs_free_fn(insn, n);
+    return found;
+}
+/* Every differing byte is 0 on the generated side (the unmodelled environment pointer fields). */
+static int env_only(const uint8_t *e, const uint8_t *g, size_t n) {
+    if (!cur_has_fenv) return 0;
+    for (size_t k = 0; k < n; ++k)
+        if (e[k] != g[k] && g[k]) return 0;
+    return 1;
+}
 static int f32_nan(uint32_t u) { return (u & 0x7f800000u) == 0x7f800000u && (u & 0x7fffffu); }
 static int f64_nan(uint64_t u) {
     return (u & 0x7ff0000000000000ull) == 0x7ff0000000000000ull && (u & 0xfffffffffffffull);
@@ -1140,6 +1240,10 @@ static void compare_memory(SeedResult *s) {
             continue;
         }
         char cls[40];
+        if (env_only(r->after + live_from, r->addr + live_from, r->size - live_from)) {
+            add_class(s->soft, sizeof s->soft, "x87-env");
+            continue;
+        }
         if (nan_only(r->after + live_from, r->addr + live_from, r->size - live_from)) snprintf(cls, sizeof cls, "mem-nan");
         else snprintf(cls, sizeof cls, "mem:%s", i == stack_region ? "stack" : r->name);
         report_mem(s, cls, r->name, first_live, (uint64_t)r->addr + first_live, count, r->after + first_live,
@@ -1151,7 +1255,7 @@ static void compare_memory(SeedResult *s) {
     uint64_t first = 0;
     uint8_t fe[16], fg[16];
     size_t favail = 0;
-    int nan_all = 1;
+    int nan_all = 1, env_all = cur_has_fenv;
     for (int pass = 0; pass < 2; ++pass) {
         const uint32_t n = pass ? ntouched : nnative;
         for (uint32_t i = 0; i < n; ++i) {
@@ -1169,6 +1273,7 @@ static void compare_memory(SeedResult *s) {
                 if (e[k] != g[k]) {
                     const uint64_t a = (uint64_t)mem + k;
                     if (!nan_word(e, g, k, PAGE)) nan_all = 0;
+                    if (g[k]) env_all = 0;
                     if (!count || a < first) {
                         first = a;
                         favail = PAGE - k < 16 ? PAGE - k : 16;
@@ -1179,9 +1284,45 @@ static void compare_memory(SeedResult *s) {
                 }
         }
     }
-    if (count) report_mem(s, nan_all ? "mem-nan" : "mem:arena", NULL, 0, first, count, fe, fg, favail);
+    if (count && env_all) add_class(s->soft, sizeof s->soft, "x87-env");
+    else if (count) report_mem(s, nan_all ? "mem-nan" : "mem:arena", NULL, 0, first, count, fe, fg, favail);
 }
 static unsigned cur_uflags; /* RFLAGS bits the function may leave undefined (from the list): soft */
+
+static int f80_nan(const uint8_t *r) {
+    uint16_t se;
+    uint64_t m;
+    memcpy(&m, r, 8);
+    memcpy(&se, r + 8, 2);
+    return (se & 0x7FFF) == 0x7FFF && (m << 1);
+}
+/* x87 (contract ABI 2): fcw, fsw (exception flags, condition codes, TOP), the abridged tags and every
+ * register the original left tagged. */
+static void compare_x87(SeedResult *s, const B4SX87 *n, const B4SX87 *g) {
+    if (n->fcw != g->fcw) {
+        add_class(s->classes, sizeof s->classes, "x87:fcw");
+        add_diff(s, "x87 fcw exp %#x got %#x", n->fcw, g->fcw);
+    }
+    const uint16_t fd = (n->fsw ^ g->fsw) & 0x7FFF; /* bit 15 (B) mirrors ES */
+    if (fd & 0x3800) add_class(s->classes, sizeof s->classes, "x87:top");
+    if (fd & 0x4700) add_class(s->classes, sizeof s->classes, "x87:cc");
+    if (fd & 0x00FF) add_class(s->classes, sizeof s->classes, "x87:fsw-exc");
+    if (fd) add_diff(s, "x87 fsw exp %#x got %#x", n->fsw, g->fsw);
+    if (n->ftw != g->ftw) {
+        add_class(s->classes, sizeof s->classes, "x87:ftw");
+        add_diff(s, "x87 ftw exp %#x got %#x", n->ftw, g->ftw);
+    }
+    const unsigned top = (n->fsw >> 11) & 7;
+    for (unsigned i = 0; i < 8; ++i) {
+        const unsigned r = (top + i) & 7;
+        if (!(n->ftw & (1u << r)) || !memcmp(n->r[r], g->r[r], 10)) continue;
+        char e[24], h[24];
+        hex_bytes(e, n->r[r], 10);
+        hex_bytes(h, g->r[r], 10);
+        add_class(s->classes, sizeof s->classes, f80_nan(n->r[r]) && f80_nan(g->r[r]) ? "x87-nan" : "x87:st");
+        add_diff(s, "x87 st(%u) (R%u) exp %s got %s (bytes little-endian)", i, r, e, h);
+    }
+}
 
 static void compare_state(SeedResult *s, const Input *in, const DtState *n, const DtState *g) {
     for (int r = 0; r < 16; ++r)
@@ -1230,6 +1371,7 @@ static void compare_state(SeedResult *s, const Input *in, const DtState *n, cons
         add_class(s->classes, sizeof s->classes, "mxcsr");
         add_diff(s, "mxcsr exp %#x got %#x", n->mxcsr, g->mxcsr);
     }
+    if (cfg.x87) compare_x87(s, &n->x87, &g->x87);
 }
 static void compare_imports(SeedResult *s) {
     s->imports = nnative_ilog;
@@ -1291,21 +1433,32 @@ static void test_seed(const Item *it, B4SRecompFn fn, int seed, SeedResult *s, I
     char dn[200], dg[200];
     describe(&on, dn, sizeof dn);
     describe(&og, dg, sizeof dg);
-    const int misaligned = on.kind == RK_FAULT && on.sig.sig == SIGSEGV && on.sig.code == SI_KERNEL &&
-                           !same_fault(&on, &og) && aligned_access_at(on.sig.rip);
-    if (on.kind == RK_TIMEOUT || on.kind == RK_IMPORT || on.overflow || misaligned ||
+    const int operand_gp = on.kind == RK_FAULT && on.sig.sig == SIGSEGV && on.sig.code == SI_KERNEL &&
+                           !same_fault(&on, &og) ? aligned_access_at(on.sig.rip) : 0;
+    /* a floating-point exception the inputs unmasked (random fcw / MXCSR loaded by the guest): the game
+     * keeps them masked, and the generated code does not model the traps */
+    const int fp_unmasked = on.kind == RK_FAULT && on.sig.sig == SIGFPE && on.sig.code >= FPE_FLTDIV &&
+                            !same_fault(&on, &og);
+    if (on.kind == RK_TIMEOUT || on.kind == RK_IMPORT || on.overflow || operand_gp || fp_unmasked ||
         (on.kind == RK_FAULT && on.sig.sig == SIGILL)) {
         /* cannot be judged: native never finished, reached an import it cannot use, a movaps-like access got a
-         * misaligned pointer from the inputs, or this CPU lacks an instruction */
+         * misaligned pointer or an ldmxcsr-like one reserved bits from the inputs, an FP trap the inputs
+         * unmasked, or this CPU lacks an instruction */
         s->status = S_NA;
         snprintf(s->classes, sizeof s->classes, "%s",
-                 on.kind == RK_TIMEOUT ? "timeout" : on.overflow ? "arena-overflow" : misaligned ? "misaligned"
+                 on.kind == RK_TIMEOUT ? "timeout" : on.overflow ? "arena-overflow"
+                 : operand_gp == 1 ? "misaligned" : operand_gp == 2 ? "reserved-bits" : fp_unmasked ? "fp-unmasked"
                  : on.kind == RK_IMPORT ? (on.import_data ? "data-import" : "import") : "native-sigill");
         if (on.kind == RK_IMPORT) add_diff(s, "%s", dn);
     } else if (og.kind == RK_ESCAPE && on.kind == RK_FAULT && on.sig.rip == og.escape_rip) {
         /* the generated code escapes exactly where the original faults (idiv by 0, misaligned movaps...) */
         s->status = S_NA;
         snprintf(s->classes, sizeof s->classes, "escape-at-fault");
+    } else if (og.kind == RK_ESCAPE && nilog && ilog[nilog - 1].ret == og.escape_rip) {
+        /* an emulated call returned where the lifter knows it cannot (__stack_chk_fail and other noreturn
+         * callees): the code after it is not part of the function */
+        s->status = S_NA;
+        snprintf(s->classes, sizeof s->classes, "noreturn-call");
     } else if (og.kind == RK_ESCAPE) {
         s->status = S_ESCAPE;
         snprintf(s->classes, sizeof s->classes, "escape");
@@ -1390,6 +1543,7 @@ static void test_function(const Item *it, Buf *out) {
                 break;
             }
     cur_uflags = it->uflags;
+    cur_has_fenv = has_fenv_store(it->off, it->size);
     bprintf(out, "{\"fn\":\"%" PRIx64 "\",\"leaf\":%d,\"uflags\":%u,\"globals\":%d", it->off, it->leaf, it->uflags, it->nglob);
     if (!fn) { bprintf(out, ",\"status\":\"nolift\"}\n"); return; }
 #ifdef DT_BRIDGE
@@ -1514,7 +1668,7 @@ static void run_all(const Item *items, size_t n, FILE *out) {
 static void usage(void) {
     fputs("usage: difftest --image boot-linked.bin [--list FILE | --fn HEX...] [--seeds N] [--seed S] [--jobs J]\n"
           "                [--out FILE] [--verbose] [--no-fork] [--no-escape-native] [--import-na] [--data-import-na]\n"
-          "                [--twin] [--flags-soft]\n"
+          "                [--twin] [--flags-soft] [--no-x87] [--x87-modes]\n"
           "                [--mxcsr-modes] [--native-ms N] [--gen-ms N] [--child-s N] [--details N] [--print-table]\n"
           "  --list: lines \"<hex image offset> [L] [u=<hex>] [s=<size>] [g=<hex>,<hex>...]\" (L: leaf, so any\n"
           "          b4s_recomp_call fails the case; u: RFLAGS bits the function may leave undefined, soft\n"
@@ -1553,6 +1707,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--import-na")) cfg.import_na = 1;
         else if (!strcmp(a, "--data-import-na")) cfg.data_import_na = 1;
         else if (!strcmp(a, "--flags-soft")) cfg.flags_soft = 1;
+        else if (!strcmp(a, "--no-x87")) cfg.x87 = 0;
+        else if (!strcmp(a, "--x87-modes")) cfg.x87_modes = 1;
         else if (!strcmp(a, "--twin")) cfg.twin = 1;
         else if (!strcmp(a, "--mxcsr-modes")) cfg.mxcsr_modes = 1;
         else if (!strcmp(a, "--native-ms")) cfg.native_ms = atoi(ARG());
@@ -1570,8 +1726,14 @@ int main(int argc, char **argv) {
     }
     if (!image) usage();
     if (!cfg.twin && !b4s_recomp_table) die("no b4s_recomp_table linked (use --twin to check the harness alone)");
-    if (!cfg.twin && &b4s_recomp_abi && b4s_recomp_abi != B4S_RECOMP_ABI)
+    if (!cfg.twin && &b4s_recomp_abi && (b4s_recomp_abi < 1 || b4s_recomp_abi > B4S_RECOMP_ABI))
         die("generated code has ABI %u, harness %u", b4s_recomp_abi, B4S_RECOMP_ABI);
+    /* x87 state is part of the context from ABI 2 on (ABI 1 code leaves it alone); the bridge has none yet */
+    module_abi = !cfg.twin && &b4s_recomp_abi ? b4s_recomp_abi : 0;
+    if (!cfg.twin && &b4s_recomp_abi && b4s_recomp_abi < 2) cfg.x87 = 0;
+#ifdef DT_BRIDGE
+    cfg.x87 = 0;
+#endif
     if (list) {
         FILE *f = fopen(list, "r");
         if (!f) die("cannot open %s", list);
@@ -1605,7 +1767,7 @@ int main(int argc, char **argv) {
     setup_signals();
     init_capstone();
 #ifdef DT_BRIDGE
-    if (!cfg.twin) bridge_setup(items, n);
+    if (!cfg.twin) bridge_setup(items, n, image);
 #endif
     _mm_setcsr(0x1F80);
     for (size_t i = 0; i < n; ++i)

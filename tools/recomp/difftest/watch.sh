@@ -4,13 +4,13 @@
 #
 #   tools/recomp/difftest/watch.sh [--loop SECONDS] [--bridge]
 #
-# Out dirs: every ~/ag/recomp/lift/out/<name>/ with a table.c, except symlinks (cur-*) and superseded
-# versions (leaf when leaf2 exists, all when all2 exists); *noflags* dirs (flags not materialized) run
-# with --flags-soft. leaf* runs in leaf mode, everything else in table mode (all its
-# functions; callees reached through b4s_recomp_call run natively). --bridge also runs bridge mode for
-# hot* dirs. A dir is re-run when its table.c or the harness (difftest.c) is newer than its last report. results/latest.txt gets a
-# summary line per report, then the full reports of the current dirs (hot*, leaf*, the rest), bridge
-# reports last.
+# Out dirs: every ~/ag/recomp/lift/out/<name>/ with a table.c, except symlinks (cur-*), superseded
+# versions (leaf when leaf2 exists, all when all2 exists) and the dirs LIFT's STATUS.txt lists after
+# "Obsolete:"; *noflags* dirs (flags not materialized) run with --flags-soft. leaf* runs in leaf mode,
+# everything else in table mode (all its functions; callees reached through b4s_recomp_call run
+# natively). --bridge also runs bridge mode for hot* dirs. A dir is re-run when its table.c or the
+# harness (difftest.c) is newer than its last report. results/latest.txt gets a summary line per current
+# dir, then their full reports (hot*, leaf*, the rest), bridge last.
 set -uo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 WORK=${DT_WORK:-$HOME/ag/recomp/difftest}
@@ -22,7 +22,7 @@ while [ $# -gt 0 ]; do
     case $1 in
     --loop) LOOP=$2; shift 2 ;;
     --bridge) BRIDGE=1; shift ;;
-    *) sed -n '2,13p' "$0"; exit 2 ;;
+    *) sed -n '2,14p' "$0"; exit 2 ;;
     esac
 done
 mkdir -p "$RESULTS" "$WORK/logs"
@@ -40,12 +40,18 @@ superseded() { # a higher numbered version (2 or more) of the same family has a 
     done
     return 1
 }
+obsolete() { # LIFT's STATUS.txt: "Obsolete: out/leaf out/all2 ..." (may span lines until a blank line)
+    [ -f "$LIFT_OUT/../STATUS.txt" ] || return 1
+    awk '/^Obsolete/ {on = 1} on && /^$/ {on = 0} on' "$LIFT_OUT/../STATUS.txt" |
+        grep -o 'out/[A-Za-z0-9_.-]*' | grep -qx "out/$1"
+}
 current_dirs() { # hot* first, then leaf*
     local d n
     for d in "$LIFT_OUT"/hot*/ "$LIFT_OUT"/leaf*/ "$LIFT_OUT"/*/; do
         n=$(basename "$d")
         [ -f "$d/table.c" ] && [ ! -L "${d%/}" ] || continue # cur-* are symlinks to numbered dirs
         superseded "$n" && continue
+        obsolete "$n" && continue
         echo "$n"
     done | awk '!seen[$0]++'
 }
@@ -69,13 +75,14 @@ compose_latest() {
     dirs=$(current_dirs)
     {
         echo "B4S difftest: latest results per lifter output ($(date '+%Y-%m-%d %H:%M'))"
-        echo "Summary per report below; then the full report (failure groups, reproducers, rerun commands)"
-        echo "of every current lifter output (superseded versions are only listed here)."
+        echo "Summary per current lifter output, then each one's full report (failure groups with a minimal"
+        echo "reproducer, its disassembly and generated C, rerun commands). Superseded outputs are left out."
         echo
-        for r in "$RESULTS"/*-latest.txt; do
-            [ -f "$r" ] || continue
-            t=$(basename "$r" -latest.txt)
-            printf '  %-16s %s\n' "$t" "$(sed -n 3p "$r")"
+        for suffix in "" "-bridge"; do
+            for n in $dirs; do
+                r=$RESULTS/$n$suffix-latest.txt
+                [ -f "$r" ] && printf '  %-20s %s\n' "$n$suffix" "$(sed -n 3p "$r")"
+            done
         done
         for suffix in "" "-bridge"; do
             for n in $dirs; do

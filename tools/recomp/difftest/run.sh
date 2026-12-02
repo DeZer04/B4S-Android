@@ -41,7 +41,8 @@ GEN_CFLAGS=${DT_GEN_CFLAGS:--O2 -ffp-contract=off -fno-strict-aliasing -fno-math
 PYLIB=${DT_PYLIB:-$WORK/pylib}
 BUILD=$WORK/build/$TAG
 RESULTS=$WORK/results
-mkdir -p "$BUILD/obj" "$RESULTS"
+OBJ=$WORK/build/obj # objects of generated files, shared by all tags (keyed by source path and flags)
+mkdir -p "$BUILD" "$OBJ" "$RESULTS"
 export PYTHONPATH=$PYLIB
 export DT_CAPSTONE=${DT_CAPSTONE:-$PYLIB/capstone/lib/libcapstone.so} # misaligned-access check
 
@@ -72,15 +73,15 @@ fi
 find "$OUT" -name '*.c' | sort > "$BUILD/sources.txt"
 [ -s "$BUILD/sources.txt" ] || { echo "difftest: no .c files under $OUT"; exit 1; }
 FLAGSUM=$(echo "$CC $GEN_CFLAGS ${INC[*]}" | md5sum | cut -c1-8)
-export CC GEN_CFLAGS BUILD FLAGSUM
+export CC GEN_CFLAGS OBJ FLAGSUM
 export INCS="${INC[*]}"
 compile_one() {
     local src=$1 obj
-    obj=$BUILD/obj/$(echo "$src" | md5sum | cut -c1-12)-$FLAGSUM.o
+    obj=$OBJ/$(echo "$src" | md5sum | cut -c1-12)-$FLAGSUM.o
     if [ ! -f "$obj" ] || [ "$src" -nt "$obj" ]; then
         # shellcheck disable=SC2086
-        $CC $GEN_CFLAGS $INCS -w -c "$src" -o "$obj.tmp" 2> "$obj.log" && mv "$obj.tmp" "$obj" || {
-            echo "difftest: compile failed: $src (log $obj.log)"; return 1; }
+        $CC $GEN_CFLAGS $INCS -w -c "$src" -o "$obj.$$.tmp" 2> "$obj.log" && mv "$obj.$$.tmp" "$obj" || {
+            echo "difftest: compile failed: $src (log $obj.log)" >&2; head -3 "$obj.log" >&2; return 1; }
     fi
     echo "$obj"
 }
@@ -88,10 +89,12 @@ export -f compile_one
 echo "difftest: compiling $(wc -l < "$BUILD/sources.txt") generated files with ${DT_CC_JOBS:-$JOBS} jobs"
 nice -n 10 xargs -P "${DT_CC_JOBS:-$JOBS}" -I{} bash -c 'compile_one "$@"' _ {} < "$BUILD/sources.txt" > "$BUILD/objects.txt"
 BIN=$BUILD/difftest
+# the harness and the bridge use this repo's contract header (the newest ABI; older modules are a prefix)
+HINC=(-I"$REPO/runtime/recomp/include" "${INC[@]}")
 $CC -c "$HERE/dt_tramp.S" -o "$BUILD/dt_tramp.o"
 if [ "$BRIDGE" = 1 ]; then
     # runtime/b4s/recomp_bridge.cpp against tools/recomp/bridge_test's FEX stand-in, glue in dt_bridge.cpp
-    BINC=(-I"$REPO/tools/recomp/bridge_test" -I"$REPO/runtime/b4s" "${INC[@]}")
+    BINC=(-I"$REPO/tools/recomp/bridge_test" -I"$REPO/runtime/b4s" "${HINC[@]}")
     $CC -O2 -g -Wall -DDT_BRIDGE "${BINC[@]}" -c "$HERE/difftest.c" -o "$BUILD/difftest.o"
     $CXX -std=c++20 -O1 -g -DB4S_RECOMP_BRIDGE_TEST "${BINC[@]}" -c "$REPO/runtime/b4s/recomp_bridge.cpp" -o "$BUILD/recomp_bridge.o"
     $CXX -std=c++20 -O1 -g -Wall -DB4S_RECOMP_BRIDGE_TEST "${BINC[@]}" -c "$HERE/dt_bridge.cpp" -o "$BUILD/dt_bridge.o"
@@ -99,7 +102,7 @@ if [ "$BRIDGE" = 1 ]; then
     $CXX -o "$BIN" "$BUILD/difftest.o" "$BUILD/dt_tramp.o" "$BUILD/recomp_bridge.o" "$BUILD/dt_bridge.o" \
         $(cat "$BUILD/objects.txt") -lm -ldl -lpthread
 else
-    $CC -O2 -g -Wall "${INC[@]}" -c "$HERE/difftest.c" -o "$BUILD/difftest.o"
+    $CC -O2 -g -Wall "${HINC[@]}" -c "$HERE/difftest.c" -o "$BUILD/difftest.o"
     # shellcheck disable=SC2046
     $CC -o "$BIN" "$BUILD/difftest.o" "$BUILD/dt_tramp.o" $(cat "$BUILD/objects.txt") -lm -ldl
 fi
@@ -108,6 +111,7 @@ fi
 "$BIN" --print-table > "$BUILD/table.txt"
 MANIFEST=$(find "$OUT" -maxdepth 2 -name 'manifest.jsonl' -size +0 | head -1)
 PICK=(--candidates "$CAND" --table "$BUILD/table.txt")
+[ -n "$MANIFEST" ] && PICK+=(--manifest "$MANIFEST")
 [ "$BRIDGE" = 1 ] && [ -n "$MANIFEST" ] && PICK+=(--skip-escapes "$MANIFEST")
 if [ -n "$LIST" ]; then
     python3 "$HERE/pick.py" "${PICK[@]}" --mode list --list "$LIST" > "$BUILD/list.txt"
