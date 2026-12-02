@@ -3,6 +3,7 @@
 #   tools/phone/app_bench_arms.sh <COOL celsius, 0 = no wait> <label>[=<"KEY=V KEY=V">] ...
 # e.g. app_bench_arms.sh 0 ab-top200="B4S_RECOMP=/sdcard/B4S/boot/recomp.so B4S_RECOMP_FUNCS=..." ab-fex
 # Every arm also gets BB_FRAME_STATS=1. Labels become build/phone-logs/<date>-<label>.
+# An APK that carries librecomp.so runs it by default: a FEX-only arm needs B4S_RECOMP=none.
 export SERIAL=${SERIAL:-6018c441} MSYS_NO_PATHCONV=1
 cd "$(dirname "$0")/../.." || exit 1
 DAY=$(date +%Y%m%d)

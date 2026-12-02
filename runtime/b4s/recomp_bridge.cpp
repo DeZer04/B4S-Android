@@ -1669,6 +1669,10 @@ extern "C" void b4s_recomp_bridge_init(void) {
   if (!path || !*path) {
     return;
   }
+  if (!strcmp(path, "none")) {
+    Log("recomp: B4S_RECOMP=none: the game runs under FEX only");
+    return;
+  }
   const std::string local = Stage(path);
   if (local.empty()) {
     Warn("recomp: B4S_RECOMP=%s not loaded: the game runs under FEX only", path);

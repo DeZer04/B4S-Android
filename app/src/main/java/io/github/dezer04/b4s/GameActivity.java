@@ -104,6 +104,11 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         final File gpuDir = new File(getFilesDir(), "gpu");
         if (!gpuDir.isDirectory() && !gpuDir.mkdirs()) Log.w(TAG, "cannot create the GPU cache folder");
         setenv("BB_GPU_USER_DIR", gpuDir.getPath());
+        // The recompiled game code (tools/recomp/build_module.sh), when the APK carries it as librecomp.so:
+        // the game's functions run natively, under FEX only what the module leaves out. env.txt can point
+        // B4S_RECOMP at another module or turn it off (B4S_RECOMP=none).
+        final File recomp = new File(getApplicationInfo().nativeLibraryDir, "librecomp.so");
+        if (recomp.isFile()) setenv("B4S_RECOMP", recomp.getPath());
         // The GPU driver: the bundled Turnip (or the player's) through libadrenotools, whose hooks are
         // in nativeLibraryDir; without one, the phone's own driver (Vulkan 1.3 or newer is needed).
         try {
