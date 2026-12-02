@@ -122,7 +122,13 @@ void b4s_recomp_escape(B4SRecompCtx *c, uint64_t rip);
 #define B4S_STU(addr, src, n) memcpy(B4S_PTR(void, addr), &(src), (n))
 
 /* The table a generated module exports: `const B4SRecompEntry b4s_recomp_table[]` (sorted by image
- * offset, terminated by {0, 0}) and `const unsigned b4s_recomp_abi = B4S_RECOMP_ABI;`. */
+ * offset, terminated by {0, 0}) and `const unsigned b4s_recomp_abi = B4S_RECOMP_ABI;`.
+ * Optional exports (the runtime checks for them; formats in docs/research/recomp-bridge.md):
+ * `b4s_recomp_src` (size and hash of the bytes each function was lifted from: functions whose bytes
+ * differ in memory are not used) and `b4s_recomp_variants` (versions of functions lifted from patched
+ * bytes, picked by the same hash). An offset that has variants is reached only through b4s_recomp_call,
+ * never by a direct call from generated code. Generated code passes c (and so c->runtime) unchanged to
+ * everything it calls. */
 typedef struct B4SRecompEntry {
     uint64_t image_offset;
     B4SRecompFn fn;
