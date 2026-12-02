@@ -433,7 +433,10 @@ def main():
                          '(b4s_recomp_variants[]); calls to them then go through b4s_recomp_call')
     ap.add_argument('--loader-variants', action='store_true',
                     help="also lift the runtime loader's own fixed-byte patches (runtime/b4s/loader.c: "
-                         'B4S_DELTA_LIMIT 3..16 and B4S_FPS30 in the frame-rate setter, --unlock-fps) as variants')
+                         'B4S_DELTA_LIMIT 3..16 and B4S_FPS30 in the frame-rate setter, --unlock-fps, and the '
+                         'B4S_LABEL_SLEEP GPU label waits) as variants')
+    ap.add_argument('--no-label-variants', action='store_true',
+                    help='leave the GPU label waits out of --loader-variants (as before all7c)')
     ap.add_argument('--emitted-scope', choices=('selected', 'all'), default='selected',
                     help="'all': direct calls use g_ for every known function (link with a full output)")
     a = ap.parse_args()
@@ -464,7 +467,8 @@ def main():
     emitted = frozenset(starts if a.emitted_scope == 'all' else (s for s, _ in sel))
     sources = [(Path(p).name, read_patches(p)) for p in a.patches]
     if a.loader_variants:
-        sources += loader_patches(load_reader(a.eboot, a.image)[1], sel)
+        sources += [x for x in loader_patches(load_reader(a.eboot, a.image)[1], sel)
+                    if not (a.no_label_variants and x[0] == 'loader B4S_LABEL_SLEEP')]
     variants = patch_variants(sources, sel, fde, a.eboot, a.image) if sources else {}
     if variants:   # the bridge picks original or variant at load time: no direct calls to these offsets
         emitted = emitted - frozenset(s for s, _ in variants)

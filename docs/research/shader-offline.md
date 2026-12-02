@@ -153,6 +153,65 @@ player's device, or on the player's own PC. It never goes into git or the APK.
    - (c) Optional: run step 3 inside Prepare instead of the first start. That needs a Vulkan device and the renderer's Profile in the launcher process, so step 3 as is comes first.
 5. **Moving SPIR-V between devices:** only between identical profiles. The Profile bytes are stored in the cache (`profile.bin`), and the recipe is the portable part.
 
+## Prepare helper: concrete plan (for the launcher; the main session implements it)
+
+**Native, in libmain.**
+- JNI entry: `b4s_shader_prepare(recipe_zip, out_dir)`, called from the launcher's Prepare step.
+- Why not Java:
+  - the game's files may sit inside the PKG (`B4S_PKG_FDS` / `B4S_PKG_INDEX`, launcher-pkg.md);
+  - `runtime/b4s/pkgfs.c` already reads them (AES-XTS, zlib, block cache);
+  - it inflates the 100 shader archives (1.9 GB) about 2× faster than `java.util.zip.Inflater`.
+- Port of `tools/shader/spk_pack.py`, about 150 lines of C:
+  - ARC v7 entries;
+  - one zlib inflate per package;
+  - a scan for `s_mov_b32 vcc_hi` + the `OrbShdr` footer.
+- Only the programs named in the recipe are kept. Their hashes come from each `.meta`'s `Info::pgm_hash` (the `.meta` names are permutation hashes).
+
+**Files.** The GCN code and the recipe do not depend on the driver, so both driver dirs (`files/gpu`, `files/gpu-system`) share them.
+
+| file | content |
+|---|---|
+| `files/shaders/gcn_shaders.bin` | BBGCN002 subset for the recipe (~7 MB for 2,580 programs) |
+| `files/shaders/gcn_shaders.stamp` | sizes and mtimes of the source archives: rebuild only when the game files change |
+| `files/shaders/recipe.zip` | the permutations (`*.meta`) and pipelines (`*.key`) to prebuild |
+
+- GameActivity sets `BB_GCN_SHADERS` and `BB_SHADER_RECIPE` to these paths when both exist.
+- The renderer then runs `PrebuildFromRecipe` at the next start, once per recipe and device profile.
+
+**The player's own cache becomes a recipe.**
+- The runtime already writes one `.meta` per permutation and one `g_<hash>.key` / `c_<hash>.key` per pipeline into `files/gpu[-system]/cache/<serial>/`.
+- `PrebuildFromRecipe` reads exactly those names from a zip, so the export is a plain zip of `*.meta` and `*.key` (Java `ZipOutputStream`; no `.spv`).
+- Phone metas are version 0x109 (arm64 walker bytecode). The recipe reader accepts them (`LoadShaderMeta` with sharps: 0x109, 9 and 8) and ignores the walker bytes.
+- **When:**
+  - at Prepare when a cache exists and is newer than `recipe.zip`;
+  - and right before the launcher switches the GPU driver, so the other driver's first start prebuilds what this one already knew.
+- Recipes merge by file name: a permutation hash names the same `.meta` everywhere. So an imported recipe (the PC release's) and the player's own recipe can be combined in one zip.
+
+**What invalidates what.**
+- **Driver or Profile change** (driver update, Turnip ↔ system driver, a different phone): the cache's `profile.bin` no longer matches.
+  - WarmUp wipes the cache, `recipe.done` included.
+  - `PrebuildFromRecipe` runs again at the next start and translates for the new profile.
+  - Turnip and the system driver also have separate dirs (`gpu` / `gpu-system`).
+- **New recipe:** the recipe id hashes the zip's entries and the binary/meta/key versions. A changed zip, or a runtime update that bumps a version, re-runs the prebuild.
+- **Game update:** the stamp changes, so `gcn_shaders.bin` is rebuilt. Programs whose hash changed are no longer found ("not in game files"), and the prebuild skips them.
+
+**Time (estimate for the Poco X6):**
+- Prepare: ~2-6 s.
+- First start after Prepare: translation ~3 s + pipeline creation ~3 s on 4 threads (`BB_WARMUP_THREADS=4`). With the serial default, ~10 + ~10 s.
+- Every later start: WarmUp only. Today 17-25 s for ~970 pipelines; ~6 s expected with 4 threads (to be measured; A/B below).
+
+**Warm-up threads (renderer, implemented):**
+- `BB_WARMUP_THREADS=N` (1..8, default 1: unchanged serial loops) switches three things to N workers:
+  - WarmUp's pipeline creation;
+  - `PrebuildFromRecipe`'s translation;
+  - `PrebuildFromRecipe`'s pipeline creation.
+- Workers name themselves `bb:WarmupN` and keep to the fastest cores they may use (highest `cpuinfo_max_freq` within their affinity).
+- The calling thread (the GPU command thread at start-up) only prepares and waits.
+- `BB_WARMUP_FIRST=<file of hex program hashes>`: pipelines using those programs are created first. Today there are no hit counts in the cache; a GPU profile's hot list works.
+- Logged as `warm-up: N pipelines in X ms on T threads (cache|recipe; prepare P ms, create C ms)`. The serial path logs `on 1 threads`, so A/B logs compare directly.
+- The SRT walker buffer (one per process, written by translation and by cache loads) now takes a lock (flatten_extended_userdata_pass.cpp), so parallel translation cannot interleave walker code.
+- A start that crashes during parallel translation leaves `recipe.attempt = "<id> parallel"`. The next start then translates one shader at a time, so the serial attempt marker can name the bad shader.
+
 ## Interface with DRAW (nDraw native front end)
 - **Agreed key:** code hash (the OrbShdr hash) + stage + InputLayout elements + IRO; no guest pointers.
 - The translator already gives everything except the slot-addressed layout: the per-permutation resource lists (`Info::buffers/images/samplers` with their sharp locations), the user-data mask, and the vertex attributes from the fetch data.

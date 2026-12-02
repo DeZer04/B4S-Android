@@ -188,6 +188,14 @@ private:
                                                 Shader::SwStage l_stage);
     void PrebuildFromRecipe();
 
+    /// B4S BB_WARMUP_THREADS (vk_pipeline_serialization.cpp): cached pipelines are prepared (key,
+    /// stage metas, shader modules) on the calling thread, then created by the driver on worker
+    /// threads on the big cores, pipelines of BB_WARMUP_FIRST's programs first.
+    struct PreloadJob;
+    bool PreparePreload(Serialization::Archive& ar, bool compute, PreloadJob& job);
+    u32 PreloadParallel(std::vector<std::vector<u8>>& blobs, u32 threads, u32& damaged,
+                        const char* what, std::vector<u8>* created = nullptr);
+
 public:
     [[nodiscard]] bool IsPipelineCacheDirty() const {
         return num_new_pipelines > 0;

@@ -1,17 +1,24 @@
 // SPDX-FileCopyrightText: Copyright 2025-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <miniz.h>
+#if defined(__linux__)
+#include <sched.h>
+#endif
 #include "common/hash.h"
 #include "common/serdes.h"
+#include "common/thread.h"
 #include "core/emulator_settings.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/frontend/fetch_shader.h"
@@ -469,7 +476,277 @@ struct GcnPack {
     }
 };
 
+/// B4S BB_WARMUP_THREADS=<1..8> (default 1: the serial loops as before): threads that create the
+/// cached and recipe pipelines in the driver, and translate recipe shaders.
+u32 WarmupThreads() {
+    const char* env = std::getenv("BB_WARMUP_THREADS");
+    if (!env || !*env) {
+        return 1;
+    }
+    return std::clamp<u32>(u32(std::strtoul(env, nullptr, 10)), 1u, 8u);
+}
+
+/// B4S BB_WARMUP_FIRST=<file>: hex program hashes (any whitespace-separated tokens, e.g. a GPU profile's
+/// list of hot shaders); pipelines using one of these programs are created first.
+std::unordered_set<u64> WarmupFirst() {
+    std::unordered_set<u64> hot;
+    const auto path = EnvPath("BB_WARMUP_FIRST");
+    if (path.empty()) {
+        return hot;
+    }
+    std::ifstream file{path};
+    std::string token;
+    while (file >> token) {
+        char* end{};
+        const u64 value = std::strtoull(token.c_str(), &end, 16);
+        if (end != token.c_str() && value) {
+            hot.insert(value);
+        }
+    }
+    return hot;
+}
+
+/// A warm-up worker: named, and kept on the fastest cores the thread may use (the CPUs with the
+/// highest cpuinfo_max_freq within its affinity; Poco X6: the four Cortex-A78). Placement is asked
+/// within the allowed set, so it cannot fail for a cpuset reason (big-core-placement.md).
+void PlaceWarmupWorker(u32 index) {
+    Common::SetCurrentThreadName(fmt::format("bb:Warmup{}", index).c_str());
+#if defined(__linux__)
+    cpu_set_t allowed;
+    CPU_ZERO(&allowed);
+    if (sched_getaffinity(0, sizeof(allowed), &allowed) != 0) {
+        return;
+    }
+    long best = 0;
+    cpu_set_t fast;
+    CPU_ZERO(&fast);
+    for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
+        if (!CPU_ISSET(cpu, &allowed)) {
+            continue;
+        }
+        char path[96];
+        std::snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", cpu);
+        std::ifstream file{path};
+        long freq = 0;
+        if (!(file >> freq)) {
+            continue;
+        }
+        if (freq > best) {
+            best = freq;
+            CPU_ZERO(&fast);
+        }
+        if (freq == best) {
+            CPU_SET(cpu, &fast);
+        }
+    }
+    if (best && CPU_COUNT(&fast) < CPU_COUNT(&allowed)) {
+        sched_setaffinity(0, sizeof(fast), &fast);
+    }
+#endif
+}
+
+double MsSince(std::chrono::steady_clock::time_point start) {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+}
+
 } // namespace
+
+struct PipelineCache::PreloadJob {
+    bool ready = false;
+    bool compute = false;
+    bool hot = false;
+    bool failed = false;
+    GraphicsPipelineKey gkey{};
+    ComputePipelineKey ckey{};
+    GraphicsPipeline::SerializationSupport gdata{};
+    ComputePipeline::SerializationSupport cdata{};
+    std::array<const Shader::Info*, MaxShaderStages> infos{};
+    std::array<Shader::RuntimeInfo, MaxShaderStages> runtime_infos{};
+    std::optional<Shader::Gcn::FetchShaderData> fetch{};
+    std::array<vk::ShaderModule, MaxShaderStages> modules{};
+    std::unique_ptr<GraphicsPipeline> graphics;
+    std::unique_ptr<ComputePipeline> compute_pipeline;
+};
+
+/// LoadGraphicsPipeline / LoadComputePipeline up to the pipeline object: the key, the stage metas and
+/// their shader modules (program_cache, on this thread), captured for a worker to create.
+bool PipelineCache::PreparePreload(Serialization::Archive& ar, bool compute, PreloadJob& job) {
+    const auto reset = [this] {
+        sel.infos.fill(nullptr);
+        sel.modules.fill(nullptr);
+        sel.fetch_shader.reset();
+    };
+    job.compute = compute;
+    if (compute) {
+        compute_key.Deserialize(ar);
+        job.cdata.Deserialize(ar);
+        std::vector<u8> meta_blob;
+        Storage::DataBase::Instance().Load(Storage::BlobType::ShaderMeta,
+                                           fmt::format("{:#018x}", compute_key.value), meta_blob);
+        if (meta_blob.empty()) {
+            reset();
+            return false;
+        }
+        Serialization::Archive meta_ar{std::move(meta_blob)};
+        if (!LoadPipelineStage(meta_ar, 0)) {
+            reset();
+            return false;
+        }
+        job.ckey = compute_key;
+    } else {
+        sel.graphics_key.Deserialize(ar);
+        job.gdata.Deserialize(ar);
+        for (int stage_idx = 0; stage_idx < MaxShaderStages; ++stage_idx) {
+            const auto hash = sel.graphics_key.stage_hashes[stage_idx];
+            if (!hash) {
+                continue;
+            }
+            std::vector<u8> meta_blob;
+            Storage::DataBase::Instance().Load(Storage::BlobType::ShaderMeta,
+                                               fmt::format("{:#018x}", hash), meta_blob);
+            if (meta_blob.empty()) {
+                reset();
+                return false;
+            }
+            Serialization::Archive meta_ar{std::move(meta_blob)};
+            if (!LoadPipelineStage(meta_ar, stage_idx)) {
+                reset();
+                return false;
+            }
+        }
+        job.gkey = sel.graphics_key;
+    }
+    job.infos = sel.infos;
+    job.runtime_infos = sel.runtime_infos;
+    job.fetch = sel.fetch_shader;
+    job.modules = sel.modules;
+    reset();
+    return true;
+}
+
+/// The pipelines of `blobs` (PipelineKey blobs) into graphics_pipelines / compute_pipelines: prepared
+/// here, created by `threads` workers (the calling thread, the GPU command thread at start-up, only
+/// waits), inserted here in blob order. Damaged entries (corrupt data, rejected by the driver) count
+/// in `damaged` as in the serial loop. created[i] = 1 for each blob whose pipeline was inserted.
+u32 PipelineCache::PreloadParallel(std::vector<std::vector<u8>>& blobs, u32 threads, u32& damaged,
+                                   const char* what, std::vector<u8>* created) {
+    const auto started = std::chrono::steady_clock::now();
+    const auto first = WarmupFirst();
+    std::vector<PreloadJob> jobs(blobs.size());
+    std::vector<u32> order;
+    order.reserve(blobs.size());
+    if (created) {
+        created->assign(blobs.size(), 0);
+    }
+    for (size_t i = 0; i < blobs.size(); ++i) {
+        try {
+            Serialization::Archive ar{std::move(blobs[i])};
+            Serialization::Reader pldata{ar};
+            u32 version{}, is_compute{};
+            pldata.Read(version);
+            if (version != Serialization::PipelineKeyVersion) {
+                continue;
+            }
+            pldata.Read(is_compute);
+            if (!PreparePreload(ar, is_compute != 0, jobs[i])) {
+                continue;
+            }
+        } catch (const std::exception& e) {
+            if (damaged++ == 0) {
+                LOG_WARNING(Render, "Pipeline cache: damaged entry ({})", e.what());
+            }
+            sel.infos.fill(nullptr);
+            sel.modules.fill(nullptr);
+            sel.fetch_shader.reset();
+            continue;
+        }
+        auto& job = jobs[i];
+        job.ready = true;
+        for (const Shader::Info* info : job.infos) {
+            job.hot |= info && first.contains(info->pgm_hash);
+        }
+        order.push_back(u32(i));
+    }
+    std::stable_partition(order.begin(), order.end(), [&](u32 i) { return jobs[i].hot; });
+    const u32 num_hot = u32(std::count_if(order.begin(), order.end(), [&](u32 i) { return jobs[i].hot; }));
+    const double prepare_ms = MsSince(started);
+
+    const auto create_started = std::chrono::steady_clock::now();
+    std::atomic<size_t> next{0};
+    std::atomic<u32> hot_left{num_hot};
+    std::atomic<u64> hot_us{0};
+    const auto worker = [&](u32 index) {
+        PlaceWarmupWorker(index);
+        for (size_t k; (k = next.fetch_add(1, std::memory_order_relaxed)) < order.size();) {
+            auto& job = jobs[order[k]];
+            try {
+                if (job.compute) {
+                    job.compute_pipeline = std::make_unique<ComputePipeline>(
+                        instance, scheduler, desc_heap, profile, *pipeline_cache, job.ckey,
+                        *job.infos[0], job.modules[0], job.cdata, true);
+                } else {
+                    job.graphics = std::make_unique<GraphicsPipeline>(
+                        instance, scheduler, desc_heap, profile, job.gkey, *pipeline_cache, job.infos,
+                        job.runtime_infos, job.fetch, job.modules, job.gdata, true);
+                }
+            } catch (const std::exception&) {
+                job.failed = true;
+            }
+            if (job.hot && hot_left.fetch_sub(1) == 1) {
+                hot_us = u64(MsSince(create_started) * 1000.0);
+            }
+        }
+    };
+    const u32 workers = std::max<u32>(1, std::min<u32>(threads, u32(order.size())));
+    std::vector<std::thread> pool;
+    pool.reserve(workers);
+    for (u32 j = 0; j < workers; ++j) {
+        pool.emplace_back(worker, j);
+    }
+    for (auto& thread : pool) {
+        thread.join();
+    }
+    const double create_ms = MsSince(create_started);
+
+    u32 loaded = 0;
+    for (size_t i = 0; i < jobs.size(); ++i) {
+        auto& job = jobs[i];
+        if (!job.ready) {
+            continue;
+        }
+        if (job.failed) {
+            if (damaged++ == 0) {
+                LOG_WARNING(Render, "Pipeline cache: damaged entry (rejected by the driver)");
+            }
+            continue;
+        }
+        if (job.compute) {
+            const auto [it, is_new] = compute_pipelines.try_emplace(job.ckey);
+            if (!is_new) {
+                continue;
+            }
+            it.value() = std::move(job.compute_pipeline);
+        } else {
+            const auto [it, is_new] = graphics_pipelines.try_emplace(job.gkey);
+            if (!is_new) {
+                continue;
+            }
+            it.value() = std::move(job.graphics);
+        }
+        ++loaded;
+        if (created) {
+            (*created)[i] = 1;
+        }
+    }
+    std::printf("warm-up: %u pipelines in %.0f ms on %u threads (%s; prepare %.0f ms, create %.0f ms",
+                loaded, MsSince(started), workers, what, prepare_ms, create_ms);
+    if (num_hot) {
+        std::printf("; %u of BB_WARMUP_FIRST's first, ready after %.0f ms", num_hot, hot_us.load() / 1000.0);
+    }
+    std::printf(")\n");
+    std::fflush(stdout);
+    return loaded;
+}
 
 void PipelineCache::PrebuildFromRecipe() {
     auto& db = Storage::DataBase::Instance();
@@ -526,7 +803,13 @@ void PipelineCache::PrebuildFromRecipe() {
     const auto attempt = dir / "recipe.attempt";
     const auto bad_list = dir / "recipe.bad";
     std::unordered_set<u32> bad;
-    if (const auto text = ReadText(attempt); text.starts_with(id_text + " ")) {
+    // B4S BB_WARMUP_THREADS: shaders are translated on several threads; a start that died while they
+    // ran (attempt "<id> parallel") cannot name the shader, so this start translates one by one and
+    // the serial attempt marker finds it.
+    u32 warmup_threads = WarmupThreads();
+    if (const auto text = ReadText(attempt); text.starts_with(id_text + " parallel")) {
+        warmup_threads = 1;
+    } else if (text.starts_with(id_text + " ")) {
         WriteText(bad_list, text + "\n", true);
     }
     {
@@ -588,6 +871,25 @@ void PipelineCache::PrebuildFromRecipe() {
 
     std::unordered_set<u64> built;
     u32 n_built = 0, n_theirs = 0, n_missing = 0, n_skipped = 0, n_failed = 0, seen = 0;
+    // B4S BB_WARMUP_THREADS > 1: entries are read and checked here, translated on worker threads,
+    // then checked and stored here in recipe order (the serial loop's steps, split).
+    struct Pending {
+        u32 index{};
+        u64 perm_hash{};
+        size_t perm_idx{};
+        u64 pgm{};
+        Shader::Info rec{};
+        Shader::StageSpecialization spec{};
+        std::vector<Shader::Info::ReplaySharp> sharps;
+        std::array<u32, Shader::ShaderParams::NumShaderUserData> user_data{};
+        std::span<const u32> code;
+        Shader::RuntimeInfo runtime_info{};
+        Shader::Backend::Bindings binding{};
+        std::optional<Shader::Info> info;
+        std::vector<u32> spv;
+        bool missed = false;
+    };
+    std::vector<std::unique_ptr<Pending>> pending;
     for (u32 i = 0; i < files; ++i) {
         mz_zip_archive_file_stat stat{};
         if (!mz_zip_reader_file_stat(&zip, i, &stat) ||
@@ -657,6 +959,23 @@ void PipelineCache::PrebuildFromRecipe() {
             runtime_info.hw.gs.vs_copy = copy->second;
         }
 
+        if (warmup_threads > 1) {
+            auto entry = std::make_unique<Pending>();
+            entry->index = i;
+            entry->perm_hash = perm_hash;
+            entry->perm_idx = perm_idx;
+            entry->pgm = pgm;
+            entry->rec = std::move(rec);
+            entry->spec = std::move(spec);
+            entry->sharps = std::move(sharps);
+            entry->user_data = user_data;
+            entry->code = code->second;
+            entry->runtime_info = runtime_info;
+            entry->binding = binding;
+            pending.push_back(std::move(entry));
+            continue;
+        }
+
         WriteText(attempt, fmt::format("{} {}", id_text, i));
         const Shader::Info::Replay replay{&rec.flattened_ud_buf, &spec.fetch_shader_data, sharps};
         Shader::Info::any_replay.store(true, std::memory_order_relaxed); // before the TLS (B4S)
@@ -699,11 +1018,83 @@ void PipelineCache::PrebuildFromRecipe() {
         built.insert(perm_hash);
         ++n_built;
     }
+    if (!pending.empty()) {
+        WriteText(attempt, id_text + " parallel");
+        Shader::Info::any_replay.store(true, std::memory_order_relaxed); // before the TLS (B4S)
+        const auto translate_started = std::chrono::steady_clock::now();
+        std::atomic<size_t> next{0};
+        const auto worker = [&](u32 index) {
+            PlaceWarmupWorker(index);
+            Shader::Pools worker_pools;
+            for (size_t k; (k = next.fetch_add(1, std::memory_order_relaxed)) < pending.size();) {
+                Pending& p = *pending[k];
+                const Shader::ShaderParams params{.user_data = p.user_data, .code = p.code, .hash = p.pgm};
+                const Shader::Info::Replay replay{&p.rec.flattened_ud_buf, &p.spec.fetch_shader_data,
+                                                  p.sharps};
+                Shader::Info::replay = &replay;
+                p.info.emplace(p.rec.hw_stage, p.rec.sw_stage, params);
+                try {
+                    auto program = Shader::TranslateProgram(params.code, worker_pools, *p.info,
+                                                            p.runtime_info, profile);
+                    p.spv = Shader::Backend::SPIRV::EmitSPIRV(profile, p.runtime_info, program, p.binding);
+                } catch (const std::exception&) {
+                    p.spv.clear();
+                }
+                p.missed = replay.missed;
+                Shader::Info::replay = nullptr;
+                worker_pools.ReleaseContents();
+            }
+        };
+        const u32 workers = std::max<u32>(1, std::min<u32>(warmup_threads, u32(pending.size())));
+        std::vector<std::thread> pool;
+        for (u32 j = 0; j < workers; ++j) {
+            pool.emplace_back(worker, j);
+        }
+        for (auto& thread : pool) {
+            thread.join();
+        }
+        std::printf("warm-up: %zu recipe shaders translated in %.0f ms on %u threads\n", pending.size(),
+                    MsSince(translate_started), workers);
+        for (const auto& entry : pending) {
+            Pending& p = *entry;
+            const Shader::Info& info = *p.info;
+            const bool same = !p.spv.empty() && !p.missed && !info.translation_failed &&
+                              info.buffers.size() == p.rec.buffers.size() &&
+                              info.images.size() == p.rec.images.size() &&
+                              info.samplers.size() == p.rec.samplers.size() &&
+                              info.fmasks.size() == p.rec.fmasks.size() &&
+                              info.ud_mask.mask == p.rec.ud_mask.mask &&
+                              info.has_fetch_shader == p.rec.has_fetch_shader &&
+                              info.flattened_ud_buf.size() == p.rec.flattened_ud_buf.size();
+            if (!same) {
+                ++n_failed;
+                continue;
+            }
+            auto [result, module] = instance.GetDevice().createShaderModule(
+                {.codeSize = p.spv.size() * sizeof(u32), .pCode = p.spv.data()});
+            if (result != vk::Result::eSuccess) {
+                ++n_failed;
+                continue;
+            }
+            instance.GetDevice().destroyShaderModule(module);
+            // RegisterShaderMeta reads the fetch shader's V#s through the replay, as in the serial loop
+            const Shader::Info::Replay replay{&p.rec.flattened_ud_buf, &p.spec.fetch_shader_data, p.sharps};
+            Shader::Info::replay = &replay;
+            RegisterShaderBinary(std::move(p.spv), p.pgm, p.perm_idx);
+            RegisterShaderMeta(info, p.spec.fetch_shader_data, p.spec, p.perm_hash, p.perm_idx);
+            Shader::Info::replay = nullptr;
+            built.insert(p.perm_hash);
+            ++n_built;
+        }
+        pending.clear();
+    }
     std::filesystem::remove(attempt, ec);
     db.Flush();
     const auto translated = std::chrono::steady_clock::now();
 
     u32 n_keys = 0, n_keys_skipped = 0, n_keys_rejected = 0;
+    std::vector<std::string> key_names;
+    std::vector<std::vector<u8>> key_blobs, key_saved;
     for (u32 i = 0; i < files; ++i) {
         mz_zip_archive_file_stat stat{};
         if (!mz_zip_reader_file_stat(&zip, i, &stat) ||
@@ -748,6 +1139,12 @@ void PipelineCache::PrebuildFromRecipe() {
             ++n_keys_skipped;
             continue;
         }
+        if (warmup_threads > 1) { // created below, on the warm-up threads
+            key_names.push_back(name.substr(0, name.size() - 4));
+            key_blobs.push_back(blob);
+            key_saved.push_back(std::move(blob));
+            continue;
+        }
         bool created = false;
         try {
             Serialization::Archive ar{std::vector<u8>{blob}};
@@ -769,6 +1166,18 @@ void PipelineCache::PrebuildFromRecipe() {
         }
         db.Save(Storage::BlobType::PipelineKey, name.substr(0, name.size() - 4), std::move(blob));
         ++n_keys;
+    }
+    if (!key_blobs.empty()) {
+        std::vector<u8> created;
+        PreloadParallel(key_blobs, warmup_threads, n_keys_rejected, "recipe", &created);
+        for (size_t k = 0; k < key_names.size(); ++k) {
+            if (!created[k]) {
+                ++n_keys_skipped;
+                continue;
+            }
+            db.Save(Storage::BlobType::PipelineKey, key_names[k], std::move(key_saved[k]));
+            ++n_keys;
+        }
     }
     db.Flush();
 
@@ -855,6 +1264,15 @@ void PipelineCache::WarmUp() {
     u32 num_total_pipelines{};
     u32 num_damaged{};
 
+    if (const u32 warmup_threads = WarmupThreads(); warmup_threads > 1) {
+        std::vector<std::vector<u8>> blobs;
+        Storage::DataBase::Instance().ForEachBlob(Storage::BlobType::PipelineKey,
+                                                  [&](std::vector<u8>&& data) {
+                                                      ++num_total_pipelines;
+                                                      blobs.push_back(std::move(data));
+                                                  });
+        num_pipelines = PreloadParallel(blobs, warmup_threads, num_damaged, "cache");
+    } else {
     Storage::DataBase::Instance().ForEachBlob(
         Storage::BlobType::PipelineKey, [&](std::vector<u8>&& data) {
             ++num_total_pipelines;
@@ -893,6 +1311,7 @@ void PipelineCache::WarmUp() {
                 sel.fetch_shader.reset();
             }
         });
+    }
 
     if (num_damaged) {
         // Nothing preloaded is trusted: modules of a damaged entry may sit in programs that later
@@ -930,6 +1349,10 @@ void PipelineCache::WarmUp() {
         std::printf("Shaders: %u pipelines loaded from the cache in %.1f s\n", num_pipelines,
                     std::chrono::duration<double>(std::chrono::steady_clock::now() - load_started)
                         .count());
+        if (WarmupThreads() == 1) { // B4S: the same line as the parallel path, for A/B logs
+            std::printf("warm-up: %u pipelines in %.0f ms on 1 threads (cache)\n", num_pipelines,
+                        MsSince(load_started));
+        }
         std::fflush(stdout);
     }
 
