@@ -48,6 +48,7 @@ GoldHEN cheat data (GPL-3.0, with its own attribution terms).
 | SDL3 | zlib | from `U3Wii-Android/third_party/deps/SDL` (read-only) |
 | libadrenotools, linkernsbypass | BSD-2-Clause | from `U3Wii-Android/third_party/src/libadrenotools` (read-only) |
 | Mesa Turnip (Vulkan driver for Adreno), the bundled build by Vauzi (Turnip-710 v4.6) | MIT | `third_party/drivers/vauzi-710-v4.6` (an asset in the APK) |
+| Mesa Turnip builds from whitebelyash's AdrenoToolsDrivers (github.com/whitebelyash/AdrenoToolsDrivers), downloaded by the player on request (Pengaturan > Driver GPU > Unduh driver); not in the APK | MIT (Mesa) | `/sdcard/B4S/driver/<package>/` on the phone, with its meta.json |
 | LibAtrac9 | MIT | from krixsan's tree (`third_party/LibAtrac9`) |
 | Vulkan-Headers | Apache-2.0 / MIT | `third_party/deps/Vulkan-Headers` |
 | Vulkan Memory Allocator | MIT | `third_party/deps/VulkanMemoryAllocator` |

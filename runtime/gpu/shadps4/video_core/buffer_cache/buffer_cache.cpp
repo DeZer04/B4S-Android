@@ -505,10 +505,49 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
         --arena_page_bits;
     }
 #endif
+    bool sparse_refused = false;
+#ifdef B4S_ANDROID
+    // B4S, 2026-12-02: drivers other than Turnip (the bundled driver keeps the tested 4 GiB pages)
+    // keep within their buffer limit as the Windows drivers above do, and must really make a sparse
+    // arena of that size: a tester's Qualcomm 512.800 (Adreno 830) stopped at its first draw with
+    // ErrorOutOfHostMemory from a Check, most likely this arena's createBuffer. A driver that refuses
+    // even the smallest page gets the dense arenas below.
+    if (instance.GetDriverID() != vk::DriverId::eMesaTurnip && instance.IsSparseBufferSupported()) {
+        const u64 limit = instance.GetMaxBufferSize();
+        while (arena_page_bits > MIN_ARENA_PAGE_BITS && (u64{2} << arena_page_bits) > limit) {
+            --arena_page_bits;
+        }
+        const auto device = instance.GetDevice();
+        for (;;) {
+            const vk::BufferCreateInfo probe_ci = {
+                .flags = vk::BufferCreateFlagBits::eSparseBinding |
+                         vk::BufferCreateFlagBits::eSparseResidency,
+                .size = u64{2} << arena_page_bits, // an arena spans up to two pages
+                .usage = ARENA_USAGE,
+                .sharingMode = shared ? vk::SharingMode::eConcurrent : vk::SharingMode::eExclusive,
+                .queueFamilyIndexCount = shared ? 2u : 0u,
+                .pQueueFamilyIndices = shared ? families.data() : nullptr,
+            };
+            const auto [probe_result, probe] = device.createBuffer(probe_ci);
+            if (probe_result == vk::Result::eSuccess) {
+                device.destroyBuffer(probe);
+                break;
+            }
+            std::printf("GPU: the driver refused a %llu MiB sparse buffer (%s; its limit %llu MiB)\n",
+                        static_cast<unsigned long long>((u64{2} << arena_page_bits) >> 20),
+                        vk::to_string(probe_result).c_str(), static_cast<unsigned long long>(limit >> 20));
+            if (arena_page_bits <= MIN_ARENA_PAGE_BITS) {
+                sparse_refused = true;
+                break;
+            }
+            --arena_page_bits;
+        }
+    }
+#endif
     // B4S: without sparse buffers an arena's memory is all bound when it is created: 64 MiB pages
     // (B4S_ARENA_MB, a power of two) instead of 4 GiB ones; battle binds ~35 MiB of guest data.
     // Blocks of 1 MiB keep the BDA page table at 8 MiB (64 KiB sparse blocks: 128 MiB).
-    dense_arenas = !instance.IsSparseBufferSupported();
+    dense_arenas = !instance.IsSparseBufferSupported() || sparse_refused;
     if (dense_arenas) {
         arena_page_bits = 26;
         if (const char* env = std::getenv("B4S_ARENA_MB")) {

@@ -63,6 +63,7 @@ import io.github.dezer04.b4s.pkg.GamePreparer;
  */
 public final class LauncherActivity extends Activity {
     private static final int REQUEST_PKGS = 1;
+    private static final int REQUEST_DRIVER_ZIP = 2;
     private static final int TAB_GAME = 0, TAB_SETTINGS = 1, TAB_ABOUT = 2;
     /** Not owned by anyone yet; the About tab says so. */
     static final String SOURCE_URL = "";
@@ -110,7 +111,7 @@ public final class LauncherActivity extends Activity {
                 return;
             }
         }
-        final String crash = CrashReport.checkLastGameExit(this);
+        final CrashReport.Report crash = CrashReport.checkLastGameExit(this);
         if (crash != null) crashNotice(crash);
     }
 
@@ -381,9 +382,31 @@ public final class LauncherActivity extends Activity {
         }
     }
 
+    /** A driver package (Pengaturan > Driver GPU > Impor driver), any file: the zip itself is checked. */
+    void pickDriverZip() {
+        if (!AppFiles.hasFileAccess()) {
+            requireAccess();
+            return;
+        }
+        final Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        i.putExtra(DocumentsContract.EXTRA_INITIAL_URI,
+                DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Download"));
+        try {
+            startActivityForResult(i, REQUEST_DRIVER_ZIP);
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, "HP ini tidak punya pemilih file.", Toast.LENGTH_LONG).show();
+        }
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_DRIVER_ZIP && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            settingsPage.importZip(data.getData());
+            return;
+        }
         if (requestCode != REQUEST_PKGS || resultCode != RESULT_OK || data == null) return;
         final List<Uri> uris = new ArrayList<>();
         if (data.getClipData() != null) {
@@ -827,13 +850,69 @@ public final class LauncherActivity extends Activity {
         startActivity(new Intent(this, GameActivity.class));
     }
 
-    private void crashNotice(String what) {
-        final Sheet s = new Sheet(this, "Game tertutup tiba-tiba", what);
+    /** The game's process (":game") while it runs, else 0. */
+    private int gameProcess() {
+        final android.app.ActivityManager am = getSystemService(android.app.ActivityManager.class);
+        final List<android.app.ActivityManager.RunningAppProcessInfo> all = am != null ? am.getRunningAppProcesses() : null;
+        if (all != null) {
+            for (android.app.ActivityManager.RunningAppProcessInfo p : all) {
+                if ((getPackageName() + ":game").equals(p.processName)) return p.pid;
+            }
+        }
+        return 0;
+    }
+
+    /**
+     * A setting that only a new start of the game takes (the GPU driver): while a game still runs in the
+     * background, Main would bring that one back, so ask to close it now.
+     */
+    void settingChangedNeedsRestart(String what) {
+        final int pid = gameProcess();
+        if (pid == 0) return;
+        new Sheet(this, what + " diganti", "Game masih berjalan di latar belakang dengan pengaturan lama. Tutup game sekarang "
+                + "supaya Main memulainya lagi dengan " + what.toLowerCase(Locale.ROOT) + " yang baru? Progres sejak save terakhir hilang.")
+                .action("Tutup Game", null, true, false, () -> {
+                    CrashReport.leavingOnPurpose(this, pid);
+                    android.os.Process.killProcess(pid);
+                })
+                .action("Nanti", null, false, false, null).show();
+    }
+
+    /**
+     * The last run ended badly or its GPU stalled (CrashReport): what happened, "Kirim Log", and what to try:
+     * the other GPU driver (the phone's own after Turnip or a custom driver; the bundled Turnip after the
+     * phone's own, on an Adreno), and Mode aman after a failure.
+     */
+    private void crashNotice(CrashReport.Report r) {
+        final StringBuilder body = new StringBuilder();
+        if (r.what != null) body.append(r.what);
+        if (r.stallDriver != null) {
+            if (body.length() > 0) body.append("\n\n");
+            body.append(String.format(Locale.ROOT, "GPU sempat macet %d kali, sampai %.0f detik, dengan %s.", r.stallCount,
+                    r.stallSeconds, "system".equals(r.stallDriver) ? "driver bawaan HP" : "custom".equals(r.stallDriver)
+                            ? "driver custom" : "driver Turnip bawaan"));
+        }
+        final Sheet s = new Sheet(this, r.what != null ? "Game tertutup tiba-tiba" : "Game sempat macet", body.toString());
         final String tail = AppFiles.hasFileAccess() ? AppFiles.logTail(6) : null;
         if (tail != null) s.note(tail);
         s.paragraph("Kirim log ke pengembang supaya bisa diperbaiki.");
         s.action("Kirim Log", null, true, false, () -> LogShare.share(this));
-        if (!AppFiles.safeMode(this) && what.contains("crash")) {
+        final boolean onSystem = AppFiles.DRIVER_SYSTEM.equals(AppFiles.effectiveDriver(this));
+        final String gpu = AppFiles.prefs(this).getString("gpu_name", "");
+        if (!onSystem) {
+            s.action("Coba Driver bawaan HP", "Pakai driver GPU dari HP ini. Bisa diganti lagi di Pengaturan > Driver GPU.",
+                    false, false, () -> {
+                        AppFiles.prefs(this).edit().putString("driver", AppFiles.DRIVER_SYSTEM).apply();
+                        refresh();
+                    });
+        } else if (DeviceInfo.isAdreno(gpu)) {
+            s.action("Coba Driver Turnip", "Pakai driver Turnip bawaan aplikasi. Bisa diganti lagi di Pengaturan > Driver GPU.",
+                    false, false, () -> {
+                        AppFiles.prefs(this).edit().putString("driver", AppFiles.DRIVER_BUNDLED).apply();
+                        refresh();
+                    });
+        }
+        if (r.failed && !AppFiles.safeMode(this)) {
             s.action("Coba Mode Aman", "Main tanpa kode native (lebih lambat). Bisa dimatikan lagi di Pengaturan.", false, false, () -> {
                 AppFiles.prefs(this).edit().putBoolean("safe_mode", true).apply();
                 refresh();

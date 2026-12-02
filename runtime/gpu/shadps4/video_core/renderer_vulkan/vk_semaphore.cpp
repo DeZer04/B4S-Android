@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include "../../../../b4s/gpu_stall.h" // B4S: runtime/b4s (not on bbgpu's include path)
 #endif
 #include "video_core/renderer_vulkan/vk_breadcrumbs.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
@@ -107,17 +108,46 @@ void Semaphore::Wait(u64 tick) {
         .pValues = &tick,
     };
 
+#ifdef B4S_ANDROID
+    // B4S, 2026-12-02: a submission the GPU has not finished after 3 s, with the app in front, is a
+    // stall ("GPU macet", b4s/gpu_stall.c): the first wait has that timeout, the rest none.
+    const u32 epoch = b4s_gpu_stall_epoch();
+    const auto started = std::chrono::steady_clock::now();
+    u64 timeout = B4S_GPU_STALL_NS;
+    bool stalled = false;
+    const auto waited_ns = [&] {
+        return u64(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - started)
+                       .count());
+    };
+#else
+    const u64 timeout = WAIT_TIMEOUT;
+#endif
     // engine: a lost device ends the wait with a report instead of a silent endless loop.
     while (true) {
-        const vk::Result result = instance.GetDevice().waitSemaphores(&wait_info, WAIT_TIMEOUT);
+        const vk::Result result = instance.GetDevice().waitSemaphores(&wait_info, timeout);
         if (result == vk::Result::eSuccess) {
             break;
         }
+#ifdef B4S_ANDROID
+        if (result == vk::Result::eTimeout && timeout != WAIT_TIMEOUT) {
+            if (b4s_gpu_stall_counts(epoch)) {
+                stalled = true;
+                b4s_gpu_stall_note("a GPU submission (fence)", waited_ns());
+            }
+            timeout = WAIT_TIMEOUT;
+            continue;
+        }
+#endif
         if (result == vk::Result::eErrorDeviceLost) {
             Breadcrumbs::ReportDeviceLost("waiting for a submission");
             ASSERT_MSG(false, "Device lost while waiting for a submission");
         }
     }
+#ifdef B4S_ANDROID
+    if (stalled) {
+        b4s_gpu_stall_recovered("a GPU submission (fence)", waited_ns());
+    }
+#endif
     Refresh();
 }
 

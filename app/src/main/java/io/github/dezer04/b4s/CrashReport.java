@@ -55,8 +55,20 @@ final class CrashReport {
         }
     }
 
-    /** One line on the last run's end when it was abnormal and not shown yet, else null. */
-    static String checkLastGameExit(Context c) {
+    /** How the last run ended, for the launcher's notice. */
+    static final class Report {
+        /** The abnormal end (Indonesian), or null when it ended normally but stalled. */
+        String what;
+        /** The run's GPU stall note (b4s/gpu_stall.c): its driver kind ("turnip", "custom", "system"), or null. */
+        String stallDriver;
+        double stallSeconds;
+        int stallCount;
+        /** It ended with a crash or an error (Mode aman and the other driver are worth a try). */
+        boolean failed;
+    }
+
+    /** The run's end when it was abnormal or the GPU stalled, and not shown yet; else null. */
+    static Report checkLastGameExit(Context c) {
         try {
             final ActivityManager am = c.getSystemService(ActivityManager.class);
             if (am == null) return null;
@@ -70,8 +82,11 @@ final class CrashReport {
             final SharedPreferences prefs = AppFiles.prefs(c);
             if (newest == null || newest.getTimestamp() <= prefs.getLong("crash_seen_ms", 0)) return null;
             prefs.edit().putLong("crash_seen_ms", newest.getTimestamp()).apply();
-            final String what = describe(newest, leftPid(c));
-            if (what == null) return null;
+            final Report r = new Report();
+            r.what = describe(newest, leftPid(c), logHint());
+            r.failed = r.what != null;
+            readStall(c, newest.getPid(), r);
+            if (r.what == null && r.stallDriver == null) return null;
             final File d = dir(c);
             final StringBuilder text = new StringBuilder();
             text.append("game ended: ").append(stamp(newest.getTimestamp())).append('\n')
@@ -80,7 +95,11 @@ final class CrashReport {
                     .append("description: ").append(newest.getDescription()).append('\n')
                     .append("importance: ").append(newest.getImportance()).append('\n')
                     .append("pss: ").append(newest.getPss() / 1024).append(" MB, rss: ").append(newest.getRss() / 1024).append(" MB\n")
-                    .append("launcher text: ").append(what).append('\n');
+                    .append("launcher text: ").append(r.what).append('\n');
+            if (r.stallDriver != null) {
+                text.append("gpu stall: ").append(r.stallCount).append(" times, up to ").append(r.stallSeconds)
+                        .append(" s, driver ").append(r.stallDriver).append('\n');
+            }
             try (InputStream trace = newest.getTraceInputStream()) {
                 if (trace != null) {
                     final File out = new File(d, newest.getReason() == ApplicationExitInfo.REASON_CRASH_NATIVE
@@ -98,15 +117,68 @@ final class CrashReport {
             try (OutputStream o = new FileOutputStream(new File(d, "last_crash.txt"))) {
                 o.write(text.toString().getBytes(StandardCharsets.UTF_8));
             }
-            return what;
+            return r;
         } catch (Throwable e) {
             Log.w(TAG, "could not read the game's last exit", e);
             return null;
         }
     }
 
+    /**
+     * The game process's stall note (files/gpu_stall.txt, written by b4s/gpu_stall.c) when it is this run's
+     * (same pid): into the report, kept as crash/last_gpu_stall.txt for "Kirim log", and removed.
+     */
+    private static void readStall(Context c, int pid, Report r) {
+        final File f = new File(c.getFilesDir(), "gpu_stall.txt");
+        final String text = AppFiles.readText(f);
+        if (text == null) return;
+        final java.util.Map<String, String> v = new java.util.HashMap<>();
+        for (String line : text.split("\n")) {
+            final int eq = line.indexOf('=');
+            if (eq > 0) v.put(line.substring(0, eq).trim(), line.substring(eq + 1).trim());
+        }
+        try {
+            if (Integer.parseInt(v.getOrDefault("pid", "-1")) == pid) {
+                r.stallDriver = v.getOrDefault("driver", "?");
+                r.stallSeconds = Double.parseDouble(v.getOrDefault("seconds", "0"));
+                r.stallCount = Integer.parseInt(v.getOrDefault("count", "1"));
+                AppFiles.writeText(new File(dir(c), "last_gpu_stall.txt"), text);
+            }
+        } catch (NumberFormatException | IOException e) {
+            Log.w(TAG, "GPU stall note: " + e);
+        }
+        if (!f.delete()) Log.w(TAG, "cannot delete " + f);
+    }
+
+    /**
+     * What the end of game.log says about an error exit, for the player; null when nothing known is there.
+     * The run's log is still game.log here (GameActivity rotates it at the next start).
+     */
+    private static String logHint() {
+        if (!AppFiles.hasFileAccess()) return null;
+        final String tail = AppFiles.logTail(80);
+        if (tail == null) return null;
+        if (tail.contains("ErrorSurfaceLostKHR") || tail.contains("Failed to create swapchain")
+                || tail.contains("Swapchain presentation failed")) {
+            return "Layar game hilang saat pindah aplikasi dan renderer (Vulkan swapchain) berhenti. Versi ini mestinya "
+                    + "sudah tahan; kalau masih terjadi, kirim log.";
+        }
+        if (tail.contains("ErrorDeviceLost") || tail.contains("Device lost")) {
+            return "GPU berhenti merespons (Vulkan device lost). Coba driver GPU yang lain.";
+        }
+        if (tail.contains("ErrorOutOfHostMemory") || tail.contains("ErrorOutOfDeviceMemory")) {
+            return "Driver GPU menolak permintaan memori (Vulkan out of memory). Coba driver GPU yang lain.";
+        }
+        if (tail.contains("cannot read the game from its .pkg")) {
+            return "File .pkg tidak bisa dibaca saat game mulai. Siapkan ulang game di tab Game.";
+        }
+        if (tail.contains("STOP: GPU library assertion")) return "Renderer (Vulkan) berhenti karena error.";
+        if (tail.contains("debug exception")) return "Game memicu error internal.";
+        return null;
+    }
+
     /** For the player (Indonesian), or null when the exit was normal. */
-    private static String describe(ApplicationExitInfo e, int leftPid) {
+    private static String describe(ApplicationExitInfo e, int leftPid, String hint) {
         switch (e.getReason()) {
             case ApplicationExitInfo.REASON_CRASH_NATIVE:
                 return "Game crash (native, sinyal " + e.getStatus() + ").";
@@ -116,8 +188,15 @@ final class CrashReport {
                 return "Game tidak merespons (ANR) dan ditutup Android.";
             case ApplicationExitInfo.REASON_INITIALIZATION_FAILURE:
                 return "Game gagal dimulai.";
-            case ApplicationExitInfo.REASON_EXIT_SELF:
-                return e.getStatus() == 0 ? null : "Game berhenti dengan error (kode " + e.getStatus() + "). Baris terakhir log biasanya menyebut sebabnya.";
+            case ApplicationExitInfo.REASON_EXIT_SELF: {
+                if (e.getStatus() == 0) return null;
+                final String why = hint != null ? hint : e.getStatus() == 1 ? "Game gagal dimulai."
+                        : e.getStatus() == 21 ? "Game memakai fungsi PS4 yang belum didukung."
+                        : e.getStatus() == 22 ? "Game memanggil fungsi PS4 yang belum ada di port ini."
+                        : e.getStatus() == 23 ? "Renderer atau game berhenti karena error."
+                        : "Game berhenti dengan error.";
+                return why + " (kode " + e.getStatus() + ")";
+            }
             case ApplicationExitInfo.REASON_SIGNALED:
                 return e.getPid() == leftPid ? null : "Game dihentikan oleh sinyal " + e.getStatus() + ".";
             case ApplicationExitInfo.REASON_LOW_MEMORY:

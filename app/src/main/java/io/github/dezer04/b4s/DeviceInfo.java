@@ -74,6 +74,16 @@ final class DeviceInfo {
         return gpu != null && gpu.toLowerCase(Locale.ROOT).contains("adreno");
     }
 
+    /**
+     * The bundled Turnip is verified on this GPU: an Adreno 6xx or 7xx (the a6xx/a7xx generations; the
+     * X6's 710 is the tested one). Adreno 8xx (Mesa's young a8xx support stalled on an 830), any other GPU
+     * and an unknown name are not.
+     */
+    static boolean turnipVerified(String gpu) {
+        final int model = adrenoModel(gpu);
+        return model >= 600 && model < 800;
+    }
+
     /** The Adreno model number (710), or 0. */
     static int adrenoModel(String gpu) {
         if (!isAdreno(gpu)) return 0;
@@ -110,7 +120,11 @@ final class DeviceInfo {
             if (model > 0 && model < 600) {
                 return gpu + " terlalu lama: game butuh Adreno 6xx/7xx (lewat driver Turnip bawaan).";
             }
-            return null; // the bundled Turnip gives Vulkan 1.3+
+            if (turnipVerified(gpu)) return null; // the bundled Turnip gives Vulkan 1.3+
+            if (model >= 800) {
+                return gpu + " (Adreno 8xx) belum didukung penuh. Game memakai driver bawaan HP (Vulkan " + vk[0] + "." + vk[1]
+                        + "); Turnip bawaan sempat macet di Adreno 830. Kalau gagal, kirim log.";
+            }
         }
         if (vk[0] == 0) return "HP ini tidak punya Vulkan. Game butuh Vulkan 1.3.";
         if (vk[0] == 1 && vk[1] < 3) {
@@ -136,8 +150,10 @@ final class DeviceInfo {
         final String gpu = AppFiles.prefs(c).getString("gpu_name", "?");
         final int[] vk = systemVulkan(c);
         s.append("gpu: ").append(gpu).append(", system vulkan ").append(vk[0]).append('.').append(vk[1]).append('\n');
-        s.append("gpu driver: ").append(AppFiles.driverChoice(c)).append(" -> ").append(AppFiles.effectiveDriver(c))
-                .append(" (bundled ").append(AppFiles.bundledDriverName(c)).append(")\n");
+        s.append("gpu driver: ").append(AppFiles.driverChoice(c)).append(" -> ").append(AppFiles.driverDescription(c)).append('\n');
+        if (AppFiles.hasFileAccess()) {
+            for (DriverManager.Installed i : DriverManager.list()) s.append("installed driver: ").append(i.label()).append('\n');
+        }
         final File recomp = new File(c.getApplicationInfo().nativeLibraryDir, "librecomp.so");
         s.append("native code: ").append(AppFiles.safeMode(c) ? "OFF (Mode aman: FEX only)" : "on")
                 .append(", librecomp.so ").append(recomp.isFile() ? recomp.length() + " bytes" : "missing").append('\n');

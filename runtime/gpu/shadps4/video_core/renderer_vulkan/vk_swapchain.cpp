@@ -96,6 +96,9 @@ Swapchain::Swapchain(const Instance& instance_, const Frontend::WindowSDL& windo
         surface_generation = CurrentSurfaceGeneration();
 #endif
         surface = CreateSurface(instance.GetInstance(), window);
+#ifdef B4S_ANDROID
+        surface_lost = !surface; // made again by the first Create once the app's surface is usable
+#endif
     }
     FindPresentFormat();
     FindPresentMode();
@@ -118,14 +121,24 @@ void Swapchain::Create(u32 width_, u32 height_) {
 
 #ifdef B4S_ANDROID
     ResetPacing(); // a new swapchain: pacing starts again and reads the refresh period
-    // B4S: the app came back with a new surface (the old ANativeWindow is gone): new VkSurfaceKHR.
-    if (!headless && surface_generation != CurrentSurfaceGeneration()) {
-        if (!Frontend::WindowSDL::SurfaceUsable()) {
-            zero_extent = true; // lost again meanwhile: not presentable until it is back
+    // B4S, 2026-12-02: no surface now (another app in front, or it went away during a long frame):
+    // nothing is made on it; the swapchain is not presentable until the next surface, whose new
+    // generation makes the presenter call Create again. A tester's Adreno 830 recreated the
+    // swapchain after a 10 s GPU stall with the surface already gone (same generation), and
+    // createSwapchainKHR's ErrorSurfaceLostKHR stopped the game (exit 23).
+    if (!headless && !Frontend::WindowSDL::SurfaceUsable()) {
+        zero_extent = true;
+        needs_recreation = true;
+        return;
+    }
+    // B4S: the app came back with a new surface (the old ANativeWindow is gone), or Vulkan lost
+    // the one we had: a new VkSurfaceKHR.
+    if (!headless && (surface_lost || surface_generation != CurrentSurfaceGeneration())) {
+        if (!RecreateSurface()) {
+            zero_extent = true;
             needs_recreation = true;
             return;
         }
-        RecreateSurface();
     }
 #endif
 
@@ -219,6 +232,26 @@ void Swapchain::Create(u32 width_, u32 height_) {
         swapchain_result = retry_result;
         chain = retry_chain;
     }
+#ifdef B4S_ANDROID
+    // B4S: the surface went away between the check above and the call (or the driver refused it):
+    // not presentable for now instead of a stop. The old swapchain is retired by the call even when
+    // it fails, so it goes too; the surface is made again with the next one.
+    if (swapchain_result != vk::Result::eSuccess && !headless) {
+        static int reported = 0;
+        if (reported++ < 8) {
+            LOG_WARNING(Render_Vulkan, "Swapchain not created ({}): waiting for the next surface",
+                        vk::to_string(swapchain_result));
+        }
+        if (old_swapchain) {
+            instance.GetDevice().destroySwapchainKHR(old_swapchain);
+        }
+        swapchain = nullptr;
+        surface_lost = true;
+        zero_extent = true;
+        needs_recreation = true;
+        return;
+    }
+#endif
     ASSERT_MSG(swapchain_result == vk::Result::eSuccess, "Failed to create swapchain: {}",
                vk::to_string(swapchain_result));
     swapchain = chain;
@@ -236,7 +269,7 @@ u32 Swapchain::CurrentSurfaceGeneration() {
     return Frontend::WindowSDL::GetSurfaceGeneration();
 }
 
-void Swapchain::RecreateSurface() {
+bool Swapchain::RecreateSurface() {
     Destroy(); // waits for the device, destroys the swapchain made on the old surface
     swapchain = nullptr;
     if (surface) {
@@ -245,10 +278,18 @@ void Swapchain::RecreateSurface() {
     }
     surface_generation = CurrentSurfaceGeneration();
     surface = CreateSurface(instance.GetInstance(), window);
-    FindPresentFormat();
+    surface_lost = !surface;
+    if (surface_lost) {
+        return false;
+    }
+    FindPresentFormat(); // B4S: sets surface_lost when the new surface cannot be queried
+    if (surface_lost) {
+        return false;
+    }
     FindPresentMode();
     LOG_INFO(Render_Vulkan, "New Android surface (generation {}): {}x{}", surface_generation,
              window.GetWidth(), window.GetHeight());
+    return true;
 }
 
 #endif
@@ -300,8 +341,12 @@ bool Swapchain::AcquireNextImage() {
     switch (result) {
     case vk::Result::eSuccess:
         break;
-    case vk::Result::eSuboptimalKHR:
     case vk::Result::eErrorSurfaceLostKHR:
+#ifdef B4S_ANDROID
+        surface_lost = true; // B4S: the next Create makes a new VkSurfaceKHR
+#endif
+        [[fallthrough]];
+    case vk::Result::eSuboptimalKHR:
     case vk::Result::eErrorOutOfDateKHR:
     case vk::Result::eErrorUnknown:
         needs_recreation = true;
@@ -368,6 +413,7 @@ bool Swapchain::Present(u64 present_id) {
         // next Recreate waits for the new one.
         LOG_INFO(Render_Vulkan, "Present: surface lost");
         needs_recreation = true;
+        surface_lost = true;
 #endif
     } else {
         ASSERT_MSG(result == vk::Result::eSuccess, "Swapchain presentation failed: {}",
@@ -387,6 +433,18 @@ void Swapchain::FindPresentFormat() {
     }
     const auto [formats_result, formats] =
         instance.GetPhysicalDevice().getSurfaceFormatsKHR(surface);
+#ifdef B4S_ANDROID
+    // B4S: lost between its creation and this query (the app's surface went away): the format
+    // chosen before stays, the next Create makes the surface again.
+    if (formats_result != vk::Result::eSuccess || formats.empty()) {
+        LOG_WARNING(Render_Vulkan, "Surface formats: {}: tried again later", vk::to_string(formats_result));
+        surface_lost = true;
+        if (surface_format.format == vk::Format::eUndefined) {
+            surface_format = {vk::Format::eB8G8R8A8Unorm, vk::ColorSpaceKHR::eSrgbNonlinear};
+        }
+        return;
+    }
+#endif
     ASSERT_MSG(formats_result == vk::Result::eSuccess, "Failed to query surface formats: {}",
                vk::to_string(formats_result));
 

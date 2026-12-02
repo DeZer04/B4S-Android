@@ -88,31 +88,187 @@ final class SettingsPage {
     private View driverChoice() {
         final List<String> values = new ArrayList<>(), names = new ArrayList<>();
         values.add(AppFiles.DRIVER_AUTO);
-        names.add("Otomatis (Turnip untuk Adreno, bawaan HP untuk GPU lain)");
+        names.add("Otomatis (Turnip untuk Adreno 6xx/7xx; driver bawaan HP untuk Adreno 8xx dan GPU lain)");
         values.add(AppFiles.DRIVER_BUNDLED);
-        names.add("Turnip bawaan aplikasi");
-        if (AppFiles.hasFileAccess()) {
-            for (File f : AppFiles.customDrivers()) {
-                values.add(f.getName());
-                names.add("driver/" + f.getName());
-            }
+        names.add("Turnip bawaan aplikasi (teruji di Adreno 6xx/7xx)");
+        final List<DriverManager.Installed> installed = AppFiles.hasFileAccess() ? DriverManager.list() : new ArrayList<>();
+        for (DriverManager.Installed d : installed) {
+            values.add(d.value);
+            names.add(d.label());
         }
         values.add(AppFiles.DRIVER_SYSTEM);
         names.add("Driver bawaan HP");
-        final int at = Math.max(0, values.indexOf(AppFiles.driverChoice(a)));
-        final LinearLayout row = row("Driver GPU", names.get(at), null);
+        final String current = AppFiles.driverChoice(a);
+        final int at = values.indexOf(current);
+        // What "Otomatis" comes to here (the GPU's name from the launcher's query).
+        final String gpu = AppFiles.prefs(a).getString("gpu_name", "");
+        final String used = AppFiles.DRIVER_AUTO.equals(current)
+                ? (DeviceInfo.turnipVerified(gpu) ? "Dipakai: Turnip bawaan" : "Dipakai: driver bawaan HP") + (gpu.isEmpty() ? "" : " (" + gpu + ")")
+                : at < 0 ? "Driver yang dipilih tidak ada lagi: Turnip bawaan dipakai bila bisa" : null;
+        final LinearLayout row = row("Driver GPU", at >= 0 ? names.get(at) : current, used);
         row.setOnClickListener(v -> {
-            final Sheet s = new Sheet(a, "Driver GPU", "Driver lain bisa ditaruh di " + AppFiles.customDriverDir() + " (file .so).");
+            final Sheet s = new Sheet(a, "Driver GPU", "Berlaku saat game dimulai berikutnya. Driver tambahan disimpan di "
+                    + AppFiles.customDriverDir() + ".");
             for (int i = 0; i < names.size(); i++) {
                 final int pick = i;
-                s.option(names.get(i), i == at, () -> {
-                    AppFiles.prefs(a).edit().putString("driver", values.get(pick)).apply();
-                    refresh();
-                });
+                s.option(names.get(i), i == at, () -> pickDriver(values.get(pick)));
             }
+            s.action("Unduh driver…", "Daftar build Turnip dari GitHub (" + DriverManager.REPO_URL.replace("https://github.com/", "")
+                    + "), termasuk build untuk Adreno 8xx.", false, false, () -> showDownloads(false));
+            s.action("Impor driver (.zip)", "Paket driver AdrenoTools (zip berisi meta.json dan file .so).", false, false,
+                    a::pickDriverZip);
+            if (!installed.isEmpty()) s.action("Hapus driver…", null, false, true, () -> deleteDrivers(installed));
             s.action("Tutup", null, false, false, null).show();
         });
         return row;
+    }
+
+    private void pickDriver(String value) {
+        AppFiles.prefs(a).edit().putString("driver", value).apply();
+        refresh();
+        a.settingChangedNeedsRestart("Driver GPU");
+    }
+
+    private void deleteDrivers(List<DriverManager.Installed> installed) {
+        final Sheet s = new Sheet(a, "Hapus driver", "Pilih driver yang dihapus dari " + AppFiles.customDriverDir() + ".");
+        for (DriverManager.Installed d : installed) {
+            s.option(d.label(), false, () -> new Sheet(a, "Hapus driver?", d.label())
+                    .action("Hapus", null, false, true, () -> {
+                        DriverManager.delete(d);
+                        if (d.value.equals(AppFiles.driverChoice(a))) {
+                            AppFiles.prefs(a).edit().putString("driver", AppFiles.DRIVER_AUTO).apply();
+                        }
+                        refresh();
+                    })
+                    .action("Batal", null, false, false, null).show());
+        }
+        s.action("Tutup", null, false, false, null).show();
+    }
+
+    /** The releases' zips (from GitHub, or a copy of under an hour), newest first; a tap downloads one. */
+    private void showDownloads(boolean fresh) {
+        final android.widget.ProgressBar bar = a.progressBar();
+        bar.setIndeterminate(true);
+        final Sheet wait = new Sheet(a, "Unduh driver", "Mengambil daftar driver dari GitHub…").view(bar);
+        wait.show();
+        new Thread(() -> {
+            List<DriverManager.Remote> list = null;
+            String error = null;
+            try {
+                list = DriverManager.releases(a, fresh);
+            } catch (java.io.IOException e) {
+                error = e.getMessage();
+            }
+            final List<DriverManager.Remote> found = list;
+            final String problem = error;
+            a.runOnUiThread(() -> {
+                wait.dismiss();
+                if (problem != null) {
+                    new Sheet(a, "Daftar driver tidak bisa diambil", problem).action("OK", null, true, false, null).show();
+                    return;
+                }
+                final Sheet s = new Sheet(a, "Unduh driver", "Build Turnip (Mesa, MIT) dari " + DriverManager.REPO_URL
+                        + ". \"sync\": varian dengan sinkronisasi lain; coba yang biasa dulu. A8XX/gen8: untuk Adreno 8xx.");
+                for (DriverManager.Remote r : found) {
+                    s.option(r.file + "\n" + r.release + (r.prerelease ? " (pra-rilis)" : "") + " · " + r.date + " · "
+                            + String.format(java.util.Locale.ROOT, "%.1f MB", r.size / 1e6), false, () -> download(r));
+                }
+                if (found.isEmpty()) s.paragraph("Tidak ada file driver di rilis-rilisnya.");
+                s.action("Muat Ulang", null, false, false, () -> showDownloads(true));
+                s.action("Tutup", null, false, false, null).show();
+            });
+        }, "b4s:driver-list").start();
+    }
+
+    private void download(DriverManager.Remote r) {
+        final android.widget.ProgressBar bar = a.progressBar();
+        final TextView label = Ui.text(a, "Mulai…", 13, Ui.SECONDARY);
+        final LinearLayout box = new LinearLayout(a);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.addView(bar, Ui.matchWidth(0));
+        box.addView(label, Ui.matchWidth(a.dp(6)));
+        final java.util.concurrent.atomic.AtomicBoolean cancel = new java.util.concurrent.atomic.AtomicBoolean();
+        final Sheet sheet = new Sheet(a, "Mengunduh driver", r.file).view(box).cancelable(false);
+        sheet.actionStay("Batal", true, b -> {
+            cancel.set(true);
+            b.setText("Menghentikan…");
+        });
+        sheet.show();
+        new Thread(() -> {
+            String error = null;
+            DriverManager.Installed done = null;
+            final File zip = new File(a.getCacheDir(), "driver-download.zip");
+            try {
+                DriverManager.download(r, zip, (got, total) -> a.runOnUiThread(() -> {
+                    bar.setIndeterminate(total <= 0);
+                    if (total > 0) bar.setProgress((int) (got * 1000 / total));
+                    label.setText(String.format(java.util.Locale.ROOT, "%.1f dari %.1f MB", got / 1e6, Math.max(total, got) / 1e6));
+                }), cancel);
+                done = DriverManager.install(zip, r.file, "unduhan " + r.tag);
+            } catch (java.io.IOException e) {
+                error = e.getMessage();
+            } finally {
+                //noinspection ResultOfMethodCallIgnored
+                zip.delete();
+            }
+            finish(sheet, done, cancel.get() ? null : error);
+        }, "b4s:driver-download").start();
+    }
+
+    /** A zip from the system file picker (LauncherActivity), checked and installed like a download. */
+    void importZip(android.net.Uri uri) {
+        final android.widget.ProgressBar bar = a.progressBar();
+        bar.setIndeterminate(true);
+        final Sheet sheet = new Sheet(a, "Impor driver", "Memeriksa file…").view(bar).cancelable(false);
+        sheet.show();
+        new Thread(() -> {
+            String error = null, name = "driver.zip";
+            DriverManager.Installed done = null;
+            final File zip = new File(a.getCacheDir(), "driver-import.zip");
+            try (android.database.Cursor c = a.getContentResolver().query(uri,
+                    new String[] {android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                if (c != null && c.moveToFirst() && c.getString(0) != null) name = c.getString(0);
+            } catch (RuntimeException ignored) {
+                // the default name
+            }
+            try (java.io.InputStream in = a.getContentResolver().openInputStream(uri);
+                 java.io.OutputStream o = new java.io.FileOutputStream(zip)) {
+                if (in == null) throw new java.io.IOException("tidak bisa dibuka");
+                final byte[] buf = new byte[1 << 16];
+                long total = 0;
+                for (int k; (k = in.read(buf)) > 0; ) {
+                    o.write(buf, 0, k);
+                    if ((total += k) > (64L << 20)) throw new java.io.IOException("file terlalu besar untuk driver");
+                }
+            } catch (java.io.IOException | RuntimeException e) {
+                error = "File tidak bisa dibaca: " + e.getMessage();
+            }
+            if (error == null) {
+                try {
+                    done = DriverManager.install(zip, name, "impor");
+                } catch (java.io.IOException e) {
+                    error = e.getMessage();
+                }
+            }
+            //noinspection ResultOfMethodCallIgnored
+            zip.delete();
+            finish(sheet, done, error);
+        }, "b4s:driver-import").start();
+    }
+
+    /** After a download or an import: say how it went, and offer to use the new driver. */
+    private void finish(Sheet sheet, DriverManager.Installed done, String error) {
+        a.runOnUiThread(() -> {
+            sheet.dismiss();
+            refresh();
+            if (done != null) {
+                new Sheet(a, "Driver terpasang", done.label() + (done.vendor.isEmpty() ? "" : " · " + done.vendor))
+                        .action("Pakai Driver Ini", null, true, false, () -> pickDriver(done.value))
+                        .action("Nanti", null, false, false, null).show();
+            } else if (error != null) {
+                new Sheet(a, "Driver tidak bisa dipasang", error).action("OK", null, true, false, null).show();
+            }
+        });
     }
 
     private View toggle(String title, String about, String key, boolean on) {

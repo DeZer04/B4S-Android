@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <cstring>
+#include <source_location>
 #include <fmt/format.h>
 
 #include "common/assert.h"
@@ -51,29 +53,38 @@ void SetObjectName(vk::Device device, const HandleType& handle, const char* form
     SetObjectName(device, handle, debug_name);
 }
 
+/// B4S, 2026-12-02: where a failed Check was called from ("file:line function"): a tester's log only
+/// said "vk_platform.h:73 Check ... ErrorOutOfHostMemory" (the Qualcomm driver on an Adreno 830).
+inline std::string CheckSite(const std::source_location& loc) {
+    const char* file = loc.file_name();
+    const char* slash = std::strrchr(file, '/');
+    return fmt::format("{}:{} {}", slash ? slash + 1 : file, loc.line(), loc.function_name());
+}
+
 template <StringLiteral msg = "">
-static void Check(vk::Result r) {
+static void Check(vk::Result r, std::source_location loc = std::source_location::current()) {
     if (r == vk::Result::eErrorDeviceLost) {
         Breadcrumbs::ReportDeviceLost("a Vulkan call");
     }
     if constexpr (msg.len <= 1) {
-        ASSERT_MSG(r == vk::Result::eSuccess, "vk::Result={}", vk::to_string(r));
+        ASSERT_MSG(r == vk::Result::eSuccess, "vk::Result={} at {}", vk::to_string(r), CheckSite(loc));
     } else {
-        ASSERT_MSG(r == vk::Result::eSuccess, "Failed to {}: vk::Result={}", msg.value,
-                   vk::to_string(r));
+        ASSERT_MSG(r == vk::Result::eSuccess, "Failed to {}: vk::Result={} at {}", msg.value,
+                   vk::to_string(r), CheckSite(loc));
     }
 }
 
 template <StringLiteral msg = "", typename T>
-static T Check(vk::ResultValue<T> r) {
+static T Check(vk::ResultValue<T> r, std::source_location loc = std::source_location::current()) {
     if (r.result == vk::Result::eErrorDeviceLost) {
         Breadcrumbs::ReportDeviceLost("a Vulkan call");
     }
     if constexpr (msg.len <= 1) {
-        ASSERT_MSG(r.result == vk::Result::eSuccess, "vk::Result={}", vk::to_string(r.result));
+        ASSERT_MSG(r.result == vk::Result::eSuccess, "vk::Result={} at {}", vk::to_string(r.result),
+                   CheckSite(loc));
     } else {
-        ASSERT_MSG(r.result == vk::Result::eSuccess, "Failed to {}: vk::Result={}", msg.value,
-                   vk::to_string(r.result));
+        ASSERT_MSG(r.result == vk::Result::eSuccess, "Failed to {}: vk::Result={} at {}", msg.value,
+                   vk::to_string(r.result), CheckSite(loc));
     }
     return std::move(r.value);
 }

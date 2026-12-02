@@ -149,6 +149,9 @@ di tab **Pengaturan** dan berlaku di start berikutnya.
 - Game langsung tertutup/crash? Coba **Pengaturan › Mode aman** (tanpa kode native, lebih lambat), lalu
   main lagi dan kirim log dari kedua percobaan.
 - Versi aplikasi ada di layar awal dan tab **Tentang**; sebutkan saat melapor.
+- Game macet, layar hitam, atau tertutup di GPU selain Adreno 6xx/7xx (misalnya Adreno 8xx)? Buka **Pengaturan › Driver
+  GPU**: coba **Driver bawaan HP**, atau **Unduh driver…** lalu pilih build Turnip (untuk Adreno 8xx: "A8XX"/"gen8").
+  Driver berlaku saat game dimulai lagi.
 
 ## Phone checklist (for the main session; not run)
 
@@ -179,3 +182,119 @@ librecomp `b3ae278c…` (md5).
 9. **env.txt editor**: Pengaturan › Opsi Pengujian: existing lines shown; edit, save, `adb shell cat
    /sdcard/B4S/env.txt` matches.
 10. Rotate the launcher (portrait/landscape layouts), About › Lisensi & Kredit Lengkap shows NOTICE.md.
+
+## 0.1.1 (2026-12-02 evening): the first testers' logs
+
+Two logs from a Xiaomi 24129PN74G (SM8750, **Adreno 830**, Android 16) on 0.1.0 (`build/tester-logs/20261202-194528`,
+`-195000`). The .pkg path worked: prepared in 767 ms, boot-linked verified, pkgfs read 7,885 files in 23 ms with ARMv8
+AES, and the logos ran at 60 fps. Then:
+
+| Log | What failed | 0.1.1 |
+|---|---|---|
+| bundled Turnip (Mesa 27.0-devel) | GPU label waits of 3.5-11.6 s, ~0 fps before the intro movie | (a) "Otomatis" uses Turnip only on Adreno 6xx/7xx; (c) stall detector; (h) downloadable a8xx Turnip builds |
+| same run, app switch | `Failed to create swapchain: ErrorSurfaceLostKHR`, then STOP (exit 23) | (b) losing the surface is not fatal; (d) notice text |
+| Qualcomm driver 512.800.71, 30 FPS | `vk_platform.h:73 Check ... ErrorOutOfHostMemory` at the first draw | (e) Check names its caller; (f) arena size probe; (g) the 30 FPS surface rate only where the panel has one |
+
+- **(a) Driver "Otomatis"** (`AppFiles.effectiveDriver`, `DeviceInfo.turnipVerified`):
+  - the bundled Turnip on Adreno 600-799 (the model is parsed from the GLES renderer name);
+  - the phone's own driver on Adreno 8xx, on other GPUs and when the name is unknown. The game process queries the name
+    itself when the launcher has not done it yet.
+  - The Poco X6 (Adreno 710) is unchanged. The manual "Turnip bawaan" choice stays, and the setting's text says what
+    Otomatis comes to on this phone.
+- **(b) Surface loss** (`vk_swapchain.cpp`, `vk_platform.cpp`):
+  - `Create` makes nothing while the app has no surface (`SurfaceUsable`), whatever the generation. Before, a Recreate
+    after a 10 s stall ran with the surface already gone and the generation unchanged, and createSwapchainKHR's
+    SurfaceLost stopped the game.
+  - If the swapchain still cannot be made (the surface went between the check and the call, or the driver refuses it),
+    the swapchain is left unpresentable instead of asserting, and the retired old one is destroyed.
+  - `surface_lost` makes the next Create build a new VkSurfaceKHR. Acquire and present set it too when they get
+    SurfaceLost.
+  - Creating the Android surface and querying its formats no longer assert either.
+  - The presenter already skips frames and waits at the flip on a condition variable while there is no surface
+    (`WaitWhileBackground`, no busy wait). The new surface's generation brings it back.
+- **(c) "GPU macet"** (`b4s/gpu_stall.c`):
+  - What counts: a GPU label wait (`label_wait.c`) or a submission fence wait (`vk_semaphore.cpp`, whose first wait has a
+    3 s timeout) of over 3 s, with the app in front the whole time. `window.cpp` keeps a count of background trips.
+  - What it does: logs `GPU macet (GPU stall n): … driver: …` (the first 3, then every 10th) and `… went on after X s`,
+    and writes `files/gpu_stall.txt` (pid, driver kind, seconds, count).
+  - At its next start the launcher reads that file together with the exit (same pid). It shows "Game sempat macet", or
+    the crash notice, with **Coba Driver bawaan HP** (or **Coba Driver Turnip** when an Adreno ran the phone's driver)
+    next to **Coba Mode Aman**.
+  - `gpu_stall.c` was unit-tested on Linux with a fake background counter.
+- **(d) Crash texts** (`CrashReport.logHint`): the end of game.log decides the message (swapchain/SurfaceLost, device
+  lost, Vulkan out of memory, unreadable .pkg, renderer assertion, guest exception). Exit codes 1, 21, 22 and 23 have
+  their own texts.
+- **(e) Check call sites** (`vk_platform.h`): both `Check` overloads take a defaulted `std::source_location`, and the
+  assertion reads `vk::Result=… at file.cpp:line function`.
+- **(f) Qualcomm out-of-host-memory: what was checked**
+  - **Buffer arenas** (the most likely cause):
+    - On Android the sparse arenas are 4 GiB pages (up to 8 GiB per arena). They are created lazily at the first draw
+      through `Check(createBuffer)` (`buffer.cpp:180`), which is the ResultValue overload, i.e. `vk_platform.h:73`.
+      Windows already clamped them to the driver's `maxBufferSize`.
+    - Now, for every driver except Mesa Turnip: the same clamp, then a probe that creates (and destroys) one 2-page
+      sparse buffer, halving down to 1 GiB pages. A driver that refuses even that gets the dense arenas (the Mali path:
+      64 MiB pages, fully bound).
+    - Turnip keeps 4 GiB pages, so the X6 is unchanged.
+    - Caveat: the dense path was written for Mali and has never run. With it, the readback queue (made when the driver
+      claims sparse support) still exists.
+  - **A pipeline cache from another driver:** `vk_pipeline_cache.cpp` already retries with an empty cache when the
+    driver rejects the data, and the second log shows "isn't compatible: rebuilding". The phone's own driver now gets
+    its own cache folder anyway (`files/gpu-system`; Turnip keeps `files/gpu`).
+  - **Descriptor pools:** 1024 sets per pool, asserted with their own message, not through this Check. Not the cause.
+  - **Host memory import / dma-buf:** only with `BB_GUEST_IN_PLACE=1`, which is off by default. The Qualcomm driver
+    lacks VK_EXT_external_memory_dma_buf, and the path is off.
+  - **VMA allocations:** VMA keeps to `maxMemoryAllocationSize`; the stream buffer is 128 MiB.
+  - **Swapchain formats:** B8G8R8A8/R8G8B8A8 UNORM with FIFO. Fine on that driver: it reached the first flip.
+  - Either way, the next tester log names the failing call (e).
+- **(g) 30 FPS:**
+  - `B4S_FRAME_RATE=30` is set only when the display offers a refresh rate that 30 divides (within 0.5 Hz).
+  - The native side ignores rates outside (0, 240].
+  - A failed `ANativeWindow_setFrameRate` was never fatal: it only logs "refused".
+- **(h) Driver manager** (`DriverManager.java`, Pengaturan > Driver GPU):
+  - **Unduh driver…** lists every zip of `api.github.com/repos/whitebelyash/AdrenoToolsDrivers/releases` with release,
+    date, size and a pre-release mark. The list is cached for an hour. Offline and rate-limit errors get their own
+    messages, the rate limit with its reset time.
+  - Downloads show progress and can be cancelled. The zip is checked: meta.json, `libraryName` present at the top,
+    `minApi` ≤ the phone's API, at most 64 MB. Its top-level files are unpacked into
+    `/sdcard/B4S/driver/<zip name>/`, with `source.txt`.
+  - **Impor driver (.zip)** does the same for a picked file.
+  - The list shows "name · driverVersion (zip, source)". **Hapus driver…** deletes one. Plain `.so` files in the
+    folder still work.
+  - The setting's value is `dir:<folder>`. `AppFiles.stageDriver` copies its library to
+    `files/gpu_driver/custom_<folder>_<lib>`.
+  - Changing the driver while the game still runs in the background asks to close the game.
+  - device.txt and game.log's `B4S: device:` line name the driver: name, version, zip, source.
+  - Checked against the real API (30 releases, two zips each) and `a8xx-turnip-gen8-V29.zip` (meta.json and
+    libvulkan_freedreno.so at the top, minApi 28).
+
+### Phone checklist for 0.1.1
+
+1. Poco X6, upgrade over 0.1.0:
+   - Pengaturan › Driver GPU says "Otomatis … Dipakai: Turnip bawaan (Adreno (TM) 710)";
+   - game.log has `B4S: device: … GPU driver: bundled Turnip (libvulkan_freedreno.so)`;
+   - boot, menu and a battle run as before: same fps, no `GPU macet` lines, `files/gpu` still used.
+2. (b) Switch apps several times: mid-menu, mid-battle, during the intro movie and while loading. Also lock the screen
+   and rotate.
+   - In game.log: `B4S: Android surface gone`, `in the background, the game waits at its flip`, `Android surface ready
+     (generation n+1)`, `New Android surface (generation n+1)`.
+   - Play continues and there is no STOP.
+   - Repeat once with env.txt `B4S_BACKGROUND_PAUSE=0` (the game runs on without a surface): no STOP either.
+3. (c) Leave the game in the background for over 3 s: no `GPU macet` line. Seeing the notice needs a phone that stalls
+   (the Adreno 830 tester with the bundled Turnip). After that run, the launcher shows "Game sempat macet … Turnip
+   bawaan" with **Coba Driver bawaan HP**.
+4. (d) A crash should no longer be reproducible on purpose after (b). Check the texts in a crash notice instead, e.g.
+   `adb shell kill -SEGV <pid of :game>`: "Game crash (native…)" with the buttons Kirim Log / Coba Driver bawaan HP /
+   Coba Mode Aman.
+5. (h) Pengaturan › Driver GPU:
+   - **Unduh driver…:** the list loads. Download `mainline-turnip-V32.zip` (progress shows, Batal works), then tap
+     "Pakai Driver Ini".
+   - game.log names it: `custom: Mainline Turnip v32 · Vulkan … (mainline-turnip-V32.zip, unduhan tu_v32)`. It either
+     runs on the X6 or fails cleanly.
+   - **Impor driver (.zip):** the same zip from Download.
+   - **Hapus driver…:** removes it, and the setting falls back to Otomatis.
+   - In airplane mode the list says "Tidak bisa terhubung ke GitHub".
+6. (g) With 30 FPS on: `B4S: surface frame rate 30 fps` on the X6 (120 Hz panel with 60/30 modes), as before.
+7. Adreno 830 tester:
+   - Otomatis now picks the phone's driver.
+   - If the OOM remains, the Check line names the failing call: send that log.
+   - Then try Unduh driver › `a8xx-turnip-gen8-V29.zip`.

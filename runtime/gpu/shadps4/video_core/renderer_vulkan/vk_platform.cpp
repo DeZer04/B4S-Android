@@ -118,8 +118,10 @@ vk::SurfaceKHR CreateSurface(vk::Instance instance, const Frontend::WindowSDL& e
 
         if (instance.createAndroidSurfaceKHR(&android_ci, nullptr, &surface) !=
             vk::Result::eSuccess) {
-            LOG_CRITICAL(Render_Vulkan, "Failed to initialize Android surface");
-            UNREACHABLE();
+            // B4S, 2026-12-02: the app's surface can go away at any time (another app in front);
+            // no surface here means "not presentable yet" (Swapchain::Create tries again later).
+            LOG_WARNING(Render_Vulkan, "Failed to initialize Android surface: tried again later");
+            return {};
         }
     }
 #elif defined(VK_USE_PLATFORM_METAL_EXT)

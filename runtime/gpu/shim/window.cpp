@@ -32,7 +32,15 @@ ANativeWindow* g_surface_window = nullptr; ///< acquired by app_android.c, relea
 std::atomic<int> g_surface_state{-1};      ///< -1 SDL's own, 0 none (background), 1 usable
 std::atomic<u32> g_surface_generation{0};
 std::atomic<s32> g_surface_width{0}, g_surface_height{0};
+std::atomic<u32> g_background_trips{0}; ///< B4S: surfaces gone so far (b4s/gpu_stall.c)
 } // namespace
+
+/// B4S, 2026-12-02: the background trips * 2, plus 1 while in the background: a wait for the GPU that
+/// spans one is not a GPU stall (the game holds its frames there on purpose).
+extern "C" uint32_t bbgpu_android_background_epoch(void) {
+    return (g_background_trips.load(std::memory_order_acquire) << 1) |
+           (g_surface_state.load(std::memory_order_acquire) == 0 ? 1u : 0u);
+}
 
 /// `native_window`: an ANativeWindow the caller acquired (this takes the reference over), or null
 /// when the surface goes away.
@@ -58,6 +66,7 @@ extern "C" void bbgpu_android_set_surface(void* native_window) {
             // The window itself is kept (released at the next one): the swapchain made on it
             // may still be presenting, and only fails from now on.
             g_surface_state.store(0, std::memory_order_release);
+            g_background_trips.fetch_add(1, std::memory_order_acq_rel);
         }
     }
     g_surface_cv.notify_all();
@@ -68,7 +77,7 @@ extern "C" void bbgpu_android_set_surface(void* native_window) {
         const char* env = std::getenv("B4S_FRAME_RATE");
         return env ? float(std::atof(env)) : 0.0f;
     }();
-    if (anw && frame_rate > 0.0f) {
+    if (anw && frame_rate > 0.0f && frame_rate <= 240.0f) { // B4S: a sane rate only (env.txt can say anything)
         // In libnativewindow (API 30), which the binaries do not link: looked up at run time.
         using SetFrameRate = int (*)(ANativeWindow*, float, int8_t);
         static const auto set_frame_rate = [] {

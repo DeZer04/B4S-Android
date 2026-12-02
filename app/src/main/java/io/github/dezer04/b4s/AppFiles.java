@@ -72,7 +72,11 @@ final class AppFiles {
 
     static final String DRIVER_BUNDLED = "bundled";
     static final String DRIVER_SYSTEM = "system";
-    /** The bundled Turnip on an Adreno GPU, the phone's own driver on any other (DeviceInfo's GPU name). */
+    /**
+     * The bundled Turnip where it is verified (Adreno 6xx/7xx: a7xx and older), the phone's own driver on
+     * any other GPU, Adreno 8xx included (Mesa's a8xx support is young: 3-11 s stalls on a tester's
+     * Adreno 830, 2026-12-02) and an unknown one (DeviceInfo's GPU name).
+     */
     static final String DRIVER_AUTO = "auto";
 
     private AppFiles() {
@@ -251,12 +255,14 @@ final class AppFiles {
         return prefs(c).getString("driver", DRIVER_AUTO);
     }
 
-    /** The driver actually used: "auto" resolved by the GPU's name (an unknown name counts as Adreno). */
+    /**
+     * The driver actually used: "auto" resolved by the GPU's name (queried here when the launcher has not
+     * yet: GLES, a few ms); Turnip only on a GPU it is verified on (DeviceInfo.turnipVerified).
+     */
     static String effectiveDriver(Context c) {
         final String choice = driverChoice(c);
         if (!DRIVER_AUTO.equals(choice)) return choice;
-        final String gpu = prefs(c).getString("gpu_name", "");
-        return gpu.isEmpty() || DeviceInfo.isAdreno(gpu) ? DRIVER_BUNDLED : DRIVER_SYSTEM;
+        return DeviceInfo.turnipVerified(DeviceInfo.gpuName(c)) ? DRIVER_BUNDLED : DRIVER_SYSTEM;
     }
 
     private static int clamp(int v, int n) {
@@ -326,16 +332,14 @@ final class AppFiles {
         return new String(d, at, end - at, StandardCharsets.UTF_8);
     }
 
-    /** Custom drivers the player put in /sdcard/B4S/driver. */
-    static List<File> customDrivers() {
-        final List<File> out = new ArrayList<>();
-        final File[] files = customDriverDir().listFiles();
-        if (files != null) {
-            for (File f : files) {
-                if (f.isFile() && f.getName().endsWith(".so")) out.add(f);
-            }
-        }
-        return out;
+    /** The driver this start uses, for device.txt and game.log: what it is, its version, where it came from. */
+    static String driverDescription(Context c) {
+        final String used = effectiveDriver(c);
+        if (DRIVER_SYSTEM.equals(used)) return "the phone's own driver (system)";
+        if (DRIVER_BUNDLED.equals(used)) return "bundled Turnip (" + bundledDriverName(c) + ")";
+        final DriverManager.Installed d = DriverManager.find(used);
+        return d != null ? "custom: " + d.label() + (d.vendor.isEmpty() ? "" : ", vendor " + d.vendor)
+                : "custom " + used + " (missing: the bundled Turnip or the system driver is used)";
     }
 
     /** The bundled driver's file name in the APK's assets (gpu_driver/), or null. */
@@ -380,9 +384,12 @@ final class AppFiles {
             }
             return out;
         }
-        final File src = new File(customDriverDir(), choice);
-        if (!src.isFile()) return null;
-        final File out = new File(dir, "custom_" + src.getName());
+        // A custom driver: a plain .so in /sdcard/B4S/driver, or a package's folder there (DriverManager).
+        final DriverManager.Installed custom = DriverManager.find(choice);
+        if (custom == null) return null;
+        final File src = custom.library;
+        final String id = choice.startsWith(DriverManager.DIR_PREFIX) ? choice.substring(DriverManager.DIR_PREFIX.length()) + "_" : "";
+        final File out = new File(dir, "custom_" + id + src.getName());
         if (out.length() != src.length() || out.lastModified() < src.lastModified()) {
             try (InputStream in = new FileInputStream(src)) {
                 copy(in, out);

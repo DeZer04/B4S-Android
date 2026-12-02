@@ -139,7 +139,8 @@ private:
     static u32 CurrentSurfaceGeneration();
     /// B4S: a new VkSurfaceKHR on the app's current ANativeWindow (after a pause), the old
     /// swapchain and surface destroyed first.
-    void RecreateSurface();
+    /// B4S: false when the new VkSurfaceKHR could not be made or queried (`surface_lost`).
+    bool RecreateSurface();
 #endif
 
 private:
@@ -170,6 +171,9 @@ private:
     bool headless = false;     ///< B4S: no surface, offscreen images (adb shell test)
     std::vector<VmaAllocation> headless_memory; ///< B4S: the offscreen images' memory
     u32 surface_generation = 0; ///< B4S: the app surface `surface` was made on
+    /// B4S: Vulkan said the surface is lost (or it could not be made): the next Create makes a new
+    /// VkSurfaceKHR even if the app's surface generation did not change.
+    bool surface_lost = false;
 };
 
 } // namespace Vulkan

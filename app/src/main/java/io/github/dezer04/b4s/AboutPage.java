@@ -35,7 +35,8 @@ final class AboutPage {
         card.addView(credit("Renderer PS4 ke Vulkan", "shadPS4 team · perbaikan oleh cuesta4"));
         card.addView(credit("Suara Ngs2, patch dan perbaikan", "Razz (basara4-native-pc)"));
         card.addView(credit("CPU x86-64 di ARM", "FEX-Emu (MIT)"));
-        card.addView(credit("Lainnya", "SDL3 (zlib) · libadrenotools (BSD-2) · Mesa Turnip, build Vauzi (MIT) · LibAtrac9 (MIT) · "
+        card.addView(credit("Driver GPU", "Mesa Turnip (MIT): build bawaan oleh Vauzi; unduhan dari whitebelyash/AdrenoToolsDrivers"));
+        card.addView(credit("Lainnya", "SDL3 (zlib) · libadrenotools (BSD-2) · LibAtrac9 (MIT) · "
                 + "Vulkan-Headers · VMA · Boost · robin-map · AMD FidelityFX · Dear ImGui · sirit · xbyak · miniz · magic_enum · "
                 + "half · DejaVu · LLVM libc++ · pembaca .pkg mengikuti shadPS4 (GPL-2.0-or-later)"));
         card.addView(button("Lisensi & Kredit Lengkap", this::showNotice));

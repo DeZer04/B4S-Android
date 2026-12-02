@@ -107,9 +107,14 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         // B4S: the renderer's user folder (shader and pipeline caches). Its static initializer runs while
         // libmain loads, before any native code of ours, and an app process's cwd is "/": unset, this made
         // it create "/user" and abort on the read-only root. App-private storage is fast and always writable.
-        final File gpuDir = new File(getFilesDir(), "gpu");
+        // B4S, 2026-12-02: the phone's own driver gets caches of its own (gpu-system): a pipeline cache made by
+        // Turnip is no use to it, and a tester's Qualcomm driver was the first to see one. Turnip keeps "gpu".
+        final boolean systemDriver = AppFiles.DRIVER_SYSTEM.equals(AppFiles.effectiveDriver(this));
+        final File gpuDir = new File(getFilesDir(), systemDriver ? "gpu-system" : "gpu");
         if (!gpuDir.isDirectory() && !gpuDir.mkdirs()) Log.w(TAG, "cannot create the GPU cache folder");
         setenv("BB_GPU_USER_DIR", gpuDir.getPath());
+        // The last run's GPU stall note (b4s/gpu_stall.c), read by the launcher when that run ended.
+        if (new File(getFilesDir(), "gpu_stall.txt").delete()) Log.i(TAG, "old GPU stall note removed");
         // The recompiled game code (tools/recomp/build_module.sh), when the APK carries it as librecomp.so:
         // the game's functions run natively, under FEX only what the module leaves out. env.txt can point
         // B4S_RECOMP at another module or turn it off (B4S_RECOMP=none).
@@ -149,7 +154,10 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         if (AppFiles.fpsChoice(this) == 1) {
             setenv("B4S_FPS30", "1");       // the game's own 30 fps mode on every screen (b4s/loader.c)
             setenv("B4S_FRAME_CAP", "30");  // flips held to 30 and presents paced (videoout driver, swapchain)
-            setenv("B4S_FRAME_RATE", "30"); // the surface asks the panel for a mode 30 divides evenly
+            // The surface asks the panel for a mode 30 divides evenly, when it has one (60, 90 at worst is
+            // left to the system); B4S, 2026-12-02: a panel without one is left alone.
+            if (displayDivisibleBy(30)) setenv("B4S_FRAME_RATE", "30");
+            else Log.i(TAG, "no display mode at a multiple of 30 Hz: the surface frame rate is left to the system");
         }
         if (AppFiles.thermalGovernor(this)) setenv("B4S_THERMAL_GOV", "1");
         setenv("B4S_DEVICE_INFO", deviceInfo());
@@ -157,6 +165,20 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
             Log.i(TAG, "env.txt: " + e.getKey() + "=" + e.getValue());
             setenv(e.getKey(), e.getValue());
         }
+    }
+
+    /** The display offers a refresh rate that `fps` divides evenly (within 0.5 Hz). */
+    private boolean displayDivisibleBy(int fps) {
+        try {
+            for (android.view.Display.Mode m : getDisplay().getSupportedModes()) {
+                final float hz = m.getRefreshRate();
+                final float n = Math.round(hz / fps);
+                if (n >= 1 && Math.abs(hz - n * fps) < 0.5f) return true;
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "display modes: " + e);
+        }
+        return false;
     }
 
     /**
@@ -193,7 +215,9 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
     private String deviceInfo() {
         final StringBuilder s = new StringBuilder();
         s.append(android.os.Build.MANUFACTURER).append(' ').append(android.os.Build.MODEL)
-                .append(", Android API ").append(android.os.Build.VERSION.SDK_INT);
+                .append(", Android API ").append(android.os.Build.VERSION.SDK_INT)
+                .append("; app ").append(BuildConfig.VERSION_NAME).append(" (").append(BuildConfig.VERSION_CODE).append(')')
+                .append("; GPU driver: ").append(AppFiles.driverDescription(this));
         try {
             if (android.os.Build.VERSION.SDK_INT >= 31) {
                 final android.app.GameManager gm = getSystemService(android.app.GameManager.class);
