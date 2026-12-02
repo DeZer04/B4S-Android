@@ -62,6 +62,13 @@ uint64_t g_fake_fpcr;
 uint32_t g_hle_index;
 uint64_t g_hle_site, g_hle_rsp;
 int g_hle_open;
+B4SRecompFn g_wrapped; // what the host wrapper of 0x2500 calls (b4s_recomp_bridge_wrap's original)
+int g_wrapper_calls;
+void Wrapper(B4SRecompCtx* c) {
+  ++g_wrapper_calls;
+  g_wrapped(c);
+  c->gpr[B4S_R10] = 0x2500;
+}
 
 uint64_t Load64(uint64_t a) {
   uint64_t v;
@@ -368,6 +375,8 @@ void MakeImage() {
   memset(img + 0x2200, 0x93, 32); // no candidate's bytes
   memset(img + 0x2300, 0x90, 32); // the original
   memset(img + 0x2400, 0x90, 32);
+  memset(img + 0x2500, 0x90, 32);
+  memset(img + 0x2580, 0x90, 32);
   memcpy(img + 0x9000, "Hello", 6);
   memcpy(img + 0x9010, "hELLO", 6);
   memcpy(img + 0x9020, "abd", 4);
@@ -463,9 +472,19 @@ int main(int argc, char** argv) {
     return failures ? 1 : 0;
   }
 
+  // 16 (before any guest code runs). A host wrapper for 0x2500 (checked below): arm64 also redirects the
+  //    module's direct call to it in 0x2580
+  const int wrapped_sites = b4s_recomp_bridge_wrap(0x2500, Wrapper, &g_wrapped);
+#if defined(__aarch64__)
+  CHECK_EQ(wrapped_sites, 1);
+#else
+  CHECK_EQ(wrapped_sites, 0);
+#endif
+  CHECK(g_wrapped && g_wrapped != Wrapper, "the wrapper's original");
+
   // Entry patches: jmp rel32 everywhere except the function whose bytes differ and the 3-byte one.
   for (uint64_t offset : {0x1000, 0x1100, 0x1200, 0x1300, 0x1400, 0x1500, 0x1550, 0x1600, 0x1700, 0x1900, 0x1a00, 0x1b00, 0x1d00,
-                          0x1e00, 0x1e10, 0x1e30, 0x1e40, 0x1e50, 0x1e60, 0x1e70, 0x1e80, 0x1f00, 0x2000, 0x2100, 0x2300, 0x2400}) {
+                          0x1e00, 0x1e10, 0x1e30, 0x1e40, 0x1e50, 0x1e60, 0x1e70, 0x1e80, 0x1f00, 0x2000, 0x2100, 0x2300, 0x2400, 0x2500, 0x2580}) {
     CHECK_EQ(Code(offset), 0xE9);
   }
   CHECK_EQ(Code(0x1800), 0x90);
@@ -674,6 +693,32 @@ int main(int argc, char** argv) {
   T->gregs[B4S_RDX] = kBase + 0x2200;
   CallFromFex(T, kBase + 0x2400);
   CHECK_EQ(T->gregs[B4S_RAX], 0xFE + 1);
+
+  // 16. the host wrapper of 0x2500: its entry from FEX, b4s_recomp_call (0x1200 with rdx) and the direct
+  //     call in 0x2580 (arm64: the bl through the veneer; other hosts: the original, not redirected)
+  g_wrapper_calls = 0;
+  T->gregs[B4S_RDI] = 5;
+  T->gregs[B4S_R10] = 0;
+  CallFromFex(T, kBase + 0x2500);
+  CHECK_EQ(T->gregs[B4S_RAX], 16);
+  CHECK_EQ(T->gregs[B4S_R10], 0x2500);
+  CHECK_EQ(g_wrapper_calls, 1);
+  T->gregs[B4S_RDX] = kBase + 0x2500;
+  CallFromFex(T, kBase + 0x1200);
+  CHECK_EQ(T->gregs[B4S_RAX], 17);
+  CHECK_EQ(g_wrapper_calls, 2);
+  T->gregs[B4S_R10] = 0;
+  CallFromFex(T, kBase + 0x2580);
+  CHECK_EQ(T->gregs[B4S_RAX], 1016);
+#if defined(__aarch64__)
+  CHECK_EQ(g_wrapper_calls, 3);
+  CHECK_EQ(T->gregs[B4S_R10], 0x2500);
+#else
+  CHECK_EQ(g_wrapper_calls, 2);
+#endif
+  CHECK_EQ(b4s_recomp_bridge_wrap(0x1000, Wrapper, &g_wrapped), -1); // guest code ran already
+  CHECK_EQ(b4s_recomp_bridge_wrap(0x1050, Wrapper, &g_wrapped), -1); // no function there
+  CHECK(g_wrapped && g_wrapped != Wrapper, "a refused wrap changes nothing");
 
   // 10. another thread (its own bridge data)
   std::thread([] {

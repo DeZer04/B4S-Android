@@ -265,6 +265,21 @@ void g_2400(B4SRecompCtx *c) {
     RET();
 }
 
+/* ---- host wrappers (b4s_recomp_bridge_wrap): the test wraps 0x2500 ----
+ * 0x2500: rax = rdi * 3 + 1 (noinline: a lifted function this small would be inlined into its caller, the
+ * real wrapped one, the 1,680-byte executor 0xdbf170, is not) */
+__attribute__((noinline)) void g_2500(B4SRecompCtx *c) {
+    c->gpr[B4S_RAX] = c->gpr[B4S_RDI] * 3 + 1;
+    RET();
+}
+/* 0x2580: calls 0x2500 directly (a bl the bridge redirects to the wrapper on arm64), then rax += 1000 */
+void g_2580(B4SRecompCtx *c) {
+    push(c, BASE + 0x2585);
+    g_2500(c);
+    c->gpr[B4S_RAX] += 1000;
+    RET();
+}
+
 #ifndef B4S_RECOMP_VARIANT_DEFINED
 #define B4S_RECOMP_VARIANT_DEFINED
 typedef struct B4SRecompVariant {
@@ -289,10 +304,11 @@ const B4SRecompEntry b4s_recomp_table[] = {
     {0x1b00, g_1b00}, {0x1c00, g_1c00}, {0x1d00, g_1d00}, {0x1e00, g_1e00}, {0x1e10, g_1e10}, {0x1e30, g_1e30},
     {0x1e40, g_1e40}, {0x1e50, g_1e50}, {0x1e60, g_1e60}, {0x1e70, g_1e70}, {0x1e80, g_1e80}, {0x1f00, g_1f00},
     {0x2000, g_2000},
-    {0x2100, g_2100}, {0x2300, g_2300}, {0x2400, g_2400}, {0, 0}};
+    {0x2100, g_2100}, {0x2300, g_2300}, {0x2400, g_2400}, {0x2500, g_2500}, {0x2580, g_2580}, {0, 0}};
 const B4SRecompSrcInfo b4s_recomp_src[] = {
     {32, NOP32}, {32, NOP32}, {32, NOP32}, {32, NOP32}, {32, NOP32}, {32, NOP32}, {32, NOP32}, {32, NOP32},
     {32, NOP32}, {32, ~NOP32}, {32, NOP32}, {32, NOP32}, {32, NOP32}, {3, 0}, {32, NOP32},
     {8, 0x238f9a65u}, {8, 0x238f9a65u}, {8, 0x238f9a65u}, {8, 0x238f9a65u}, {8, 0x238f9a65u}, {8, 0x238f9a65u},
-    {8, 0x238f9a65u}, {8, 0x238f9a65u}, {8, 0x238f9a65u}, {32, NOP32}, {32, NOP32}, {32, NOP32}, {32, NOP32}};
+    {8, 0x238f9a65u}, {8, 0x238f9a65u}, {8, 0x238f9a65u}, {32, NOP32}, {32, NOP32}, {32, NOP32}, {32, NOP32},
+    {32, NOP32}, {32, NOP32}};
 const unsigned b4s_recomp_abi = B4S_RECOMP_ABI;

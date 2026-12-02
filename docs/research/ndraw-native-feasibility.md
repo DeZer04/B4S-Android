@@ -38,6 +38,10 @@ the disassembly; "inferred" means a reading of the code that was not traced to t
   now. In parallel, try incremental state and binding caching inside the existing PM4 path. Commit to the
   full native front end only if Phase 1 shows high object reuse and the PM4-path work cannot get the
   GPU-thread time below the GPU time.
+- **Phase 1 (§11, 2026-12-02)** confirms the map against the recompiled code and corrects details: type 5
+  skips one duplicate, not a run; only the RT-set and state-set helpers skip unchanged objects; RT sets,
+  state sets, bindings and commands are rebuilt every frame. `B4S_NDRAW_STATS=1` measures object reuse on
+  the phone.
 
 ## 1. Method
 
@@ -364,5 +368,294 @@ Smallest milestone that shows the path works: the title screen drawn entirely by
 | LCUE preDraw / setters | 0xeee100 / 0xeef880 tex, 0xeef9f0 smp, 0xeef620 CB, 0xeef750 VB, 0xeef550 VS, 0xeef5a0 PS, 0xeef350 ES, 0xeef3b0 GS |
 | Draw packets | 0xee8240 (DRAW_INDEX_AUTO), 0xee8310 (DRAW_INDEX_OFFSET_2) |
 | Gnm DCB methods | 0xee7720-0xeecbe0 (62) |
-| sRender fields | +0x148 cDraw; +0x67898 buffer index; +0x6789c frame no.; +0x678c0 command memory; +0x8678c0 lists; +0x1100900+i·0x20 contexts; +0x11008c8 label ptr; +0x11008d0 expected label; +0x11008d8/+0x11008e0 timestamps; +0x11009a0 event flag; +0x11009ac context count (3) |
+| sRender fields | +0x148 cDraw; +0x67898 buffer index; +0x6789c frame no.; +0x678a0 cDraw per-frame memory (3 blocks, size +0x678bc; §11.4); +0x678c0 recorder entry lists; +0x8678c0 lists; +0x1100900+i·0x20 contexts; +0x11008c8 label ptr; +0x11008d0 expected label; +0x11008d8/+0x11008e0 timestamps; +0x11009a0 event flag; +0x11009ac context count (3) |
 | Shader package load / fetch-shader generation | 0xd54530 / 0xee5790 (→ 0xeed310, 0xeed4a0) |
+
+## 11. Phase 1 (2026-12-02): the map against the recompiled code, and the shadow decoder
+
+Agent DRAW. Same method as above (disassembly of `build/out/boot-linked.bin` with the kind-0 relocations
+applied), plus the lifted C and the all6b module on rn4qsla (`~/ag/recomp/lift/out/all6`,
+`build/all6b/recomp.unstripped.so`). "Verified" = read in the disassembly; "inferred" = not traced to the end.
+Nothing in the game changes; the decoder only reads.
+
+### 11.1 What changes in the phase-0 picture
+
+- **The choke point holds.** 0xdbf170 is called from exactly three places: the `rendering` thread 0xdbe020
+  (context 0), the two `renderingSub` threads 0xdbe0a0 (context = `[thread param + 0x1c]`), and, in
+  single-threaded mode, the main thread inside 0xdbec30 (verified). In the module, g_dbe020 and g_dbe0a0
+  call g_dbf170 with a direct `bl` (module +0x5825edc and +0x582a040; g_dbf170 at +0x582709c; text 106 MB,
+  so no linker thunks). 0xdbec30 is not in the module (label wait) and reaches 0xdbf170 from FEX through
+  its trampoline.
+- **Only the RT-set and state-set helpers skip unchanged objects.** The binding helper 0xdc1060 and the
+  geometry helper 0xdc0dd0 have no early-out: every draw rebinds both shaders and every sampler, texture,
+  CB and vertex buffer into the LCUE (which then decides in preDraw what to upload). That matches the
+  phase-0 profile (binding dominates the PM4 path's per-draw cost), and it is what a native front end can
+  skip.
+- **Type 5** draws the command at +0x30 and skips *one* directly following type-5 entry whose fields
+  match, not a run (phase 0 said runs collapse). Types 7..15 are skipped. The primitive type is in the
+  binding's header, indices are always 16-bit, and a null RTV in an RT set does not unbind its slot.
+- **cDraw already shares objects between consecutive draws, but only within a frame.** RT sets, state
+  sets, bindings and the commands themselves are rebuilt every frame in cDraw's triple-buffered per-frame
+  memory (11.4). Pointer-keyed caches across frames can only use the inner objects (RTVs, state objects,
+  passes, shaders, textures, samplers, VBs, IBs, input layouts), not these four. The shadow decoder
+  measures that split (11.6).
+- **Each context starts from an empty state record**, so the first draw of each of the three chunks
+  re-emits targets, state, shaders and geometry. A Vulkan front end would map a chunk to one recording
+  (for example a secondary command buffer), with the same cold start.
+
+### 11.2 The executor 0xdbf170 (1,680 B; verified)
+
+`(sRender* rdi, u32 context esi)`. It reads the context descriptor at sRender + 0x1100900 + ctx·0x20 (+8
+GfxContext*, +0x10 entries, +0x18 count u32), clears its 0x2278-byte state record, and sets
+VGT_INDX_OFFSET = 0 (cached in a local). On context 0 only, it also sets VGT_MULTI_PRIM_IB_RESET_EN = 1
+(0xee9500), the reset index 0xffff (0xee9560) and PA_CL_CLIP_CNTL = [sRender+0x11008b8] (0xee9470). Then
+it walks the list:
+- Entries are 16 bytes {u64 sort key, command*}; it prefetches the command two entries ahead.
+- type = `word[cmd+2] & 0xf` (jump table 0xdbf7e4).
+- Nested lists go onto a stack of {saved cmd+8, cursor, end} frames inside the state record (+0xa50,
+  depth at +0x2250; 80 frames fit).
+
+Every draw calls, in this order:
+1. binding 0xdc1060(sRender, record, [c+0x18]);
+2. RT set 0xdc02a0(sRender, record, [c+8]);
+3. state set 0xdc0b10(-, record, [c+0x10]);
+4. geometry 0xdc0dd0(-, record, [c+0x20], instance step);
+5. VGT_INDX_OFFSET 0xee81d0 when the value changed;
+6. LCUE preDraw 0xeee100(GfxContext+0x2c8);
+7. the packet on the GfxContext's DCB.
+
+| Type | Handler | Fields (verified) | Packets |
+|---|---|---|---|
+| 0 | 0xdbf74b | +0x28 vertex count, +0x2c first vertex (VGT_INDX_OFFSET) | drawIndexAuto 0xee8240 |
+| 1 | 0xdbf330 | +0x28 index count, +0x2c start index, +0x30 base vertex (VGT_INDX_OFFSET) | drawIndexOffset 0xee8310(start, count) |
+| 2 | 0xdbf3a7 | as 0, +0x30 instances, +0x34 instance step (geometry) | NUM_INSTANCES 0xee87d0, 0xee8240, NUM_INSTANCES = 1 |
+| 3 | 0xdbf425 | as 1, +0x34 instances, +0x38 instance step | NUM_INSTANCES, 0xee8310, NUM_INSTANCES = 1 |
+| 4 | 0xdbf4b7 | +4 flags (0x10 depth, 0x20 stencil), +8 depth value (float), +0xc stencil value (byte), +0x20 inner command (its +8/+0x10/+0x18/+0x20, +0x28 count, +0x2c first vertex) | DB_RENDER_CONTROL clear enables (0xeea990/9a0/9b0 → 0xee93f0), DB_DEPTH_CLEAR 0xee7be0, DB_STENCIL_CLEAR 0xee7c40, 0xee8240, DB_RENDER_CONTROL back to default |
+| 5 | 0xdbf606 | +0x30 the command to draw (as type 0); +8 (u64), +0x14..+0x24 (u32 ×5), +0x28 (u64) compared with the next entry | one following type-5 entry with the same fields is skipped |
+| 6 | 0xdbf6f2 | +8 (kept in the frame), +0x10 entries, +0x18 count | none: a push (0xdbcfb0 normally flattens these first) |
+| 7-15 | - | - | skipped |
+
+State record (offsets verified, slot counts inferred):
+
+| Offset | Field |
+|---|---|
+| +8 | GfxContext* |
+| +0x10 / +0x18 / +0x20 / +0x28 | RT set / state set / binding / geometry |
+| +0x30 / +0x38 / +0x40 | BlendState / RasterizerState / DepthStencilState |
+| +0x58 | InputLayout (from the pass) |
+| +0x60 / +0x68 | IB GPU address / VB0 GPU address |
+| +0xa8 / +0xe8 | viewport rects / scissor rects (4 × 16 B each) |
+| +0x128..+0x140, +0x148 | RTV per slot, DSV |
+| +0x150 / +0x1d0 | VS / PS samplers (8 B per API slot) |
+| +0x250 / +0x2d0 / +0x4d0 | VS / PS / GS textures |
+| +0x225c, +0x226c | ring of the last 4 flushed surfaces (base >> 8), its index |
+
+### 11.3 The four objects of a draw (verified)
+
+**RT set** (0xd8 B; helper 0xdc02a0, viewports 0xdc0870).
+- Layout: +0..+0x18 RTV* per slot, +0x20 DSV*, +0x28 flags (bit 9: a single viewport and scissor), +0x2c
+  viewport rects {x0, y0, x1, y1} ×4, +0x6c viewport count, +0x70 the single viewport, +0x80 scissor
+  rects ×4, +0xc4 the single scissor, +0xd4 size (u16 width, u16 height).
+- Same pointer as the record: nothing is emitted.
+- Otherwise, per slot: a non-null RTV that differs → setRenderTarget(ctx, slot, RTV+0x20) (Gnmx 0xeed180 →
+  DCB 0xee7e40), and the surface leaves the flush ring. A null RTV leaves the slot as it is.
+- The DSV is replaced when it differs, null included (setDepthRenderTarget 0xee7f40).
+- Viewports are clamped to the size and written (0xdc0870: viewport transform, PA_CL_VTE_CNTL, guard band)
+  when any of them differs from the record. Scissors are intersected with the viewport and a global rect
+  (0x1519000) and written per changed slot (0xee92a0).
+- `sce::Gnm::RenderTarget` (RTV+0x20): 11 dwords CB_COLOR*_BASE..FMASK_SLICE, written at 0xa318 + 15·slot.
+  +0 BASE (256-byte units; 0 = unbound, then CB_COLOR_INFO = 0), +0x10 INFO (format, number type), +0x14
+  ATTRIB (samples).
+- `DepthRenderTarget` (DSV+0x20): +0 DB_Z_INFO, +4 DB_STENCIL_INFO, +8/+0xc Z/STENCIL_READ_BASE,
+  +0x10/+0x14 Z/STENCIL_WRITE_BASE, +0x18 DB_DEPTH_SIZE, +0x1c DB_DEPTH_SLICE, +0x20 DB_DEPTH_VIEW, +0x24
+  DB_HTILE_DATA_BASE, +0x28 DB_HTILE_SURFACE, +0x2c DB_DEPTH_INFO.
+
+**State set** (0x20 B; helper 0xdc0b10).
+- Layout: +0 blend colour RGBA8 (×1/255 → CB_BLEND_RED..ALPHA), +4 stencil reference (byte 0) and
+  rasterizer variant (bit 8), +8 BlendState*, +0x10 DepthStencilState*, +0x18 RasterizerState*.
+- Same pointer: nothing. Otherwise, per object, the registers are written when the pointer differs and the
+  id (+0x10) differs too (or there is no previous object). Depth-stencil is also written for a changed
+  stencil reference, the rasterizer for a changed variant bit.
+- The blend colour is written only together with a new BlendState pointer: a colour change under the same
+  BlendState is not emitted.
+- BlendState: +0x24 CB_BLEND0_CONTROL, +0x28 CB_TARGET_MASK, +0x2c DB_ALPHA_TO_MASK.
+- DepthStencilState: +0x1c DB_DEPTH_CONTROL; +0x21 stencil masks (u16), giving DB_STENCILREFMASK(_BF) =
+  ref | masks << 8 | ref << 24; +0x24 DB_STENCIL_CONTROL.
+- RasterizerState, variant v at +0x24 + 0x20·v: PA_SU_SC_MODE_CNTL, PA_SC_MODE_CNTL_0/1 (+0x28/+0x2c),
+  front scale/offset +0x30/+0x34, back +0x38/+0x3c, clamp +0x40; POLY_OFFSET_DB_FMT_CNTL is written as 3.
+
+**Binding** (0x10 + 8·n B; helper 0xdc1060, no early-out).
+- Header dword bits 21..28: the primitive type index (table 0x1097ee0: 0..4 → point list, line list, line
+  strip, triangle list, triangle strip; anything else → point list). Written as VGT_PRIMITIVE_TYPE
+  (0xee8170) when these bits differ from the previous binding's.
+- +8 the pass, +0x10 the resource array.
+- The **pass** (MT's shader pass object):
+  - +8 binding dwords;
+  - +0x10/+0x14/+0x18 group counts of the VS (or ES) / PS / GS stage: byte 0 is the stage's dword count,
+    bytes 1-3 its samplers, textures and CBs; the PS dwords start after the VS ones, the GS ones after both;
+  - +0x28 VS object, +0x30 PS object, +0x38 GS object (read only with a GS), +0x58 InputLayout.
+- VS object: +0x18 VsShader*, +0x20 EsShader* (non-null means a GS pipeline), +0x28 fetch shader, +0x30 its
+  modifier (u32), +0x34 InputResourceOffsets (embedded). PS object: +0x18 PsShader*, +0x20 its offsets. GS
+  object: +0x18 GsShader*, +0x20 offsets.
+- Without a GS: VGT_SHADER_STAGES_EN = 0 (and VGT_GS_MODE = 0 when it was on), setVsShader 0xeef550
+  (VsShader, fetch shader, modifier, offsets) and setPsShader 0xeef5a0. The VS resources go to stage 2.
+- With a GS (when the previous binding had none):
+  - VGT_SHADER_STAGES_EN = 0xb0;
+  - the ES→GS ring (sRender +0x11008f0, 4 MB, item size EsShader+0x1c, 0xeeffd0) and the GS→VS ring
+    (+0x11008f8, 4 MB, GsShader+0x24.., max vertices +0x34 & 0x7ff, 0xef0080);
+  - setEsShader 0xeef350, setGsShader 0xeef3b0, setPsShader. The VS resources go to stage 4 (ES).
+- Binding dword: bits 0-5 API slot, bits 6-15 index into the resource array, bits 16-31 CB size in bytes.
+  - Samplers: SamplerState+0x50 (S#) → 0xeef9f0(stage, slot, 1, S#). A border-colour type 3 also copies
+    SamplerState+0x40..0x4c into 16 DCB bytes and sets TA_BC_BASE_ADDR.
+  - Textures: Texture+0x40 (T#) → 0xeef880. When Texture+0x14 is 2 (colour target) or 5 (depth target),
+    each of its +0x60 views (+0x50 RTVs or +0x58 DSVs) is first flushed with ACQUIRE_MEM (CB or DB action,
+    0xee8dc0), unless the surface is in the 4-entry ring.
+  - CBs: address = resource & ~0xf; a V# (0xee5fa0: stride 16, (size+15)/16 records) → 0xeef620.
+
+**Geometry** (0x40 B; helper 0xdc0dd0, no early-out).
+- Layout: +0..+0x18 VB* per stream, +0x20 strides (one byte per stream), +0x24..+0x30 offsets (u32 per
+  stream), +0x38 IB*.
+- When IB+0x20 (GPU address) differs from the record: INDEX_BASE, INDEX_BUFFER_SIZE = IB+0x18 / 2, and
+  INDEX_TYPE 16-bit.
+- Per InputLayout element (+0 count, +8 elements of 16 B: +0 stream, +4 offset, +8 per-instance flag
+  (byte), +0xc format): a V# (0xee5e80) at VB+0x20 + stream offset + element offset (+ stride·instance step
+  for per-instance elements), with (VB+0x18 − stream offset) / stride records.
+- Then setVertexBuffers(stage 2, or 4 with an ES; slot 0, count) 0xeef750.
+
+### 11.4 Where cDraw builds the list, and object lifetimes (verified unless noted)
+
+- **Per-frame memory.** sRender +0x678a0/+0x678a8/+0x678b0 are three heap blocks of [+0x678bc] bytes (half
+  of an init parameter, allocated in sRender's init 0xdbd080).
+  - The bump allocator 0xdc2100 (`lock xadd` on +0x678b8) serves the block of frame number % 3
+    ([+0x6789c]).
+  - sRender::render 0xdc2590 resets it, and holds back the last 128 KB while it runs.
+  - cDraw recorders take 4 KB pages from it: 16 cDraw functions call 0xdc2100; the recorder's cursor is
+    at +0x28, the page end at +0x30.
+- **The draw call** 0xa6a550 (64 callers: units, effects, UI).
+  - The recorder keeps "current" objects. Each is built lazily on the next draw after a state change
+    cleared it:
+    - RT set at recorder+0x2d0 (0xe0 B; 0xd8 copied from the recorder's target state at +0x108);
+    - state set at +0x2d8 (0x20 B);
+    - binding at +0x2c8 (header from +0x248, the pass, then each resource from the recorder's slot table
+      +0x358 + 16·(dword & 0xfff)).
+  - Per draw it copies the caller's command template (0x30 or 0x40 B by type) into frame memory, sets +8
+    RT set, +0x10 state set and +0x18 binding, and appends {sort key, command} to the recorder's entry list
+    (+0x68, count +0x70).
+  - The geometry pointer and the counts come from the template, so geometry objects belong to the caller
+    (meshes; inferred: persistent).
+- **Lists.** sRender::render flattens the recorder's entries (0xdbcfb0, nested lists expanded
+  recursively) into sRender + 0x8678c0 + (buffer << 22); buffer = [+0x67898] alternates per frame.
+  - When byte [sRender + buffer + 0x17] is set, it splits the list into [+0x11009ac + buffer·4] = 3 equal
+    chunks (the last takes the rest).
+  - Otherwise context 0 gets the whole list, and the main thread runs it in 0xdbec30.
+- **Dynamic geometry.** sRender's init makes three nDraw::VertexBuffers (+0x10678e0/e8/f0) and three
+  IndexBuffers (+0x10678f8, +0x1067900, +0x1067908). Their bump allocators 0xdc2140 (vertex bytes, mapped
+  base +0x1067910) and 0xdc2170 (16-bit indices, +0x1067918) are reset per frame. Callers: 0xa6bc10,
+  0xa6c2c0 (sPrimitive-style immediate draws) and 0xbe0960.
+- **CommandCache** (§6): deep copies of commands and their data in its own heap allocation, referenced
+  every frame through a type-6 entry. These command pointers are persistent.
+- **Lifetimes.**
+  - Per frame (rebuilt, triple-buffered): list entries, commands (except cached ones), RT sets, state
+    sets, bindings with their resource arrays, and the dynamic VB/IB contents.
+  - Persistent (asset or scene lifetime): RTVs/DSVs and their Gnm structs, textures and T#s, samplers,
+    blend/depth/raster state objects, passes and shader objects, input layouts, VBs/IBs, and (inferred)
+    geometry objects.
+  - CB data: only addresses are in the resource arrays; their allocator (nDraw::CBufferSystem) was not
+    traced.
+  - The shadow decoder measures the per-frame share of each class.
+
+### 11.5 Hooking the executor natively: `b4s_recomp_bridge_wrap`
+
+`runtime/b4s/recomp_bridge.{h,cpp}` adds `int b4s_recomp_bridge_wrap(image_offset, wrapper, &original)`.
+It is called after the module is loaded and before any guest code runs (b4s_recomp_bridge_init calls
+`b4s_ndraw_init` at its end).
+- It replaces the entry's function (the FEX trampoline's target) and the lookup slot (`b4s_recomp_call`).
+- On arm64 it also redirects the module's direct `b`/`bl` to the function, found by a scan of the
+  module's text (106 MB) at load. They go through a veneer page within branch reach: `ldr x16, #8 ; br x16
+  ; .quad wrapper`.
+- The module text is a file mapping. Making a written file page executable again needs SELinux `execmod`,
+  which apps lack. The patched page is therefore an anonymous copy (anonymous executable memory is
+  allowed: FEX's JIT uses it), which `mremap` puts in place atomically.
+- Without a wrap nothing changes, and the dispatch path is not touched.
+- Tests (`tools/recomp/bridge_test`): a wrapped function reached from FEX, through `b4s_recomp_call`, and
+  through a direct `bl` redirected on arm64 under qemu; a wrap refused after guest code ran and for an
+  offset that is no function.
+
+### 11.6 The shadow decoder (`runtime/b4s/ndraw_stats.cpp`, B4S_NDRAW_STATS)
+
+The wrapper of 0xdbf170 walks the context's chunk exactly as the executor will: the types, the type-5
+skip, nested lists, and the state record's rules from 11.2-11.3, so the counts are what the executor
+emits. Then it calls the recompiled executor unchanged.
+- The three render threads walk in parallel; each merges into the frame under one lock.
+- A new frame starts when a chunk's list lies in the other half of the list memory, or when its context
+  was already seen in the open frame.
+- Off by default: nothing runs without the variables.
+
+| Variable | Effect |
+|---|---|
+| `B4S_NDRAW_STATS=1` | the walk and a summary every 5 s (needs `B4S_RECOMP` with 0xdbf170 in the module) |
+| `B4S_NDRAW_STATS=2` | also one `ndraw-frame N:` line per frame (all counters) |
+| `B4S_NDRAW_DUMP=<n>` | captures n complete frames (lists, every object the walk reads, CB contents) to `<dir>/ndraw-<date>-<time>-<k>.bin`; implies the statistics |
+| `B4S_NDRAW_DUMP_TRIGGER=<file>` | a capture starts when the file exists (checked once a second, then deleted); default `<dir>/ndraw.trigger` |
+| `B4S_NDRAW_DUMP_AT=<s>` | also one capture s seconds after the first frame |
+| `B4S_NDRAW_DUMP_DIR=<dir>` | default: the folder of `B4S_LOG_FILE` (the app: `/sdcard/B4S/logs`) |
+
+The 5 s report goes to game.log as `[INFO ] [ndraw   ]` lines (logcat tag `B4S/ndraw`). Values are averages
+per frame:
+```
+ndraw: in 5.0 s: 76 frames; per frame: <entries> list entries in <chunks> chunks (draws per context a/b/c/d);
+  commands t0..t6 other; <draws> draws (max): auto, indexed, instanced, instanced indexed, clears,
+  type-5 refs (+merged); indices/vertices, instances
+ndraw: per frame: <passes> passes (target changes; RT-set switches, draws per pass); clears: depth, stencil,
+  first in their pass; state-set switches (register writes: blend, depth-stencil, raster); shader changes
+  VS PS; GS draws; primitive-type changes
+ndraw: per frame: <n> distinct pipeline keys (% also in the previous frame; the key changes in % of draws);
+  same as the previous draw: all bindings %, textures+samplers %, CBs %, vertex+index %; binds: textures
+  (render targets), samplers, CBs (KB), vertex elements
+ndraw: distinct per frame (also in the previous frame / in cDraw frame memory; uses): cmds rtsets statesets
+  bindings geoms progs vs ps gs textures samplers cbufs vbs ibs rtvs dsvs layouts blends dss raster
+  pipelines bindsigs
+ndraw: cost: walk <us>/draw, merge <us>/draw (ms a frame on the render threads, the worst frame)
+```
+
+Definitions:
+- **Pass**: a change of the bound surfaces (four colour bases and the depth base) within a chunk; the first
+  draw of a chunk counts as one.
+- **Pipeline key**: a hash of what a Vulkan pipeline would bake in: the VS/ES, PS and GS shader structs,
+  the fetch shader, the input layout and strides, the state set's blend/depth/raster registers, the
+  primitive type, and the bound targets' format words (CB_COLOR_INFO/ATTRIB, DB_Z_INFO/STENCIL_INFO).
+- **Binding signature**: a hash of the draw's textures and samplers (with stage and slot), CB addresses and
+  sizes, and VB/IB pointers, offsets, strides and instance step. "Same as the previous draw" compares
+  within a chunk.
+- **Distinct objects** are keyed by guest pointer (CBs by address). "Also in the previous frame": the same
+  pointer was used in the previous frame. "In cDraw frame memory": inside the three per-frame blocks of
+  11.4.
+
+Cost on rn4qsla (x86-64, -O1 test build, synthetic frames of 1,100-3,300 draws): the walk takes 0.20-0.30
+us and the merge 0.08-0.12 us per draw on the render threads. The phone's number is in the cost line (not
+measured yet). The walk also loads the executor's cache lines ahead of it.
+
+Offline tools:
+- `tools/ndraw/ndraw_decode.py <capture>` repeats the walk on a capture and prints the same per-frame lines
+  and summary; `--draws [N]` lists draws, `--objects [N]` the most used objects of each class.
+- `tools/ndraw/test/run.sh` (rn4qsla) runs the runtime code on a synthetic sRender frame with every command
+  type, and checks the runtime's per-frame lines against the decoder's and against the expected counts
+  (passed: 2 captured frames, 0 differences). No capture from the game exists yet.
+
+### 11.7 What the statistics decide
+
+- **Pipeline cache.** If the distinct pipeline keys per frame are a few hundred and repeat across frames, a
+  pipeline cache keyed on (pass, state objects, target formats) removes `GetGraphicsPipeline` (13 % of the
+  GPU thread) without hashing register state per draw.
+- **Binding caches.** High "same as the previous draw" shares for textures+samplers and vertex+index, and
+  textures/samplers/VBs that the previous frame used too, favour persistent descriptor sets per (pass,
+  texture set) and incremental binding. CB addresses that are new every draw (expected: a per-frame ring)
+  need a CB ring with dynamic offsets.
+- **GPU time.** Passes per frame, draws per pass and clears that come first in their pass show how much
+  render-pass merging and clears as loadOp can cut GPU time (the ~37 ms ceiling of §0).
+- **Parallel recording.** Draws per context show whether recording the three chunks on the guest's render
+  threads would be balanced.
+- **Option C versus A.** If keys and resource sets repeat strongly, incremental caching inside the existing
+  PM4 path (option C) captures much of the gain at a fraction of the cost. Option A's extra value is then
+  mainly in skipping the per-draw rebinding that the binding and geometry helpers always emit, and in pass
+  merging.

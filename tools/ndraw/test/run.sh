@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# tools/ndraw/test/run.sh: runtime/b4s/ndraw_stats.cpp on a synthetic frame (test_ndraw.cpp) on a Linux
+# x86-64 machine with clang and python3, then tools/ndraw/ndraw_decode.py on the capture it wrote: the
+# runtime's per-frame lines must match the decoder's (the first captured frame's "also in the previous
+# frame" counts excepted: the decoder has no frame before it) and the counts test_ndraw.cpp expects.
+# OUT (default /tmp/b4s-ndraw-test) holds the build and the capture.
+set -euo pipefail
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+ROOT=$(cd "$HERE/../../.." && pwd)
+OUT=${OUT:-/tmp/b4s-ndraw-test}
+rm -rf "$OUT"
+mkdir -p "$OUT"
+clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -DB4S_NDRAW_TEST \
+  -I"$ROOT/runtime/b4s" -I"$ROOT/runtime/recomp/include" \
+  "$ROOT/runtime/b4s/ndraw_stats.cpp" "$HERE/test_ndraw.cpp" -o "$OUT/test_ndraw" -lpthread
+"$OUT/test_ndraw" "$OUT" > "$OUT/runtime.log"
+cat "$OUT/runtime.log"
+capture=$(ls "$OUT"/ndraw-*.bin)
+python3 -I "$ROOT/tools/ndraw/ndraw_decode.py" "$capture" --draws --objects 3 > "$OUT/decode.log"
+cat "$OUT/decode.log"
+python3 -I - "$OUT/runtime.log" "$OUT/decode.log" <<'PY'
+import re, sys
+def frames(path):
+    out = {}
+    for line in open(path):
+        m = re.search(r'ndraw-frame (\d+): (.*)', line)
+        if m:
+            out[int(m.group(1))] = dict(kv.split('=') for kv in m.group(2).replace('|', '').split())
+    return out
+runtime, decoded = frames(sys.argv[1]), frames(sys.argv[2])
+expect = {}
+for line in open(sys.argv[1]):
+    m = re.match(r'expect frame (\d+): (.*)', line)
+    if m:
+        expect[int(m.group(1))] = dict(kv.split('=') for kv in m.group(2).split())
+bad = 0
+for n, values in expect.items():
+    for k, v in values.items():
+        if runtime[n].get(k) != v:
+            print(f'FAIL frame {n}: {k}={runtime[n].get(k)}, expected {v}')
+            bad += 1
+first = min(decoded)
+for n, d in decoded.items():
+    for k, v in d.items():
+        r = runtime[n].get(k)
+        if '/' in v and n == first:  # distinct/prev/transient/uses: no previous frame in the capture
+            r, v = r.split('/'), v.split('/')
+            r[1] = v[1] = '-'
+        if r != v:
+            print(f'FAIL frame {n}: {k}: runtime {r}, decoder {v}')
+            bad += 1
+print(f'{"FAILED" if bad else "passed"}: {len(decoded)} captured frames compared ({sorted(decoded)}), '
+      f'{len(expect)} frames checked against the expected counts, {bad} differences')
+sys.exit(1 if bad else 0)
+PY

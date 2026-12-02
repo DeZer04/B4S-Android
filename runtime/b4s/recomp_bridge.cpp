@@ -37,6 +37,10 @@
 //
 // B4S_RECOMP_STATS=1 adds per-function entry counts, the guest targets native code calls into FEX for and
 // the escape addresses to the 10 s report line.
+//
+// b4s_recomp_bridge_wrap puts a host function in place of a recompiled one at load time (its entry from FEX,
+// the lookup table, and on arm64 the module's direct bl/b to it through a veneer page); B4S_NDRAW_STATS
+// (b4s/ndraw_stats.cpp) wraps the renderer's command-list executor that way. No wrap: nothing changes.
 #include "recomp_bridge.h"
 
 #include "b4s_cpu.h"
@@ -58,6 +62,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -72,6 +77,10 @@
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Debug/InternalThreadState.h>
 #include <android/log.h>
+#endif
+
+#ifndef MAP_FIXED_NOREPLACE
+#define MAP_FIXED_NOREPLACE 0x100000 // Linux 4.17; older kernels take the address as a hint
 #endif
 
 extern "C" __attribute__((weak)) uintptr_t runtime_probe_image(uint64_t* size); // b4s/loader.c: the guest image
@@ -1447,6 +1456,159 @@ extern "C" __attribute__((visibility("default"))) void b4s_recomp_escape(B4SReco
   ResumeInGuest(bt, c, rip, escape_rsp);
 }
 
+// ---- host wrappers (b4s_recomp_bridge_wrap) ----
+
+namespace {
+#if defined(__aarch64__)
+// The module's direct branches to target: b/bl imm26 (bits 30..26 = 00101). clang puts no data into .text
+// (jump tables go to .rodata), so every word of the executable segment is decoded as an instruction.
+std::vector<uintptr_t> DirectBranches(uintptr_t target) {
+  std::vector<uintptr_t> sites;
+  for (uintptr_t pc = (g.text_lo + 3) & ~uintptr_t(3); pc + 4 <= g.text_hi; pc += 4) {
+    uint32_t insn;
+    memcpy(&insn, reinterpret_cast<const void*>(pc), 4);
+    if ((insn & 0x7C000000u) == 0x14000000u && pc + uint64_t(int64_t(int32_t(insn << 6) >> 6) * 4) == target) {
+      sites.push_back(pc);
+    }
+  }
+  return sites;
+}
+
+// One page within reach of b/bl (+-128 MB) from every site, for the veneers: after the module's text, else
+// before it, in 1 MB steps.
+uint8_t* MapNear(uintptr_t lo, uintptr_t hi) {
+  const uintptr_t reach = (uintptr_t(1) << 27) - g.page;
+  for (uintptr_t step = 0; step < (uintptr_t(256) << 20); step += uintptr_t(1) << 20) {
+    const uintptr_t after = ((g.text_hi + g.page - 1) & ~uintptr_t(g.page - 1)) + step;
+    const uintptr_t before = (g.text_lo & ~uintptr_t(g.page - 1)) - g.page - step;
+    for (const uintptr_t want : {after, step + g.page < g.text_lo ? before : uintptr_t(0)}) {
+      if (!want || want > lo + reach || hi > want + reach) {
+        continue;
+      }
+      void* p = mmap(reinterpret_cast<void*>(want), g.page, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+      if (p == MAP_FAILED) {
+        continue;
+      }
+      const uintptr_t got = reinterpret_cast<uintptr_t>(p); // a kernel without MAP_FIXED_NOREPLACE takes a hint
+      if (got <= lo + reach && hi <= got + reach) {
+        return static_cast<uint8_t*>(p);
+      }
+      munmap(p, g.page);
+    }
+  }
+  return nullptr;
+}
+
+// Rewrites words in one page of the module's text. The text is a file mapping: writing it in place and
+// making it executable again needs SELinux execmod, which apps do not have. An anonymous copy of the page,
+// patched and made executable (anonymous executable memory, as FEX's JIT uses), replaces it atomically.
+bool PatchTextPage(uintptr_t page, const std::vector<std::pair<uintptr_t, uint32_t>>& words) {
+  void* copy = mmap(nullptr, g.page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (copy == MAP_FAILED) {
+    return false;
+  }
+  memcpy(copy, reinterpret_cast<const void*>(page), g.page);
+  for (const auto& [pc, insn] : words) {
+    memcpy(static_cast<uint8_t*>(copy) + (pc - page), &insn, 4);
+  }
+  if (mprotect(copy, g.page, PROT_READ | PROT_EXEC) != 0 ||
+      mremap(copy, g.page, g.page, MREMAP_MAYMOVE | MREMAP_FIXED, reinterpret_cast<void*>(page)) == MAP_FAILED) {
+    munmap(copy, g.page);
+    return false;
+  }
+  __builtin___clear_cache(reinterpret_cast<char*>(page), reinterpret_cast<char*>(page + g.page));
+  return true;
+}
+
+// Sends the module's direct branches to target through a veneer to wrapper; the number of sites, or -1
+// (nothing changed) when no veneer page is in reach or a page cannot be replaced.
+int RedirectDirectCalls(uintptr_t target, uintptr_t wrapper, std::string& why) {
+  const std::vector<uintptr_t> sites = DirectBranches(target);
+  if (sites.empty()) {
+    return 0;
+  }
+  uint8_t* veneer = MapNear(sites.front(), sites.back());
+  if (!veneer) {
+    why = "no page within branch reach of the module";
+    return -1;
+  }
+  const uint32_t code[4] = {0x58000050u, // ldr x16, #8
+                            0xD61F0200u, // br x16 (x16/x17: free at calls, AAPCS64)
+                            uint32_t(wrapper), uint32_t(uint64_t(wrapper) >> 32)};
+  memset(veneer, 0, g.page);
+  memcpy(veneer, code, sizeof code);
+  if (mprotect(veneer, g.page, PROT_READ | PROT_EXEC) != 0) {
+    munmap(veneer, g.page);
+    why = "the veneer page cannot be made executable";
+    return -1;
+  }
+  __builtin___clear_cache(reinterpret_cast<char*>(veneer), reinterpret_cast<char*>(veneer + sizeof code));
+  std::vector<std::pair<uintptr_t, uint32_t>> words;
+  for (size_t i = 0; i < sites.size(); ++i) {
+    uint32_t insn;
+    memcpy(&insn, reinterpret_cast<const void*>(sites[i]), 4);
+    const int64_t rel = (int64_t(reinterpret_cast<uintptr_t>(veneer)) - int64_t(sites[i])) / 4;
+    words.push_back({sites[i], (insn & 0xFC000000u) | (uint32_t(rel) & 0x03FFFFFFu)});
+    const uintptr_t page = sites[i] & ~uintptr_t(g.page - 1);
+    if (i + 1 == sites.size() || (sites[i + 1] & ~uintptr_t(g.page - 1)) != page) {
+      if (!PatchTextPage(page, words)) { // pages patched before stay patched: fatal, the state is mixed
+        Fatal("recomp: cannot replace the module page 0x%llx to redirect calls to %p (%s)", (unsigned long long)page,
+              reinterpret_cast<void*>(target), strerror(errno));
+      }
+      words.clear();
+    }
+  }
+  return int(sites.size());
+}
+#endif
+} // namespace
+
+extern "C" int b4s_recomp_bridge_wrap(uint64_t image_offset, B4SRecompFn wrapper, B4SRecompFn* original) {
+  const uint64_t guest = g.image + image_offset;
+  Entry* const end = g.entries + g.count;
+  Entry* e = std::lower_bound(g.entries, end, guest, [](const Entry& a, uint64_t b) { return a.guest < b; });
+  if (!g.entries || !wrapper || !original || e == end || e->guest != guest || !e->fn) {
+    Log("recomp: no wrapper for image offset 0x%llx: %s", (unsigned long long)image_offset,
+        !g.entries ? "no recompiled module loaded" : "not a recompiled function of the module (or none of its variants matches)");
+    return -1;
+  }
+  if (g_counted.load(std::memory_order_relaxed)) {
+    Warn("recomp: no wrapper for image offset 0x%llx: guest code ran already (threads may have cached the function)",
+         (unsigned long long)image_offset);
+    return -1;
+  }
+  const B4SRecompFn fn = e->fn;
+  int sites = 0;
+  const char* direct = "direct calls are not redirected on this host (not arm64)";
+#if defined(__aarch64__)
+  std::string why;
+  const auto start = std::chrono::steady_clock::now();
+  sites = RedirectDirectCalls(reinterpret_cast<uintptr_t>(fn), reinterpret_cast<uintptr_t>(wrapper), why);
+  if (sites < 0) {
+    Warn("recomp: no wrapper for image offset 0x%llx: %s", (unsigned long long)image_offset, why.c_str());
+    return -1;
+  }
+  char scanned[96];
+  snprintf(scanned, sizeof scanned, "%d direct calls in the module redirected (text scanned in %lld ms)", sites,
+           (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
+  direct = scanned;
+#endif
+  *original = fn;
+  e->fn = wrapper;
+  for (uint64_t i = (guest * 0x9E3779B97F4A7C15ull) >> g.shift; g.map[i].key; i = (i + 1) & g.mask) {
+    if (g.map[i].key == guest) {
+      if (g.map[i].fn) { // nullptr: a host libc route takes the dispatch (LoadExports)
+        g.map[i].fn = wrapper;
+      }
+      break;
+    }
+  }
+  Log("recomp: image offset 0x%llx wrapped by the host function at %p: entry from FEX, b4s_recomp_call, %s",
+      (unsigned long long)image_offset, reinterpret_cast<void*>(wrapper), direct);
+  return sites;
+}
+
 #ifdef B4S_RECOMP_BRIDGE_TEST
 void b4s_recomp_test_enter(B4STestThread* T, uint32_t k) {
   EnterFromGuest(T, k);
@@ -1664,7 +1826,8 @@ extern "C" int b4s_recomp_bridge_load_table(const B4SRecompEntry* table, unsigne
   return 0;
 }
 
-extern "C" void b4s_recomp_bridge_init(void) {
+namespace {
+void LoadModule() {
   const char* path = getenv("B4S_RECOMP");
   if (!path || !*path) {
     return;
@@ -1700,5 +1863,13 @@ extern "C" void b4s_recomp_bridge_init(void) {
   }
   if (b4s_recomp_bridge_load_table(table, *abi, src, variants, bind, local.c_str()) != 0) {
     dlclose(handle);
+  }
+}
+} // namespace
+
+extern "C" void b4s_recomp_bridge_init(void) {
+  LoadModule();
+  if (b4s_ndraw_init) { // host wrappers that need the module (B4S_NDRAW_STATS), before any guest code runs
+    b4s_ndraw_init();
   }
 }

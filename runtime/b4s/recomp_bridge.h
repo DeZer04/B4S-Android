@@ -79,6 +79,24 @@ typedef void (*B4SRecompBindFn)(B4SRecompRuntimeFn call, B4SRecompRuntimeFn esca
 int b4s_recomp_bridge_load_table(const struct B4SRecompEntry *table, unsigned abi, const B4SRecompSrcInfo *src,
                                  const B4SRecompVariant *variants, B4SRecompBindFn bind, const char *what);
 
+/* Host wrappers around recompiled functions (B4S_NDRAW_STATS, b4s/ndraw_stats.cpp, is the first user).
+ * Replaces the recompiled function at image_offset by `wrapper` everywhere native code or FEX reaches it:
+ * its entry from FEX (the trampoline), b4s_recomp_call, and direct calls between generated functions (the
+ * lifter calls a known target as a plain C call, g_<offset>(c), which no table sees: on arm64 the module's
+ * `bl`/`b` to it are redirected through a veneer page next to the module). *original gets the function
+ * the wrapper calls (the chosen original or variant); the wrapper must pass c on unchanged unless it means
+ * to change the guest's state. Call it after the module is loaded and before any guest code runs (cpu_fex.cpp
+ * runs b4s_recomp_bridge_init, and then b4s_ndraw_init, from the first guest call). Returns the number of
+ * direct call sites redirected (0 on hosts other than arm64), or -1 with a log line and nothing changed:
+ * no module, not a recompiled function of it, guest code ran already, or the call sites could not be
+ * patched. Without wraps nothing changes (the dispatch cost is the same). */
+int b4s_recomp_bridge_wrap(uint64_t image_offset, void (*wrapper)(struct B4SRecompCtx *c),
+                           void (**original)(struct B4SRecompCtx *c));
+
+/* b4s/ndraw_stats.cpp: B4S_NDRAW_STATS / B4S_NDRAW_DUMP (docs/research/ndraw-native-feasibility.md, Phase 1);
+ * b4s_recomp_bridge_init calls it once at its end, module loaded or not (weak: the bridge tests leave it out). */
+void b4s_ndraw_init(void) __attribute__((weak));
+
 /* Implemented in cpu_fex.cpp (kept out of b4s_cpu.h, which every runtime file includes): HLE imports
  * called from recompiled native code instead of through the stub's syscall.
  * b4s_cpu_hle_stub_info: is `address` the start of an HLE stub (b4s_host_stub, b4s_host_stub_inline)

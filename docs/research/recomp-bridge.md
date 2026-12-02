@@ -21,6 +21,7 @@ thread-local that stays 0.
 | `tools/recomp/bridge_test/` | unit test against a stand-in for FEX: x86-64 (dlopen path) and arm64 under qemu |
 | `tools/recomp/bridge_test/fex/` | the bridge with the real FEX: cpu_fex.cpp + FEXCore + a hand-lifted module as a static arm64 binary under qemu (`run_fex.sh`: correctness; `count`: instructions per crossing; `profile <scenario>`: per function) |
 | `tools/recomp/phone_recomp_test.sh` | phone test for the main session (push, smoke, A/B bench, profile); not run |
+| `runtime/b4s/ndraw_stats.cpp` | the first host wrapper (`b4s_recomp_bridge_wrap`, below): `B4S_NDRAW_STATS` |
 
 ## Loading
 
@@ -336,6 +337,29 @@ leaves (edx = the label value), which is more risk than the gain. Better: varian
 patches are fixed bytes, 0xdabe40 (`--unlock-fps`) and 0x56060 (`B4S_DELTA_LIMIT` default 4 with and
 without `B4S_FPS30`; other values then match nothing and stay under FEX); the label waits embed the
 run-time address of an HLE stub and stay under FEX.
+
+## Host wrappers (`b4s_recomp_bridge_wrap`, 2026-12-02)
+
+`int b4s_recomp_bridge_wrap(image_offset, wrapper, &original)` puts a host function in place of a
+recompiled one; the first user is `B4S_NDRAW_STATS` (`runtime/b4s/ndraw_stats.cpp`, wrapping the renderer's
+command-list executor 0xdbf170; `ndraw-native-feasibility.md` §11). It must be called after the module is
+loaded and before any guest code runs: `b4s_recomp_bridge_init` calls `b4s_ndraw_init` (weak) at its end.
+- It replaces the entry's function (what the FEX trampoline runs) and the lookup slot (`b4s_recomp_call`).
+- The lifter calls known targets directly (`g_<offset>(c)`), so the table alone misses native callers. On
+  arm64 the bridge scans the module's text for `b`/`bl` to the function (all6b: 106 MB, about 26 M words)
+  and redirects them through a veneer page within branch reach (`ldr x16, #8 ; br x16 ; .quad wrapper`;
+  x16 is free at calls in AAPCS64). For 0xdbf170 these are g_dbe020's and g_dbe0a0's calls.
+- The text is a file mapping; making a written file page executable again needs SELinux `execmod`, which
+  apps lack. Each patched page is an anonymous copy (anonymous executable memory, as FEX's JIT uses), made
+  executable and put in place with `mremap(MREMAP_FIXED)`.
+- Refused (-1, a log line, nothing changed): no module, not a recompiled function (or no variant matches),
+  guest code ran already, or no veneer page in reach. Other hosts than arm64 redirect no direct calls.
+- Without a wrap nothing changes; `b4s_recomp_call` is not touched.
+- Log line: `recomp: image offset 0xdbf170 wrapped by the host function at 0x...: entry from FEX,
+  b4s_recomp_call, 2 direct calls in the module redirected (text scanned in N ms)`.
+- Tests (`tools/recomp/bridge_test`, 0x2500/0x2580 of the test module): the wrapper runs for the entry from
+  FEX, for `b4s_recomp_call` and (arm64 under qemu) for the direct `bl` of 0x2580; a wrap after guest code
+  ran and one of a non-function are refused.
 
 ## Crossing costs (R3)
 
