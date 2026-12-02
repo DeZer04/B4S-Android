@@ -26,7 +26,9 @@ extern "C" {
 #endif
 
 #define B4S_RECOMP_IMAGE_BASE 0x800000000ull /* image offset 0 in guest (= host) addresses */
-#define B4S_RECOMP_ABI 1                     /* bump when this layout or the call protocol changes */
+#define B4S_RECOMP_ABI 2                     /* bump when this layout or the call protocol changes;
+                                                2: x87 state appended to B4SRecompCtx (ABI 1 modules
+                                                still work: their offsets are unchanged) */
 
 /* Register numbers in x86 encoding order. */
 enum {
@@ -57,6 +59,17 @@ typedef union B4SVec {
     double f64[4];
 } B4SVec; /* ymm (the low 16 bytes are xmm); VEX-encoded 128-bit writes clear bytes 16..31 */
 
+/* x87 state (only libc.prx's long-double code uses it; the generated code keeps exact 80-bit semantics in
+ * software, b4s_x86_ops.h). At calls and returns the stack is empty, except st(0) holding a long double
+ * result. */
+typedef struct B4SX87 {
+    uint8_t r[8][16]; /* physical registers R0..R7, 80-bit little-endian in bytes 0..9; st(i) = r[(TOP + i) & 7] */
+    uint16_t fcw;     /* control word, reset 0x037F */
+    uint16_t fsw;     /* status word: exception flags, C0..C3, TOP in bits 11..13 */
+    uint8_t ftw;      /* abridged tag as in FXSAVE: bit i = 1 if R[i] holds a value */
+    uint8_t pad[11];
+} B4SX87;             /* 144 bytes */
+
 typedef struct B4SRecompCtx {
     uint64_t gpr[16];
     uint64_t rip;      /* valid at exits to the runtime (b4s_recomp_call / escape) */
@@ -67,7 +80,12 @@ typedef struct B4SRecompCtx {
     void *runtime;     /* the runtime's per-thread data (b4s_recomp_call needs it) */
     uint64_t reserved[4];
     B4SVec ymm[16] __attribute__((aligned(32)));
+    B4SX87 x87;        /* ABI 2; the runtime copies it to/from FEX's x87 state at transitions */
 } B4SRecompCtx;
+#ifndef __cplusplus
+_Static_assert(__builtin_offsetof(B4SRecompCtx, ymm) == 224 && __builtin_offsetof(B4SRecompCtx, x87) == 736,
+               "B4SRecompCtx layout (ABI 2)");
+#endif
 
 typedef void (*B4SRecompFn)(B4SRecompCtx *c);
 
