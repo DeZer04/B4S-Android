@@ -10,7 +10,7 @@ adalah turunan kode game: dibuat dari eboot milik pemain sendiri, tidak masuk re
 
 ## Ringkasan
 
-**Progres keseluruhan: ~50%** (persentase berbobot: tiap target punya bobot sesuai perkiraan beratnya, total 100).
+**Progres keseluruhan: ~62%** (persentase berbobot: tiap target punya bobot sesuai perkiraan beratnya, total 100).
 
 | Fase | Bobot | Progres | Isi |
 |---|---:|---:|---|
@@ -18,7 +18,7 @@ adalah turunan kode game: dibuat dari eboot milik pemain sendiri, tidak masuk re
 | R1 — uji diferensial | 10 | 85% | seluruh program (all5): 33.803 lolos, 18 gagal (17 x87 setelah escape), 99,9% |
 | R2 — jembatan runtime | 10 | 100% | jalan di HP |
 | R2 — uji HP pertama | 10 | 90% | uji asap lulus, 0 SIGBUS, A/B battle 3 ronde selesai (lihat di bawah) |
-| R3 — pohon panggilan sampai seluruh program | 35 | 10% | modul seluruh program all5x (51.063 fungsi) siap diuji di HP |
+| R3 — pohon panggilan sampai seluruh program | 35 | 45% | all6b (51.345 fungsi, ABI 3) jalan di HP, dibundel di APK; tinggal 2 fungsi label + optimasi |
 | R4 — terjemahan di HP tester | 15 | 0% | belum mulai |
 
 ## Angka utama
@@ -101,6 +101,27 @@ Kesimpulan:
 - **Jembatan (BRIDGE):** escape tidak lagi menghentikan game tetapi dilanjutkan di FEX sampai fungsinya
   kembali; salinan state x87 saat perpindahan; varian fungsi yang di-patch (dipilih dari hash byte-nya);
   ongkos perpindahan diukur dan dipangkas.
+
+## Seluruh program native di HP (2 Desember 2026, 17:20–17:35)
+
+APK F4A53BA8 (55,9 MB) membawa all6b sebagai `librecomp.so` (seperti Utage); `B4S_RECOMP=none` = FEX saja.
+Dimainkan langsung oleh pemilik: Free Battle Osaka, bos 1, satu sesi native lalu satu sesi FEX.
+
+| | Native (all6b) | FEX |
+|---|---:|---:|
+| Detik battle (≥ 600 draw) | 173 | 144 |
+| fps rata-rata / median | **16,4 / 17,0** | 15,7 / 16,5 |
+| fps persentil 10 (patah-patah) | **11,9** | 9,4 |
+| GpuComm µs/draw | 16,7 | 16,7 |
+| Thread utama menunggu GPU (median) | **58%** | 31% |
+| Panggilan native → FEX per detik | 14–22 | – |
+| Escape | 0 | – |
+
+- Boot, menu dan battle normal, tanpa crash; perpindahan ke FEX praktis hilang.
+- Thread utama game selesai jauh lebih cepat dan menghabiskan 58% waktunya menunggu GPU (FEX 31%): CPU kode
+  game sudah bukan pembatas. Patah-patah berkurang (p10 11,9 vs 9,4 fps), rata-rata naik sedikit.
+- Pembatas sekarang jalur GPU: penerjemahan PM4 di GpuComm (~16,7 µs × 800–1.700 draw per frame), recorder,
+  dan beban GPU (shadow 2048²).
 
 ## Berikutnya
 
