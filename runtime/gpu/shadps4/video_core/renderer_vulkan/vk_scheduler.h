@@ -750,6 +750,17 @@ struct SubmitStats {
     std::atomic<u64> present_ns{0}, max_present_ns{0}, present_wait_ns{0};
     std::atomic<u64> recorder_commands_ns{0}, recorder_ordered_ns{0}, recorder_idle_ns{0};
     std::atomic<u64> early{0}, early_draws{0};
+    // Why the present takes long (vk_presenter.cpp, vk_swapchain.cpp; "Present:" line):
+    // vkAcquireNextImageKHR; presents that began while the game's submitted GPU work was unfinished
+    // (with BB_PRESENT_UNLOCKED: the next frame's) and of those the ones that returned only after
+    // it finished; VK_GOOGLE_display_timing's records of paced frames: shown after the desired
+    // time, could have been shown earlier, latched after the GPU finished (margin), interval, and
+    // shown before or after their present returned.
+    std::atomic<u64> acquire_ns{0}, max_acquire_ns{0}, presents{0}, presents_gpu_busy{0},
+        presents_gpu_drained{0};
+    std::atomic<u64> shown{0}, shown_late_ns{0}, shown_held_ns{0}, shown_margin_ns{0},
+        shown_interval_ns{0}, shown_intervals{0}, shown_before_return{0},
+        shown_before_return_ns{0}, shown_after_return{0}, shown_after_return_ns{0};
 };
 
 class Scheduler {
@@ -910,6 +921,11 @@ public:
     /// engine: waits until the submission signalling `tick` is in the queue. Another thread's
     /// submission waiting for the tick on the same queue must not go first (BB_ASYNC_SUBMIT
     /// submits from the recording threads): the queue would wait for a later submission.
+    /// B4S: the last tick handed to the queue (the present's statistics, BB_FRAME_STATS).
+    [[nodiscard]] u64 SubmittedTick() const noexcept {
+        return submitted_tick.load(std::memory_order_acquire);
+    }
+
     void WaitSubmitted(u64 tick) {
         u64 submitted = submitted_tick.load(std::memory_order_acquire);
         while (submitted < tick) {

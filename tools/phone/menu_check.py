@@ -14,6 +14,11 @@ best wins. Templates: build/phone-ref/menu-slots.npz (game imagery: not in git),
     python -I menu_check.py classify <screenshot>        one line: "<state> ... next=<action>"
           states: menu <index> <name> | popup | uncertain | other
           next: none (自由合戦), right, left, touchpad (close the popup), wait (look again)
+    python -I menu_check.py drive <screenshot> <state>   the menu step (app_bench.sh), one look at a time:
+          "action=<done|right|left|touchpad|look> hold=<s> wait=<s> | <what it saw>"; <state> (JSON)
+          carries the driver between looks (class Driver: settled looks, single checked presses)
+    python -I menu_check.py simulate                     offline test of the driver and the old loop
+          against a model of the menu at low frame rates (exit 0: the driver reached 自由合戦)
     python -I menu_check.py build [labels]               templates from labelled screenshots
     python -I menu_check.py test [labels]                leave-one-out test: the confusion table
 labels: build/phone-ref/menu-labels.txt ("<path relative to build/> <label>" per line).
@@ -223,8 +228,194 @@ def test(rows):
     return not failures
 
 
+class Driver:
+    """The menu step's decisions, one look at a time (app_bench.sh runs `drive` on each screenshot).
+
+    A look acts only when the look before it saw the same entry: the menu has settled (at ~15 fps a
+    turn is slow, and a look in the middle of one sees where it came from, or no clean menu at all).
+    Every press is a single press, checked by the next settled look:
+    - no move: looked at once more after a pause (a long turn can still show the old entry), then the
+      next press is held longer;
+    - two or more steps: the press ran into the menu's auto-repeat (at 16 fps the game steps ~3.8
+      ticks a frame, so a press seen for a few frames counts as held; inferred from 20261203-t5-unlock,
+      where the presses alternated right, left, right ... between 戦国創世・極 and ギャラリー), so the
+      next press is shorter and the pause after it longer.
+    """
+
+    HOLD = (0.07, 0.12, 0.40)   # shortest, first, longest press (s); pad.txt is read once a frame
+    STEP = 0.04
+    LOOK = 1.0                  # pause before the confirming look (s)
+    SETTLE = (2.5, 5.0)         # pause after a press: first, longest (s)
+
+    def __init__(self, state=None):
+        state = state or {}
+        self.prev = state.get('prev')              # entry of the last look, not yet confirmed
+        self.pressed = state.get('pressed')        # [entry, direction] of the last press, not yet checked
+        self.rechecked = state.get('rechecked', False)
+        self.hold = state.get('hold', self.HOLD[1])
+        self.settle = state.get('settle', self.SETTLE[0])
+        self.log = state.get('log', [])            # "entry>direction:steps" of every checked press
+
+    def to_dict(self):
+        return {'prev': self.prev, 'pressed': self.pressed, 'rechecked': self.rechecked,
+                'hold': self.hold, 'settle': self.settle, 'log': self.log}
+
+    def step(self, state, index):
+        """(action, hold, wait): action is done, right, left, touchpad or look; the caller presses
+        for `hold` seconds, then waits `wait` seconds before the next look."""
+        if state == 'popup':
+            self.prev, self.pressed, self.rechecked = None, None, False
+            return 'touchpad', 0.7, 3.0
+        if state != 'menu':
+            self.prev = None
+            return 'look', 0.0, 1.5
+        if index != self.prev:
+            self.prev = index
+            return 'look', 0.0, self.LOOK
+        # Settled on `index`: how did the last press do?
+        if self.pressed is not None:
+            start, direction = self.pressed
+            moved = (index - start) % 6 if direction == 'right' else (start - index) % 6
+            if moved == 0 and not self.rechecked:
+                self.rechecked = True
+                return 'look', 0.0, self.settle
+            self.log.append(f'{NAMES[start]}>{direction}:{moved}')
+            if moved == 0:
+                self.hold = min(self.hold + self.STEP, self.HOLD[2])
+            elif moved != 1:
+                self.hold = max(self.hold - self.STEP, self.HOLD[0])
+                self.settle = min(self.settle + 1.0, self.SETTLE[1])
+            self.pressed, self.rechecked = None, False
+        action = next_action(index)
+        if action == 'none':
+            return 'done', 0.0, 0.0
+        self.pressed = [index, action]
+        self.prev = None
+        return action, round(self.hold, 2), self.settle
+
+
+def drive(path, state_path, templates):
+    """One look: classify the screenshot, step the driver kept in `state_path` (JSON), print
+    "action=<a> hold=<s> wait=<s> | <what the look saw>"."""
+    import json
+    try:
+        with open(state_path) as f:
+            state = json.load(f)
+    except (OSError, ValueError):
+        state = None
+    driver = Driver(state)
+    kind, index, detail = classify(path, templates)
+    action, hold, wait = driver.step(kind, index)
+    with open(state_path, 'w') as f:
+        json.dump(driver.to_dict(), f)
+    seen = f'{kind} {index} {NAMES[index]}' if kind == 'menu' else kind
+    presses = f' presses {" ".join(driver.log)}' if action == 'done' and driver.log else ''
+    print(f'action={action} hold={hold} wait={wait} | {seen} {detail}{presses}')
+
+
+class OldLoop:
+    """app_bench.sh's loop before 2026-12-03: act on every look, 0.25 s presses, 2.5 s apart."""
+
+    def step(self, state, index):
+        if state == 'popup':
+            return 'touchpad', 0.7, 3.0
+        if state != 'menu':
+            return 'look', 0.0, 2.0
+        action = next_action(index)
+        return ('done', 0.0, 0.0) if action == 'none' else (action, 0.25, 2.5)
+
+
+# Menus to simulate: frame time (s), its spread, auto-repeat delay (ticks), adb latency (s) of each run.
+SCENARIOS = {
+    '10-33 fps': lambda r: (r.uniform(0.030, 0.105), 0.3, r.uniform(12, 30), r.uniform(0.0, 0.12)),
+    '16 fps or less': lambda r: (r.uniform(0.055, 0.105), 0.3, r.uniform(12, 30), r.uniform(0.0, 0.12)),
+    # 20261203-t5-unlock: ~63 ms frames, every 0.25 s press seen for 5 frames (Stall lines between the
+    # pad file's press and release in game.log) and moving two entries; the passing arms saw 2-4.
+    't5-unlock': lambda r: (r.uniform(0.060, 0.068), 0.08, r.uniform(15.5, 19), r.uniform(0.06, 0.10)),
+}
+
+
+def simulate_run(rng, policy, scenario):
+    """One menu step against a model of the game's menu: (ended on 自由合戦, seconds).
+
+    The model (inferred, not measured): pad.txt is read once a frame; the game steps min(4, frame*60)
+    ticks a frame (perf log: "step 3.79, limit 4" at 16 fps) and repeats a held direction after `delay`
+    ticks, then every `rate` ticks; a turn takes a while, and a look during it sees the old entry, the
+    next one, or no clean menu; a settled look is misread now and then; landing on ネットバサラ屋 the
+    first time may open its info page."""
+    frame, spread, delay, latency = SCENARIOS[scenario](rng)
+    rate = rng.uniform(4, 10)
+    turn = rng.uniform(0.4, 1.5) * max(1.0, frame / 0.033) ** 0.5
+    look_cost = rng.uniform(1.0, 2.5)           # screencap, classify, the alive and focus checks
+    misread = rng.uniform(0.0, 0.03)
+    selected = 0 if rng.random() < 0.7 else rng.randrange(6)   # the menu opens on 戦国創世・極 (inferred)
+    popup_pending = rng.random() < 0.5
+    popup, turning_until, path = False, -1.0, [selected]
+    t = 0.0
+    while t < 150.0:
+        t += look_cost
+        if popup:
+            kind, index = 'popup', None
+        elif t < turning_until:
+            u = rng.random()
+            if u < 0.5:
+                kind, index = 'menu', path[0]
+            elif u < 0.7:
+                kind, index = 'menu', path[min(1, len(path) - 1)]
+            else:
+                kind, index = 'uncertain', None
+        elif rng.random() < misread:
+            kind, index = 'menu', rng.randrange(6)
+        else:
+            kind, index = 'menu', selected
+        action, hold, wait = policy.step(kind, index)
+        if action == 'done':
+            return selected == TARGET and t <= 150.0, t
+        if action == 'touchpad':
+            popup = False
+            t += 0.3
+        elif action in ('right', 'left'):
+            f = frame * rng.uniform(1 - spread, 1 + spread)
+            seen = int((hold + latency) / f + rng.random())
+            ticks = seen * min(4.0, f * 60)
+            steps = 0 if seen == 0 else 1 + (0 if ticks < delay else 1 + int((ticks - delay) / rate))
+            if steps and not popup:
+                sign = 1 if action == 'right' else -1
+                path = [(selected + sign * k) % 6 for k in range(steps + 1)]
+                selected = path[-1]
+                turning_until = t + hold + turn * steps
+                if selected == NET_SHOP and popup_pending:
+                    popup, popup_pending = True, False
+            t += 0.3                             # the adb shell around the press
+        t += hold + wait
+    return False, t
+
+
+def simulate(runs=5000, seed=1):
+    """The offline test: the old loop and the driver over the same random menus."""
+    import random
+    ok = True
+    for scenario in SCENARIOS:
+        for name, make in (('old loop', OldLoop), ('driver', Driver)):
+            rng = random.Random(seed)
+            results = [simulate_run(rng, make(), scenario) for _ in range(runs)]
+            good = sorted(t for r, t in results if r)
+            wrong = sum(1 for r, t in results if not r and t < 150.0)
+            times = f'median {good[len(good) // 2]:.0f} s, worst {good[-1]:.0f} s' if good else 'never'
+            print(f'{scenario:15s} {name:9s}: {len(good)} of {runs} reach free-battle in 150 s ({times}); '
+                  f'{wrong} stopped on another entry')
+            if name == 'driver':
+                ok = ok and len(good) >= runs * 0.995
+    return ok
+
+
 def main():
     args = sys.argv[1:]
+    if args and args[0] == 'drive':
+        drive(args[1], args[2], load_templates())
+        return
+    if args and args[0] == 'simulate':
+        sys.exit(0 if simulate() else 1)
     if args and args[0] == 'build':
         rows = read_labels(args[1] if len(args) > 1 else LABELS)
         templates, counts = build_templates(rows)

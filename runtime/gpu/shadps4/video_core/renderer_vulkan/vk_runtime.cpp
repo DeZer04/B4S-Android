@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2025 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <span>
 #include <boost/container/small_vector.hpp>
 #include "bbport_toggles.h"
 #include "video_core/buffer_cache/buffer.h"
@@ -881,6 +882,45 @@ void Runtime::AccessBuffer(const VideoCore::Buffer* handle, u64 offset, u64 size
     memory_barrier.srcAccessMask |= src_access & WRITE_MASK;
 }
 
+// B4S (BB_TBR_STATS): the image barriers that end an open render pass, by the strongest kind in
+// the flush ("TBR: image barriers ending a pass"). BB_TBR_BARRIER only leaves out "reads in one
+// layout"; the others need the barrier, or need it before the pass begins.
+static void NotePassBarriers(std::span<const vk::ImageMemoryBarrier2> barriers) {
+    using A = vk::AccessFlagBits2;
+    using L = vk::ImageLayout;
+    constexpr vk::AccessFlags2 writes = A::eTransferWrite | A::eShaderWrite |
+                                        A::eShaderStorageWrite | A::eColorAttachmentWrite |
+                                        A::eDepthStencilAttachmentWrite | A::eMemoryWrite |
+                                        A::eHostWrite;
+    auto kind = Tbr::BarrierKind::Reads;
+    const vk::ImageMemoryBarrier2* first = nullptr;
+    for (const auto& b : barriers) {
+        auto src = b.srcAccessMask;
+        // Attachment access in a read-only layout is nominal (Image::GetBarriers, WritesImage).
+        if (b.oldLayout == L::eDepthStencilReadOnlyOptimal ||
+            b.oldLayout == L::eDepthReadOnlyOptimal || b.oldLayout == L::eShaderReadOnlyOptimal) {
+            src &= ~(A::eColorAttachmentWrite | A::eDepthStencilAttachmentWrite);
+        }
+        const auto& range = b.subresourceRange;
+        const bool partial = range.baseMipLevel != 0 || range.baseArrayLayer != 0 ||
+                             range.levelCount != VK_REMAINING_MIP_LEVELS ||
+                             range.layerCount != VK_REMAINING_ARRAY_LAYERS;
+        const auto k = (src & writes)                 ? Tbr::BarrierKind::AfterWrite
+                       : b.oldLayout != b.newLayout ? Tbr::BarrierKind::Layout
+                       : partial                    ? Tbr::BarrierKind::Partial
+                                                    : Tbr::BarrierKind::Reads;
+        if (u32(k) < u32(kind) || !first) {
+            kind = std::min(kind, k);
+            first = &b;
+        }
+    }
+    Tbr::Count(Tbr::pass_barriers[u32(kind)]);
+    if (first) {
+        Tbr::NoteBarrierPair((u64(kind) + 1) << 60 | (u64(first->oldLayout) & 0x3fffffff) << 30 |
+                             (u64(first->newLayout) & 0x3fffffff));
+    }
+}
+
 void Runtime::FlushBarriers() {
     BeforeImageAccess();
     vk::DependencyInfo dep_info{};
@@ -898,6 +938,10 @@ void Runtime::FlushBarriers() {
         return;
     }
 
+    if (!image_barriers.empty() && scheduler.IsRendering() && Tbr::Stats()) {
+        NotePassBarriers(std::span<const vk::ImageMemoryBarrier2>(image_barriers.data(),
+                                                                  image_barriers.size()));
+    }
     scheduler.EndRendering(image_barriers.empty() ? Tbr::PassEnd::BufferBarrier
                                                      : Tbr::PassEnd::ImageBarrier);
     Tbr::Count(Tbr::barriers);

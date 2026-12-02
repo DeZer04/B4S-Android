@@ -989,7 +989,19 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     }
     frame->fg_ready = false;
 
-    if (!swapchain.AcquireNextImage()) {
+    // B4S (BB_FRAME_STATS): vkAcquireNextImageKHR's time ("Present:" line).
+    const auto acquire_start = std::chrono::steady_clock::now();
+    const bool acquired_image = swapchain.AcquireNextImage();
+    if (BbStats::enabled) {
+        auto& s = Scheduler::submit_stats;
+        const u64 ns = u64((std::chrono::steady_clock::now() - acquire_start).count());
+        s.acquire_ns.fetch_add(ns, std::memory_order_relaxed);
+        u64 max = s.max_acquire_ns.load(std::memory_order_relaxed);
+        while (ns > max &&
+               !s.max_acquire_ns.compare_exchange_weak(max, ns, std::memory_order_relaxed)) {
+        }
+    }
+    if (!acquired_image) {
         bool acquired = false;
         {
             std::scoped_lock submit_lock{Scheduler::submit_mutex};
@@ -1183,6 +1195,17 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
             submit_lock.lock();
         }
         LowLatency::PresentStart(latency_id);
+        // B4S (BB_FRAME_STATS): whether the game's submitted GPU work was unfinished when the
+        // present began, and finished when it returned ("Present:" line): a present that waits
+        // for the queue to drain shows here.
+        Semaphore* const work = BbStats::enabled ? draw_scheduler.GetWorkSemaphore() : nullptr;
+        u64 queued = 0;
+        bool gpu_busy = false;
+        if (work) {
+            work->Refresh();
+            queued = draw_scheduler.SubmittedTick();
+            gpu_busy = work->KnownGpuTick() < queued;
+        }
         // B4S (BB_FRAME_STATS): time in vkQueuePresentKHR, under the lock the game's submissions
         // need too ("Submit:" line).
         const auto present_start = std::chrono::steady_clock::now();
@@ -1200,6 +1223,14 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
             u64 max = s.max_present_ns.load(std::memory_order_relaxed);
             while (ns > max &&
                    !s.max_present_ns.compare_exchange_weak(max, ns, std::memory_order_relaxed)) {
+            }
+            s.presents.fetch_add(1, std::memory_order_relaxed);
+            if (gpu_busy) {
+                s.presents_gpu_busy.fetch_add(1, std::memory_order_relaxed);
+                work->Refresh();
+                if (work->KnownGpuTick() >= queued) {
+                    s.presents_gpu_drained.fetch_add(1, std::memory_order_relaxed);
+                }
             }
         }
         LowLatency::PresentEnd(latency_id);

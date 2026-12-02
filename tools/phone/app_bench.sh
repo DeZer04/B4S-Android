@@ -90,30 +90,37 @@ focused || fail "the app is not in front"
 sleep 10
 press_until touchpad 110 3 40           # main menu, ~116 draws
 # 自由合戦: each look classifies a screenshot (tools/phone/menu_check.py: the selected entry, read from the
-# menu's columns against build/phone-ref/menu-slots.npz, or the ネットバサラ屋 info page), then one press
-# toward it (not over ネットバサラ屋 when avoidable), and a look again: a press that lands twice or not at
-# all is seen. The info page is closed (the touchpad: its 了解) only when the screenshot shows it, never
-# from draw counts (with ネットバサラ屋 selected the menu shows a poster and has as many draws as the
-# page, and a stale GPU stats line misled the old loop for minutes: 20261202-r3c-a). MENU_TIMEOUT (150 s)
-# bounds the step; the last screenshot stays as menu.png, the failure's as fail.png.
+# menu's columns against build/phone-ref/menu-slots.npz, or the ネットバサラ屋 info page), and the driver
+# (menu_check.py drive, its state in $OUT/menu-state.json) acts only on two looks in a row that saw the same
+# entry (at ~15 fps a turn is slow). It presses once toward 自由合戦 (not over ネットバサラ屋 when avoidable)
+# and checks the press on the next settled look: a press that moved two entries ran into the menu's
+# auto-repeat (20261203-t5-unlock: 0.25 s presses seen for 5 frames, right and left in turn around 自由合戦),
+# so the next is shorter and waited out longer; one that did not move is held longer. The info page is
+# closed (the touchpad: its 了解) only when the screenshot shows it, never from draw counts (with
+# ネットバサラ屋 selected the menu shows a poster and has as many draws as the page, and a stale GPU stats
+# line misled the old loop for minutes: 20261202-r3c-a). MENU_TIMEOUT (150 s) bounds the step; the last
+# screenshot stays as menu.png, the failure's as fail.png. Offline test: menu_check.py simulate.
 [ -f "$B/build/phone-ref/menu-slots.npz" ] ||
   fail "no main menu references: python -I tools/phone/menu_check.py build (from build/phone-ref/menu-labels.txt)"
 sleep 6
 menu_until=$((SECONDS + ${MENU_TIMEOUT:-150}))
 state= picked=0
+rm -f "$OUT/menu-state.json"
 while [ $SECONDS -lt $menu_until ]; do
   focused || fail "the app is not in front"
   alive || fail "the game ended"
   $A exec-out screencap -p > "$OUT/menu.png"
-  state=$(python -I "$B/tools/phone/menu_check.py" classify "$OUT/menu.png" 2>&1)
+  state=$(python -I "$B/tools/phone/menu_check.py" drive "$OUT/menu.png" "$OUT/menu-state.json" 2>&1)
   echo "menu: $state"
-  case "$state" in
-    *next=none*) picked=1; break ;;
-    *next=right*) pad right 0.25; sleep 2.5 ;;
-    *next=left*) pad left 0.25; sleep 2.5 ;;
-    *next=touchpad*) pad touchpad; sleep 3 ;;
-    *) sleep 2 ;; # uncertain (the menu turning, a submenu) or another screen: look again
+  action= hold= wait=
+  read -r action hold wait <<< "$(echo "$state" | sed -n 's/^action=\([a-z]*\) hold=\([0-9.]*\) wait=\([0-9.]*\) .*/\1 \2 \3/p')"
+  case "$action" in
+    done) picked=1; break ;;
+    right|left|touchpad) pad "$action" "$hold" ;;
+    look) ;;
+    *) wait=2 ;;                        # menu_check.py failed: look again
   esac
+  sleep "${wait:-2}"
 done
 [ "$picked" = 1 ] || fail "main menu: 自由合戦 not selected in ${MENU_TIMEOUT:-150} s (last: $state)"
 press_until circle 180 3 25             # character select

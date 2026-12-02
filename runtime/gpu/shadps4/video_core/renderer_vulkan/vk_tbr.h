@@ -143,6 +143,29 @@ inline std::atomic<u64> streams_ring{0}, streams_arena{0}, streams_skipped_bytes
 /// changes the depth view and layout); clears recorded inside the pass (BB_TBR_CLEARATT).
 inline std::atomic<u64> image_flips{0}, clears_in_pass{0};
 
+/// Image barriers that ended an open render pass, by the strongest kind in the flush: after a
+/// write (a real hazard), a layout change between reads, a part of an image (per mip/layer
+/// tracking), reads in one layout (what BB_TBR_BARRIER leaves out). Most frequent (kind, old
+/// layout, new layout): key (kind + 1) << 60 | old << 30 | new (Vulkan layouts are below 2^30).
+enum class BarrierKind : u8 { AfterWrite, Layout, Partial, Reads, Count };
+inline constexpr const char* BarrierKindNames[] = {"after a write", "layout change",
+                                                   "part of an image", "reads in one layout"};
+inline std::array<std::atomic<u64>, u32(BarrierKind::Count)> pass_barriers{};
+inline std::array<std::atomic<u64>, 16> barrier_pair_keys{}, barrier_pair_counts{};
+
+inline void NoteBarrierPair(u64 key) {
+    for (u32 i = 0; i < barrier_pair_keys.size(); ++i) {
+        u64 k = barrier_pair_keys[i].load(std::memory_order_relaxed);
+        if (k == 0 && barrier_pair_keys[i].compare_exchange_strong(k, key, std::memory_order_relaxed)) {
+            k = key;
+        }
+        if (k == key) {
+            barrier_pair_counts[i].fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+    }
+}
+
 inline void Count(std::atomic<u64>& counter, u64 n = 1) {
     if (Stats()) {
         counter.fetch_add(n, std::memory_order_relaxed);

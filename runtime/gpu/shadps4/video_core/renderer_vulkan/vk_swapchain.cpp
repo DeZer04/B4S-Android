@@ -17,7 +17,10 @@
 #include "video_core/renderer_vulkan/vk_swapchain.h"
 #include <vk_mem_alloc.h> // B4S: headless images (after vk_common.h: beta extensions)
 #ifdef B4S_ANDROID
+#include <array>
 #include <ctime>
+#include "bbport_toggles.h"
+#include "video_core/renderer_vulkan/vk_scheduler.h" // B4S: Scheduler::submit_stats
 /// B4S: the frame cap in force (0: none): B4S_FRAME_CAP, then the thermal governor (driver.cpp).
 extern "C" unsigned bbgpu_frame_cap(void);
 #endif
@@ -78,6 +81,58 @@ u64 PacedPresentTime(vk::Device device, vk::SwapchainKHR swapchain, u32 fps) {
     // Half a refresh early: the compositor shows a frame at the first vsync at or after the
     // desired time, so this lands on the vsync nearest the slot instead of the one after it.
     return target > refresh_ns / 2 ? target - refresh_ns / 2 : target;
+}
+
+/// B4S (BB_FRAME_STATS): when each paced present returned (CLOCK_MONOTONIC), by presentID, and
+/// what VK_GOOGLE_display_timing reports of the frames shown ("Present:" line): whether
+/// vkQueuePresentKHR returns before its frame is on screen, or only after (a present that waits
+/// for the display).
+std::array<std::pair<u32, u64>, 64> present_returns{};
+u64 last_shown_ns = 0;
+
+void NoteDisplayTiming(vk::Device device, vk::SwapchainKHR swapchain, u32 present_id) {
+    timespec now_ts{};
+    clock_gettime(CLOCK_MONOTONIC, &now_ts);
+    const u64 now = u64(now_ts.tv_sec) * 1'000'000'000ull + u64(now_ts.tv_nsec);
+    present_returns[present_id % present_returns.size()] = {present_id, now};
+    std::array<vk::PastPresentationTimingGOOGLE, 16> timings{};
+    u32 count = u32(timings.size());
+    const vk::Result result =
+        device.getPastPresentationTimingGOOGLE(swapchain, &count, timings.data());
+    if (result != vk::Result::eSuccess && result != vk::Result::eIncomplete) {
+        return;
+    }
+    auto& s = Scheduler::submit_stats;
+    constexpr auto relaxed = std::memory_order_relaxed;
+    for (u32 i = 0; i < count && i < timings.size(); ++i) {
+        const auto& t = timings[i];
+        if (t.actualPresentTime == 0) {
+            continue;
+        }
+        s.shown.fetch_add(1, relaxed);
+        if (t.desiredPresentTime && t.actualPresentTime > t.desiredPresentTime) {
+            s.shown_late_ns.fetch_add(t.actualPresentTime - t.desiredPresentTime, relaxed);
+        }
+        if (t.earliestPresentTime && t.actualPresentTime > t.earliestPresentTime) {
+            s.shown_held_ns.fetch_add(t.actualPresentTime - t.earliestPresentTime, relaxed);
+        }
+        s.shown_margin_ns.fetch_add(t.presentMargin, relaxed);
+        if (last_shown_ns && t.actualPresentTime > last_shown_ns) {
+            s.shown_interval_ns.fetch_add(t.actualPresentTime - last_shown_ns, relaxed);
+            s.shown_intervals.fetch_add(1, relaxed);
+        }
+        last_shown_ns = t.actualPresentTime;
+        const auto& [id, returned] = present_returns[t.presentID % present_returns.size()];
+        if (id == t.presentID && returned) {
+            if (t.actualPresentTime <= returned) {
+                s.shown_before_return.fetch_add(1, relaxed);
+                s.shown_before_return_ns.fetch_add(returned - t.actualPresentTime, relaxed);
+            } else {
+                s.shown_after_return.fetch_add(1, relaxed);
+                s.shown_after_return_ns.fetch_add(t.actualPresentTime - returned, relaxed);
+            }
+        }
+    }
 }
 } // namespace
 #endif
@@ -405,6 +460,11 @@ bool Swapchain::Present(u64 present_id) {
     };
 
     auto result = instance.GetPresentQueue().presentKHR(present_info);
+#ifdef B4S_ANDROID
+    if (BbStats::enabled && present_time.desiredPresentTime && result == vk::Result::eSuccess) {
+        NoteDisplayTiming(instance.GetDevice(), swapchain, present_time.presentID);
+    }
+#endif
     if (result == vk::Result::eErrorOutOfDateKHR || result == vk::Result::eSuboptimalKHR) {
         needs_recreation = true;
 #ifdef B4S_ANDROID

@@ -522,6 +522,41 @@ void Scheduler::TbrNoteBegin(Tbr::PassEnd after, bool resume, u32 clears, u32 st
                     per_frame(Tbr::image_flips.exchange(0)),
                     per_frame(Tbr::clears_in_pass.exchange(0)));
     }
+    // The image barriers that ended a pass (Runtime::FlushBarriers), by kind, and the most frequent
+    // kinds with their layouts: what BB_TBR_BARRIER could leave out, what needs moving before a pass.
+    {
+        std::string kinds;
+        for (u32 i = 0; i < Tbr::pass_barriers.size(); ++i) {
+            char part[64];
+            std::snprintf(part, sizeof(part), "%s%s %.1f", i ? ", " : "", Tbr::BarrierKindNames[i],
+                          per_frame(Tbr::pass_barriers[i].exchange(0, std::memory_order_relaxed)));
+            kinds += part;
+        }
+        std::vector<std::pair<u64, u64>> pairs;
+        for (u32 i = 0; i < Tbr::barrier_pair_keys.size(); ++i) {
+            const u64 n = Tbr::barrier_pair_counts[i].exchange(0, std::memory_order_relaxed);
+            const u64 key = Tbr::barrier_pair_keys[i].exchange(0, std::memory_order_relaxed);
+            if (n && key) {
+                pairs.emplace_back(n, key);
+            }
+        }
+        std::ranges::sort(pairs, std::greater{});
+        std::string top;
+        for (size_t i = 0; i < std::min<size_t>(pairs.size(), 3); ++i) {
+            const u64 key = pairs[i].second;
+            const u32 kind = u32(key >> 60) - 1;
+            const auto from = static_cast<vk::ImageLayout>(u32((key >> 30) & 0x3fffffff));
+            const auto to = static_cast<vk::ImageLayout>(u32(key & 0x3fffffff));
+            char part[192];
+            std::snprintf(part, sizeof(part), "%s%s %s -> %s %.1f", top.empty() ? "" : "; ",
+                          kind < u32(Tbr::BarrierKind::Count) ? Tbr::BarrierKindNames[kind] : "?",
+                          vk::to_string(from).c_str(), vk::to_string(to).c_str(),
+                          per_frame(pairs[i].first));
+            top += part;
+        }
+        std::printf("TBR: image barriers ending a pass per frame: %s; most: %s\n", kinds.c_str(),
+                    top.empty() ? "none" : top.c_str());
+    }
     // The sizes with the most passes begun again (the shadow maps, the 960x540 passes).
     std::vector<std::pair<u64, u32>> sizes;
     for (const auto& [size, counts] : s.by_size) {
@@ -1595,6 +1630,36 @@ void Scheduler::ReportSubmitStats() {
                 max_submit, other, other_lock, other_submit, present_wait, present, max_present,
                 commands, ordered, copy_wait + lock + submit, copies, idle, inputs,
                 inputs_skipped);
+    // Why the present takes long: acquire, the GPU around the present, VK_GOOGLE_display_timing.
+    {
+        const double acquire = ms(s.acquire_ns);
+        const double max_acquire = double(s.max_acquire_ns.exchange(0)) / 1e6;
+        const double presents = double(s.presents.exchange(0));
+        const double busy = double(s.presents_gpu_busy.exchange(0));
+        const double drained = double(s.presents_gpu_drained.exchange(0));
+        const double shown = double(s.shown.exchange(0));
+        const double shown_n = std::max(shown, 1.0);
+        const double late = double(s.shown_late_ns.exchange(0)) / 1e6 / shown_n;
+        const double held = double(s.shown_held_ns.exchange(0)) / 1e6 / shown_n;
+        const double margin = double(s.shown_margin_ns.exchange(0)) / 1e6 / shown_n;
+        const double intervals = double(std::max<u64>(s.shown_intervals.exchange(0), 1));
+        const double interval = double(s.shown_interval_ns.exchange(0)) / 1e6 / intervals;
+        const double before = double(s.shown_before_return.exchange(0));
+        const double before_ms =
+            double(s.shown_before_return_ns.exchange(0)) / 1e6 / std::max(before, 1.0);
+        const double after = double(s.shown_after_return.exchange(0));
+        const double after_ms =
+            double(s.shown_after_return_ns.exchange(0)) / 1e6 / std::max(after, 1.0);
+        std::printf("Present: acquire %.2f ms/frame (max %.2f); %.0f%% of presents began with the "
+                    "game's submitted GPU work unfinished, %.0f%% of those returned after it "
+                    "finished; frames shown (VK_GOOGLE_display_timing, paced) %.1f/frame: %.2f ms "
+                    "after the desired time, %.2f ms after the earliest possible, latched %.2f ms "
+                    "after the GPU finished them, %.2f ms apart; shown before their present "
+                    "returned %.0f (by %.2f ms), after %.0f (by %.2f ms)\n",
+                    acquire, max_acquire, presents > 0 ? 100.0 * busy / presents : 0.0,
+                    busy > 0 ? 100.0 * drained / busy : 0.0, shown / frames, late, held, margin,
+                    interval, before, before_ms, after, after_ms);
+    }
     std::fflush(stdout);
 }
 

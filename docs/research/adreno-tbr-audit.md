@@ -384,3 +384,73 @@ pass"; the draws after it continue the pass.
 - Leave-one-out on the 52 saved screenshots: 52 right. 126 perturbed copies (shifts, brightness, a
   light ray): all right.
 - References are in build/phone-ref (game imagery, not in git).
+
+## Menu at 16 fps, the present on Turnip, STORE/BARRIER (2026-12-03, agent GPU; built, not run)
+
+**Menu route at a low frame rate** (tools/phone/menu_check.py `drive`, app_bench.sh):
+- **Why t5-unlock failed (verified, game.log):** every 0.25 s press was held for 5 frames (Stall lines
+  between the pad file's press and its release). In the arms that passed, presses were held for 2–4
+  frames. All 12 presses alternated right, left, right … around 自由合戦 (戦国創世・極 ↔ ギャラリー).
+- **Mechanism (inferred):** two steps per press. The game steps about 3.8 ticks per frame at 16 fps
+  (perf log: "step 3.79, limit 4"), so 5 frames held reach the menu's auto-repeat.
+- **The driver:**
+  - It acts only after two looks in a row see the same entry.
+  - Each press is a single press, checked on the next settled look:
+    - two or more steps: the next press is 0.04 s shorter and the wait after it 1 s longer;
+    - no move: one more look after a pause, then the next press is 0.04 s longer.
+  - Presses start at 0.12 s, between 0.07 and 0.40 s. MENU_TIMEOUT stays 150 s.
+- **Offline test:** `menu_check.py simulate` runs a model of the menu (inferred, not measured).
+  - The model: pad.txt is read once per frame; repeat delay 12–30 ticks; turns of 0.4–1.5 s
+    (longer at low fps); mid-turn looks; misreads; the info page.
+  - The driver reached 自由合戦 in 5000/5000, 4999/5000 and 5000/5000 runs.
+  - The old loop reached it in 94 %, 98 % and 80 % (the last in a t5-unlock-like case).
+- **Replay on the saved t5-unlock screenshots:** the driver sees both overshoots and shortens the press
+  to 0.08 s, then 0.07 s.
+
+**The present in the menu (t5-unlock, verified from the "Submit:" lines):**
+- With BB_PRESENT_UNLOCKED=1 and one queue (Turnip), the presenter waits for `present_done` (the blit
+  after the frame) before vkQueuePresentKHR. That wait takes 1.3–4.7 ms per frame.
+- The present itself then takes 53–60 ms per frame. So the GPU has finished the frame before the
+  present starts, and the present waits for something outside our GPU work.
+- The recording thread waits 50–56 ms per frame for work, and the game waits for its flip. The menu's
+  16 fps is set by this call, not by the GPU or the CPU.
+- At 30 fps (title) the present takes 10–14 ms; in battle at about 20 fps, about 40 ms. The present
+  absorbs whatever is left of the frame.
+- **Candidates (inferred, not yet told apart):**
+  - BufferQueue's producer throttle in queueBuffer (the Vulkan loader connects as the EGL API, which
+    waits for the previous buffer's fence);
+  - the compositor holding buffers (desiredPresentTime pacing, FIFO);
+  - the driver's release-image submission sitting behind work queued on the one queue.
+- **New measurements (BB_FRAME_STATS, a "Present:" line every 5 s):**
+  - vkAcquireNextImageKHR time.
+  - The share of presents that began with the game's submitted GPU work unfinished, and of those the
+    share that returned only after it finished. If that share is near 100 %, the present waits for
+    the queue to drain.
+  - VK_GOOGLE_display_timing, for paced frames:
+    - how long after the desired time, and after the earliest possible time, each frame was shown;
+    - presentMargin, i.e. how long after the GPU finished the frame the compositor latched it;
+    - the interval between frames shown;
+    - whether each frame was shown before or after its own present call returned. If it was shown
+      before, the present waits for the display.
+- **A/B arms (menu, BB_FRAME_STATS=1):**
+  - base (with BB_PRESENT_UNLOCKED=1);
+  - B4S_PACE=0 (no desiredPresentTime);
+  - B4S_PRESENT_MODE=mailbox;
+  - B4S_FRAME_CAP=0.
+  - If one arm cuts the present to a few ms and lifts the menu above 16 fps, it names the cause.
+
+**STORE and BARRIER never fired (20261203-m-all):**
+- **STORE (code):** DEPTHRW takes all of its cases. STORE only acts on read-only depth layouts.
+  - With DEPTHRW on, every depth attachment that is not sampled keeps the writable layout. Battle
+    samples no depth that is also attached ("feedback draws" counts colour only).
+  - STORE_OP_NONE cannot be used on a writable pass: the store op is fixed when the pass begins, and
+    a later draw may write depth.
+  - The two are alternatives. Keep DEPTHRW.
+- **BARRIER:** "elided 0.0, widened 0.0" means the case it handles (same layout, only reads, whole
+  image) does not occur.
+  - The 4.6 passes per frame begun again after an image barrier come from other kinds: after a
+    write, a layout change, or a partial subresource range (that branch is not elided).
+  - New stats line: "TBR: image barriers ending a pass per frame", split into after a write / layout
+    change / part of an image / reads in one layout, with the most frequent layout pairs.
+  - If they are hazards, the fix is to transition the images before the pass begins. That needs to
+    know what the pass will sample (DRAW's planned passes).
