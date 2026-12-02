@@ -5,7 +5,7 @@
 # frame" counts excepted: the decoder has no frame before it) and the counts test_ndraw.cpp expects.
 # Then BB_EARLY_LABEL: runtime/gpu/shim/bbport_frame_memory.cpp on a fake image and sRender
 # (test_frame_memory.cpp), and the model of the early labels against the game's frame protocol
-# (early_label_sim.py).
+# (early_label_sim.py). With GAME_CODE set (a blob of game_code.py), test_viewport.cpp and test_lcue.cpp also run.
 # OUT (default /tmp/b4s-ndraw-test) holds the build and the capture.
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -18,7 +18,7 @@ clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -DB4S_NDRA
   "$ROOT/runtime/b4s/ndraw_stats.cpp" "$HERE/test_ndraw.cpp" -o "$OUT/test_ndraw" -lpthread
 "$OUT/test_ndraw" "$OUT" > "$OUT/runtime.log"
 cat "$OUT/runtime.log"
-capture=$(ls "$OUT"/ndraw-*.bin)
+capture=$(ls "$OUT"/ndraw-[0-9]*.bin)
 python3 -I "$ROOT/tools/ndraw/ndraw_decode.py" "$capture" --draws --objects 3 > "$OUT/decode.log"
 cat "$OUT/decode.log"
 python3 -I - "$OUT/runtime.log" "$OUT/decode.log" <<'PY'
@@ -57,6 +57,18 @@ print(f'{"FAILED" if bad else "passed"}: {len(decoded)} captured frames compared
 sys.exit(1 if bad else 0)
 PY
 
+echo "== B4S_NDRAW_PASSES: the pass dump"
+python3 -I "$ROOT/tools/ndraw/ndraw_passes.py" "$(ls "$OUT"/ndraw-passes-*.bin)" --extract "$OUT/passes" > "$OUT/passes.log"
+cat "$OUT/passes.log"
+python3 -I - "$OUT/runtime.log" "$OUT/passes.log" <<'PY'
+import re, sys
+want = sorted(l.split('expect pass: ', 1)[1].strip() for l in open(sys.argv[1]) if l.startswith('expect pass: '))
+got = sorted(re.sub(r'^pass \d+: key=0x[0-9a-f]+ ', '', l.strip()) for l in open(sys.argv[2]) if l.startswith('pass '))
+bad = [f'FAIL pass: expected {w}' for w in want if w not in got] + [f'FAIL pass: unexpected {g}' for g in got if g not in want]
+print('\n'.join(bad) if bad else f'passed: {len(got)} passes in the dump as expected')
+sys.exit(1 if bad else 0)
+PY
+
 echo "== BB_EARLY_LABEL: the frame memory classification"
 clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -I"$ROOT/runtime/gpu/shim" \
   "$ROOT/runtime/gpu/shim/bbport_frame_memory.cpp" "$HERE/test_frame_memory.cpp" -o "$OUT/test_frame_memory" -lpthread
@@ -69,3 +81,16 @@ clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -DB4S_NDRA
   -I"$ROOT/runtime/b4s" -I"$ROOT/runtime/recomp/include" \
   "$ROOT/runtime/b4s/ndraw_stats.cpp" "$HERE/test_marker.cpp" -o "$OUT/test_marker" -lpthread
 "$OUT/test_marker"
+
+echo "== B4S_NDRAW_NATIVE: viewports and scissors against the game's own 0xdc02a0"
+if [ -n "${GAME_CODE:-}" ]; then
+  clang++ -std=c++20 -O2 -g -Wall -Wextra -Werror -Wno-unused-parameter -I"$ROOT/runtime/gpu/shim" \
+    "$HERE/test_viewport.cpp" -o "$OUT/test_viewport"
+  "$OUT/test_viewport" "$GAME_CODE"
+  echo "== B4S_NDRAW_NATIVE: the Gnmx LCUE against the game's own setters and preDraw"
+  clang++ -std=c++20 -O2 -g -Wall -Wextra -Werror -Wno-unused-parameter -I"$ROOT/runtime/gpu/shim" \
+    "$HERE/test_lcue.cpp" -o "$OUT/test_lcue"
+  "$OUT/test_lcue" "$GAME_CODE"
+else
+  echo "skipped: set GAME_CODE to the blob tools/ndraw/test/game_code.py writes"
+fi

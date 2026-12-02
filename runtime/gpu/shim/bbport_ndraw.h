@@ -27,10 +27,12 @@ inline bool Active() {
     return GetMode() != Mode::Off;
 }
 
-/// The marker's first payload dword (PM4 NOP), then: version (1), sRender (2 dwords), the chunk's list entries
-/// (2), their count, the context index, the frame number. Written by b4s/ndraw_stats.cpp.
+/// The marker's first payload dword (PM4 NOP), then: version (2), sRender (2 dwords), a host copy of the chunk's
+/// list entries (2; the game rewrites the list itself while the command buffer may still be decoded), their
+/// count, the context index, the frame number, the GfxContext (2). Written by b4s/ndraw_stats.cpp.
 constexpr std::uint32_t MarkerMagic = 0x4E445257u;
-constexpr std::uint32_t MarkerDwords = 9;
+constexpr std::uint32_t MarkerDwords = 11;
+constexpr std::uint32_t MarkerVersion = 2;
 
 /// The decoder reached a marker: `payload` = the NOP's data block, `dwords` long.
 void OnMarker(const std::uint32_t* payload, std::uint32_t dwords);

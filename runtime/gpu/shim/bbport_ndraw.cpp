@@ -14,12 +14,23 @@
 //   DB_STENCIL_CONTROL 0x10b (& 0xffffff);
 //   PA_SU_SC_MODE_CNTL 0x205 (& 0x393fff), PA_SC_MODE_CNTL_0 0x292, POLY_OFFSET clamp 0x2df, front 0x2e0/0x2e1,
 //   back 0x2e2/0x2e3 (the raster variant's words);
-//   VGT_INDX_OFFSET 0x102, VGT_PRIMITIVE_TYPE (uconfig 0x242), SPI_SHADER_PGM_LO_VS (sh 0x48) and _PS (sh 0x08)
-//   from the VsShader/PsShader register blocks at +8;
-//   type 4: DB_RENDER_CONTROL bits 0-1, DB_DEPTH_CLEAR 0x0b, DB_STENCIL_CLEAR 0x0a.
+//   VGT_INDX_OFFSET 0x102, VGT_PRIMITIVE_TYPE (uconfig 0x242); the shader registers the HLE sceGnmSetVsShader /
+//   sceGnmSetPsShader write from the VsShader/PsShader register blocks at +8 (SPI_SHADER_PGM_*_VS/PS, RSRC,
+//   PA_CL_VS_OUT_CNTL, SPI_VS_OUT_CONFIG, SPI_SHADER_POS_FORMAT, SPI_SHADER_Z/COL_FORMAT, SPI_PS_INPUT_ENA/ADDR,
+//   SPI_PS_IN_CONTROL, SPI_BARYC_CNTL, DB_SHADER_CONTROL, CB_SHADER_MASK) when preDraw sets a dirty shader;
+//   type 4: DB_RENDER_CONTROL bits 0-1, DB_DEPTH_CLEAR 0x0b, DB_STENCIL_CLEAR 0x0a;
+//   the RT set's viewports (0xb4.., 0x10f.., 0x206, 0x8d, the guard band 0x2fa-0x2fd) and scissors (0x94..)
+//   as bbport_ndraw_viewport.h computes them (checked against the game's code by tools/ndraw/test);
+//   the Gnmx LCUE's user data (SPI_SHADER_USER_DATA_PS/VS_0..15, sh 0x0c/0x4c) and resource tables and the PS
+//   input table (SPI_PS_INPUT_CNTL_0.., 0x191) as bbport_ndraw_lcue.h computes them (checked the same way): a
+//   user-data dword is compared as a value, a pointer into one of the CUE's tables by the table's content (the
+//   dwords this chunk's setters wrote; the address in the game's resource buffer is not known here).
 // A register the chunk has not written yet keeps whatever earlier work left in it: not compared.
 #include "bbport_ndraw.h"
+#include "bbport_ndraw_lcue.h"
+#include "bbport_ndraw_viewport.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdio>
@@ -51,12 +62,13 @@ constexpr u32 Uc = AmdGpu::Regs::UconfigRegWordOffset;
 enum Field : u8 {
     FKind, FCount, FStart, FBaseVertex, FInstances, FIndexBase, FIndexType, FPrim, FVs, FPs, FColor, FDepthTarget,
     FBlend, FTargetMask, FAlphaToMask, FBlendColor, FDepthControl, FStencilControl, FStencilRef, FRaster, FScMode,
-    FPolyOffset, FClear, FTex, FSmp, FBuf, NumFields
+    FPolyOffset, FViewport, FScissor, FPsInputs, FUserData, FTable, FClear, FTex, FSmp, FBuf, NumFields
 };
 const char* const kFieldName[NumFields] = {
     "kind", "count", "start", "base_vertex", "instances", "index_base", "index_type", "prim", "vs", "ps", "color",
     "depth_target", "blend", "target_mask", "alpha_to_mask", "blend_color", "depth_control", "stencil_control",
-    "stencil_ref", "raster", "sc_mode", "poly_offset", "clear", "tex", "smp", "buf"};
+    "stencil_ref", "raster", "sc_mode", "poly_offset", "viewport", "scissor", "ps_inputs", "user_data", "table",
+    "clear", "tex", "smp", "buf"};
 
 enum Class : u8 { Post = 0, Clear = 1, Other = 2, NumClasses = 3 };
 const char* const kClassName[NumClasses] = {"post", "clear", "other"};
@@ -79,6 +91,21 @@ struct Expected {
     u32 checks_begin, checks_end;
     u32 sharps_begin, sharps_end;
     u32 vb_begin, vb_end; // vertex buffer ranges (a buffer the VS reads there is explained)
+    s32 user_data;        // index into g_user_data, -1 when the CUE was not modelled (ES/GS)
+};
+
+// The user data the CUE writes, per stage (0 PS, 1 VS) and user SGPR, as a draw expects it.
+struct UserDataSlot {
+    u8 kind;    // 0 not written in this chunk, 1 a dword (value), 2/3 the low/high half of a table pointer
+    u32 value;  // the dword, or the pointer's table (index into g_tables)
+    u32 offset; // a pointer's dword offset into its table
+};
+struct UserData {
+    UserDataSlot slot[2][16];
+};
+// A table the CUE copied (bbport_ndraw_lcue.h Out::Table): in g_arena, which dwords this chunk's setters wrote.
+struct TableCopy {
+    u32 begin, count;
 };
 
 // The registers the executor writes and the field each counts under.
@@ -111,10 +138,36 @@ std::vector<Tracked> MakeTracked() {
     for (u32 r = 0x2df; r <= 0x2e3; ++r) {
         t.push_back({Ctx + r, FPolyOffset});
     }
+    for (u32 i = 0; i < 4; ++i) {
+        t.push_back({Ctx + 0xb4 + 2 * i, FViewport});
+        t.push_back({Ctx + 0xb5 + 2 * i, FViewport});
+        for (u32 k = 0; k < 6; ++k) {
+            t.push_back({Ctx + 0x10f + 6 * i + k, FViewport});
+        }
+        t.push_back({Ctx + 0x94 + 2 * i, FScissor});
+        t.push_back({Ctx + 0x95 + 2 * i, FScissor});
+    }
+    for (u32 r : {0x206u, 0x8du, 0x2fau, 0x2fbu, 0x2fcu, 0x2fdu}) {
+        t.push_back({Ctx + r, FViewport});
+    }
+    for (u32 r = 0x191; r < 0x191 + 32; ++r) {
+        t.push_back({Ctx + r, FPsInputs});
+    }
     t.push_back({Ctx + 0x102, FBaseVertex});
     t.push_back({Uc + 0x242, FPrim});
-    t.push_back({Sh + 0x48, FVs});
-    t.push_back({Sh + 0x08, FPs});
+    // what the HLE sceGnmSetVsShader / sceGnmSetPsShader write (core/libraries/gnmdriver/gnmdriver.cpp)
+    for (u32 r = 0x48; r <= 0x4b; ++r) {
+        t.push_back({Sh + r, FVs});
+    }
+    for (u32 r : {0x207u, 0x1b1u, 0x1c3u}) {
+        t.push_back({Ctx + r, FVs});
+    }
+    for (u32 r = 0x08; r <= 0x0b; ++r) {
+        t.push_back({Sh + r, FPs});
+    }
+    for (u32 r : {0x1c4u, 0x1c5u, 0x1b3u, 0x1b4u, 0x1b6u, 0x1b8u, 0x203u, 0x8fu}) {
+        t.push_back({Ctx + r, FPs});
+    }
     return t;
 }
 const std::vector<Tracked> kTracked = MakeTracked();
@@ -134,12 +187,95 @@ struct Walk {
     std::vector<RegCheck>& checks;
     std::vector<Sharp>& sharps;
     std::vector<std::pair<u64, u64>>& vbs;
+    std::vector<UserData>& user_data;
+    std::vector<u32>& arena;
+    std::vector<u8>& arena_written;
+    std::vector<TableCopy>& tables;
+    u64 cue; // the GfxContext's CUE (+0x2c8), for the fields the executor does not set; 0 unknown
     std::vector<u32> value = std::vector<u32>(kTracked.size());
     std::vector<bool> known = std::vector<bool>(kTracked.size());
     u64 rtset = 0, stateset = 0, binding = 0, rtv[4] = {}, dsv = 0, blend = 0, dss = 0, rs = 0, ib = 0;
     u32 index_size = 0;
     bool ib_known = false, instances_one = false;
+    RectState rects; // the state record's viewport and scissor rects
     std::vector<Sharp> draw_sharps;
+    Lcue lcue;           // the CUE as this chunk's setters leave it (a fresh one: only what the chunk wrote)
+    Lcue::Globals lcue_globals;
+    UserData ud{};       // the user data the chunk's CUE calls wrote so far
+    bool lcue_ok = true; // false once a GS pipeline was bound (not modelled)
+    u64 layout = 0;      // the pass's InputLayout (the executor's record +0x58)
+
+    // bbport_ndraw_lcue.h's Out: user data into ud, tables into the arena (pointers to them carry bit 63, the
+    // table's index in bits 32..62 and 4 · the dword offset below).
+    struct LcueOut {
+        Walk& w;
+        // The HLE's register writes (gnmdriver.cpp sceGnmSetVsShader / sceGnmSetPsShader), regs = the Gnmx
+        // struct's register block (+8).
+        void VsShader(u64 regs, u32 modifier) {
+            const auto r = [&](u32 i) { return Rd<u32>(regs + 4 * i); };
+            w.Set(Sh + 0x48, r(0));
+            w.Set(Sh + 0x49, 0);
+            w.Set(Sh + 0x4a, modifier == 0 ? r(2) : (r(2) & 0xfcfffc3f) | modifier);
+            w.Set(Sh + 0x4b, r(3));
+            w.Set(Ctx + 0x207, r(6));
+            w.Set(Ctx + 0x1b1, r(4));
+            w.Set(Ctx + 0x1c3, r(5));
+        }
+        void PsShader(u64 regs) {
+            const auto r = [&](u32 i) { return Rd<u32>(regs + 4 * i); };
+            w.Set(Sh + 0x08, regs ? r(0) : 0);
+            w.Set(Sh + 0x09, 0);
+            w.Set(Ctx + 0x203, regs ? r(10) : 0);
+            if (!regs) {
+                return;
+            }
+            w.Set(Sh + 0x0a, r(2));
+            w.Set(Sh + 0x0b, r(3));
+            w.Set(Ctx + 0x1c4, r(4));
+            w.Set(Ctx + 0x1c5, r(5));
+            w.Set(Ctx + 0x1b3, r(6));
+            w.Set(Ctx + 0x1b4, r(7));
+            w.Set(Ctx + 0x1b6, r(8));
+            w.Set(Ctx + 0x1b8, r(9));
+            w.Set(Ctx + 0x8f, r(11));
+        }
+        void Prefetch(u64, u32) {}
+        void UserData(u32 stage, u32 sgpr, const u32* v, u32 n, bool region) {
+            if (stage != Lcue::kPs && stage != Lcue::kVs) {
+                return;
+            }
+            UserDataSlot* slots = w.ud.slot[stage == Lcue::kVs];
+            const u64 pointer = n == 2 ? (v[0] | u64(v[1]) << 32) : 0;
+            if (!region && (pointer >> 63)) {
+                const u32 table = u32(pointer >> 32) & 0x7fffffff, offset = u32(pointer) / 4;
+                if (sgpr < 16) {
+                    slots[sgpr] = {2, table, offset};
+                }
+                if (sgpr + 1 < 16) {
+                    slots[sgpr + 1] = {3, table, offset};
+                }
+                return;
+            }
+            for (u32 i = 0; i < n && sgpr + i < 16; ++i) {
+                slots[sgpr + i] = {1, v[i], 0};
+            }
+        }
+        u64 Table(u32 stage, const u32* dwords, u32 n) {
+            const u32 index = u32(w.tables.size());
+            w.tables.push_back({u32(w.arena.size()), n});
+            const auto& written = w.lcue.Written(stage);
+            for (u32 i = 0; i < n; ++i) {
+                w.arena.push_back(dwords[i]);
+                w.arena_written.push_back(i < Lcue::kTableDwords && written[i]);
+            }
+            return (u64(1) << 63) | (u64(index) << 32);
+        }
+        void PsInputs(const u32* v, u32 n) {
+            for (u32 i = 0; i < n && i < 32; ++i) {
+                w.Set(Ctx + 0x191 + i, v[i]);
+            }
+        }
+    };
 
     void Set(u32 index, u32 v) {
         if (const auto it = kSlots.find(index); it != kSlots.end()) {
@@ -156,42 +292,58 @@ struct Walk {
         const u64 P = Rd<u64>(B + 8);
         const u64 vso = Rd<u64>(P + 0x28), pso = Rd<u64>(P + 0x30);
         const u64 es = Rd<u64>(vso + 0x20);
+        LcueOut out{*this};
+        layout = Rd<u64>(P + 0x58);
         if (!es) { // a GS pipeline binds the ES there: not compared (none in battle)
             const u64 vs = Rd<u64>(vso + 0x18);
-            Set(Sh + 0x48, vs ? Rd<u32>(vs + 8) : 0);
+            lcue.SetVsShader(vs, Rd<u32>(vso + 0x30), Rd<u64>(vso + 0x28), vso + 0x34); // 0xeef550
+        } else {
+            lcue_ok = false;
         }
         const u64 ps = Rd<u64>(pso + 0x18);
-        Set(Sh + 0x08, ps ? Rd<u32>(ps + 8) : 0);
+        lcue.SetPsShader(ps, pso + 0x20); // 0xeef5a0 (the shader registers: preDraw, LcueOut::VsShader/PsShader)
         const u64 list = Rd<u64>(P + 8);
         const u32 g0 = Rd<u32>(P + 0x10), g1 = Rd<u32>(P + 0x14), g2 = Rd<u32>(P + 0x18);
         const u32 bases[3] = {0, g0 & 0xff, (g0 & 0xff) + (g1 & 0xff)};
         const u32 groups[3] = {g0, g1, g2};
         for (int s = 0; s < 3; ++s) {
             const u32 ns = (groups[s] >> 8) & 0xff, nt = (groups[s] >> 16) & 0xff, nc = groups[s] >> 24;
+            const u32 stage = s == 0 ? (es ? 4 : Lcue::kVs) : s == 1 ? Lcue::kPs : 3; // VS (or ES), PS, GS
+            const bool modelled = stage == Lcue::kVs || stage == Lcue::kPs;
             u32 k = bases[s];
             const auto resource = [&](u32 w) { return Rd<u64>(B + 0x10 + 8ull * ((w >> 6) & 0x3ff)); };
             for (u32 i = 0; i < ns; ++i) {
-                const u64 smp = resource(Rd<u32>(list + 4ull * k++));
+                const u32 w = Rd<u32>(list + 4ull * k++);
+                const u64 smp = resource(w);
                 Sharp sh{1, {}};
                 std::memcpy(sh.w, reinterpret_cast<const void*>(smp + 0x50), 16);
                 draw_sharps.push_back(sh);
+                if (modelled) {
+                    lcue.SetSamplers(out, stage, w & 0x3f, 1, sh.w); // 0xeef9f0
+                }
             }
             for (u32 i = 0; i < nt; ++i) {
-                const u64 tex = resource(Rd<u32>(list + 4ull * k++));
+                const u32 w = Rd<u32>(list + 4ull * k++);
+                const u64 tex = resource(w);
                 Sharp sh{0, {}};
                 std::memcpy(sh.w, reinterpret_cast<const void*>(Rd<u64>(tex + 0x40)), 32);
                 draw_sharps.push_back(sh);
+                if (modelled) {
+                    lcue.SetTextures(out, stage, w & 0x3f, 1, sh.w); // 0xeef880
+                }
             }
             for (u32 i = 0; i < nc; ++i) {
                 const u32 w = Rd<u32>(list + 4ull * k++);
                 const u64 address = resource(w) & ~u64(0xf);
                 const u32 size = w >> 16;
+                u32 v[4];
+                CbSharp(v, address, size); // 0xee5fa0: stride 16
                 Sharp sh{2, {}};
-                sh.w[0] = u32(address);
-                sh.w[1] = u32((address >> 32) & 0xfff) | 0x100000; // stride 16 (0xee5fa0)
-                sh.w[2] = (size + 15) >> 4;
-                sh.w[3] = 0x20077fac;
+                std::memcpy(sh.w, v, sizeof v);
                 draw_sharps.push_back(sh);
+                if (modelled) {
+                    lcue.SetConstantBuffers(out, stage, w & 0x3f, 1, v); // 0xeef620
+                }
             }
         }
         // VGT_PRIMITIVE_TYPE: written when the header's bits 21..28 differ from the previous binding's
@@ -240,6 +392,9 @@ struct Walk {
                 Set(Ctx + 0x11, 0);
             }
         }
+        RtSetRects r;
+        std::memcpy(&r, reinterpret_cast<const void*>(R + RtSetRectsOffset), sizeof r);
+        rects.Apply(r, [this](u32 reg, u32 v) { Set(Ctx + reg, v); });
         rtset = R;
     }
 
@@ -299,8 +454,39 @@ struct Walk {
         stateset = S;
     }
 
-    void Geometry(u64 G, Expected& e) {
+    void Geometry(u64 G, Expected& e, u32 step) {
         e.vb_begin = u32(vbs.size());
+        if (G && layout) { // 0xdc0dd0: a V# per InputLayout element (0xee5e80), then setVertexBuffers(VS, 0, n)
+            u32 records[4];
+            for (u32 s = 0; s < 4; ++s) {
+                const u64 vb = Rd<u64>(G + 8 * s);
+                const u32 stride = Rd<u8>(G + 0x20 + s);
+                records[s] = vb && stride ? (Rd<u32>(vb + 0x18) - Rd<u32>(G + 0x24 + 4 * s)) / stride : 0;
+            }
+            const u32 n = std::min<u32>(Rd<u32>(layout), 16);
+            const u64 elements = Rd<u64>(layout + 8);
+            u32 v[16][4] = {};
+            bool ok = true;
+            for (u32 i = 0; i < n; ++i) {
+                const u64 el = elements + 16ull * i;
+                const u32 stream = Rd<u32>(el) & 3;
+                const u64 vb = Rd<u64>(G + 8 * stream);
+                const u32 stride = Rd<u8>(G + 0x20 + stream);
+                if (!vb) {
+                    ok = false; // the executor would read through a null VB: not modelled
+                    break;
+                }
+                const u64 address = Rd<u64>(vb + 0x20) + Rd<u32>(G + 0x24 + 4 * stream) + Rd<u32>(el + 4) +
+                                    (Rd<u8>(el + 8) ? u64(stride) * step : 0);
+                VertexSharp(v[i], address, Rd<u32>(el + 0xc), stride, records[stream]);
+            }
+            if (!ok) {
+                lcue_ok = false;
+            } else if (lcue_ok) { // the VS stage (the ES with a GS pipeline: not modelled)
+                LcueOut out{*this};
+                lcue.SetVertexBuffers(out, Lcue::kVs, 0, n, v[0]);
+            }
+        }
         if (G) {
             const u64 ibo = Rd<u64>(G + 0x38);
             const u64 address = ibo ? Rd<u64>(ibo + 0x20) : 0;
@@ -323,15 +509,22 @@ struct Walk {
 
     // One draw packet: binding, RT set, state set, geometry, VGT_INDX_OFFSET, the packet.
     void Draw(u64 c, u8 type, bool indexed, u32 count, u32 start, u32 base_vertex, u32 instances, u32 clear_flags,
-              u64 clear_cmd) {
+              u64 clear_cmd, u32 step = 0) {
         Expected e{};
         e.type = type;
         Binding(Rd<u64>(c + 0x18));
         RtSet(Rd<u64>(c + 8));
         StateSet(Rd<u64>(c + 0x10));
         const u64 G = Rd<u64>(c + 0x20);
-        Geometry(G, e);
+        Geometry(G, e, step);
         Set(Ctx + 0x102, base_vertex);
+        e.user_data = -1;
+        if (lcue_ok && cue) { // preDraw 0xeee100, called right before the draw packet
+            LcueOut out{*this};
+            lcue.PreDraw(out, lcue_globals);
+            e.user_data = s32(user_data.size());
+            user_data.push_back(ud);
+        }
         e.indexed = indexed;
         e.count = count;
         e.start = start;
@@ -377,6 +570,16 @@ struct Walk {
         int d = 0;
         st[0] = {entries, entries + 16ull * count};
         Set(Ctx + 0x102, 0); // VGT_INDX_OFFSET = 0 at the executor's entry
+        if (cue) {
+            lcue_globals.global_table = Rd<u64>(cue + 0x58);
+            lcue_globals.vs_d = Rd<u32>(cue + 0xc0c0), lcue_globals.vs_e = Rd<u32>(cue + 0xc0e0);
+            lcue_globals.ps_d = Rd<u32>(cue + 0xc0bc), lcue_globals.ps_e = Rd<u32>(cue + 0xc0dc);
+            lcue_globals.f0 = Rd<u16>(cue + 0xc558), lcue_globals.f1 = Rd<u16>(cue + 0xc55a);
+            lcue_globals.prefetch = Rd<u8>(cue + 0x50) != 0;
+            if (Rd<u32>(cue + 0xc58c) & 0xff) {
+                lcue_ok = false; // the dispatch-draw mirror: not modelled
+            }
+        }
         for (;;) {
             u64 e = st[d].cur;
             st[d].cur += 16;
@@ -401,11 +604,12 @@ struct Walk {
                 Draw(cmd, 1, true, Rd<u32>(cmd + 0x28), Rd<u32>(cmd + 0x2c), Rd<u32>(cmd + 0x30), 0, 0, 0);
                 break;
             case 2:
-                Draw(cmd, 2, false, Rd<u32>(cmd + 0x28), 0, Rd<u32>(cmd + 0x2c), Rd<u32>(cmd + 0x30), 0, 0);
+                Draw(cmd, 2, false, Rd<u32>(cmd + 0x28), 0, Rd<u32>(cmd + 0x2c), Rd<u32>(cmd + 0x30), 0, 0,
+                     Rd<u32>(cmd + 0x34));
                 break;
             case 3:
                 Draw(cmd, 3, true, Rd<u32>(cmd + 0x28), Rd<u32>(cmd + 0x2c), Rd<u32>(cmd + 0x30), Rd<u32>(cmd + 0x34),
-                     0, 0);
+                     0, 0, Rd<u32>(cmd + 0x38));
                 break;
             case 4: {
                 const u64 inner = Rd<u64>(cmd + 0x20);
@@ -444,6 +648,10 @@ std::vector<Expected> g_draws;
 std::vector<RegCheck> g_checks;
 std::vector<Sharp> g_sharps;
 std::vector<std::pair<u64, u64>> g_vbs;
+std::vector<UserData> g_user_data;
+std::vector<u32> g_arena;
+std::vector<u8> g_arena_written;
+std::vector<TableCopy> g_tables;
 std::size_t g_next = 0;
 const Expected* g_current = nullptr;
 
@@ -484,7 +692,7 @@ Mode GetMode() {
 }
 
 void OnMarker(const u32* payload, u32 dwords) {
-    if (dwords < MarkerDwords || payload[0] != MarkerMagic || payload[1] != 1) {
+    if (dwords < MarkerDwords || payload[0] != MarkerMagic || payload[1] != MarkerVersion) {
         return;
     }
     markers.fetch_add(1, std::memory_order_relaxed);
@@ -495,6 +703,10 @@ void OnMarker(const u32* payload, u32 dwords) {
     g_checks.clear();
     g_sharps.clear();
     g_vbs.clear();
+    g_user_data.clear();
+    g_arena.clear();
+    g_arena_written.clear();
+    g_tables.clear();
     g_next = 0;
     g_current = nullptr;
     const u64 entries = payload[4] | u64(payload[5]) << 32;
@@ -502,7 +714,8 @@ void OnMarker(const u32* payload, u32 dwords) {
     if (!entries || count > 0x40000) {
         return;
     }
-    Walk walk{g_draws, g_checks, g_sharps, g_vbs};
+    const u64 gfx = payload[9] | u64(payload[10]) << 32;
+    Walk walk{g_draws, g_checks, g_sharps, g_vbs, g_user_data, g_arena, g_arena_written, g_tables, gfx ? gfx + 0x2c8 : 0};
     walk.Run(entries, count);
 }
 
@@ -548,6 +761,32 @@ void OnDraw(const AmdGpu::Regs& regs, bool indexed, u32 index_offset) {
             const u32 reg = c.index >= Uc ? c.index - Uc : c.index >= Ctx ? c.index - Ctx : c.index - Sh;
             mismatch(c.field, c.index >= Uc ? "uconfig" : c.index >= Ctx ? "" : "sh", reg, c.value & c.mask,
                      got & c.mask);
+        }
+    }
+    if (e.user_data >= 0) { // the CUE's user data: dwords by value, table pointers by the tables' content
+        const UserData& ud = g_user_data[e.user_data];
+        for (u32 st = 0; st < 2; ++st) {
+            const u32 base = Sh + (st ? 0x4c : 0x0c);
+            for (u32 i = 0; i < 16; ++i) {
+                const UserDataSlot& slot = ud.slot[st][i];
+                const u32 got = regs.reg_array[base + i];
+                if (slot.kind == 1 && got != slot.value) {
+                    mismatch(FUserData, st ? "VS" : "PS", (st ? 0x4c : 0x0c) + i, slot.value, got);
+                } else if (slot.kind == 2 && i + 1 < 16 && ud.slot[st][i + 1].kind == 3) {
+                    const u64 pointer = got | u64(regs.reg_array[base + i + 1]) << 32;
+                    const TableCopy& t = g_tables[slot.value];
+                    for (u32 d = slot.offset; d < t.count; ++d) {
+                        if (!g_arena_written[t.begin + d]) {
+                            continue;
+                        }
+                        const u32 actual = pointer ? Rd<u32>(pointer + 4ull * (d - slot.offset)) : 0;
+                        if (actual != g_arena[t.begin + d]) {
+                            mismatch(FTable, st ? "VS table dword" : "PS table dword", d, g_arena[t.begin + d], actual);
+                            break;
+                        }
+                    }
+                }
+            }
         }
     }
     if (ok) {

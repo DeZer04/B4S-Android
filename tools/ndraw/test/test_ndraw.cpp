@@ -2,7 +2,8 @@
 // no FEX). Builds the objects the executor 0xdbf170 reads (docs/research/ndraw-native-feasibility.md, Phase 1)
 // in host memory, every command type included, runs the wrapper for three contexts over four frames with
 // B4S_NDRAW_STATS=2 and a capture of two frames, and prints what the walk must count. run.sh compares the
-// runtime's per-frame lines with tools/ndraw/ndraw_decode.py's for the capture.
+// runtime's per-frame lines with tools/ndraw/ndraw_decode.py's for the capture, and the B4S_NDRAW_PASSES dump
+// (tools/ndraw/ndraw_passes.py) with the "expect pass" lines.
 // NDRAW_BENCH=<k>: the frame's entries k times over, 60 frames, B4S_NDRAW_STATS=1 without a capture: the
 // cost line of the report (walk and merge per draw) for a frame of 11k draws.
 #include "recomp_bridge.h"
@@ -69,6 +70,7 @@ int main(int argc, char** argv) {
     setenv("B4S_NDRAW_DUMP", "2", 1);
     setenv("B4S_NDRAW_DUMP_AT", "0", 1);
     setenv("B4S_NDRAW_DUMP_DIR", out, 1);
+    setenv("B4S_NDRAW_PASSES", "1", 1);
   }
   setvbuf(stdout, nullptr, _IOLBF, 0);
   b4s_ndraw_init();
@@ -150,15 +152,45 @@ int main(int argc, char** argv) {
   *reinterpret_cast<uint8_t*>(elements + 16 + 8) = 1;
   const uint64_t vsA = heap.Alloc(0x100), psA = heap.Alloc(0x100), psB = heap.Alloc(0x100), esA = heap.Alloc(0x100),
                  gsA = heap.Alloc(0x100);
+  // B4S_NDRAW_PASSES: code (s_nop) with an OrbShdr footer, after `s_mov_b32 vcc_hi, n` or found by the search;
+  // a fetch shader (s_load_dwordx4, buffer_load_format_xyzw, s_waitcnt, v_mov_b32 with a literal, s_setpc_b64)
+  const auto code = [&](uint64_t shader, uint32_t dwords, uint64_t hash, bool token) {
+    const uint64_t c = (heap.Alloc(4 * dwords + 0x120) + 255) & ~uint64_t(255);
+    for (uint32_t i = 0; i < dwords; ++i) {
+      W32(c + 4 * i, 0xBF800000);
+    }
+    if (token) {
+      W32(c, 0xBEEB03FF);
+      W32(c + 4, dwords / 2 - 1);
+    }
+    const uint64_t f = c + 4ull * dwords;
+    memcpy(reinterpret_cast<void*>(f), "OrbShdr\x01", 8);
+    W32(f + 8, 4 * dwords << 8);
+    W64(f + 16, hash);
+    W32(shader + 8, uint32_t(c >> 8));
+    W32(shader + 0xc, uint32_t(c >> 40));
+  };
+  code(vsA, 16, 0x1111000000000001, true);
+  code(psA, 24, 0x2222000000000002, true);
+  code(psB, 10, 0x3333000000000003, false);
+  code(esA, 8, 0x4444000000000004, true);
+  code(gsA, 12, 0x5555000000000005, true);
+  const uint64_t fetch = heap.Alloc(32);
+  const uint32_t fetch_code[8] = {0xC0840300, 0xE00C2000, 0x80020400, 0xBF8C0F70, 0x7E0002FF, 0x3F800000, 0xBE802000, 0xDEADBEEF};
+  memcpy(reinterpret_cast<void*>(fetch), fetch_code, sizeof fetch_code);
   const auto shader_object = [&](uint64_t size, uint64_t shader, uint64_t es) {
     const uint64_t o = heap.Alloc(size);
     W64(o + 0x18, shader);
     W64(o + 0x20, es);
-    W64(o + 0x28, 0x777000);
+    W64(o + 0x28, fetch);
+    for (uint32_t i = 0; i < 0xdc; ++i) { // the InputResourceOffsets table (VS object +0x34, others +0x20)
+      *reinterpret_cast<uint8_t*>(o + (size == 0x110 ? 0x34 : 0x20) + i) = uint8_t(i ^ size);
+    }
     return o;
   };
   const uint64_t vsoA = shader_object(0x110, vsA, 0), vsoG = shader_object(0x110, 0, esA), psoA = shader_object(0x100, psA, 0),
                  psoB = shader_object(0x100, psB, 0), gso = shader_object(0x100, gsA, 0);
+  W32(vsoA + 0x30, 0x1234); // the fetch shader modifier
   // pass 1: VS 1 sampler, 1 texture, 1 CB; PS 1 sampler, 2 textures (one a render target), 2 CBs
   const uint64_t P1 = heap.Alloc(0x60), list1 = heap.Alloc(4 * 8);
   W64(P1 + 8, list1);
@@ -301,6 +333,12 @@ int main(int argc, char** argv) {
            frame + 1, draws);
   }
   b4s_ndraw_test_flush();
+  if (!repeat) { // tools/ndraw/ndraw_passes.py's lines without "pass <n>: key=<k> "
+    printf("expect pass: flags=0 frame=0 bind=0x1010103,0x2020105,0x0/8 layout=2 shaders=0:0x1111000000000001:92:token,"
+           "1:0x2222000000000002:124:token iro=0,1 fetch=28:1:0x1234\n");
+    printf("expect pass: flags=1 frame=0 bind=0x0,0x10001,0x0/1 layout=2 shaders=3:0x4444000000000004:60:token,"
+           "1:0x3333000000000003:68:search,2:0x5555000000000005:76:token iro=0,1,2 fetch=28:1:0x0\n");
+  }
   printf("%s: %d executor calls (expected %d), %d draws in %d frames\n", g_original_calls == 3 * kFrames ? "passed" : "FAILED",
          g_original_calls, 3 * kFrames, expect_draws, kFrames);
   return g_original_calls == 3 * kFrames ? 0 : 1;

@@ -826,3 +826,125 @@ no gain in this game, so it is not built.
   depth-3 blocks and the dynamic VB/IB, and the command buffers alternate by parity. A native front end can
   copy CB data at capture time into its own ring, and can key persistent objects by pointer, but not the
   per-frame ones (§11.4).
+
+### 12.8 Correction (2026-12-02, phone): corrupted frames with BB_EARLY_LABEL=1; only the own slot is deferred
+
+**Superseded by §12.9:** the cause below was wrong. The code's rule turned out to be the safe one, under the wrong names.
+
+**Measured.** Run 0.1.3-dev3, libmain 43bbbdee, all6c, Osaka battle; files in
+`build/phone-logs/20261202-r3b-c/`:
+- Every frame label went early (~10.7 k pending copies skipped per frame, 0 waited), at 18-19 fps.
+- The screenshots show colourful flicker: stripes on a roof (flicker-2), and a whole broken frame with an
+  orange smeared post-process, missing scene geometry and a large black triangle (flicker-3).
+- The baseline (`stats`) on the same APK was clean.
+- The log has no anomaly beyond that. Built and submitted frames match, so frames are not being skipped,
+  and the label waits mostly find the label already written.
+
+**Cause (inferred: the diagnostic below confirms or refutes it on the next run).**
+- §12.3 is right that frame N's slot is written again only from frame N+3 on, after label N+1.
+- But §12.4 deferred every copy from any of the three slots. A frame that reads **another frame's slot**
+  breaks the argument. Example: frame N reads frame N−1's block, as for previous-frame matrices or dynamic
+  vertices kept for two frames.
+  - That slot, (N−1) % 3, is written again from frame N+2 on, which only needs label N.
+  - Early label N waits only for the copies issued before the flip of N−1, not for frame N's own copies.
+- The real GPU never shows the race: it executes frame N before it writes label N.
+- `tools/ndraw/test/early_label_sim.py` now models this with a quarter of the copies reading the previous
+  frame's slot, over 20 runs:
+  - every slot deferred (the first rule): 71 wrong copies;
+  - only the own slot deferred: none.
+- Which draws read another frame's slot was not traced in the game.
+
+**The rule now** (`bbport_frame_memory.cpp`):
+- A copy is deferred only when its source lies in the slot of the frame being decoded. The frame being
+  decoded is the last frame label's value + 1:
+  - the label carries the frame number, [sRender+0x6789c] at the frame end;
+  - `NoteFrameLabel` is called from `RunEventWriteEop`;
+  - the copies of frame N are decoded after label N−1.
+- A source in another frame's slot counts as fixed. With `=1` it is snapshotted at decode; with `=strict` it
+  makes the label wait.
+- Until the first label, everything counts as fixed.
+- The `Early labels:` line now also gives `another frame's slot (taken as fixed)/frame` by class (count and
+  KB). In `stats` mode this measures how often the game does it, without changing anything.
+
+**Diagnostic `BB_EARLY_LABEL_CHECK=1`** (with any `BB_EARLY_LABEL` mode):
+- Every deferred copy of rotating memory is hashed when it is queued (GPU command thread) and again right
+  before the recording thread runs it.
+- The `Early labels:` line counts the sources that changed in between, by class.
+- The first 40 changes are logged as `GPU: BB_EARLY_LABEL_CHECK: a deferred copy's source changed before it
+  ran: <address>+<size> (<class>, slot <s> +<offset>), queued while frame <n> was decoded (slot <n % 3>), ran
+  <k> flips later, now decoding frame <m>`.
+- Expected with the new rule: no changes. Any line still printed points at a region or a frame relation this
+  model does not cover.
+- Cost: two hashes of ~4.6 MB per frame.
+
+**Status:** `BB_EARLY_LABEL=1` stays unsafe until a phone run with `BB_EARLY_LABEL_CHECK=1` shows no change
+and the screenshots are clean.
+
+### 12.9 Correction 2 (2026-12-02, verified): the lists are a frame ahead of their command buffer; lever 2 has no safe gain
+
+**Status: lever 2 is dropped.**
+- The overnight review (`night-review-agy.md` §1) reaches the same conclusion independently: MT Framework's own
+  three-stage pipeline (render(k) writes slot k % 3, the render threads build D(k−1), the GPU runs D(k−2)) uses
+  all three slots, so there is no slack.
+- The code stays because it costs nothing while off: `BB_EARLY_LABEL` unset means nothing runs. `=stats` is kept
+  as a diagnostic: the source classes and the slot of each rotating source. `=1` is safe but snapshots
+  everything, so it never makes a label early.
+
+**Phone, libmain 93de7d5f, `BB_EARLY_LABEL=1 BB_EARLY_LABEL_CHECK=1`** (`build/phone-logs/20261202-man2/`;
+Osaka, 309 s, 16.8 fps). The run was clean: no flicker and 0 check mismatches. But no label was early and
+nothing was deferred. Every rotating source fell into a slot the §12.8 rule took as "another frame's".
+
+**The protocol, read again in the disassembly (verified):**
+- The main loop at 0x13f0 calls, in iteration k:
+  1. the frame begin 0xdbfb90 (at 0x14a8);
+  2. the systems;
+  3. sRender::render 0xdc2590 (vtable +0x38, at 0x16d1);
+  4. present 0xdbfdf0 (at 0x170d).
+- The frame begin increments the frame number to k (0xdbfc30), flips the buffer index and points the context
+  descriptors at the previous buffer's GfxContexts. Only then does it wake the render threads: it sets event
+  flag +0xd8 at 0xdbfd44, which `rendering` 0xdbe020 waits for.
+- The render threads build the command buffer D(k−1) from the lists that render(k−1) split into the
+  descriptors. Its frame end 0xdbf800 writes the frame number current at that time, **k**, as the label.
+- In single-threaded mode, present's 0xdbec30 builds D(k−1) the same way, after the same increment.
+- render(k) resets the cDraw, VB and IB allocators (+0x678b8, +0x1067928, +0x106792c) at its start. It then
+  writes frame k's lists, constants and dynamic vertices into slot k % 3.
+- present(k):
+  - waits for the render threads (+0xe0);
+  - waits until the label equals [+0x11008d0], the frame number stored at the last submit (k−1, the label of
+    D(k−2));
+  - submits D(k−1);
+  - stores k into [+0x11008d0].
+
+**Consequences:**
+- D(j) reads slot j % 3 and carries label j+1. Slot j % 3 is written again by render(j+3), right after
+  present(j+2) has seen label j+1, which is D(j)'s **own** label.
+- A command buffer's copies of its own slot therefore cannot stay pending past its label. The first rule
+  (§12.4) did exactly that and corrupted frames. The "other frame's slot" explanation in §12.8 was wrong.
+- The only slot whose rewrite waits for a later label is the next one, (L+1) % 3 (L = the last label
+  decoded). D(j) never reads it, because render(j+1) is still writing it while D(j) is built. The phone
+  confirms this: all sources were in L % 3.
+- The §12.8 code defers only slot (L+1) % 3, under the name "decode frame = L+1". So it is the safe rule,
+  just misnamed. It now carries the right names, and the `Early labels:` line counts rotating sources by slot
+  relative to L: own (L % 3), next (deferred), other.
+- In this game `BB_EARLY_LABEL=1` is safe but never early: every copy is snapshotted at decode, as with
+  `BB_DECODE_COPIES`. The 20 fps of the first runs came from the race.
+- The command buffers (GfxContexts, by parity) are likewise rebuilt only after their own label: D(j+2) is
+  built at frame begin j+3.
+- `tools/ndraw/test/early_label_sim.py` now models this protocol, 20 runs each:
+
+  | Rule | Wrong copies | Deferred | Early labels |
+  |---|---|---|---|
+  | wait (today) | 0 | | |
+  | own slot deferred (the first rule) | 119,149 | | 5,980 |
+  | current rule | 0 | 0 | 0 |
+
+**What could still shorten the frame-end wait without a race:** the copies must be done before the label of
+the command buffer that issued them. They only need to finish sooner than the recording thread finishes them.
+- The renderer already has that path: toggle `PoolSmallCopies` (bit 524288 in `BB_TOGGLE_FILE`) sends small
+  guest copies in batches to the copy threads at decode, instead of to the recording thread.
+- The label still waits for them (`WaitHostCopies` → `BbCopy::WaitAsync`), and every submission waits for
+  them before `vkQueueSubmit` (the submit task that `Scheduler` queues calls `BbCopy::WaitAsync` first, vk_scheduler.cpp). So it is safe by
+  construction.
+- They run in parallel right after decode, so the label waits for the copy threads, not for the recording
+  thread's backlog.
+- Not measured in this game. Phone arm: `BB_TOGGLE_FILE=<file containing 524288>`, without `BB_EARLY_LABEL`.

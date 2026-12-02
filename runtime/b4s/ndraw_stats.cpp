@@ -21,9 +21,16 @@
 // else the folder of B4S_LOG_FILE (the app: /sdcard/B4S/logs), else the working folder. Bytes are copied
 // through a pipe (write() fails with EFAULT instead of faulting), so a bad pointer cannot crash a capture.
 //
+// B4S_NDRAW_PASSES=1 (implies the statistics walk): each distinct shader pass the walk meets is written once
+// to <dir>/ndraw-passes-<date>-<time>.bin, flushed per pass, for the offline shader work. Each record holds the
+// binding dwords, the InputLayout elements, the Gnmx shader structs, the code through the OrbShdr footer, both
+// InputResourceOffsets tables and the fetch shader (format: docs/research/ndraw-native-design.md §14; reader:
+// tools/ndraw/ndraw_passes.py). Passes are deduplicated by content, not by pointer.
+//
 // B4S_NDRAW_NATIVE (shadow; docs/research/ndraw-native-design.md): before the executor writes its PM4 for a
-// chunk, the wrapper puts a private NOP (payload gpu/shim/bbport_ndraw.h MarkerMagic: sRender, the chunk's
-// entries and count, the context, the frame) into the context's command buffer at the cursor, as the Gnm
+// chunk, the wrapper puts a private NOP (payload gpu/shim/bbport_ndraw.h MarkerMagic, version 2: sRender, a
+// host copy of the chunk's entries and their count, the context, the frame, the GfxContext) into the context's command buffer
+// at the cursor, as the Gnm
 // methods do (end at GfxContext +8, cursor +0x10); the renderer compares the PM4 draws that follow with the
 // state the chunk's objects imply. A chunk whose buffer has no room for it gets no marker (counted).
 //
@@ -59,8 +66,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #if defined(__ANDROID__) && !defined(B4S_NDRAW_TEST)
@@ -196,6 +205,11 @@ struct Bound {
   uint32_t draws_in_pass;
 };
 
+// B4S_NDRAW_PASSES (below).
+struct PassDump;
+PassDump* g_pass_dump;
+void NotePass(uint64_t pass, uint64_t srender);
+
 template <bool kCapture>
 struct Walker {
   Chunk& out;
@@ -266,6 +280,9 @@ struct Walker {
     Use(kPs, ps);
     Use(kGs, gs);
     Use(kLayout, b.layout);
+    if (g_pass_dump) {
+      NotePass(P, out.srender);
+    }
 
     const uint64_t list = R64(P + 8);
     const uint32_t g0 = R32(P + 0x10), g1 = R32(P + 0x14), g2 = R32(P + 0x18);
@@ -740,6 +757,237 @@ void CaptureChunk(Chunk& c) {
   c.ranges.clear();
 }
 
+// B4S_NDRAW_PASSES: the distinct shader passes, once each, with what the offline shader work keys on
+// (code hash + stage + InputLayout elements + InputResourceOffsets) and the bytes to check it.
+struct PassDump {
+  std::mutex mutex;
+  FILE* file = nullptr;
+  std::string path;
+  std::unordered_set<uint64_t> keys; // content keys written
+  std::atomic<uint64_t> looked {0}, written {0}, bytes {0}, incomplete {0};
+};
+thread_local std::unordered_set<uint64_t>* tl_passes; // the (pass, shaders, layout, fetch) pointers looked at
+
+uint64_t HashBytes(uint64_t h, const void* data, size_t n) {
+  const auto* p = static_cast<const uint8_t*>(data);
+  for (; n >= 8; p += 8, n -= 8) {
+    uint64_t v;
+    memcpy(&v, p, 8);
+    h = Mix(h, v);
+  }
+  uint64_t tail = 0;
+  memcpy(&tail, p, n);
+  return Mix(h, tail ^ uint64_t(n) << 56);
+}
+
+// A shader's code through its OrbShdr footer, found as the renderer finds it (AmdGpu::SearchBinaryInfo):
+// after `s_mov_b32 vcc_hi, <n>` at (n + 1) * 8 bytes, else by a search of the first 0x4000 dwords.
+// The footer: +8 length (bits 8-31), +0x10 shader_hash (u64); 28 bytes are dumped.
+enum : uint32_t { kCodeByToken = 1, kCodeBySearch = 2, kCodeMissing = 4 };
+constexpr uint8_t kOrbShdr[7] = {'O', 'r', 'b', 'S', 'h', 'd', 'r'};
+constexpr size_t kFooterBytes = 28;
+uint32_t ShaderCode(uint64_t address, std::vector<uint8_t>& code, uint64_t& hash, uint32_t& length) {
+  code.clear();
+  hash = 0;
+  length = 0;
+  uint32_t head[2] = {};
+  size_t footer = 0;
+  uint32_t how = 0;
+  if (address && SafeCopy(reinterpret_cast<uint8_t*>(head), address, 8) == 8 && head[0] == 0xBEEB03FFu) {
+    const uint64_t at = (uint64_t(head[1]) + 1) * 8;
+    uint8_t sig[7];
+    if (at < (1u << 20) && SafeCopy(sig, address + at, 7) == 7 && !memcmp(sig, kOrbShdr, 7)) {
+      footer = at;
+      how = kCodeByToken;
+    }
+  }
+  if (!how && address) {
+    std::vector<uint8_t> scan(0x10000);
+    const size_t got = SafeCopy(scan.data(), address, scan.size());
+    for (size_t i = 0; i + kFooterBytes <= got; i += 4) {
+      if (!memcmp(scan.data() + i, kOrbShdr, 7)) {
+        footer = i;
+        how = kCodeBySearch;
+        break;
+      }
+    }
+  }
+  if (!how) {
+    return kCodeMissing;
+  }
+  code.resize(footer + kFooterBytes);
+  if (SafeCopy(code.data(), address, code.size()) < code.size()) {
+    code.clear();
+    return how | kCodeMissing;
+  }
+  uint32_t bits;
+  memcpy(&bits, code.data() + footer + 8, 4);
+  memcpy(&hash, code.data() + footer + 16, 8);
+  length = bits >> 8;
+  return how;
+}
+
+// The fetch shader's size: gfx7 instruction lengths through s_setpc_b64. 0 when an instruction is not one
+// the length rules know or no s_setpc_b64 comes within `n` bytes.
+size_t FetchShaderBytes(const uint8_t* p, size_t n) {
+  for (size_t at = 0; at + 4 <= n;) {
+    uint32_t w;
+    memcpy(&w, p + at, 4);
+    size_t size = 4;
+    bool end = false;
+    if (!(w >> 31)) { // VOP2, VOPC, VOP1: a literal when src0 = 0xff
+      size += (w & 0x1ff) == 0xff ? 4 : 0;
+    } else if (w >> 23 == 0x17d) { // SOP1
+      size += (w & 0xff) == 0xff ? 4 : 0;
+      end = ((w >> 8) & 0xff) == 0x20; // s_setpc_b64
+    } else if (w >> 23 == 0x17e) { // SOPC
+      size += (w & 0xff) == 0xff || ((w >> 8) & 0xff) == 0xff ? 4 : 0;
+    } else if (w >> 23 == 0x17f || w >> 28 == 0xb) { // SOPP, SOPK
+    } else if (w >> 30 == 2) { // SOP2
+      size += (w & 0xff) == 0xff || ((w >> 8) & 0xff) == 0xff ? 4 : 0;
+    } else if (w >> 27 == 0x18) { // SMRD: a literal offset when imm = 0 and offset = 0xff
+      size += !(w & 0x100) && (w & 0xff) == 0xff ? 4 : 0;
+    } else if (w >> 26 == 0x32) { // VINTRP
+    } else if (w >> 26 == 0x34 || w >> 26 == 0x36 || w >> 26 == 0x37 || w >> 26 == 0x38 || w >> 26 == 0x3a ||
+               w >> 26 == 0x3c || w >> 26 == 0x3e) { // VOP3, DS, FLAT, MUBUF, MTBUF, MIMG, EXP
+      size = 8;
+    } else {
+      return 0;
+    }
+    at += size;
+    if (end) {
+      return at <= n ? at : 0;
+    }
+  }
+  return 0;
+}
+
+// One record per pass: 'PASS' (its payload holds the rest), then 'BIND', 'ILAY', per shader 'SHDR', per
+// shader object 'IRO ', and 'FTCH'.
+void NotePass(uint64_t P, uint64_t srender) {
+  PassDump& d = *g_pass_dump;
+  if (!tl_passes) {
+    tl_passes = new std::unordered_set<uint64_t>;
+  }
+  const uint64_t vso = R64(P + 0x28), pso = R64(P + 0x30), es = R64(vso + 0x20);
+  const uint64_t gso = es ? R64(P + 0x38) : 0, layout = R64(P + 0x58), fetch = R64(vso + 0x28);
+  const struct {
+    uint32_t stage; // 0 the VS object's VS, 1 PS, 2 GS, 3 the VS object's ES
+    uint64_t shader;
+  } shaders[4] = {{0, R64(vso + 0x18)}, {3, es}, {1, R64(pso + 0x18)}, {2, gso ? R64(gso + 0x18) : 0}};
+  uint64_t pointers = Mix(Mix(Mix(kSeed, P), layout), fetch);
+  for (const auto& sh : shaders) {
+    pointers = Mix(pointers, sh.shader);
+  }
+  if (!tl_passes->insert(pointers).second) {
+    return;
+  }
+  d.looked.fetch_add(1, std::memory_order_relaxed);
+  std::vector<uint8_t> body;
+  uint64_t key = kSeed;
+  bool complete = true;
+  // the binding dwords (bits 0-5 API slot, 6-15 resource index, 16-31 CB size) and the per-stage group counts
+  {
+    const uint32_t g0 = R32(P + 0x10), g1 = R32(P + 0x14), g2 = R32(P + 0x18);
+    const struct {
+      uint32_t groups[3], count;
+    } head = {{g0, g1, g2}, (g0 & 0xff) + (g1 & 0xff) + (g2 & 0xff)};
+    std::vector<uint8_t> words(4ull * head.count);
+    complete &= SafeCopy(words.data(), R64(P + 8), words.size()) == words.size();
+    PutRecord(body, "BIND", &head, sizeof head, words.size());
+    Put(body, words.data(), words.size());
+    key = HashBytes(HashBytes(key, &head, sizeof head), words.data(), words.size());
+  }
+  // the InputLayout: +0 count, +8 elements of 16 B (+0 stream, +4 offset, +8 per-instance byte, +0xc format)
+  {
+    const struct {
+      uint64_t layout;
+      uint32_t count, reserved;
+    } head = {layout, layout ? std::min<uint32_t>(R32(layout), 32) : 0, 0};
+    std::vector<uint8_t> elements(16ull * head.count);
+    complete &= SafeCopy(elements.data(), head.count ? R64(layout + 8) : 0, elements.size()) == elements.size();
+    PutRecord(body, "ILAY", &head, sizeof head, elements.size());
+    Put(body, elements.data(), elements.size());
+    key = HashBytes(HashBytes(key, &head.count, 4), elements.data(), elements.size());
+  }
+  // the shaders: the Gnmx struct's first 0x40 bytes (registers from +8; the struct may be shorter), the code
+  std::vector<uint8_t> code;
+  for (const auto& sh : shaders) {
+    if (!sh.shader) {
+      continue;
+    }
+    struct {
+      uint32_t stage, flags;
+      uint64_t shader, address, hash;
+      uint32_t length, struct_bytes, code_bytes, reserved;
+    } head = {sh.stage, 0, sh.shader, uint64_t(R32(sh.shader + 8)) << 8 | uint64_t(R32(sh.shader + 0xc) & 0xff) << 40,
+              0, 0, 0x40, 0, 0};
+    uint8_t gnmx[0x40] = {};
+    SafeCopy(gnmx, sh.shader, sizeof gnmx);
+    head.flags = ShaderCode(head.address, code, head.hash, head.length);
+    head.code_bytes = uint32_t(code.size());
+    complete &= !(head.flags & kCodeMissing);
+    PutRecord(body, "SHDR", &head, sizeof head, sizeof gnmx + code.size());
+    Put(body, gnmx, sizeof gnmx);
+    Put(body, code.data(), code.size());
+    key = Mix(Mix(key, sh.stage), head.hash ? head.hash : HashBytes(kSeed, code.data(), code.size()));
+  }
+  // the InputResourceOffsets tables, embedded at VS object +0x34, PS and GS object +0x20 (0xdc bytes each;
+  // the LCUE reads fields up to +0xca, the size is not verified)
+  const struct {
+    uint32_t object;
+    uint64_t address;
+  } tables[3] = {{0, vso + 0x34}, {1, pso + 0x20}, {2, gso ? gso + 0x20 : 0}};
+  for (const auto& t : tables) {
+    if (!t.address) {
+      continue;
+    }
+    const struct {
+      uint32_t object, bytes;
+      uint64_t address;
+    } head = {t.object, 0xdc, t.address};
+    uint8_t iro[0xdc] = {};
+    complete &= SafeCopy(iro, t.address, sizeof iro) == sizeof iro;
+    PutRecord(body, "IRO ", &head, sizeof head, sizeof iro);
+    Put(body, iro, sizeof iro);
+    key = HashBytes(Mix(key, t.object), iro, sizeof iro);
+  }
+  // the fetch shader (Gnmx generates one per VS and InputLayout) through s_setpc_b64, the VS object's modifier
+  {
+    std::vector<uint8_t> bytes(0x400);
+    bytes.resize(fetch ? SafeCopy(bytes.data(), fetch, bytes.size()) : 0);
+    const size_t used = FetchShaderBytes(bytes.data(), bytes.size());
+    const struct {
+      uint64_t address;
+      uint32_t modifier, bytes, ended, reserved;
+    } head = {fetch, R32(vso + 0x30), uint32_t(used ? used : bytes.size()), used != 0, 0};
+    complete &= !fetch || used;
+    PutRecord(body, "FTCH", &head, sizeof head, head.bytes);
+    Put(body, bytes.data(), head.bytes);
+    key = HashBytes(Mix(key, head.modifier), bytes.data(), head.bytes);
+  }
+  const struct {
+    uint64_t pass, vs_object, ps_object, gs_object, key;
+    uint32_t frame, flags; // flags: bit 0 ES + GS, bit 1 something could not be read
+  } head = {P, vso, pso, gso, key, R32(srender + 0x6789c), (es ? 1u : 0u) | (complete ? 0u : 2u)};
+  std::vector<uint8_t> record;
+  PutRecord(record, "PASS", &head, sizeof head, body.size());
+  Put(record, body.data(), body.size());
+  std::lock_guard lock(d.mutex);
+  if (!d.file || !d.keys.insert(key).second) {
+    return;
+  }
+  if (fwrite(record.data(), 1, record.size(), d.file) != record.size() || fflush(d.file) != 0) {
+    Warn("ndraw: cannot write %s (%s): the pass dump stops", d.path.c_str(), strerror(errno));
+    fclose(d.file);
+    d.file = nullptr;
+    return;
+  }
+  d.written.fetch_add(1, std::memory_order_relaxed);
+  d.bytes.fetch_add(record.size(), std::memory_order_relaxed);
+  d.incomplete.fetch_add(complete ? 0 : 1, std::memory_order_relaxed);
+}
+
 std::string Percent(uint64_t part, uint64_t whole) {
   char text[16];
   snprintf(text, sizeof text, "%.0f %%", whole ? 100.0 * double(part) / double(whole) : 0.0);
@@ -784,6 +1032,12 @@ void Report(State& s, double seconds) {
       t[kDraws] ? double(t[kWalkNs]) / 1000.0 / double(t[kDraws]) : 0.0,
       t[kDraws] ? double(t[kMergeNs]) / 1000.0 / double(t[kDraws]) : 0.0, double(t[kWalkNs] + t[kMergeNs]) / 1e6 / n,
       double(s.max_cost_ns) / 1e6);
+  if (g_pass_dump) {
+    const PassDump& d = *g_pass_dump;
+    Log("ndraw: passes: %llu distinct written (%llu KB, %llu with something unreadable) to %s; %llu pass pointers looked at",
+        (unsigned long long)d.written.load(), (unsigned long long)d.bytes.load() / 1024,
+        (unsigned long long)d.incomplete.load(), d.path.c_str(), (unsigned long long)d.looked.load());
+  }
 }
 
 // The per-frame line (B4S_NDRAW_STATS=2; tools/ndraw/ndraw_decode.py prints the same for a capture).
@@ -992,6 +1246,14 @@ void Observe(uint64_t srender, uint32_t ctx) {
 // The wrapper of 0xdbf170 (rdi = sRender*, esi = context index): the walk, then the executor unchanged.
 // B4S_NDRAW_NATIVE: the marker NOP ahead of the executor's own packets for this chunk.
 std::atomic<uint64_t> g_markers_skipped {0};
+// Per context (one render thread each at a time): a ring the copies of the entries go to. 4 MB holds hundreds
+// of chunks; the renderer needs one only until the command buffer's label, a few iterations later.
+constexpr uint64_t kEntryRing = 4u << 20;
+struct EntryRing {
+  std::unique_ptr<uint8_t[]> bytes;
+  uint64_t at = 0;
+};
+EntryRing g_entry_rings[4];
 void WriteMarker(uint64_t srender, uint32_t ctx) {
   const uint64_t desc = srender + kCtxDesc + 0x20ull * ctx;
   const uint64_t gfx = R64(desc + 8); // the GfxContext; its command buffer at +0: end +8, cursor +0x10
@@ -999,18 +1261,39 @@ void WriteMarker(uint64_t srender, uint32_t ctx) {
     return;
   }
   const uint64_t cursor = R64(gfx + 0x10), end = R64(gfx + 8);
-  constexpr uint32_t kDwords = 10; // header + MarkerDwords (bbport_ndraw.h)
+  constexpr uint32_t kDwords = 12; // header + MarkerDwords (bbport_ndraw.h)
   if (cursor > end || (end - cursor) / 4 <= kDwords) {
     if (!g_markers_skipped.fetch_add(1, std::memory_order_relaxed)) {
       Warn("ndraw: no room for a marker in a command buffer (the chunk is not compared; counted, first only)");
     }
     return;
   }
-  const uint64_t entries = R64(desc + 0x10);
+  // The chunk's list entries, copied: the half of the flattened list the executor reads now is rewritten by
+  // sRender::render two iterations later, while the GPU command thread may still be decoding this command
+  // buffer (its objects in cDraw's block stay until its own label: feasibility doc §12.9).
+  const uint32_t count = R32(desc + 0x18);
+  const uint64_t bytes = 16ull * count;
+  EntryRing& ring = g_entry_rings[ctx & 3];
+  if (!ring.bytes) {
+    ring.bytes.reset(new uint8_t[kEntryRing]);
+  }
+  if (bytes > kEntryRing / 4) {
+    if (!g_markers_skipped.fetch_add(1, std::memory_order_relaxed)) {
+      Warn("ndraw: a chunk of %u entries is too long to copy for its marker (not compared; counted, first only)", count);
+    }
+    return;
+  }
+  if (ring.at + bytes > kEntryRing) {
+    ring.at = 0;
+  }
+  uint8_t* copy = ring.bytes.get() + ring.at;
+  ring.at += (bytes + 15) & ~uint64_t(15);
+  memcpy(copy, reinterpret_cast<const void*>(R64(desc + 0x10)), bytes);
+  const uint64_t entries = reinterpret_cast<uint64_t>(copy);
   const uint32_t packet[kDwords] = {
     0xC0001000u | ((kDwords - 2) << 16), // type-3 NOP
-    0x4E445257u, 1u, uint32_t(srender), uint32_t(srender >> 32), uint32_t(entries), uint32_t(entries >> 32),
-    R32(desc + 0x18), ctx, R32(srender + 0x6789c)};
+    0x4E445257u, 2u, uint32_t(srender), uint32_t(srender >> 32), uint32_t(entries), uint32_t(entries >> 32),
+    count, ctx, R32(srender + 0x6789c), uint32_t(gfx), uint32_t(gfx >> 32)};
   memcpy(reinterpret_cast<void*>(cursor), packet, sizeof packet);
   const uint64_t next = cursor + sizeof packet;
   memcpy(reinterpret_cast<void*>(gfx + 0x10), &next, 8);
@@ -1036,34 +1319,65 @@ extern "C" void b4s_ndraw_init(void) {
   const char* native = getenv("B4S_NDRAW_NATIVE");
   const int level = stats ? atoi(stats) : 0;
   const long frames = dump ? atol(dump) : 0;
+  const char* passes = getenv("B4S_NDRAW_PASSES");
   const bool markers = native && *native && native[0] != '0';
-  if (level <= 0 && frames <= 0 && !markers) {
+  const bool pass_dump = passes && *passes && passes[0] != '0';
+  if (level <= 0 && frames <= 0 && !markers && !pass_dump) {
     return;
   }
   auto* s = new State;
-  s->level = level > 0 || frames > 0 ? std::max(level, 1) : 0;
+  s->level = level > 0 || frames > 0 || pass_dump ? std::max(level, 1) : 0;
   s->markers = markers;
+  if (const char* dir = getenv("B4S_NDRAW_DUMP_DIR"); dir && *dir) {
+    s->dump_dir = dir;
+  } else if (const char* log = getenv("B4S_LOG_FILE"); log && strrchr(log, '/')) {
+    s->dump_dir.assign(log, strrchr(log, '/'));
+  } else {
+    s->dump_dir = ".";
+  }
   if (frames > 0) {
     s->dump_frames = uint32_t(std::min(frames, 1000L));
-    if (const char* dir = getenv("B4S_NDRAW_DUMP_DIR"); dir && *dir) {
-      s->dump_dir = dir;
-    } else if (const char* log = getenv("B4S_LOG_FILE"); log && strrchr(log, '/')) {
-      s->dump_dir.assign(log, strrchr(log, '/'));
-    } else {
-      s->dump_dir = ".";
-    }
     const char* trigger = getenv("B4S_NDRAW_DUMP_TRIGGER");
     s->trigger = trigger && *trigger ? trigger : s->dump_dir + "/ndraw.trigger";
     if (const char* at = getenv("B4S_NDRAW_DUMP_AT"); at && *at) {
       s->dump_at = atof(at);
     }
   }
+  if (pass_dump) {
+    auto* d = new PassDump;
+    char name[64];
+    const time_t now = time(nullptr);
+    struct tm tm {};
+    localtime_r(&now, &tm);
+    strftime(name, sizeof name, "ndraw-passes-%Y%m%d-%H%M%S.bin", &tm);
+    d->path = s->dump_dir + "/" + name;
+    d->file = fopen(d->path.c_str(), "wb");
+    const struct {
+      char magic[8];
+      uint32_t version, reserved;
+      uint64_t image_base;
+    } head = {{'B', '4', 'S', 'P', 'A', 'S', 'S', '1'}, 1, 0, B4S_RECOMP_IMAGE_BASE};
+    if (!d->file || fwrite(&head, sizeof head, 1, d->file) != 1 || fflush(d->file) != 0) {
+      Warn("ndraw: B4S_NDRAW_PASSES: cannot write %s (%s): off", d->path.c_str(), strerror(errno));
+      if (d->file) {
+        fclose(d->file);
+      }
+      delete d;
+    } else {
+      g_pass_dump = d;
+    }
+  }
   g = s;
   if (b4s_recomp_bridge_wrap(kExecutor, Executor, &s->original) < 0) {
-    Warn("ndraw: B4S_NDRAW_STATS/B4S_NDRAW_DUMP/B4S_NDRAW_NATIVE need B4S_RECOMP with the executor 0x%llx in the "
-         "module: off",
+    Warn("ndraw: B4S_NDRAW_STATS/B4S_NDRAW_DUMP/B4S_NDRAW_NATIVE/B4S_NDRAW_PASSES need B4S_RECOMP with the executor "
+         "0x%llx in the module: off",
          (unsigned long long)kExecutor);
     g = nullptr;
+    if (g_pass_dump) {
+      fclose(g_pass_dump->file);
+      delete g_pass_dump;
+      g_pass_dump = nullptr;
+    }
     delete s;
     return;
   }
@@ -1076,6 +1390,10 @@ extern "C" void b4s_ndraw_init(void) {
     Log("ndraw: statistics on (B4S_NDRAW_STATS=%d): the executor 0x%llx is walked before it runs; a summary every 5 "
         "s%s",
         s->level, (unsigned long long)kExecutor, s->level >= 2 ? " and a line per frame" : "");
+  }
+  if (g_pass_dump) {
+    Log("ndraw: B4S_NDRAW_PASSES: each distinct shader pass once to %s (tools/ndraw/ndraw_passes.py)",
+        g_pass_dump->path.c_str());
   }
   if (s->dump_frames) {
     char at[64] = "";

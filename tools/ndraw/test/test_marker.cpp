@@ -65,13 +65,17 @@ int main() {
   W32(g_sr + 0x6789c, 1234); // the frame number
   static std::uint8_t gfx_mem[3][0x100];
   static std::uint32_t dcb[3][64];
+  static std::uint64_t entries[3][2 * 42];
   for (int ctx = 0; ctx < 3; ++ctx) {
     const std::uint64_t gfx = reinterpret_cast<std::uint64_t>(gfx_mem[ctx]);
     const std::uint64_t begin = reinterpret_cast<std::uint64_t>(dcb[ctx]);
     const std::uint64_t desc = g_sr + 0x1100900 + 0x20 * ctx;
     W64(desc + 8, gfx);
-    W64(desc + 0x10, 0x7000000 + 0x100 * ctx); // entries (not read by the marker)
+    W64(desc + 0x10, reinterpret_cast<std::uint64_t>(entries[ctx])); // the list entries: copied for the marker
     W32(desc + 0x18, 40 + ctx);
+    for (int i = 0; i < 2 * (40 + ctx); ++i) {
+      entries[ctx][i] = 0x1000u * ctx + i;
+    }
     W64(gfx + 0, begin);
     // context 2's buffer has only 10 dwords left: no room (the Gnm methods need more than the packet)
     W64(gfx + 8, begin + (ctx == 2 ? 4 * 12 : sizeof dcb[ctx]));
@@ -86,16 +90,19 @@ int main() {
   CHECK(g_original_calls == 3);
   for (int ctx = 0; ctx < 2; ++ctx) {
     const std::uint32_t* p = dcb[ctx] + 2;
-    CHECK(p[0] == (0xC0001000u | (8u << 16))); // type-3 NOP, 9 payload dwords
+    CHECK(p[0] == (0xC0001000u | (10u << 16))); // type-3 NOP, 11 payload dwords
     CHECK(p[1] == 0x4E445257u);
-    CHECK(p[2] == 1);
+    CHECK(p[2] == 2);
     CHECK((p[3] | std::uint64_t(p[4]) << 32) == g_sr);
-    CHECK((p[5] | std::uint64_t(p[6]) << 32) == 0x7000000u + 0x100u * ctx);
+    const std::uint64_t copy = p[5] | std::uint64_t(p[6]) << 32; // a host copy of the entries, not the list
+    CHECK(copy != reinterpret_cast<std::uint64_t>(entries[ctx]));
+    CHECK(copy && !memcmp(reinterpret_cast<const void*>(copy), entries[ctx], 16 * (40 + ctx)));
     CHECK(p[7] == 40u + ctx);
     CHECK(p[8] == std::uint32_t(ctx));
     CHECK(p[9] == 1234);
+    CHECK((p[10] | std::uint64_t(p[11]) << 32) == reinterpret_cast<std::uint64_t>(gfx_mem[ctx]));
     // the executor starts writing right after the marker
-    CHECK(g_cursor_at_original[ctx] == reinterpret_cast<std::uint64_t>(dcb[ctx]) + 8 + 40);
+    CHECK(g_cursor_at_original[ctx] == reinterpret_cast<std::uint64_t>(dcb[ctx]) + 8 + 48);
   }
   CHECK(dcb[2][2] == 0); // no room: nothing written
   CHECK(g_cursor_at_original[2] == reinterpret_cast<std::uint64_t>(dcb[2]) + 8);

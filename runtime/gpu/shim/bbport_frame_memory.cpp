@@ -15,6 +15,11 @@
 //     end-of-pipe writes per frame are GPU timestamps (+0x11008d8, +0x11008e0), read after the label
 // Not rotating by three: the command buffers (the GfxContexts at sRender +0x1081960 + buffer·0x3f7a0
 // alternate by frame parity: depth 2) and everything else (textures, buffers updated in place).
+// The slot of frame N: blocks[N % 3], VBs[N % 3], IBs[N % 3] (the allocators 0xdc2100/0xdc2140/0xdc2170 and
+// the frame begin's mapping use frame number % 3). sRender::render 0xdc2590 resets the three allocators'
+// offsets at its start and builds the frame's lists and dynamic vertices there, after the frame begin.
+// The command buffer of frame N's lists is built in the next iteration (the frame begin 0xdbfb90 increments
+// the frame number, then wakes the render threads at +0xd8), so its label carries N+1 (bbport_frame_memory.h).
 #include "bbport_frame_memory.h"
 
 #include <algorithm>
@@ -46,6 +51,8 @@ struct Region {
 };
 Region regions[9]; // 3 cDraw blocks, 3 dynamic VBs, 3 dynamic IBs
 std::atomic<std::uint64_t> frame_label{0};
+std::atomic<std::int64_t> last_label{-1}; // L: the last frame label's value (the next command buffer reads slot L % 3)
+std::atomic<std::uint32_t> flips;          // Refresh() calls (one per flip decoded)
 std::uint32_t block_size; // the largest cDraw block size seen (GPU command thread)
 bool reported;
 
@@ -60,6 +67,9 @@ T Read(std::uint64_t address) {
 std::atomic<std::uint64_t> sources[NumClasses], source_bytes[NumClasses];
 std::atomic<std::uint64_t> labels[3], skipped_copies, other_writes, other_early;
 std::atomic<std::uint64_t> snapshots, snapshot_bytes, snapshot_ticks;
+// Rotating sources by slot relative to L: 0 the lists' own slot, 1 the next one (deferrable), 2 the other one.
+std::atomic<std::uint64_t> slot_sources[3][NumClasses], slot_bytes[3][NumClasses];
+std::atomic<std::uint64_t> checked, changed[NumClasses], change_logs;
 // The largest fixed sources by MiB: a small direct-mapped table, replaced each window.
 struct Granule {
     std::uint64_t mib = 0, bytes = 0;
@@ -91,6 +101,7 @@ Mode GetMode() {
 }
 
 void Refresh() {
+    flips.fetch_add(1, std::memory_order_relaxed);
 #ifndef _WIN32
     if (!runtime_probe_image) {
         return;
@@ -150,15 +161,45 @@ bool IsFrameLabel(std::uint64_t address) {
     return !label || address == label;
 }
 
-Class Classify(std::uint64_t address, std::uint64_t size) {
+void NoteFrameLabel(std::uint64_t address, std::uint64_t value) {
+    const std::uint64_t label = frame_label.load(std::memory_order_relaxed);
+    if (label && address == label) {
+        last_label.store(static_cast<std::int64_t>(value & 0xffffffffu), std::memory_order_relaxed);
+    }
+}
+
+namespace {
+// The region [address, address + size) lies in (0..8: cDraw blocks, VBs, IBs, each by slot), or -1.
+int RegionOf(std::uint64_t address, std::uint64_t size) {
     for (int i = 0; i < 9; ++i) {
         const std::uint64_t lo = regions[i].lo.load(std::memory_order_relaxed);
         const std::uint64_t hi = regions[i].hi.load(std::memory_order_relaxed);
         if (lo && address >= lo && address + size <= hi) {
-            return static_cast<Class>(1 + i / 3);
+            return i;
         }
     }
-    return Fixed;
+    return -1;
+}
+} // namespace
+
+Class Classify(std::uint64_t address, std::uint64_t size, bool count) {
+    const int i = RegionOf(address, size);
+    if (i < 0) {
+        return Fixed;
+    }
+    const auto cls = static_cast<Class>(1 + i / 3);
+    // The command buffer decoded now reads the lists of frame L (slot L % 3), which render(L+3) rewrites right
+    // after this command buffer's own label; only slot (L + 1) % 3 is rewritten after a later label.
+    const std::int64_t label = last_label.load(std::memory_order_relaxed);
+    if (label < 0) {
+        return Fixed;
+    }
+    const int relative = static_cast<int>((i % 3 - label % 3 + 3) % 3);
+    if (count) {
+        slot_sources[relative][cls].fetch_add(1, std::memory_order_relaxed);
+        slot_bytes[relative][cls].fetch_add(size, std::memory_order_relaxed);
+    }
+    return relative == 1 ? cls : Fixed;
 }
 
 void NoteSource(Class cls, std::uint64_t address, std::uint64_t size) {
@@ -204,6 +245,71 @@ std::uint64_t Ticks() {
                                           std::chrono::steady_clock::now().time_since_epoch())
                                           .count());
 #endif
+}
+
+bool Checking() {
+    static const bool on = [] {
+        const char* env = std::getenv("BB_EARLY_LABEL_CHECK");
+        const bool enabled = env && env[0] == '1' && Classifying();
+        if (enabled) {
+            std::printf("GPU: BB_EARLY_LABEL_CHECK=1: every deferred copy of rotating memory is hashed when queued "
+                        "and when it runs (diagnostic)\n");
+        }
+        return enabled;
+    }();
+    return on;
+}
+
+namespace {
+// A fast 64-bit hash of guest memory (4 lanes of multiply-xorshift, 32 bytes a step).
+std::uint64_t Hash(std::uint64_t address, std::uint64_t size) {
+    const auto* p = reinterpret_cast<const std::uint8_t*>(address);
+    std::uint64_t h[4] = {0x9E3779B97F4A7C15ull, 0xC2B2AE3D27D4EB4Full, 0x165667B19E3779F9ull, size};
+    std::uint64_t n = size;
+    for (; n >= 32; n -= 32, p += 32) {
+        for (int k = 0; k < 4; ++k) {
+            std::uint64_t v;
+            std::memcpy(&v, p + 8 * k, 8);
+            h[k] = (h[k] ^ v) * 0xFF51AFD7ED558CCDull;
+            h[k] ^= h[k] >> 29;
+        }
+    }
+    std::uint64_t tail[4] = {};
+    std::memcpy(tail, p, n);
+    std::uint64_t r = 0;
+    for (int k = 0; k < 4; ++k) {
+        r = (r ^ h[k] ^ tail[k]) * 0xC4CEB9FE1A85EC53ull;
+        r ^= r >> 31;
+    }
+    return r;
+}
+} // namespace
+
+Check CheckDefer(std::uint64_t address, std::uint64_t size) {
+    return {Hash(address, size), flips.load(std::memory_order_relaxed), last_label.load(std::memory_order_relaxed)};
+}
+
+void CheckRun(const Check& check, std::uint64_t address, std::uint64_t size) {
+    checked.fetch_add(1, std::memory_order_relaxed);
+    if (Hash(address, size) == check.hash) {
+        return;
+    }
+    const int i = RegionOf(address, size);
+    const int cls = i < 0 ? Fixed : 1 + i / 3;
+    changed[cls].fetch_add(1, std::memory_order_relaxed);
+    if (change_logs.fetch_add(1, std::memory_order_relaxed) >= 40) {
+        return;
+    }
+    static const char* const names[NumClasses] = {"fixed", "cDraw block", "dynamic VB", "dynamic IB"};
+    const std::uint64_t base = i < 0 ? 0 : regions[i].lo.load(std::memory_order_relaxed);
+    std::printf("GPU: BB_EARLY_LABEL_CHECK: a deferred copy's source changed before it ran: %#llx+%#llx (%s, slot %d "
+                "+%#llx), queued after label %lld (slot %lld deferrable), ran %u flips later, now after label "
+                "%lld\n",
+                static_cast<unsigned long long>(address), static_cast<unsigned long long>(size), names[cls],
+                i < 0 ? -1 : i % 3, static_cast<unsigned long long>(address - base),
+                static_cast<long long>(check.label), static_cast<long long>(check.label < 0 ? -1 : (check.label + 1) % 3),
+                flips.load(std::memory_order_relaxed) - check.flips,
+                static_cast<long long>(last_label.load(std::memory_order_relaxed)));
 }
 
 namespace {
@@ -266,15 +372,42 @@ void Report(double frames, double seconds) {
         fixed += item;
     }
     const char* const verb = GetMode() == Mode::Stats ? "would be early" : "early";
+    std::string slots;
+    static const char* const slot_names[3] = {"the lists' own (L % 3, taken at decode)", "the next ((L + 1) % 3, deferred)",
+                                              "the other ((L + 2) % 3, taken at decode)"};
+    for (int r = 0; r < 3; ++r) {
+        char item[200];
+        double n[NumClasses], kbs[NumClasses];
+        for (int c = 1; c < NumClasses; ++c) {
+            n[c] = slot_sources[r][c].exchange(0) / frames;
+            kbs[c] = slot_bytes[r][c].exchange(0) / frames / 1024.0;
+        }
+        std::snprintf(item, sizeof item, "%s%s: cDraw %.0f (%.0f KB), VB %.0f (%.0f KB), IB %.0f (%.0f KB)", r ? "; " : "",
+                      slot_names[r], n[CDrawFrame], kbs[CDrawFrame], n[DynamicVertices], kbs[DynamicVertices],
+                      n[DynamicIndices], kbs[DynamicIndices]);
+        slots += item;
+    }
+    char check_text[192] = "";
+    if (Checking()) {
+        std::snprintf(check_text, sizeof check_text,
+                      "; BB_EARLY_LABEL_CHECK: %.0f deferred copies/frame checked, sources changed before the copy: "
+                      "cDraw %llu, VB %llu, IB %llu, other %llu",
+                      checked.exchange(0) / frames, static_cast<unsigned long long>(changed[CDrawFrame].exchange(0)),
+                      static_cast<unsigned long long>(changed[DynamicVertices].exchange(0)),
+                      static_cast<unsigned long long>(changed[DynamicIndices].exchange(0)),
+                      static_cast<unsigned long long>(changed[Fixed].exchange(0)));
+    }
     std::printf("Early labels (BB_EARLY_LABEL=%s): %.2f frame labels/frame: %.2f %s (%.0f pending copies skipped/frame), "
                 "%.2f waited (a copy from other memory pending), %.2f with nothing pending; other end-of-pipe writes "
                 "%.1f/frame (%.1f %s); deferred copy sources/frame: cDraw blocks %.0f (%.0f KB), dynamic VBs %.0f "
-                "(%.0f KB), dynamic IBs %.0f (%.0f KB), other %.0f (%.0f KB; by MiB: %s%s)%s%s\n",
+                "(%.0f KB), dynamic IBs %.0f (%.0f KB), other %.0f (%.0f KB; by MiB: %s%s); rotating sources/frame by "
+                "slot (L = the last label): %s%s%s%s\n",
                 GetMode() == Mode::Early ? "1" : GetMode() == Mode::Strict ? "strict" : "stats", clean + early + waited,
                 early, verb, skipped, waited, clean, others, others_early, verb, count[CDrawFrame],
                 kb[CDrawFrame], count[DynamicVertices], kb[DynamicVertices], count[DynamicIndices], kb[DynamicIndices],
                 count[Fixed], kb[Fixed], fixed.empty() ? "-" : fixed.c_str(), unlisted ? ", more unlisted" : "",
-                taken ? "; decode-time snapshots " : "", snapshots_text);
+                slots.c_str(), taken ? "; decode-time snapshots " : "",
+                snapshots_text, check_text);
     (void)seconds;
 }
 

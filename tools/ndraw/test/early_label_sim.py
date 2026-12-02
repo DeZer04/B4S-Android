@@ -1,111 +1,114 @@
 #!/usr/bin/env python3
 """tools/ndraw/test: a discrete-event model of BB_EARLY_LABEL (runtime/gpu/shim/bbport_frame_memory.h) against
-the game's frame protocol (docs/research/ndraw-native-feasibility.md §12), with random timings.
+the game's frame protocol (docs/research/ndraw-native-feasibility.md §12.3 and §12.9), with random timings.
 
-- Game main thread, frame F: the frame begin (after it has seen the label of F - 2: present of F - 1 waited
-  for it) writes cDraw's block and the dynamic VB/IB of F % 3 (depth 3); CPU work; the render threads write
-  the command buffers of F % 2 (depth 2); present waits for the frame label of F - 1, then submits F.
-- Renderer: the GPU command thread decodes F, issuing host copies; the recording thread runs them later, in
-  order, each taking time. End-of-pipe writes: a timestamp at the start of F, a timestamp and the frame label
-  at its end, then the flip (the frame boundary).
-- Rules: "wait" (every copy before an end-of-pipe write: today), "early" (BB_EARLY_LABEL=strict: the frame
-  label waits for the copies before the last flip and every copy of fixed memory; other end-of-pipe writes
-  for those before the flip before that) and "hybrid" (BB_EARLY_LABEL=1: as "early", but copies of fixed
-  memory are taken when the draw is decoded, so they are never pending).
+The game's main loop, iteration k (verified in the disassembly, §12.9):
+- frame begin 0xdbfb90: frame number = k, then it wakes the render threads, which build the command buffer
+  D(k-1) from the lists of frame k-1. Its frame end writes the label with the frame number, k.
+- the systems' update, then sRender::render 0xdc2590, which writes frame k's lists, constants and dynamic
+  vertices into slot k % 3 (cDraw block, dynamic VB/IB);
+- present 0xdbfdf0: waits for the render threads, then for the label of the last command buffer submitted
+  (D(k-2), label k-1), then submits D(k-1).
+So D(j) reads slot j % 3 and carries label j+1. Slot j % 3 is written again by render(j+3), which follows
+present(j+2), which waited for label j+1: D(j)'s own label. The command buffers (GfxContexts by parity) are
+likewise rebuilt one label after their own.
 
-A copy is wrong if the game rewrote its source with a later frame's data before the copy ran. Expected: no
-wrong copy with any rule while the command buffers count as fixed memory; wrong copies with "early" when
-the command buffers (depth 2) are wrongly taken as rotating, which shows the model can see the race. With
-half the copies from fixed memory, "early" waits at every frame label and "hybrid" never does.
+Renderer: the GPU command thread decodes D(j), issuing host copies; the recording thread runs them later, in
+order, each taking time. At the end of D(j) its frame label, then the flip (the frame boundary).
+
+Rules:
+- "wait": every copy before the label (today).
+- "own": the first BB_EARLY_LABEL=1 rule. Copies of the lists' slot are deferred; the label waits only for
+  the copies issued before the previous flip; other copies are taken at decode.
+- "safe": the current rule. Only the slot after the lists' one ((L + 1) % 3, L the last label) is deferred,
+  which D(j) never reads, so everything is taken at decode and nothing is pending at the label.
+
+A copy is wrong if the game rewrote its source before the copy ran. Expected: none with "wait" and "safe",
+many with "own" (as the phone showed on 2026-12-02: corrupted frames).
 """
 import bisect
 import random
 import sys
 
 
-def simulate(rule, sources, dcb_rotating=False, frames=300, seed=1):
-    """sources: 'mixed' (copies alternate between depth-3 memory and the command buffers) or 'rotating'."""
+def simulate(rule, frames=300, seed=1):
     rnd = random.Random(seed)
-    writes = {}              # region -> ([frame], [time]) in frame order
-    copies = []              # (region, frame, time it ran)
-    done_at = [0.0]          # done_at[seq]: when copy seq ran (seq from 1)
+    writes = {}            # slot -> ([list frame], [time written])
+    copies = []            # (slot, list frame, time the copy ran)
+    done_at = [0.0]        # done_at[seq]: when deferred copy seq ran (seq from 1)
     recorder_free = 0.0
-    label = {}
-    t_game = t_gpu = 0.0
-    boundary = boundary_prev = fixed_seq = 0
-    early = waited = 0
+    label_time = {}        # label value -> when written
+    t_main = t_gpu = 0.0
+    boundary = boundary_prev = 0
+    early = deferred = 0
+    last_submitted = None  # the label value of the last command buffer submitted
 
-    def write(region, frame, time):
-        fs, ts = writes.setdefault(region, ([], []))
+    def write(slot, frame, time):
+        fs, ts = writes.setdefault(slot, ([], []))
         fs.append(frame)
         ts.append(time)
 
-    for f in range(frames):
-        begin = max(t_game, label.get(f - 2, 0.0))
-        write(('slot', f % 3), f, begin)
-        cpu = rnd.uniform(8, 20)
-        write(('dcb', f % 2), f, begin + 0.7 * cpu)
-        submit = max(begin + cpu, label.get(f - 1, 0.0))
-        t_game = submit
-        t = max(t_gpu, submit)
+    for k in range(1, frames + 1):
+        begin = t_main
+        built = begin + rnd.uniform(3, 10)                 # render threads: D(k-1)
+        render = begin + rnd.uniform(4, 12)                # update, then sRender::render(k)
+        write(k % 3, k, render)
+        render_end = render + rnd.uniform(2, 6)
+        wait_label = label_time.get(last_submitted, 0.0) if last_submitted is not None else 0.0
+        present = max(render_end, built, wait_label)
+        t_main = present
+        if k == 1:
+            last_submitted = k  # D(0) is empty
+            continue
+        # the GPU command thread decodes D(k-1): lists of frame k-1, slot (k-1) % 3, label k
+        j = k - 1
+        last_label = j  # the label decoded before D(j)
+        t = max(t_gpu, present)
         decode = rnd.uniform(10, 25)
-
-        def eop(now, frame_label):
-            nonlocal early, waited
-            seq = len(done_at) - 1
-            if rule == 'wait':
-                target = seq
-            else:
-                target = min(seq, max(fixed_seq, boundary if frame_label else boundary_prev))
-                if frame_label:
-                    early += target < seq
-                    waited += target >= seq
-            return max(now, done_at[target])
-
-        t = eop(t, False)
         for i in range(40):
             t += decode / 40
-            region = ('slot', f % 3) if sources == 'rotating' or i % 2 == 0 else ('dcb', f % 2)
-            fixed = region[0] == 'dcb' and not dcb_rotating
-            if rule == 'hybrid' and fixed:
-                copies.append((region, f, t))  # snapshot at decode: nothing left pending
+            slot = j % 3
+            defer = rule == 'wait' or (rule == 'own') or (rule == 'safe' and slot == (last_label + 1) % 3)
+            if not defer:
+                copies.append((slot, j, t))  # taken at decode
                 continue
+            deferred += 1
             run = max(recorder_free, t) + rnd.uniform(0.2, 0.8)
             recorder_free = run
             done_at.append(run)
-            if fixed:
-                fixed_seq = len(done_at) - 1
-            copies.append((region, f, run))
-        t = eop(t, False)
-        t = eop(t, True)
-        label[f] = t
-        boundary_prev, boundary = boundary, len(done_at) - 1  # the flip
+            copies.append((slot, j, run))
+        seq = len(done_at) - 1
+        target = seq if rule == 'wait' else min(seq, boundary)
+        early += target < seq
+        t = max(t, done_at[target])
+        label_time[k] = t
+        last_submitted = k
+        boundary_prev, boundary = boundary, seq  # the flip
         t_gpu = t
     wrong = 0
-    for region, f, run in copies:
-        fs, ts = writes[region]
-        i = bisect.bisect_right(fs, f)  # the first later frame's write of this region
+    for slot, frame, run in copies:
+        fs, ts = writes[slot]
+        i = bisect.bisect_right(fs, frame)  # the next write of this slot
         wrong += i < len(fs) and ts[i] < run
-    return wrong, early, waited, frames / (t_gpu / 1000.0)
+    return wrong, early, deferred, frames / (t_gpu / 1000.0)
 
 
 def main():
     bad = 0
-    cases = (('wait', 'mixed', False, False), ('early', 'mixed', False, False), ('early', 'mixed', True, True),
-             ('hybrid', 'mixed', False, False), ('wait', 'rotating', False, False), ('early', 'rotating', False, False))
-    for rule, sources, dcb_rotating, expect_wrong in cases:
-        wrong = early = waited = 0
+    for rule, expect_wrong in (('wait', False), ('own', True), ('safe', False)):
+        wrong = early = deferred = 0
         fps = []
         for seed in range(20):
-            w, e, wt, f = simulate(rule, sources, dcb_rotating, seed=seed)
-            wrong, early, waited = wrong + w, early + e, waited + wt
+            w, e, d, f = simulate(rule, seed=seed)
+            wrong, early, deferred = wrong + w, early + e, deferred + d
             fps.append(f)
         ok = (wrong > 0) == expect_wrong
         bad += not ok
-        what = 'all copies from depth-3 memory' if sources == 'rotating' else (
-            'command buffers taken as rotating (wrong)' if dcb_rotating else 'half the copies from command buffers')
-        print(f'{"ok  " if ok else "FAIL"} {rule:6s} {what}: {wrong} wrong copies in 20 runs, frame labels '
-              f'{early} early / {waited} waited, {sum(fps) / len(fps):.1f} fps')
+        what = {'wait': 'every copy before the label (today)',
+                'own': "the lists' slot deferred (the first BB_EARLY_LABEL=1 rule)",
+                'safe': 'only the slot after it deferred (the current rule)'}[rule]
+        print(f'{"ok  " if ok else "FAIL"} {rule:4s} {what}: {wrong} wrong copies in 20 runs, {deferred} deferred, '
+              f'{early} labels early, {sum(fps) / len(fps):.1f} fps')
     print('early-label model: ' + ('FAILED' if bad else 'passed'))
     sys.exit(1 if bad else 0)
 

@@ -98,10 +98,9 @@ order because the marker takes the executor's place in the same DCB.
 M1 keeps the descriptor small: `{entries*, count, ctx, frame}` plus a per-run arena for anything the
 capture resolves (keys, snapshot of CB data if needed). The objects it points to are read by the command
 thread when it reaches the marker:
-- the flattened list (sRender +0x8678c0, 2 × 4 MB, buffer = frame & 1) is rewritten by sRender::render of
-  frame F + 2, which runs after the game has seen label F; the command thread decodes the marker before it
-  writes label F (the EOP is after the marker in the stream), also with `BB_EARLY_LABEL` (the label is
-  written when it is decoded, after the markers) — safe (verified ordering, §12 of the feasibility doc);
+- the flattened list (sRender +0x8678c0, 2 × 4 MB, buffer = frame & 1): **corrected in §15.1**. It is
+  rewritten by sRender::render(j+2), possibly while D(j) is still being decoded, so the marker carries a copy of
+  the entries;
 - commands, RT sets, state sets, bindings, geometries live in cDraw's frame % 3 blocks (rewritten from frame
   F + 3 on): safe;
 - CB data is read at record time through the buffer cache as today (snapshot rules of lever 2 apply).
@@ -308,7 +307,7 @@ What the front end needs per shader (proposal):
   PA_SU_SC_MODE_CNTL 0x205 & 0x393fff; PA_SC_MODE_CNTL_0 0x292 = (w+0x2c & 1) | ((w+0x28 << 1) & 2);
   POLY_OFFSET 0x2df-0x2e3; VGT_INDX_OFFSET 0x102; VGT_PRIMITIVE_TYPE uconfig 0x242 & 0x3f;
   SPI_SHADER_PGM_LO_VS sh 0x48 / _PS sh 0x08 = [shader struct + 8] (the HLE setters' regs[0]).
-- **Not compared yet:** viewports and scissors (0xdc0870's float math), POLY_OFFSET_DB_FMT_CNTL, the user-data
+- **Not compared yet:** (viewports and scissors: added in §14.1) POLY_OFFSET_DB_FMT_CNTL, the user-data
   layout itself (descriptors are compared by content, which is what decides correctness), vertex input
   formats, the ES/GS stages (none in battle).
 
@@ -358,3 +357,215 @@ replay of that class.
     slot-addressed bindings with dynamic-offset UBOs need a SPIR-V backend change (M2).
 - GPU: the PassOps API for M3. `is_clear` / `clear_value` stay the load-op carrier; store ops are picked in
   one place (BB_TBR_STORE in `Scheduler::BeginRendering`).
+
+## 14. M1, second round (2026-12-02): viewports and scissors, the pass dump
+
+Only the phone tests were paused, so this round ran off the phone.
+
+### 14.1 Viewports and scissors in the shadow compare
+
+0xdc02a0 handles the viewports and scissors after the render-target and depth slots. It calls 0xdc0870 and the
+Gnm methods 0xee91b0, 0xee9390, 0xee7ca0, 0xee7d20, 0xee7da0 and 0xee92a0. The rules are in the header of
+`runtime/gpu/shim/bbport_ndraw_viewport.h` (`RectState::Apply`):
+- The rects are clamped to the target size and compared with the state record's copies (+0xa8, +0xe8).
+- Viewports 0..count-1 are written only when one below the count changed:
+  - scale w/2, −h/2, 1;
+  - offset x0 + w/2, y0 + h/2, 0;
+  - z range 0..1.
+- With them come:
+  - PA_CL_VTE_CNTL = 0x43f;
+  - PA_SU_HARDWARE_SCREEN_OFFSET from viewport 0's centre, in 16-pixel units, masked with 0x1fc;
+  - the guard band's CLIP_ADJ from viewport 0, and DISC_ADJ = 1.
+- A scissor is the intersection with viewport rect i. An empty result means the whole viewport. TL bit 31 is set.
+
+`Walk::RtSet` applies these rules. The compare gains two fields: `viewport` (0xb4.., 0x10f.., 0x206, 0x8d,
+0x2fa-0x2fd) and `scissor` (0x94..).
+
+**Verified against the game's own code:**
+- `tools/ndraw/test/game_code.py` copies 0xdc02a0, its callees and their constants out of the boot image into a
+  blob. The blob stays under build/.
+- `tools/ndraw/test/test_viewport.cpp` maps the blob at its image offsets on x86-64 Linux and calls 0xdc02a0
+  natively on random RT-set records. Sequences start from a zeroed state record, and some rects repeat. The PM4
+  it writes is compared with `RectState::Apply`, bit for bit and in order.
+- Result on rn4qsla at -O2: 130,917 calls, 2.33 M register writes, 0 differences. `run.sh` runs this test when
+  `GAME_CODE` is set.
+- The float math is IEEE single with one rounding per operation (`#pragma clang fp contract(off)`), so arm64
+  gives the same bits. The one exception is a NaN guard band from an empty viewport 0 (0/0): the sign of the
+  default NaN differs between x86 and arm64. Random rects never produced it.
+- unicorn 2.1 was tried first and is unusable here: it ignores VEX.vvvv in 3-operand AVX instructions.
+
+### 14.2 The pass dump for the offline shader work (`B4S_NDRAW_PASSES=1`)
+
+`runtime/b4s/ndraw_stats.cpp` writes each distinct pass the executor binds once, to
+`<dir>/ndraw-passes-<date>-<time>.bin`:
+- `<dir>` is `B4S_NDRAW_DUMP_DIR`, else the log folder.
+- The option implies the statistics walk.
+- The file is flushed after each pass.
+- Passes are deduplicated by content (binding dwords, layout, shader hashes, tables, fetch shader, modifier), not
+  by pointer.
+- All bytes go through the pipe-based SafeCopy, so a bad pointer sets a flag instead of crashing.
+- The 5 s report gets a line `ndraw: passes: N distinct written ...`.
+
+The reader is `tools/ndraw/ndraw_passes.py <file> [--extract <dir>]`. The extract gives:
+- per shader: `<stage>-<hash>.sb` and `.gnmx`;
+- per pass: `pass<n>.txt` (bindings by class and API slot, layout elements), `pass<n>-iro<object>.bin` and
+  `pass<n>-fetch.bin`.
+
+Format (little endian; records are {char tag[4]; u32 0; u64 size; payload}, as in the capture):
+
+| Record | Payload |
+|---|---|
+| file header | "B4SPASS1", u32 version 1, u32 0, u64 image base |
+| `PASS` | u64 pass*, VS object*, PS object*, GS object*, content key; u32 frame, u32 flags (bit 0 ES+GS, bit 1 something unreadable); the records below follow inside this payload |
+| `BIND` | u32 group counts for VS/ES, PS and GS (byte 0 dwords, 1 samplers, 2 textures, 3 CBs), u32 n; then n binding dwords (bits 0-5 API slot, 6-15 resource index, 16-31 CB size) |
+| `ILAY` | u64 InputLayout*, u32 n, u32 0; then n elements of 16 B (+0 stream, +4 offset, +8 per-instance byte, +0xc format) |
+| `SHDR` (per shader) | u32 stage (0 = the VS object's VS, 1 = PS, 2 = GS, 3 = the VS object's ES), u32 flags (1 footer after `s_mov_b32 vcc_hi`, 2 found by search, 4 missing), u64 Gnmx struct*, u64 code address (PGM_LO/HI), u64 OrbShdr shader_hash, u32 length (from the footer), u32 struct bytes (0x40), u32 code bytes, u32 0; then the struct's first 0x40 bytes, then the code from its start through the footer (28 bytes) |
+| `IRO ` (per shader object) | u32 object (0 = VS object +0x34, 1 = PS object +0x20, 2 = GS object +0x20), u32 bytes (0xdc), u64 address; then the table |
+| `FTCH` | u64 address, u32 modifier (VS object +0x30), u32 bytes, u32 ended at s_setpc_b64, u32 0; then the fetch shader |
+
+- **Not verified:** the size of the InputResourceOffsets table. The LCUE reads fields up to +0xca, and 0xdc bytes
+  are dumped.
+- **Unit test:** `test_ndraw.cpp` builds two passes, plus a fetch shader. One pass is VS + PS with the footer
+  found by the token. The other is ES + GS + PS, with one footer found by search. `run.sh` checks the reader's
+  lines against the expected ones.
+
+### 14.3 Next: native replay of the post-pass class
+
+The registers the executor writes are now all modelled (§12, §14.1). A native draw still needs what the Gnmx
+LCUE writes (§5.2):
+- the user-data SGPRs;
+- the resource tables;
+- the embedded-constant V#;
+- the shader registers;
+- the PS input table.
+
+Read this round (verified in the disassembly):
+
+**Setters.** Textures (0xeef880), samplers (0xeef9f0), CBs (0xeef620) and VBs (0xeef750) share one template:
+- Per slot, the IRO entry (+0x22, +0x62, +0x82 or +0xaa, plus 2·slot) is skipped when it is 0xffff.
+- With bit 15 set, the descriptor goes straight to user SGPRs (0xee90e0: a 0x6875000d NOP, then SET_SH_REG).
+- Otherwise it goes into the stage's CPU table, at GfxContext+0x2c8+0x70+stage·0x1800 + 4·offset.
+- The stage is then marked dirty.
+
+**preDraw 0xeee100, VS + PS path (0xeeed91):**
+1. Dirty shaders are set through the HLE `sceGnmSetVsShader` (0x1d dwords, plus the modifier) and
+   `sceGnmSetPsShader` (0x28 dwords).
+2. Embedded constants:
+   - VS: a V# of code + size with [+4]·16 bytes goes to CB slot 15.
+   - PS: IRO +0xa0 is handled inline.
+3. For each dirty stage, the table (IRO +0 dwords long) is copied into the resource buffer. The cursor is at +8,
+   and there is no bounds check.
+4. The user-data pointers are written by 0xee9040 (SET_SH_REG of two dwords at the stage's base + sgpr):
+
+   | IRO byte | Pointer |
+   |---|---|
+   | +7 | the table |
+   | +8 / +9 / +0xa / +0xb | table + 4·(+0x16 / +0x1a / +0x1c / +0x1e) |
+   | +0xc | [cue+0x58] |
+   | +0xd / +0xe | one dword from the cue |
+   | +4 (VS only) | the fetch shader |
+   | +5 (VS only) | table + 4·(+0x18) |
+   | +6 (VS only) | table + 4·(+0x20) |
+   | +0xf (VS only) | one dword |
+5. The PS input table is built from the VS export and PS input semantics (0xf045f0, 6 bits per entry) and
+   written to SPI_PS_INPUT_CNTL_0.. (0xee84b0).
+
+**Reset 0xeedfe0** (frame begin):
+- Clears the dirty flags and the pointers, and marks the PS dirty.
+- Does not clear the CPU tables. The executor's binding helper sets all of a pass's resources on every draw, so
+  stale table dwords are only ones that no bound slot maps.
+
+**Plan:**
+1. `bbport_ndraw_lcue.h`, a header-only transcription of the above, checked the same way as the viewports:
+   - the game's setters and preDraw run natively from a `game_code.py` blob, with the HLE imports stubbed and
+     memcpy taken from the host;
+   - their PM4 and resource-buffer bytes are compared with the transcription.
+2. Add the user data and the table contents to the shadow compare.
+3. Under `B4S_NDRAW_NATIVE=1`:
+   - the wrapper splits chunks into runs: post-class runs get a v2 marker, and the rest go to the executor with
+     a narrowed descriptor;
+   - the renderer applies the synthesized registers and user data to its register file and calls
+     `Rasterizer::Draw`;
+   - `=compare` keeps the PM4 path and renders the native run into shadow copies of its targets, for the image
+     compare (§7.2).
+
+## 15. M1, overnight (2026-12-02/03): the LCUE, verified; user data and shader registers in the shadow compare
+
+### 15.1 The frame protocol, corrected (verified; feasibility doc §12.9)
+
+The lists of frame j are built in iteration j. Their command buffer D(j) is built in iteration j+1 and carries
+label j+1. The game rewrites:
+- cDraw slot j % 3 (commands, RT sets, state sets, bindings, geometries, per-frame CBs) and the dynamic VB/IB:
+  right after D(j)'s **own** label;
+- the GfxContexts (D(j)'s DCB, the CUE, its resource buffer): from the frame begin of j+3 on, also after D(j)'s
+  label;
+- the flattened list half (j & 1): by render(j+2), which can run **while D(j) is still being decoded**.
+
+What this means for §3.3:
+- Everything a marker's run needs is stable until the label at the end of its own command buffer, which the
+  decoder reaches after the marker.
+- The exception is the flattened list. The marker therefore carries a host copy of the chunk's entries (marker
+  version 2), taken by the wrapper on the render thread into a 4 MB ring per context.
+- The marker also carries the GfxContext, from which the walk reads the CUE's fields.
+
+### 15.2 The Gnmx LCUE: `runtime/gpu/shim/bbport_ndraw_lcue.h`
+
+A transcription of the VS + PS path (the setters, preDraw, the CB and VB V# builders, the PS input table).
+
+**Checked against the game's own x86 code, run natively** (`tools/ndraw/test/test_lcue.cpp`, blob from
+`game_code.py`):
+- Random Gnmx shaders, InputResourceOffsets tables and draws: 52,360 draws, 4.9 M command-buffer dwords and
+  table bytes, 0 differences.
+- `sceGnmSetVsShader` and `sceGnmSetPsShader` are stubbed in the test; their register writes are taken from the
+  HLE in `gnmdriver.cpp`.
+- The VB V# builder 0xee5e80: 200,000 random inputs, 0 differences.
+
+### 15.3 The shadow compare, extended
+
+The walk now drives an Lcue model with the executor's calls:
+- `SetVsShader` / `SetPsShader`;
+- every sampler, texture and CB, by stage and API slot;
+- the VB V#s per InputLayout element (0xdc0dd0);
+- `preDraw` before each draw.
+
+At each draw it compares:
+- **the user data** (SPI_SHADER_USER_DATA_PS/VS_0..15). Dwords are compared as values. Pointers into the CUE's
+  tables are compared by content: the dwords this chunk's setters wrote, read through the decoded pointer. New
+  fields `user_data` and `table`.
+- **the PS input table** (SPI_PS_INPUT_CNTL_0..31). New field `ps_inputs`.
+- **the HLE shader registers**, under `vs` and `ps`: SPI_SHADER_PGM_LO/HI/RSRC1/RSRC2 for VS and PS,
+  PA_CL_VS_OUT_CNTL, SPI_VS_OUT_CONFIG, SPI_SHADER_POS_FORMAT, SPI_SHADER_Z/COL_FORMAT, SPI_PS_INPUT_ENA/ADDR,
+  SPI_PS_IN_CONTROL, SPI_BARYC_CNTL, DB_SHADER_CONTROL and CB_SHADER_MASK.
+
+Not modelled: ES/GS pipelines (none in battle) and the CUE's dispatch-draw mirror ([cue+0xc58c]). Such draws
+are counted without the CUE part.
+
+### 15.4 Native replay of the post-pass class: what the code needs (read this round, not built yet)
+
+- **Run splitting (wrapper):**
+  - The executor may be called once per PM4 run, with the context descriptor's entries and count narrowed. It
+    reads them only at its entry and clears its state record per call.
+  - A recompiled function pops its return address. So before each further call the wrapper restores rsp to the
+    entry value (the return address is still at [rsp]) and sets rdi and rsi again.
+  - After a native run the guest CUE has not seen its shaders. So the wrapper marks the CUE's VS and PS dirty
+    ([cue+0xc19a] = [cue+0xc199] = 1). The next PM4 draw's preDraw then sets its shaders again, and the
+    register file and the CUE agree.
+- **Registers (renderer, liverpool.cpp):**
+  - Write the synthesized state as SET_*_REG packets through `Liverpool::ApplyGraphicsRegisterPacket`, not into
+    `reg_array` directly. That function also updates the register checksum (`gfx_reg_checksum`) and the dirty
+    marks.
+  - The draw-preparation workers validate prepared draws against that checksum. They cannot see a native run,
+    so the prepared draws after it fall back to the normal path: correct, but slower. M1 accepts this; M2 can
+    let the workers synthesize the run too, since the objects are stable until the label.
+  - Then set `num_indices` and `draw_initiator` and call `Rasterizer::Draw(false, 0, nullptr)`.
+  - User-data pointers point at host tables in a per-context arena. It is kept for a few frames, because the
+    renderer reads sharps through them at Draw time.
+- **Image compare (`=compare`):**
+  - Keep the PM4 run. Around it: copy the target, run the PM4 draws, copy again, restore the first copy,
+    replay natively, copy again, and compare the two results on the CPU after the GPU is done.
+  - These copies live in the scheduler and the texture cache, so this needs the GPU agent, as for the PassOps
+    work.
+- **Order of work:**
+  1. Phone shadow run with the fields of §15.3. Every mismatching field is a gap to close before any replay.
+  2. Replay with `=compare`.
+  3. `=1` for the post class only.
