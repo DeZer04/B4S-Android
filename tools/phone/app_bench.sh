@@ -91,14 +91,23 @@ sleep 10
 press_until touchpad 110 3 40           # main menu, ~116 draws
 # 自由合戦: one step right from the first entry, but at a low menu frame rate a press can land twice; a
 # screenshot of the selected entry (tools/phone/menu_check.py) decides, one step at a time round the list.
+# Landing on ネットバサラ屋 the first time opens an info page (~170 draws, the main menu has ~105-127) that
+# takes every input until 了解 (the touchpad): close it and go on round the list. The menu with
+# ネットバサラ屋 selected shows a poster and has 139-164 draws too, so after a touchpad press the next step
+# always moves on (20261202-ab2-top20 pressed the touchpad there until the steps ran out).
 sleep 8
-for step in $(seq 9); do
+last= picked=0
+for step in $(seq 16); do
   focused || fail "the app is not in front"
+  if [ "$last" != touchpad ] && gpu_line | awk '{exit !($5 >= 150)}'; then
+    pad touchpad; sleep 4; last=touchpad
+    continue
+  fi
   $A exec-out screencap -p > "$OUT/menu.png"
-  python -I "$B/tools/phone/menu_check.py" "$OUT/menu.png" > /dev/null && break
-  [ "$step" = 9 ] && fail "自由合戦 not selected after 8 steps"
-  pad right 0.25; sleep 3
+  python -I "$B/tools/phone/menu_check.py" "$OUT/menu.png" > /dev/null && { picked=1; break; }
+  pad right 0.25; sleep 3; last=right
 done
+[ "$picked" = 1 ] || fail "自由合戦 not selected after 16 steps"
 press_until circle 180 3 25             # character select
 sleep 8; pad circle; sleep 6            # first character: difficulty
 pad circle; sleep 12                    # 普通: stage select, or tips pages first (~450 draws)

@@ -1,6 +1,6 @@
 # Progres rekompilasi statis — B4S-Android
 
-**Branch:** `static-recomp` · **Diperbarui:** 2 Desember 2026, 13:40 WIB
+**Branch:** `static-recomp` · **Diperbarui:** 2 Desember 2026, 15:20 WIB
 **Tracker langsung:** https://claude.ai/artifact/4EqGu3ZHDj6jnCnHCxg4oo
 **Rencana:** [static-recomp-plan.md](static-recomp-plan.md) · **Sensus:** [static-recomp-census.md](static-recomp-census.md) · **Jembatan:** [recomp-bridge.md](recomp-bridge.md)
 
@@ -10,15 +10,15 @@ adalah turunan kode game: dibuat dari eboot milik pemain sendiri, tidak masuk re
 
 ## Ringkasan
 
-**Progres keseluruhan: ~39,7%** (persentase berbobot: tiap target punya bobot sesuai perkiraan beratnya, total 100).
+**Progres keseluruhan: ~46%** (persentase berbobot: tiap target punya bobot sesuai perkiraan beratnya, total 100).
 
 | Fase | Bobot | Progres | Isi |
 |---|---:|---:|---|
-| R0 — sensus, kontrak, lifter | 20 | ~94% | sensus ✓, kontrak ✓, lifter 88% |
-| R1 — uji diferensial | 10 | 75% | fungsi daun dan set panas 0 gagal |
+| R0 — sensus, kontrak, lifter | 20 | ~97% | sensus ✓, kontrak ✓, lifter v5 selesai (sisa: x87 di modul tertaut) |
+| R1 — uji diferensial | 10 | 80% | daun v5 dan set panas v5 0 gagal; seluruh program (all5) sedang diuji |
 | R2 — jembatan runtime | 10 | 100% | jalan di HP |
-| R2 — uji HP pertama | 10 | 40% | uji asap lulus; A/B fps menunggu perbaikan akses tak sejajar |
-| R3 — pohon panggilan sampai seluruh program | 35 | 0% | belum mulai |
+| R2 — uji HP pertama | 10 | 90% | uji asap lulus, 0 SIGBUS, A/B battle 3 ronde selesai (lihat di bawah) |
+| R3 — pohon panggilan sampai seluruh program | 35 | 0% | modul penuh all5 sedang di-build |
 | R4 — terjemahan di HP tester | 15 | 0% | belum mulai |
 
 ## Angka utama
@@ -32,6 +32,29 @@ adalah turunan kode game: dibuat dari eboot milik pemain sendiri, tidak masuk re
 | Set panas lolos uji diferensial (v3) | **2.174 lolos, 0 gagal** (2.954 diuji) |
 | Modul arm64 set panas | 2.950 fungsi, 13,6 MB, kompilasi 94 detik, 0 warning |
 | Modul arm64 semua fungsi | 48.531 fungsi, 86,5 MB |
+
+## A/B battle di HP (2 Desember 2026)
+
+Rute otomatis Free Battle → Osaka (`tools/phone/app_bench_arms.sh`), 60 detik pengukuran per arm, native dan FEX
+bergantian, tanpa menunggu HP dingin. "SDLThread" = thread utama game (persen satu core).
+
+| Arm | Batas CPU besar | fps (terendah) | SDLThread | Tunggu label | Perpindahan native ↔ FEX per detik |
+|---|---:|---|---:|---:|---|
+| hot4 top200 | 1939 MHz | 15,9 (8,5) | 31% | 36% | 127 rb masuk + 87 rb keluar |
+| FEX | 1750 MHz | 15,6 (10,8) | 25% | 48% | – |
+| FEX | 1498 MHz | 16,8 (14,0) | 28% | 47% | – |
+| hot5 semua (3.122 fungsi) | 1498 MHz | 17,5 (14,6) | 42% | 30% | 98 rb masuk + 172 rb keluar |
+| FEX | 1498 MHz | 16,8 (15,3) | 27% | 48% | – |
+| hot5 top200 | 1363 MHz | 17,4 (15,3) | 40% | – | 135 rb masuk + 84 rb keluar |
+| FEX | 1344 MHz | 17,3 (15,5) | 30% | 44% | – |
+
+Kesimpulan:
+- fps battle ~16–17,5 apa pun batas CPU-nya (1344–1939 MHz) dan apa pun mode CPU-nya: yang membatasi adalah jalur
+  GPU (GpuComm ~15 µs/draw × 1.615 draw, recorder, GPU), bukan kode game.
+- Terjemahan sebagian (200 sampai 3 ribu dari 48 ribu fungsi) membuat thread utama **lebih berat** (40–42% vs
+  27–30%): kode native dan FEX bolak-balik 200–270 ribu kali per detik, bersarang sampai 33–39 tingkat.
+- Game stabil di battle dengan 3.122 fungsi native (0 SIGBUS, 0 crash).
+- Langkah berikut: modul **seluruh program** supaya FEX hanya menjalankan fungsi yang dikecualikan.
 
 ## Sudah selesai
 
@@ -60,17 +83,19 @@ adalah turunan kode game: dibuat dari eboot milik pemain sendiri, tidak masuk re
 
 | Temuan | Dampak | Status |
 |---|---|---|
-| Akses memori atomik (TSO) di alamat tidak sejajar memicu SIGBUS di ARM (~10–24 ribu per detik) | tiap kejadian ditangani ulang secara lambat | **sedang diperbaiki** (LIFT): jalur atomik bila sejajar, salinan biasa + fence bila tidak |
+| Akses memori atomik (TSO) di alamat tidak sejajar memicu SIGBUS di ARM (~10–24 ribu per detik) | tiap kejadian ditangani ulang secara lambat | **selesai** (LIFT v4): jalur atomik bila sejajar, salinan biasa + fence bila tidak; 0 SIGBUS di HP |
 | Kode native memanggil balik ke FEX ~50 ribu per detik, ternyata `strcasecmp`/`strncasecmp` milik `libc` game | ongkos perpindahan native ↔ FEX | **selesai** (BRIDGE): langsung ke `libc` HP |
+| Terjemahan sebagian: 200–270 ribu perpindahan native ↔ FEX per detik di battle | thread utama 40–42% vs 27–30% di FEX, fps sama | **berjalan**: modul seluruh program |
+| Rute bench berhenti di menu ネットバサラ屋 (poster 139–164 draw dikira popup) | satu arm A/B gagal | **selesai**: setelah touchpad, langkah berikutnya selalu pindah |
 
 ## Berikutnya
 
-1. Lifter merilis set panas dengan akses tidak sejajar yang aman → BRIDGE mem-build ulang modul (20 dan 200 titik
-   masuk) → TEST menguji ulang.
-2. **A/B fps di HP** dengan rute battle otomatis: FEX saja vs FEX + native (`tools/recomp/phone_recomp_test.sh ab`),
-   HP dalam keadaan dingin dan tidak dicas.
-3. Perluas titik masuk native (200, lalu seluruh set panas), ukur ulang dengan profiler JIT.
-4. R3: pohon panggilan dan subsistem utuh, lalu seluruh program dengan FEX hanya sebagai cadangan.
+1. Modul seluruh program (all5, ~48 ribu fungsi) di-build di rn4qsla (LIFT), uji diferensial all5 (TEST).
+2. A/B di HP: seluruh program native vs FEX, dengan jumlah perpindahan native ↔ FEX sebagai ukuran utama.
+3. Perpindahan yang tersisa diperkecil (fungsi yang dikecualikan ditangani di sisi native, perpindahan lebih
+   murah).
+4. Karena fps dibatasi jalur GPU, kenaikan fps butuh pekerjaan di GpuComm/PM4 dan `nDraw` → Vulkan native;
+   rekompilasi statis memberi CPU yang lebih ringan sebagai fondasinya.
 
 ## Catatan penting
 
