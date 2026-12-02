@@ -211,7 +211,7 @@ Image::Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime_,
              Common::SlotVector<ImageView>& slot_image_views_, const ImageInfo& info_)
     : guest_begin{info_.guest_address}, guest_end{info_.guest_address + info_.guest_size},
       info{info_}, runtime{&runtime_}, slot_image_views{&slot_image_views_} {
-    BbStats::Timer timer{BbStats::t_image_create};
+    BbStats::SysTimer timer{BbStats::t_image_create, BbStats::k_image_create_us};
     // An unsupported/unknown guest format (notably some system/font textures) used to
     // return here with `backing == nullptr`. FindView() then read backing->num_samples
     // and faulted at address 0. Give such images a real 1x1 RGBA8 backing instead.

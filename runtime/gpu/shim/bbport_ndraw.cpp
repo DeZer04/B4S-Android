@@ -183,6 +183,7 @@ static_assert(sizeof(AmdGpu::Image) == 32 && sizeof(AmdGpu::Sampler) == 16 && si
               "T#, S#, V# sizes");
 
 u64 NativeTable(const u32* dwords, u32 n); // B4S_NDRAW_NATIVE=1 (below)
+extern std::atomic<u64> walks_invalid;
 
 // The executor's state record for one chunk, and the expected state it implies.
 struct Walk {
@@ -294,6 +295,16 @@ struct Walk {
         }
     }
 
+    // An object chain the model cannot follow (a null pass, shader object or state object): what the executor
+    // wrote is no longer known, so nothing more is compared in this chunk (registers set again later are).
+    bool invalid = false;
+    void Invalid() {
+        invalid = true;
+        lcue_ok = false;
+        std::fill(known.begin(), known.end(), false);
+        walks_invalid.fetch_add(1, std::memory_order_relaxed);
+    }
+
     // A native run's PM4: every register the executor has written by now whose value changed since it was last
     // emitted (SET_CONTEXT_REG / SET_SH_REG / SET_UCONFIG_REG, one each), the user data (table pointers as host
     // addresses), NUM_INSTANCES = 1 once, then DRAW_INDEX_AUTO (draw initiator 2, as 0xee8240 writes it).
@@ -345,12 +356,20 @@ struct Walk {
             return;
         }
         const u64 P = Rd<u64>(B + 8);
-        const u64 vso = Rd<u64>(P + 0x28), pso = Rd<u64>(P + 0x30);
+        const u64 vso = P ? Rd<u64>(P + 0x28) : 0, pso = P ? Rd<u64>(P + 0x30) : 0;
+        if (!vso || !pso) { // an object the executor would not draw (or one still being built): not modelled
+            Invalid();
+            return;
+        }
         const u64 es = Rd<u64>(vso + 0x20);
         LcueOut out{*this};
         layout = Rd<u64>(P + 0x58);
         if (!es) { // a GS pipeline binds the ES there: not compared (none in battle)
             const u64 vs = Rd<u64>(vso + 0x18);
+            if (!vs) {
+                Invalid();
+                return;
+            }
             lcue.SetVsShader(vs, Rd<u32>(vso + 0x30), Rd<u64>(vso + 0x28), vso + 0x34); // 0xeef550
         } else {
             lcue_ok = false;
@@ -459,6 +478,10 @@ struct Walk {
         }
         const u64 prev = stateset;
         const u64 bl = Rd<u64>(S + 8), ds = Rd<u64>(S + 0x10), r = Rd<u64>(S + 0x18);
+        if (!bl || !ds || !r) {
+            Invalid();
+            return;
+        }
         const u32 word = Rd<u32>(S + 4);
         if (bl != blend) {
             const bool fresh = !prev || !blend;
@@ -671,6 +694,10 @@ struct Walk {
                 break;
             case 4: {
                 const u64 inner = Rd<u64>(cmd + 0x20);
+                if (!inner) {
+                    Invalid();
+                    break;
+                }
                 Draw(inner, 4, false, Rd<u32>(inner + 0x28), 0, Rd<u32>(inner + 0x2c), 0, Rd<u32>(cmd + 4), cmd);
                 break;
             }
@@ -684,6 +711,10 @@ struct Walk {
                         Rd<u32>(next + 0x24) == Rd<u32>(cmd + 0x24) && Rd<u64>(next + 8) == Rd<u64>(cmd + 8)) {
                         st[d].cur += 16;
                     }
+                }
+                if (!ref) {
+                    Invalid();
+                    break;
                 }
                 Draw(ref, 5, false, Rd<u32>(ref + 0x28), 0, Rd<u32>(ref + 0x2c), 0, 0, 0);
                 break;
@@ -719,6 +750,7 @@ std::unique_ptr<u32[]> g_native_ring;
 std::size_t g_native_at;
 constexpr std::size_t kNativeRingDwords = 1u << 20;
 std::atomic<u64> native_runs, native_draws;
+std::atomic<u64> walks_invalid; // chunks whose objects the model could not follow (Walk::Invalid)
 
 u64 NativeTable(const u32* dwords, u32 n) {
     if (!g_native_ring) {
@@ -1017,6 +1049,11 @@ void Report(double frames, double seconds) {
     const double tex = fetched[0].exchange(0) / frames, smp = fetched[1].exchange(0) / frames,
                  buf = fetched[2].exchange(0) / frames;
     const double runs = native_runs.exchange(0) / frames, drawn = native_draws.exchange(0) / frames;
+    if (const u64 n = walks_invalid.exchange(0)) {
+        std::printf("Native shadow: %llu chunk walks stopped at a null pass, shader or state object (the rest of "
+                    "those chunks not compared)\n",
+                    static_cast<unsigned long long>(n));
+    }
     if (GetMode() == Mode::Native) {
         std::printf("Native runs (B4S_NDRAW_NATIVE=1): %.1f runs/frame, %.1f draws/frame drawn from their objects "
                     "(compared below with the rest)\n",

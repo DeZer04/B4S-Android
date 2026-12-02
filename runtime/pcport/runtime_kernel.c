@@ -124,6 +124,11 @@ static _Atomic uint64_t sleep_calls, sleep_total_ns;
 void runtime_sleep_stats(uint64_t *calls, uint64_t *ns) {
     *calls=atomic_exchange(&sleep_calls,0); *ns=atomic_exchange(&sleep_total_ns,0);
 }
+/* B4S frame-gap report (gpu/shim/bbport_frame_gap.h): the same, never reset. */
+static _Atomic uint64_t sleep_calls_all, sleep_ns_all;
+void runtime_sleep_totals(uint64_t *calls, uint64_t *ns) {
+    *calls=atomic_load(&sleep_calls_all); *ns=atomic_load(&sleep_ns_all);
+}
 static int sleep_ns(uint64_t ns) {
     uint64_t elapsed;
 #ifdef _WIN32
@@ -142,6 +147,8 @@ static int sleep_ns(uint64_t ns) {
     elapsed=(uint64_t)((b.tv_sec-a.tv_sec)*1000000000+(b.tv_nsec-a.tv_nsec));
     atomic_fetch_add(&sleep_calls,1);
     atomic_fetch_add(&sleep_total_ns,elapsed);
+    atomic_fetch_add(&sleep_calls_all,1);
+    atomic_fetch_add(&sleep_ns_all,elapsed);
     runtime_wait_note(3,elapsed);
     return result;
 }

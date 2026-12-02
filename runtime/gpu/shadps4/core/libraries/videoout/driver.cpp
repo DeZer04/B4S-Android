@@ -14,6 +14,7 @@
 #include <dirent.h>
 #include <unistd.h>
 #include "common/assert.h"
+#include "bbport_frame_gap.h"
 #include "bbport_toggles.h"
 #include "bbport_frame_memory.h"
 #include "bbport_ndraw.h"
@@ -415,6 +416,7 @@ void VideoOutDriver::Flip(const Request& req) {
     // bbport: BB_FRAME_STATS=1 prints flip rate and frame time spread every 5 seconds.
     static const bool frame_stats = EmulatorSettingsImpl::Flag("BB_FRAME_STATS", false);
     if (frame_stats) {
+        BbFrameGap::OnFlip(); // B4S: "Frame gap:" lines for flips over 500 ms apart (bbport_frame_gap.h)
         using Clock = std::chrono::steady_clock;
         static Clock::time_point window_start = Clock::now(), last = window_start;
         static u32 frames;
@@ -452,6 +454,9 @@ void VideoOutDriver::Flip(const Request& req) {
             proc_flt = usage.ru_minflt;
         }
 #endif
+        static u64 last_k[3];
+        const u64 k_now[3] = {BbStats::k_resident_us.load(), BbStats::k_image_create_us.load(),
+                              BbStats::k_refresh_us.load()};
         const u64 t_now[6] = {BbStats::t_resident.load(), BbStats::t_protect.load(),
                               BbStats::t_image_create.load(), BbStats::t_refresh.load(),
                               BbStats::t_staging.load(), BbStats::t_host_wait.load()};
@@ -486,10 +491,12 @@ void VideoOutDriver::Flip(const Request& req) {
         }
         if (frame_ms > 40.0 && last_gpu_ns != 0) {
             std::printf("       ms in: resident %.1f, protect %.1f, image create %.1f, "
-                        "image refresh %.1f, staging %.1f, waiting for host copies %.1f\n",
+                        "image refresh %.1f, staging %.1f, waiting for host copies %.1f; of it in the kernel: "
+                        "resident %.1f, image create %.1f, image refresh %.1f\n",
                         (t_now[0] - last_t[0]) / 1e6, (t_now[1] - last_t[1]) / 1e6,
                         (t_now[2] - last_t[2]) / 1e6, (t_now[3] - last_t[3]) / 1e6,
-                        (t_now[4] - last_t[4]) / 1e6, (t_now[5] - last_t[5]) / 1e6);
+                        (t_now[4] - last_t[4]) / 1e6, (t_now[5] - last_t[5]) / 1e6,
+                        (k_now[0] - last_k[0]) / 1e3, (k_now[1] - last_k[1]) / 1e3, (k_now[2] - last_k[2]) / 1e3);
             std::printf("       GPU thread page faults %llu (process %llu), protection faults %llu; "
                         "protect calls %llu (%llu pages), of which write-revoking %llu (%llu pages)\n",
                         static_cast<unsigned long long>(minflt - last_minflt),
@@ -574,6 +581,7 @@ void VideoOutDriver::Flip(const Request& req) {
         last_proc_flt = proc_flt;
         last_sigf = sigf;
         std::copy(std::begin(t_now), std::end(t_now), std::begin(last_t));
+        std::copy(std::begin(k_now), std::end(k_now), std::begin(last_k));
         last_draws = draws;
         last_dispatches = dispatches;
         last_subs = subs;
@@ -590,6 +598,7 @@ void VideoOutDriver::Flip(const Request& req) {
         if (window >= 5.0) {
             const u32 compiles = Vulkan::g_bb_compiles.exchange(0);
             const u64 compile_ns = Vulkan::g_bb_compile_ns.exchange(0);
+            BbFrameGap::NoteCompilesTaken(compiles, compile_ns);
             const u64 direct = Vulkan::Scheduler::direct_recordings.exchange(0);
             const u64 faults = BbStats::tracker_faults.exchange(0);
             // GPU command thread CPU time per draw: comparable between builds even when the scene

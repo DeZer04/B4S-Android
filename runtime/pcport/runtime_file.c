@@ -15,6 +15,7 @@
 #include <limits.h>
 #include <pthread.h>
 #include <unistd.h>
+#include <time.h>
 #include <sys/stat.h>
 #ifdef B4S_ANDROID
 #include "pkgfs.h"
@@ -679,7 +680,7 @@ static int64_t pkg_read(File *f,void *buffer,uint64_t size,int64_t offset) {
     return n;
 }
 #endif
-static int64_t do_read(int fd,void *buffer,uint64_t size) {
+static int64_t do_read_untimed(int fd,void *buffer,uint64_t size) {
 #ifdef B4S_ANDROID
     { File *pf=get(fd); if (pf && pf->pk) return pkg_read(pf,buffer,size,-1); }
 #endif
@@ -702,7 +703,7 @@ static int64_t do_read(int fd,void *buffer,uint64_t size) {
     __atomic_add_fetch(&reads,1,__ATOMIC_RELAXED); __atomic_add_fetch(&bytes_read,(uint64_t)n,__ATOMIC_RELAXED);
     return n;
 }
-static int64_t do_pread(int fd,void *buffer,uint64_t size,int64_t offset) {
+static int64_t do_pread_untimed(int fd,void *buffer,uint64_t size,int64_t offset) {
 #ifdef B4S_ANDROID
     { File *pf=get(fd); if (pf && pf->pk) return offset<0 ? -EINVAL : pkg_read(pf,buffer,size,offset); }
 #endif
@@ -720,6 +721,28 @@ static int64_t do_pread(int fd,void *buffer,uint64_t size,int64_t offset) {
     }
     __atomic_add_fetch(&reads,1,__ATOMIC_RELAXED); __atomic_add_fetch(&bytes_read,(uint64_t)n,__ATOMIC_RELAXED);
     return n;
+}
+/* B4S frame-gap report (gpu/shim/bbport_frame_gap.h): guest file reads, counted and timed (wall). */
+static uint64_t total_reads, total_read_bytes, total_read_ns;
+static uint64_t read_clock_ns(void) {
+    struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return (uint64_t)t.tv_sec*1000000000ull+(uint64_t)t.tv_nsec;
+}
+static int64_t timed_read(int64_t n,uint64_t start) {
+    __atomic_add_fetch(&total_read_ns,read_clock_ns()-start,__ATOMIC_RELAXED);
+    __atomic_add_fetch(&total_reads,1,__ATOMIC_RELAXED);
+    if (n>0) __atomic_add_fetch(&total_read_bytes,(uint64_t)n,__ATOMIC_RELAXED);
+    return n;
+}
+static int64_t do_read(int fd,void *buffer,uint64_t size) {
+    const uint64_t start=read_clock_ns(); return timed_read(do_read_untimed(fd,buffer,size),start);
+}
+static int64_t do_pread(int fd,void *buffer,uint64_t size,int64_t offset) {
+    const uint64_t start=read_clock_ns(); return timed_read(do_pread_untimed(fd,buffer,size,offset),start);
+}
+void runtime_file_totals(uint64_t *reads_out,uint64_t *bytes_out,uint64_t *ns_out) {
+    *reads_out=__atomic_load_n(&total_reads,__ATOMIC_RELAXED);
+    *bytes_out=__atomic_load_n(&total_read_bytes,__ATOMIC_RELAXED);
+    *ns_out=__atomic_load_n(&total_read_ns,__ATOMIC_RELAXED);
 }
 /* Pages the GPU side keeps without access (data newer in VRAM, runtime_memory_trap reasons from
  * 16 up) would make the kernel's copy fail with EFAULT: a user-mode read of each page first goes

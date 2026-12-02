@@ -7,6 +7,9 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#ifndef _WIN32
+#include <sys/resource.h>
+#endif
 #ifdef _WIN32
 // engine (Windows): no signals. The loader's exception handler resumes the faulting thread
 // in bb_longjmp (src/compat_win.c: no unwinding through the faulting frames).
@@ -166,6 +169,28 @@ struct Timer {
                             .count(),
                         std::memory_order_relaxed);
     }
+};
+/// B4S: the kernel and user CPU time of this thread inside a Timer's scope (getrusage RUSAGE_THREAD, so only for
+/// the few scopes the stall diagnostics split: image create, image refresh, residency): where the GPU thread's
+/// kernel time at the battle start goes (driver allocations, page population). Microseconds.
+inline std::atomic<std::uint64_t> k_image_create_us{0}, k_refresh_us{0}, k_resident_us{0};
+struct SysTimer {
+    std::atomic<std::uint64_t>& total;
+    std::atomic<std::uint64_t>& kernel_us;
+    Timer timer{total};
+#if !defined(_WIN32) && defined(RUSAGE_THREAD)
+    std::uint64_t start_us = enabled ? Now() : 0;
+    static std::uint64_t Now() {
+        rusage usage{};
+        getrusage(RUSAGE_THREAD, &usage);
+        return std::uint64_t(usage.ru_stime.tv_sec) * 1000000 + std::uint64_t(usage.ru_stime.tv_usec);
+    }
+    ~SysTimer() {
+        if (enabled) {
+            kernel_us.fetch_add(Now() - start_us, std::memory_order_relaxed);
+        }
+    }
+#endif
 };
 /// Wall time the GPU command thread waited for guest submissions (ns).
 inline std::atomic<std::uint64_t> gpu_idle_ns{0};
