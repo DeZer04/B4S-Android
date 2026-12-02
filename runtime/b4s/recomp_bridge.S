@@ -23,7 +23,18 @@ b4s_recomp_host_call:
     lsl x10, x10, #3
     sub sp, sp, x10
     mov x20, x10
-    mov x11, #0
+    cmp x4, #8                  // the bridge always passes 8 words: four pairs instead of the loop
+    b.ne 0f
+    ldp x11, x12, [x3]
+    stp x11, x12, [sp]
+    ldp x11, x12, [x3, #16]
+    stp x11, x12, [sp, #16]
+    ldp x11, x12, [x3, #32]
+    stp x11, x12, [sp, #32]
+    ldp x11, x12, [x3, #48]
+    stp x11, x12, [sp, #48]
+    b 2f
+0:  mov x11, #0
 1:  cmp x11, x4
     b.hs 2f
     ldr x12, [x3, x11, lsl #3]

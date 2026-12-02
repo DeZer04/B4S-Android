@@ -183,8 +183,10 @@ extern "C" uintptr_t runtime_probe_image(uint64_t* size) {
   *size = kImageSize;
   return kBase;
 }
-extern "C" void* runtime_low_map(size_t size, int prot) {
-  void* p = mmap(reinterpret_cast<void*>(kBase + 0x100000), size, prot, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+extern "C" void* runtime_low_map(size_t size, int prot) { // after the image, as the runtime's allocator
+  static uint64_t next = kBase + 0x100000;
+  void* p = mmap(reinterpret_cast<void*>(next), size, prot, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+  next += (size + 0xFFFF) & ~uint64_t(0xFFFF);
   return p == MAP_FAILED ? nullptr : p;
 }
 
@@ -209,6 +211,9 @@ void Message(int error, const char* text) {
   printf("  %s %s\n", error ? "[bridge ERROR]" : "[bridge]", text);
   fflush(stdout);
 }
+uint64_t CallbackMarker(Thread*) {
+  return kMarker;
+}
 void RunCallback(Thread* T, uint64_t target) { // FEX's HandleCallback / CallbackReturn
   T->gregs[B4S_RSP] -= 16;
   Store64(T->gregs[B4S_RSP], kMarker);
@@ -219,8 +224,63 @@ void RunCallback(Thread* T, uint64_t target) { // FEX's HandleCallback / Callbac
 } // namespace backend
 
 namespace {
-// Runs the guest function at rip (its return address at [rsp]) as FEX would, including its ret; returns
-// where it returned to.
+uint64_t g_seen_mxcsr, g_seen_ymm3; // the guest state an escape continued with (snippet 0x3300)
+
+bool IsSnippet(uint64_t a) {
+  switch (a - kBase) {
+  case 0x3000: case 0x3100: case 0x3300: case 0x3400: case 0x3410: case 0x3500: case 0x3600: case 0x3700: case 0x2200:
+    return true;
+  default: return false;
+  }
+}
+
+// Guest code that is not recompiled: runs from rip to its ret; returns where that ret went.
+uint64_t Snippet(B4STestThread* T, uint64_t rip) {
+  switch (rip - kBase) {
+  case 0x3000: { // rdi *= 3 ; call 0x1000 (rsi = 1) ; flags = 0x8d3 ; ret
+    T->gregs[B4S_RDI] *= 3;
+    T->gregs[B4S_RSI] = 1;
+    Push(T, kBase + 0x3010);
+    CHECK_EQ(Guest(T, kBase + 0x1000), kBase + 0x3010);
+    T->flags = 0x8d3;
+    return Pop(T);
+  }
+  case 0x3100: // rax = [rsp+8] + [rsp+16] ; ret
+    T->gregs[B4S_RAX] = Load64(T->gregs[B4S_RSP] + 8) + Load64(T->gregs[B4S_RSP] + 16);
+    return Pop(T);
+  case 0x3300: // where 0x1e00 escapes: rax += 1000 ; ymm4[0] = 0x5555 ; ret
+    g_seen_mxcsr = T->mxcsr;
+    g_seen_ymm3 = T->ymm[3].u64[2];
+    T->gregs[B4S_RAX] += 1000;
+    T->ymm[4].u64[0] = 0x5555;
+    return Pop(T);
+  case 0x3400: // call 0x1e00 (its patched entry: native, which escapes) ; then 0x3410
+    Push(T, kBase + 0x3410);
+    return Guest(T, kBase + 0x1e00);
+  case 0x3410: // rax += 5 ; ret
+    T->gregs[B4S_RAX] += 5;
+    return Pop(T);
+  case 0x3500: { // rax = 7 ; ret 16
+    T->gregs[B4S_RAX] = 7;
+    const uint64_t to = Pop(T);
+    T->gregs[B4S_RSP] += 16;
+    return to;
+  }
+  case 0x3600: // ud2: FEX raises SIGILL, the runtime reports it and the game ends (the PS4 would crash too)
+    abort();
+  case 0x3700: // where 0x1e80 escapes: pop rbx ; rax = 0x77 ; ret
+    T->gregs[B4S_RBX] = Pop(T);
+    T->gregs[B4S_RAX] = 0x77;
+    return Pop(T);
+  case 0x2200: // 0x2200 runs under FEX (no variant matches the image): rax = 0xFE ; ret
+    T->gregs[B4S_RAX] = 0xFE;
+    return Pop(T);
+  default: CHECK(false, "no guest code there"); return 0;
+  }
+}
+
+// Runs the guest function at rip (its return address at [rsp]) as FEX would, including its ret, and the
+// guest code it returns into while that is code of the test; returns where execution left the test's code.
 uint64_t Guest(B4STestThread* T, uint64_t rip) {
   const auto* code = reinterpret_cast<const uint8_t*>(rip);
   uint64_t tramp = 0;
@@ -251,20 +311,17 @@ uint64_t Guest(B4STestThread* T, uint64_t rip) {
       return Pop(T); // the trampoline's ret
     }
     return T->rip; // continued at the return address directly
+  } else if (!memcmp(code, "\x48\x8D\xA4\x24\x00\x01\x00\x00\xFF\xA4\x24\x08\xFF\xFF\xFF", 15)) {
+    // the bridge's escape start: lea rsp, [rsp + 0x100] ; jmp qword ptr [rsp - 0xF8]
+    T->gregs[B4S_RSP] += 0x100;
+    rip = Load64(T->gregs[B4S_RSP] - 0xF8);
   }
-  switch (rip - kBase) {
-  case 0x3000: { // rdi *= 3 ; call 0x1000 (rsi = 1) ; flags = 0x8d3 ; ret
-    T->gregs[B4S_RDI] *= 3;
-    T->gregs[B4S_RSI] = 1;
-    Push(T, kBase + 0x3010);
-    CHECK_EQ(Guest(T, kBase + 0x1000), kBase + 0x3010);
-    T->flags = 0x8d3;
-    return Pop(T);
-  }
-  case 0x3100: // rax = [rsp+8] + [rsp+16] ; ret
-    T->gregs[B4S_RAX] = Load64(T->gregs[B4S_RSP] + 8) + Load64(T->gregs[B4S_RSP] + 16);
-    return Pop(T);
-  default: CHECK(false, "no guest code there"); return 0;
+  for (;;) {
+    const uint64_t next = Snippet(T, rip);
+    if (!IsSnippet(next)) {
+      return next;
+    }
+    rip = next;
   }
 }
 
@@ -303,6 +360,14 @@ void MakeImage() {
   memset(img + 0x1550, 0x90, 32);
   memset(img + 0x1c00, 0x90, 3);
   memset(img + 0x1d00, 0x90, 32);
+  for (uint64_t offset : {0x1e00, 0x1e10, 0x1e30, 0x1e40, 0x1e50, 0x1e60, 0x1e70, 0x1e80, 0x1f00}) {
+    memset(img + offset, 0x90, 8);
+  }
+  memset(img + 0x2000, 0x90, 32);
+  memset(img + 0x2100, 0x91, 32); // variant B's bytes
+  memset(img + 0x2200, 0x93, 32); // no candidate's bytes
+  memset(img + 0x2300, 0x90, 32); // the original
+  memset(img + 0x2400, 0x90, 32);
   memcpy(img + 0x9000, "Hello", 6);
   memcpy(img + 0x9010, "hELLO", 6);
   memcpy(img + 0x9020, "abd", 4);
@@ -343,6 +408,7 @@ void MakeBootFile(const char* path) {
 extern "C" const B4SRecompEntry b4s_recomp_table[];
 extern "C" const unsigned b4s_recomp_abi;
 extern "C" const B4SRecompSrcInfo b4s_recomp_src[];
+extern "C" const B4SRecompVariant b4s_recomp_variants[];
 #endif
 
 int main(int argc, char** argv) {
@@ -357,7 +423,10 @@ int main(int argc, char** argv) {
 #ifdef BRIDGE_TEST_STATIC
   (void)argc;
   (void)argv;
-  CHECK_EQ(b4s_recomp_bridge_load_table(b4s_recomp_table, b4s_recomp_abi, b4s_recomp_src, nullptr, "linked-in test module"), 0);
+  // TEST_ABI=2: the same module taken as an older one (its escapes must be fatal)
+  const unsigned abi = getenv("TEST_ABI") ? unsigned(atoi(getenv("TEST_ABI"))) : b4s_recomp_abi;
+  CHECK_EQ(b4s_recomp_bridge_load_table(b4s_recomp_table, abi, b4s_recomp_src, b4s_recomp_variants, nullptr,
+                                         "linked-in test module"), 0);
 #else
   if (argc < 2) {
     printf("usage: test_bridge <module.so>\n");
@@ -369,6 +438,19 @@ int main(int argc, char** argv) {
   unlink(boot);
   B4STestThread* T = NewThread();
 
+  if (getenv("TEST_ESCAPE_FATAL")) { // B4S_RECOMP_ESCAPE=fatal or a module before ABI 3: an escape stops the game
+    const pid_t child = fork();
+    if (!child) {
+      CallFromFex(T, kBase + 0x1e00);
+      _exit(0);
+    }
+    int status = 0;
+    waitpid(child, &status, 0);
+    CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT, "escape stops the game");
+    printf("%s: %d checks, %d failed (%s)\n", failures ? "FAILED" : "passed", checks, failures,
+           getenv("TEST_ABI") ? "ABI 2: escapes fatal" : "B4S_RECOMP_ESCAPE=fatal");
+    return failures ? 1 : 0;
+  }
   if (getenv("TEST_FUNCS")) { // B4S_RECOMP_FUNCS lists 0x1000 and 0x1500 (and an offset that is no function)
     CHECK_EQ(Code(0x1000), 0xE9);
     CHECK_EQ(Code(0x1500), 0xE9);
@@ -382,11 +464,13 @@ int main(int argc, char** argv) {
   }
 
   // Entry patches: jmp rel32 everywhere except the function whose bytes differ and the 3-byte one.
-  for (uint64_t offset : {0x1000, 0x1100, 0x1200, 0x1300, 0x1400, 0x1500, 0x1550, 0x1600, 0x1700, 0x1900, 0x1a00, 0x1b00, 0x1d00}) {
+  for (uint64_t offset : {0x1000, 0x1100, 0x1200, 0x1300, 0x1400, 0x1500, 0x1550, 0x1600, 0x1700, 0x1900, 0x1a00, 0x1b00, 0x1d00,
+                          0x1e00, 0x1e10, 0x1e30, 0x1e40, 0x1e50, 0x1e60, 0x1e70, 0x1e80, 0x1f00, 0x2000, 0x2100, 0x2300, 0x2400}) {
     CHECK_EQ(Code(offset), 0xE9);
   }
   CHECK_EQ(Code(0x1800), 0x90);
   CHECK_EQ(Code(0x1c00), 0x90);
+  CHECK_EQ(Code(0x2200), 0x93); // no variant matches: no entry patch
 
   // 1. a leaf from FEX: arguments, rax, the registers the trampoline pushed, flags, ymm untouched
   T->gregs[B4S_RDI] = 5;
@@ -491,6 +575,106 @@ int main(int argc, char** argv) {
   CallFromFex(T, kBase + 0x1d00);
   CHECK(int32_t(T->gregs[B4S_RAX]) > 0, "strcasecmp(Hello, abd) > 0");
 
+  // 12. escapes: the guest state at the escape (rounding, ymm) reaches FEX and comes back
+  //  a. from FEX straight into 0x1e00, which escapes: FEX goes on at 0x3300 and returns to the caller
+  T->gregs[B4S_RDI] = 3;
+  CallFromFex(T, kBase + 0x1e00);
+  CHECK_EQ(T->gregs[B4S_RAX], 6 + 1000);
+  CHECK_EQ(g_seen_mxcsr, 0x3F80);
+  CHECK_EQ(g_seen_ymm3, 0x1234);
+  CHECK_EQ(T->mxcsr, 0x3F80);
+  CHECK_EQ(T->ymm[4].u64[0], 0x5555);
+  T->mxcsr = 0x1F80;
+  T->ymm[4].u64[0] = 0;
+  //  b. 0x1e00 dispatched by native 0x1e10: FEX runs the rest of 0x1e00, 0x1e10 goes on natively
+  g_seen_mxcsr = 0;
+  CallFromFex(T, kBase + 0x1e10);
+  CHECK_EQ(T->gregs[B4S_RAX], 6 + 1000 + 1);
+  CHECK_EQ(g_seen_mxcsr, 0x3F80);
+  CHECK_EQ(T->gregs[B4S_R8], 0x5555); // FEX's ymm4 back in the native caller
+  T->mxcsr = 0x1F80;
+  //  c. through a direct call: 0x1e40 dispatches 0x1e30, which calls 0x1e00 directly; FEX runs only the rest
+  //     of 0x1e00, then 0x1e30 and 0x1e40 go on natively
+  T->gregs[B4S_R9] = 0;
+  CallFromFex(T, kBase + 0x1e40);
+  CHECK_EQ(T->gregs[B4S_RAX], 6 + 1000 + 10 + 1);
+  CHECK_EQ(T->gregs[B4S_R9], 0x1e30);
+  T->mxcsr = 0x1F80;
+  //  d. the escaped function returns with ret 16 (its two stack arguments): rsp as x86 leaves it
+  CallFromFex(T, kBase + 0x1e60);
+  CHECK_EQ(T->gregs[B4S_RAX], 8);
+  //  e. nested: native 0x1f00 -> FEX (0x3400) -> native 0x1e00 (patched entry), which escapes
+  CallFromFex(T, kBase + 0x1f00);
+  CHECK_EQ(T->gregs[B4S_RAX], 6 + 1000 + 5 + 1);
+  T->mxcsr = 0x1F80;
+  //  f. an escape below the entry rsp (0x1e80 pushed rbx): from FEX, and dispatched by 0x1200
+  const uint64_t rsp0 = T->gregs[B4S_RSP];
+  T->gregs[B4S_RBX] = 0xB0B0;
+  CallFromFex(T, kBase + 0x1e80);
+  CHECK_EQ(T->gregs[B4S_RAX], 0x77);
+  CHECK_EQ(T->gregs[B4S_RBX], 0xB0B0);
+  CHECK_EQ(T->gregs[B4S_RSP], rsp0);
+  T->gregs[B4S_RDX] = kBase + 0x1e80;
+  CallFromFex(T, kBase + 0x1200);
+  CHECK_EQ(T->gregs[B4S_RAX], 0x77 + 1);
+  CHECK_EQ(T->gregs[B4S_RBX], 0xB0B0);
+  CHECK_EQ(T->gregs[B4S_RSP], rsp0);
+  //  g. an escape without escape_rsp (a contract break) stops the game
+  {
+    const pid_t child = fork();
+    if (!child) {
+      CallFromFex(T, kBase + 0x1600);
+      _exit(0);
+    }
+    int status = 0;
+    waitpid(child, &status, 0);
+    CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT, "an escape without escape_rsp is fatal");
+  }
+
+  // 13. x87 (ABI 2): FEX's stack comes into the context and back; registers are copied only while it holds
+  //     something
+  T->fcw = 0x027F;
+  T->ftw = 0x80;            // R7 holds st(0)
+  T->fsw = 7 << 11;         // TOP = 7
+  memset(T->mm[7], 0, 16);
+  T->mm[7][7] = 0x80;       // 1.0: mantissa 0x8000000000000000, exponent 0x3FFF
+  T->mm[7][8] = 0xFF;
+  T->mm[7][9] = 0x3F;
+  T->x87_register_copies = 0;
+  CallFromFex(T, kBase + 0x2000);
+  CHECK_EQ(T->gregs[B4S_RAX], 0x027F);
+  CHECK_EQ(T->gregs[B4S_RDX], 0x80);
+  CHECK_EQ(T->gregs[B4S_R8], 0x8000000000000000ull);
+  CHECK_EQ(T->gregs[B4S_R9], 7);
+  CHECK_EQ(T->fcw, 0x037F);
+  CHECK_EQ(T->ftw, 0);
+  CHECK_EQ((T->fsw >> 11) & 7, 0);
+  CHECK_EQ(T->x87_register_copies, 1); // in (the stack held st(0)), not out (empty again)
+  CallFromFex(T, kBase + 0x1000);
+  CHECK_EQ(T->x87_register_copies, 1);
+
+  // 14. patched variants: 0x2100 runs variant B (the image has its bytes), 0x2200 none (FEX), 0x2300 the original
+  CallFromFex(T, kBase + 0x2100);
+  CHECK_EQ(T->gregs[B4S_RAX], 0xB);
+  T->gregs[B4S_RDX] = kBase + 0x2100;
+  CallFromFex(T, kBase + 0x1200);
+  CHECK_EQ(T->gregs[B4S_RAX], 0xB + 1);
+  T->gregs[B4S_RDX] = kBase + 0x2200;
+  CallFromFex(T, kBase + 0x1200);
+  CHECK_EQ(T->gregs[B4S_RAX], 0xFE + 1);
+  CallFromFex(T, kBase + 0x2300);
+  CHECK_EQ(T->gregs[B4S_RAX], 0x2300);
+
+  // 15. b4s_recomp_call with a context whose runtime is NULL: a native and a FEX target
+  T->gregs[B4S_RDI] = 40;
+  T->gregs[B4S_RSI] = 2;
+  T->gregs[B4S_RDX] = kBase + 0x1000;
+  CallFromFex(T, kBase + 0x2400);
+  CHECK_EQ(T->gregs[B4S_RAX], 42 + 1);
+  T->gregs[B4S_RDX] = kBase + 0x2200;
+  CallFromFex(T, kBase + 0x2400);
+  CHECK_EQ(T->gregs[B4S_RAX], 0xFE + 1);
+
   // 10. another thread (its own bridge data)
   std::thread([] {
     B4STestThread* T2 = NewThread();
@@ -500,15 +684,15 @@ int main(int argc, char** argv) {
   }).join();
   g_hle_thread = T;
 
-  // 11. an escape stops the process with its message
+  // 11. an escape into a ud2 (FEX: SIGILL, a fatal report) still ends the game
   const pid_t child = fork();
   if (!child) {
-    CallFromFex(T, kBase + 0x1600);
+    CallFromFex(T, kBase + 0x1e70);
     _exit(0);
   }
   int status = 0;
   waitpid(child, &status, 0);
-  CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT, "escape aborts");
+  CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT, "ud2 after an escape is fatal");
 
   printf("%s: %d checks, %d failed\n", failures ? "FAILED" : "passed", checks, failures);
   return failures ? 1 : 0;

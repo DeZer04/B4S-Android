@@ -127,6 +127,19 @@ typedef struct B4SRecompSrcInfo {
 } B4SRecompSrcInfo;
 #endif
 extern const B4SRecompSrcInfo b4s_recomp_src[] __attribute__((visibility("default")));
+#ifndef B4S_RECOMP_VARIANT_DEFINED
+#define B4S_RECOMP_VARIANT_DEFINED
+/* Optional (runtime/b4s/recomp_bridge.h): lifts of functions as boot patch files leave them; the runtime
+ * picks per offset the candidate whose hash matches the loaded image. */
+typedef struct B4SRecompVariant {
+    uint64_t image_offset;
+    uint32_t size;
+    uint32_t fnv1a;
+    void (*fn)(B4SRecompCtx *c);
+    const char *label;
+} B4SRecompVariant;
+#endif
+extern const B4SRecompVariant b4s_recomp_variants[] __attribute__((visibility("default")));
 EOF
 cat > "$OBJ/glue.c.new" <<'EOF'
 /* tools/recomp/build_module.sh: the runtime's entry points, bound after dlopen (runtime/b4s/recomp_bridge.cpp). */
@@ -175,7 +188,7 @@ if [ -n "${EXCLUDE:-}" ]; then
     x=$(printf '%x' "$((16#${x#0x}))")
     [ -n "${SEEN[$x]:-}" ] && continue
     SEEN[$x]=1
-    def=$(grep -l -x "void g_$x(B4SRecompCtx \*c)" "$SRC"/*.c | head -1)
+    def=$(grep -l -x "void g_$x(B4SRecompCtx \*c)" "$SRC"/*.c | head -1 || true)
     if [ -z "$def" ]; then echo "EXCLUDE: g_$x is not defined in $SRC (skipped)"; continue; fi
     EDITS[$def]+="s/^void g_$x\\(B4SRecompCtx \\*c\\)\$/void g_${x}__lifted(B4SRecompCtx *c)/;"
     stubs+=$'\n'"void g_$x(B4SRecompCtx *c) { b4s_recomp_call(c, B4S_RECOMP_IMAGE_BASE + 0x${x}ull); }"
@@ -193,14 +206,20 @@ if [ -n "${EXCLUDE:-}" ]; then
 import re, sys
 src, dst, drop = sys.argv[1], sys.argv[2], {int(x, 16) for x in sys.argv[3:]}
 lines = open(src).read().split('\n')
-out, block, index, gone, removed = [], None, 0, set(), 0
+out, block, index, gone, removed, removed_variants = [], None, 0, set(), 0, 0
 for line in lines:
     if re.search(r'\bb4s_recomp_table\s*\[\]', line):
         block, index = 'table', 0
     elif re.search(r'\bb4s_recomp_src\s*\[\]', line):
         block, index = 'src', 0
+    elif re.search(r'\bb4s_recomp_variants\s*\[\]', line):
+        block, index = 'variants', 0
     elif block and line.strip().startswith('};'):
         block = None
+    elif block == 'variants' and (m := re.match(r'\s*\{\s*0x([0-9a-fA-F]+)(?:ull|ULL|u)?\s*,', line)):
+        if int(m.group(1), 16) in drop: # an excluded offset's patched variants go too
+            removed_variants += 1
+            continue
     elif block == 'table' and (m := re.match(r'\s*\{0x([0-9a-f]+)ull, g_[0-9a-f]+\},', line)):
         index += 1
         if int(m.group(1), 16) in drop:
@@ -215,7 +234,7 @@ for line in lines:
 text = '\n'.join(out)
 text = re.sub(r'(const unsigned b4s_recomp_count = )(\d+);', lambda m: f'{m.group(1)}{int(m.group(2)) - removed};', text)
 open(dst, 'w').write(text)
-print(f'EXCLUDE: table.c without {removed} entries (b4s_recomp_table and b4s_recomp_src)')
+print(f'EXCLUDE: table.c without {removed} entries (b4s_recomp_table and b4s_recomp_src) and {removed_variants} patched variants')
 PY
   cmp -s "$out.new" "$out" 2>/dev/null && rm "$out.new" || mv "$out.new" "$out"
   for i in "${!SOURCES[@]}"; do [ "${SOURCES[$i]}" = "$table" ] && SOURCES[$i]=$out; done

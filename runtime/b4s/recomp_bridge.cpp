@@ -25,8 +25,18 @@
 // Nesting (native -> FEX -> native -> ...) works because every native activation has its own context on
 // the host stack and the FEX state is only read at entries and written at exits, in LIFO order.
 //
-// B4S_RECOMP_STATS=1 adds per-function entry counts and the guest targets native code calls into FEX for
-// to the 10 s report line.
+// Escapes (b4s_recomp_escape(c, rip), ABI 3): the generated code reached something it cannot run, with
+// every register and flag written back to c and c->escape_rsp = the escaping function's entry rsp (its
+// return address at [escape_rsp]). FEX runs from rip with c's state until the function returns, i.e. pops
+// the callback-return marker put in place of that return address; c then holds the state after the return
+// and the generated function returns to its native caller, which goes on natively. Modules before ABI 3
+// set no escape_rsp: their escapes stop the game, as does B4S_RECOMP_ESCAPE=fatal.
+//
+// Contexts from ABI 2 on carry the x87 state; it is copied to and from FEX's (80-bit registers, FCW, FSW, tags)
+// at every transition, the registers only while the stack holds something.
+//
+// B4S_RECOMP_STATS=1 adds per-function entry counts, the guest targets native code calls into FEX for and
+// the escape addresses to the 10 s report line.
 #include "recomp_bridge.h"
 
 #include "b4s_cpu.h"
@@ -92,13 +102,134 @@ inline uint64_t& FsBase(Thread* T) {
 inline uint64_t& CallRetSp(Thread* T) {
   return State(T).callret_sp;
 }
+// Flags: FEX's ReconstructCompactedEFLAGS / SetFlagsFromCompactedEFLAGS (Core.cpp) loop over 32 bits through a
+// switch: ~500 arm64 instructions per set, half of a FEX -> native -> FEX round trip (tools/recomp/bridge_test/
+// fex profile). The same conversion inline: bytes flags[i] for the plain bits, CF ZF SF OF packed into the
+// 32-bit NZCV word at flags[24] (CF inverted), PF and AF in pf_raw / af_raw, DF as 0xff / 1. The NZCV bit
+// positions are FEX-internal (IndexNZCV): ProbeFlags finds them with the accessors at the first entry and
+// checks the inline versions against them; any difference keeps the accessors.
+inline int g_flags_inline = -1; // -1 not probed, 0 accessors, 1 inline
+inline uint32_t g_nzcv_of, g_nzcv_cf, g_nzcv_zf, g_nzcv_sf;
+// The bytes FEX reads (and the probe compares): 1 (reserved), 3, 5, 8 (TF), 9 (IF), 10 (DF), 12..23 (IOPL..ID,
+// for pushf/popf), the NZCV word 24..27, pf_raw, af_raw. Set's other bytes (0 2 4 6 7 11: not written by FEX's
+// own Set either; 28..31) are never read.
+inline void SetFlagsInline(Thread* T, uint32_t e) {
+  auto& S = State(T);
+  uint8_t* f = S.flags;
+  f[1] = 1;
+  f[3] = (e >> 3) & 1;
+  f[5] = (e >> 5) & 1;
+  f[8] = (e >> 8) & 1;
+  f[9] = 1;
+  f[10] = (e & (1u << 10)) ? 0xff : 1;
+  uint64_t mid; // bytes 12..19 from bits 12..19, 20..23 from 20..23
+  const uint64_t spread = 0x0002040810204081ull;
+  mid = (((e >> 12) & 0x7F) * spread & 0x0101010101010101ull) | (uint64_t((e >> 19) & 1) << 56);
+  memcpy(&f[12], &mid, 8);
+  f[20] = (e >> 20) & 1;
+  f[21] = (e >> 21) & 1;
+  f[22] = (e >> 22) & 1;
+  f[23] = (e >> 23) & 1;
+  S.af_raw = (e & (1u << 4)) ? 1u << 4 : 0;
+  S.pf_raw = (e & (1u << 2)) ? 0 : 1;
+  const uint32_t nzcv = ((e & (1u << 11)) ? g_nzcv_of : 0) | ((e & 1u) ? 0 : g_nzcv_cf) | ((e & (1u << 6)) ? g_nzcv_zf : 0) |
+                        ((e & (1u << 7)) ? g_nzcv_sf : 0);
+  memcpy(&f[24], &nzcv, 4);
+}
+inline uint32_t FlagsInline(Thread* T) {
+  const auto& S = State(T);
+  const uint8_t* f = S.flags;
+  uint64_t mid; // bytes 12..19: the low bit of each into bits 12..19
+  memcpy(&mid, &f[12], 8);
+  uint32_t e = uint32_t(((mid & 0x0101010101010101ull) * 0x0102040810204080ull) >> 56) << 12;
+  e |= uint32_t(f[1]) << 1 | uint32_t(f[3]) << 3 | uint32_t(f[5]) << 5 | uint32_t(f[8] & 1) << 8 | uint32_t(f[9]) << 9 |
+       uint32_t(f[20]) << 20 | uint32_t(f[21]) << 21 | uint32_t(f[22]) << 22 | uint32_t(f[23]) << 23;
+  uint32_t nzcv;
+  memcpy(&nzcv, &f[24], 4);
+  e |= (nzcv & g_nzcv_of) ? 1u << 11 : 0;
+  e |= (nzcv & g_nzcv_cf) ? 0 : 1u;
+  e |= (nzcv & g_nzcv_zf) ? 1u << 6 : 0;
+  e |= (nzcv & g_nzcv_sf) ? 1u << 7 : 0;
+  const uint32_t pf = S.pf_raw & 0xff;
+  e |= uint32_t(__builtin_popcount(pf ^ 1) & 1) << 2;
+  e |= ((S.af_raw ^ pf) & (1u << 4)) ? 1u << 4 : 0;
+  e |= (f[10] & 0x80) ? 1u << 10 : 0;
+  return e;
+}
 inline uint32_t Flags(Thread* T) {
+  if (g_flags_inline == 1) [[likely]] {
+    return FlagsInline(T);
+  }
   return T->CTX->ReconstructCompactedEFLAGS(T, false, nullptr, 0);
 }
 inline void SetFlags(Thread* T, uint32_t flags) {
+  if (g_flags_inline == 1) [[likely]] {
+    SetFlagsInline(T, flags);
+    return;
+  }
   T->CTX->SetFlagsFromCompactedEFLAGS(T, flags);
 }
-inline void Vectors(Thread* T, B4SVec* ymm) {
+// Run once on a thread whose state is spilled (an entry from FEX); leaves its flags as they were.
+inline void ProbeFlags(Thread* T) {
+  auto& S = State(T);
+  const auto save = [&](uint8_t* out) {
+    memcpy(out, S.flags, sizeof S.flags);
+    memcpy(out + sizeof S.flags, &S.pf_raw, 4);
+    memcpy(out + sizeof S.flags + 4, &S.af_raw, 4);
+  };
+  const auto load = [&](const uint8_t* in) {
+    memcpy(S.flags, in, sizeof S.flags);
+    memcpy(&S.pf_raw, in + sizeof S.flags, 4);
+    memcpy(&S.af_raw, in + sizeof S.flags + 4, 4);
+  };
+  uint8_t saved[sizeof S.flags + 8], a[sizeof S.flags + 8], b[sizeof S.flags + 8];
+  save(saved);
+  // what FEX reads: flag bytes 1 3 5 8 9 10 12..27, then pf_raw and af_raw (after the 48 flag bytes)
+  static const uint8_t kCompared[] = {1, 3, 5, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27,
+                                      48, 49, 50, 51, 52, 53, 54, 55};
+  const auto same = [&] {
+    for (const uint8_t i : kCompared) {
+      if (a[i] != b[i]) {
+        return false;
+      }
+    }
+    return true;
+  };
+  const auto nzcv_for = [&](uint32_t e) {
+    T->CTX->SetFlagsFromCompactedEFLAGS(T, e);
+    uint32_t w;
+    memcpy(&w, &S.flags[24], 4);
+    return w;
+  };
+  const uint32_t none = nzcv_for(0x202);
+  g_nzcv_of = none ^ nzcv_for(0x202 | 1u << 11);
+  g_nzcv_cf = none ^ nzcv_for(0x202 | 1u);
+  g_nzcv_zf = none ^ nzcv_for(0x202 | 1u << 6);
+  g_nzcv_sf = none ^ nzcv_for(0x202 | 1u << 7);
+  bool ok = __builtin_popcount(g_nzcv_of) == 1 && __builtin_popcount(g_nzcv_cf) == 1 && __builtin_popcount(g_nzcv_zf) == 1 &&
+            __builtin_popcount(g_nzcv_sf) == 1;
+  // Every combination of CF PF AF ZF SF OF, with and without DF and TF, and a few other bits.
+  for (uint32_t m = 0; ok && m < 256; ++m) {
+    const uint32_t e = 0x202 | (m & 1) | (m & 2) << 1 | (m & 4) << 2 | (m & 8) << 3 | (m & 16) << 3 | (m & 32) << 6 |
+                       (m & 64) << 4 | (m & 128) << 1 | ((m & 3) == 3 ? 0x240000u : 0) | ((m & 12) == 12 ? 0x9000u : 0);
+    load(saved);
+    T->CTX->SetFlagsFromCompactedEFLAGS(T, e);
+    save(a);
+    const uint32_t ga = T->CTX->ReconstructCompactedEFLAGS(T, false, nullptr, 0);
+    load(saved);
+    SetFlagsInline(T, e);
+    save(b);
+    ok = same() && (FlagsInline(T) & 0xFFFFFF) == (ga & 0xFFFFFF) && (ga & 0xDD5) == (e & 0xDD5);
+  }
+  load(saved);
+  g_flags_inline = ok ? 1 : 0;
+}
+// ymm: FEX keeps them in xmm.sse.data (low halves) + avx_high (upper halves) on hosts without 256-bit SVE,
+// in xmm.avx.data otherwise. VectorLayout() finds out once through FEX's own accessors (a pattern set with
+// SetXMMRegistersFromState, looked for in the state, the registers put back); then the copies are plain
+// 512-byte copies instead of the virtual accessors with temporary arrays. 0 = unknown: the accessors.
+inline int g_vector_layout = -1; // -1 not probed, 0 accessors, 1 sse + avx_high, 2 avx
+inline void VectorsSlow(Thread* T, B4SVec* ymm) {
   __uint128_t low[16] = {}, high[16] = {};
   T->CTX->ReconstructXMMRegisters(T, low, high);
   for (int i = 0; i < 16; ++i) {
@@ -106,13 +237,93 @@ inline void Vectors(Thread* T, B4SVec* ymm) {
     memcpy(ymm[i].u8 + 16, &high[i], 16);
   }
 }
-inline void SetVectors(Thread* T, const B4SVec* ymm) {
+inline void SetVectorsSlow(Thread* T, const B4SVec* ymm) {
   __uint128_t low[16], high[16];
   for (int i = 0; i < 16; ++i) {
     memcpy(&low[i], ymm[i].u8, 16);
     memcpy(&high[i], ymm[i].u8 + 16, 16);
   }
   T->CTX->SetXMMRegistersFromState(T, low, high);
+}
+inline void ProbeVectorLayout(Thread* T) {
+  B4SVec saved[16], pattern[16];
+  VectorsSlow(T, saved);
+  for (int i = 0; i < 16; ++i) {
+    for (int j = 0; j < 32; ++j) {
+      pattern[i].u8[j] = uint8_t(0x11 * i + j + 1);
+    }
+  }
+  SetVectorsSlow(T, pattern);
+  auto& S = State(T);
+  bool sse = true, avx = true;
+  for (int i = 0; i < 16; ++i) {
+    sse = sse && !memcmp(S.xmm.sse.data[i], pattern[i].u8, 16) && !memcmp(S.avx_high[i], pattern[i].u8 + 16, 16);
+    avx = avx && !memcmp(S.xmm.avx.data[i], pattern[i].u8, 32);
+  }
+  SetVectorsSlow(T, saved);
+  g_vector_layout = sse ? 1 : avx ? 2 : 0;
+}
+inline void Vectors(Thread* T, B4SVec* ymm) {
+  auto& S = State(T);
+  if (g_vector_layout == 1) [[likely]] {
+    for (int i = 0; i < 16; ++i) {
+      memcpy(ymm[i].u8, S.xmm.sse.data[i], 16);
+      memcpy(ymm[i].u8 + 16, S.avx_high[i], 16);
+    }
+  } else if (g_vector_layout == 2) {
+    memcpy(ymm, S.xmm.avx.data, 16 * 32);
+  } else {
+    VectorsSlow(T, ymm);
+  }
+}
+inline void SetVectors(Thread* T, const B4SVec* ymm) {
+  auto& S = State(T);
+  if (g_vector_layout == 1) [[likely]] {
+    for (int i = 0; i < 16; ++i) {
+      memcpy(S.xmm.sse.data[i], ymm[i].u8, 16);
+      memcpy(S.avx_high[i], ymm[i].u8 + 16, 16);
+    }
+  } else if (g_vector_layout == 2) {
+    memcpy(S.xmm.avx.data, ymm, 16 * 32);
+  } else {
+    SetVectorsSlow(T, ymm);
+  }
+}
+// x87 (ABI 2): FEX keeps the physical registers in mm[8] (80 bits in the low 10 bytes of 16), FCW and the
+// abridged tags in their own fields, TOP and C0..C3, IE as flag bytes (OpcodeDispatcher ReconstructFSW).
+namespace X86F = FEXCore::X86State;
+inline uint8_t X87Tags(Thread* T) {
+  return State(T).AbridgedFTW;
+}
+inline void X87Load(Thread* T, B4SX87& x, bool regs) {
+  auto& S = State(T);
+  const uint8_t* f = S.flags;
+  x.fcw = S.FCW;
+  x.ftw = S.AbridgedFTW;
+  x.fsw = uint16_t((f[X86F::X87FLAG_TOP_LOC] & 7) << 11 | (f[X86F::X87FLAG_C0_LOC] & 1) << 8 | (f[X86F::X87FLAG_C1_LOC] & 1) << 9 |
+                   (f[X86F::X87FLAG_C2_LOC] & 1) << 10 | (f[X86F::X87FLAG_C3_LOC] & 1) << 14 | (f[X86F::X87FLAG_IE_LOC] & 1));
+  if (regs) {
+    memcpy(x.r, S.mm, sizeof x.r);
+  }
+}
+inline void X87Store(Thread* T, const B4SX87& x, bool regs) {
+  auto& S = State(T);
+  uint8_t* f = S.flags;
+  S.FCW = x.fcw;
+  S.AbridgedFTW = x.ftw;
+  f[X86F::X87FLAG_TOP_LOC] = (x.fsw >> 11) & 7;
+  f[X86F::X87FLAG_C0_LOC] = (x.fsw >> 8) & 1;
+  f[X86F::X87FLAG_C1_LOC] = (x.fsw >> 9) & 1;
+  f[X86F::X87FLAG_C2_LOC] = (x.fsw >> 10) & 1;
+  f[X86F::X87FLAG_C3_LOC] = (x.fsw >> 14) & 1;
+  f[X86F::X87FLAG_IE_LOC] = x.fsw & 1;
+  if (regs) {
+    memcpy(S.mm, x.r, sizeof x.r);
+  }
+}
+// What HandleCallback's guest code returns to (cpu_fex.cpp g_cbret, the 0F 3E callback-return marker).
+inline uint64_t CallbackMarker(Thread* T) {
+  return T->CurrentFrame->Pointers.ThunkCallbackRet;
 }
 // Runs guest code at target until it returns to the callback-return marker HandleCallback pushes
 // (rsp - 16; the marker at the new rsp); afterwards rsp is the callee's after its ret, plus 8.
@@ -143,6 +354,10 @@ constexpr uint32_t kTrampRet = 11;       // the trampoline's ret, right after th
 constexpr uint64_t kStackArgsCopied = 8; // as cpu_fex.cpp: SysV stack words passed on beyond x6/x7
 constexpr uint32_t kMaxDepth = 2048;     // native activations entered from FEX, nested, per thread
 constexpr uint32_t kMaxEntries = B4S_RECOMP_ENTRY_MASK + 1;
+// An escape resumed under FEX starts through the helper below the guest's red zone: HandleCallback's marker
+// at rsp - kEscapeGap, the escape address at rsp - kEscapeGap + 8, the 128-byte red zone untouched.
+constexpr uint64_t kEscapeGap = 0x100;
+constexpr uint32_t kHelperEscape = 0; // offset of the escape helper in the helper page
 
 void Log(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 void Log(const char* fmt, ...) {
@@ -177,9 +392,12 @@ void Warn(const char* fmt, ...) {
 
 struct Entry {
   uint64_t guest; // the function's guest (= host) address
-  B4SRecompFn fn;
+  B4SRecompFn fn; // the chosen version (original or variant); nullptr = none matches the image: FEX
   uint64_t tramp; // its trampoline; 0 when its entry is not patched
-  uint32_t size;  // bytes (b4s_recomp_src), 0 when unknown
+  uint32_t size;  // bytes hashed (b4s_recomp_src or the variant), 0 when unknown
+  uint32_t fnv1a;
+  bool checked;   // the hash was compared with the loaded image already (variant choice)
+  const char* variant; // the chosen variant's label, nullptr for the original
   std::atomic<uint32_t> odd_returns;
 };
 
@@ -204,14 +422,18 @@ struct Module {
   uint64_t image = 0, image_size = 0;
   std::vector<Range> mappings; // the image's mappings and their protection when the module was loaded
   uint64_t tramp_lo = 0, tramp_hi = 0;
+  uint64_t helper = 0; // guest-code helper page (the escape start)
   uintptr_t text_lo = 0, text_hi = 0;
   size_t page = 4096;
+  unsigned abi = 0;
+  bool x87 = false;    // ABI 2: contexts carry the x87 state
+  bool resume = false; // ABI 3: escapes resume under FEX (B4S_RECOMP_ESCAPE=fatal, or older modules: they stop)
 } g;
 
 // Per-thread counters for the 10 s report (one writer, read racily), never freed: the reporter may
 // still read a thread's counters after it ended.
 struct Counters {
-  std::atomic<uint64_t> entries, native_calls, hle_calls, fex_calls, max_depth;
+  std::atomic<uint64_t> entries, native_calls, hle_calls, fex_calls, max_depth, escapes;
 };
 constexpr size_t kCountedThreads = 1024;
 std::atomic<Counters*> g_counters[kCountedThreads];
@@ -226,7 +448,7 @@ std::atomic<uint64_t> g_unaligned, g_unaligned_pc; // SIGBUS emulations in nativ
 bool g_stats; // B4S_RECOMP_STATS=1
 std::atomic<uint64_t>* g_entry_counts;
 std::mutex g_fex_targets_mutex;
-std::unordered_map<uint64_t, uint64_t> g_fex_targets;
+std::unordered_map<uint64_t, uint64_t> g_fex_targets, g_escape_sites; // under g_fex_targets_mutex
 
 // The linked modules' function exports the game imports (libc.prx with native_libc), from the boot file's
 // binding table: for names in the reports, and for HostRoutes.
@@ -411,6 +633,9 @@ void ToGuest(Thread* T, const B4SRecompCtx& c) {
     backend::WriteFPCR(want);
   }
   backend::FsBase(T) = c.fs_base;
+  if (g.x87) { // control, status and tags always (a few bytes), the registers only while something is on the stack
+    backend::X87Store(T, c.x87, c.x87.ftw != 0);
+  }
 }
 
 // c from the FEX state (returns from FEX); rsp is the caller's business.
@@ -420,6 +645,15 @@ void FromGuest(Thread* T, B4SRecompCtx& c) {
   backend::Vectors(T, c.ymm);
   c.mxcsr = backend::Mxcsr(T);
   c.fs_base = backend::FsBase(T);
+  if (g.x87) {
+    backend::X87Load(T, c.x87, backend::X87Tags(T) != 0);
+  }
+}
+
+// A fresh context's x87 state (FNINIT): what an ABI 1 module sees, and an ABI 2 one before the first copy.
+inline void X87Reset(B4SX87& x) {
+  memset(&x, 0, sizeof x);
+  x.fcw = 0x037F;
 }
 
 const CallCache& Classify(BridgeThread& bt, uint64_t target) {
@@ -524,6 +758,40 @@ void CallGuest(BridgeThread& bt, B4SRecompCtx* c, uint64_t target) {
   backend::CallRetSp(T) = callret;                 // FEX's call-ret stack pointer as the outer syscall left it
 }
 
+// An escape: FEX runs from rip with c's state until the escaping function returns, i.e. pops the
+// callback-return marker put in place of its return address at [escape_rsp]. FEX has to start at rip with
+// rsp exactly c's, but HandleCallback pushes the marker 16 bytes below the rsp it is given and starts at its
+// target: the target is the helper
+//     lea rsp, [rsp + 0x100] ; jmp qword ptr [rsp - 0xF8]
+// with the marker and the escape address placed below the guest's red zone (kEscapeGap).
+void ResumeInGuest(BridgeThread& bt, B4SRecompCtx* c, uint64_t rip, uint64_t escape_rsp) {
+  Thread* T = bt.T;
+  const uint64_t sp = c->gpr[B4S_RSP];
+  auto* slot = reinterpret_cast<uint64_t*>(escape_rsp);
+  const uint64_t return_address = *slot;
+  const uint64_t callret = backend::CallRetSp(T);
+  *slot = backend::CallbackMarker(T);
+  memcpy(reinterpret_cast<void*>(sp - kEscapeGap + 8), &rip, 8); // where the helper's jmp reads it
+  ToGuest(T, *c);
+  backend::Gregs(T)[B4S_RSP] = sp - kEscapeGap + 16; // HandleCallback: rsp - 16 = sp - kEscapeGap, the marker there
+  const uint64_t outer_fn = b4s_recomp_native_fn;
+  b4s_recomp_native_fn = 0;
+  backend::RunCallback(T, g.helper + kHelperEscape);
+  b4s_recomp_native_fn = outer_fn;
+  FromGuest(T, *c);
+  c->gpr[B4S_RSP] = backend::Gregs(T)[B4S_RSP] - 8; // as after the function's own ret (any ret imm16 included)
+  c->rip = return_address;
+  *slot = return_address;
+  backend::CallRetSp(T) = callret;
+}
+
+// A native function started by b4s_recomp_call (the caller pushed the return address). The dispatch is the
+// hot path of native code (every indirect call and import): the other kinds of target stay out of line.
+__attribute__((always_inline)) inline void RunNative(BridgeThread& bt, B4SRecompCtx* c, B4SRecompFn fn) {
+  Bump(bt.counters->native_calls);
+  fn(c);
+}
+
 // FEX-run code called recompiled function k (its trampoline trapped). The FEX state: rsp after the
 // trampoline's three pushes, r11 = rflags and rcx = the next rip (from syscall), eax = tag | k.
 void EnterFromGuest(Thread* T, uint32_t k) {
@@ -535,6 +803,18 @@ void EnterFromGuest(Thread* T, uint32_t k) {
   bt.T = T;
   if (!bt.counters) [[unlikely]] {
     RegisterThread(bt);
+#ifndef B4S_RECOMP_BRIDGE_TEST
+    static std::once_flag probed; // every FEX thread keeps its state the same way: found out once
+    std::call_once(probed, [T] {
+      backend::ProbeVectorLayout(T);
+      backend::ProbeFlags(T);
+      Log("recomp: FEX keeps ymm %s; flags %s",
+          backend::g_vector_layout == 1   ? "as xmm + upper halves: plain copies"
+          : backend::g_vector_layout == 2 ? "as 256-bit registers: plain copies"
+                                          : "in an unknown layout: FEX's accessors",
+          backend::g_flags_inline == 1 ? "converted inline (checked against FEX's accessors)" : "through FEX's accessors");
+    });
+#endif
   }
   uint64_t* gr = backend::Gregs(T);
   const uint64_t sp = gr[B4S_RSP];
@@ -554,8 +834,14 @@ void EnterFromGuest(Thread* T, uint32_t k) {
   c.pad0 = 0;
   c.fs_base = backend::FsBase(T);
   c.runtime = &bt;
+  c.escape_rsp = 0;
   memset(c.reserved, 0, sizeof c.reserved);
   backend::Vectors(T, c.ymm);
+  if (g.x87) {
+    backend::X87Load(T, c.x87, backend::X87Tags(T) != 0);
+  } else {
+    X87Reset(c.x87);
+  }
 
   if (++bt.depth > kMaxDepth) [[unlikely]] {
     Fatal("recomp: %u nested native activations on one thread (image offset 0x%llx): runaway recursion between native "
@@ -804,21 +1090,24 @@ struct Patch {
 };
 
 // Writes the entry patches and trampolines for the chosen functions; returns how many were patched.
-uint32_t PatchEntries(const B4SRecompSrcInfo* src) {
+uint32_t PatchEntries(bool sized) {
   std::vector<uint64_t> selected;
   const bool filtered = Selection(selected);
-  uint32_t not_selected = 0, too_small = 0, differ = 0, unreadable = 0, trivial = 0, far = 0;
+  uint32_t not_selected = 0, too_small = 0, differ = 0, unreadable = 0, trivial = 0, far = 0, none = 0;
   std::vector<uint32_t> chosen;
   std::string differ_list;
   for (uint32_t k = 0; k < g.count; ++k) {
     Entry& e = g.entries[k];
     const uint64_t offset = e.guest - g.image;
+    if (!e.fn) { // offset with variants, none of which matches the image: FEX
+      ++none;
+      continue;
+    }
     if (filtered && !std::binary_search(selected.begin(), selected.end(), offset)) {
       ++not_selected;
       continue;
     }
-    if (src) {
-      e.size = src[k].size;
+    if (sized) {
       if (e.size < 5) {
         ++too_small;
         continue;
@@ -827,7 +1116,7 @@ uint32_t PatchEntries(const B4SRecompSrcInfo* src) {
         ++unreadable;
         continue;
       }
-      if (Fnv1a(e.guest, e.size) != src[k].fnv1a) {
+      if (!e.checked && Fnv1a(e.guest, e.size) != e.fnv1a) {
         if (++differ <= 16) {
           char item[24];
           snprintf(item, sizeof item, " 0x%llx", (unsigned long long)offset);
@@ -868,14 +1157,14 @@ uint32_t PatchEntries(const B4SRecompSrcInfo* src) {
          "under FEX, but recompiled callers still call them directly:%s%s",
          differ, differ_list.c_str(), differ > 16 ? " ..." : "");
   }
-  if (!src && !chosen.empty()) {
+  if (!sized && !chosen.empty()) {
     Log("recomp: the module has no b4s_recomp_src (sizes and hashes): each patched function is assumed to be at least "
         "5 bytes long and to match the loaded image");
   }
   const auto summary = [&](uint32_t patched) {
     Log("recomp: %u of %u entries patched (%u not selected, %u too small, %u start with ret, %u differ, %u unreadable, "
-        "%u out of jump range)",
-        patched, g.count, not_selected, too_small, trivial, differ, unreadable, far);
+        "%u out of jump range, %u without a matching variant)",
+        patched, g.count, not_selected, too_small, trivial, differ, unreadable, far, none);
   };
   if (chosen.empty()) {
     summary(0);
@@ -968,16 +1257,17 @@ uint32_t PatchEntries(const B4SRecompSrcInfo* src) {
 
 void Reporter() {
   pthread_setname_np(pthread_self(), "B4S:recomp");
-  uint64_t last[4] = {}, last_unaligned = 0;
+  uint64_t last[5] = {}, last_unaligned = 0;
   std::vector<uint64_t> last_entries(g_stats ? g.count : 0);
   for (;;) {
     sleep(10);
-    uint64_t now[4] = {}, depth = 0;
+    uint64_t now[5] = {}, depth = 0;
     const auto add = [&](const Counters& n) {
       now[0] += n.entries.load(std::memory_order_relaxed);
       now[1] += n.native_calls.load(std::memory_order_relaxed);
       now[2] += n.hle_calls.load(std::memory_order_relaxed);
       now[3] += n.fex_calls.load(std::memory_order_relaxed);
+      now[4] += n.escapes.load(std::memory_order_relaxed);
       depth = std::max(depth, n.max_depth.load(std::memory_order_relaxed));
     };
     add(g_shared_counters);
@@ -991,9 +1281,9 @@ void Reporter() {
       continue;
     }
     Log("recomp: in 10 s: %llu entries from FEX, %llu native calls through b4s_recomp_call, %llu HLE calls from native "
-        "code, %llu calls into FEX; deepest nesting %llu",
+        "code, %llu calls into FEX, %llu escapes resumed under FEX; deepest nesting %llu",
         (unsigned long long)(now[0] - last[0]), (unsigned long long)(now[1] - last[1]), (unsigned long long)(now[2] - last[2]),
-        (unsigned long long)(now[3] - last[3]), (unsigned long long)depth);
+        (unsigned long long)(now[3] - last[3]), (unsigned long long)(now[4] - last[4]), (unsigned long long)depth);
     memcpy(last, now, sizeof now);
     if (const uint64_t unaligned = g_unaligned.load(std::memory_order_relaxed); unaligned != last_unaligned) {
       const uintptr_t pc = g_unaligned_pc.load(std::memory_order_relaxed);
@@ -1025,10 +1315,22 @@ void Reporter() {
       line += item;
     }
     Log("%s", line.c_str());
-    std::vector<std::pair<uint64_t, uint64_t>> targets;
+    std::vector<std::pair<uint64_t, uint64_t>> targets, escapes;
     {
       std::lock_guard lock(g_fex_targets_mutex);
       targets.assign(g_fex_targets.begin(), g_fex_targets.end());
+      escapes.assign(g_escape_sites.begin(), g_escape_sites.end());
+    }
+    if (!escapes.empty()) {
+      std::sort(escapes.begin(), escapes.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+      line = "recomp: escapes since start by guest address (image offset):";
+      for (size_t i = 0; i < escapes.size() && i < 16; ++i) {
+        char item[48];
+        snprintf(item, sizeof item, " 0x%llx=%llu", (unsigned long long)(escapes[i].first - g.image),
+                 (unsigned long long)escapes[i].second);
+        line += item;
+      }
+      Log("%s", line.c_str());
     }
     std::sort(targets.begin(), targets.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
     line = "recomp: calls into FEX since start by target (image offset):";
@@ -1086,19 +1388,19 @@ std::string Stage(const char* path) {
 
 // ---- the generated code's entry points into the runtime (b4s_recomp.h) ----
 
-extern "C" __attribute__((visibility("default"))) void b4s_recomp_call(B4SRecompCtx* c, uint64_t target) {
-  BridgeThread& bt = c->runtime ? *static_cast<BridgeThread*>(c->runtime) : tl_bridge;
-  if (B4SRecompFn fn = Lookup(target)) {
-    Bump(bt.counters->native_calls);
-    fn(c);
+namespace {
+// Everything b4s_recomp_call does besides calling a recompiled function it finds in the table.
+__attribute__((noinline)) void CallOther(B4SRecompCtx* c, uint64_t target, B4SRecompFn fn, BridgeThread* runtime) {
+  BridgeThread& bt = runtime ? *runtime : tl_bridge;
+  if (fn) { // only without c->runtime
+    RunNative(bt, c, fn);
     return;
   }
   const CallCache& k = Classify(bt, target);
   switch (k.kind) {
   case kNative: {
-    Bump(bt.counters->native_calls);
-    const B4SRecompFn fn = k.native; // the cache slot may be reused by a nested call
-    fn(c);
+    const B4SRecompFn native = k.native; // the cache slot may be reused by a nested call
+    RunNative(bt, c, native);
     return;
   }
   case kHle: {
@@ -1109,14 +1411,40 @@ extern "C" __attribute__((visibility("default"))) void b4s_recomp_call(B4SRecomp
   default: CallGuest(bt, c, k.resolved); return;
   }
 }
+} // namespace
 
+extern "C" __attribute__((visibility("default"), no_stack_protector)) void b4s_recomp_call(B4SRecompCtx* c, uint64_t target) {
+  auto* bt = static_cast<BridgeThread*>(c->runtime);
+  const B4SRecompFn fn = Lookup(target);
+  if (fn && bt) [[likely]] {
+    RunNative(*bt, c, fn);
+    return;
+  }
+  CallOther(c, target, fn, bt);
+}
+
+// The generated code reached rip and cannot go on (everything is written back to c, c->escape_rsp set):
+// FEX runs the rest of the function, c gets the state after its return, and the generated function returns
+// (see the top of the file).
 extern "C" __attribute__((visibility("default"))) void b4s_recomp_escape(B4SRecompCtx* c, uint64_t rip) {
-  Fatal("recomp: escape at guest 0x%llx (image offset 0x%llx, rsp 0x%llx; native code entered from FEX at image offset "
-        "0x%llx): the recompiled code reached a path it could not translate. Phase R2 runs only functions without "
-        "escapes: rebuild the module without the function containing this address (docs/research/recomp-bridge.md, "
-        "Escapes)",
-        (unsigned long long)rip, (unsigned long long)(rip - g.image), (unsigned long long)c->gpr[B4S_RSP],
-        (unsigned long long)b4s_recomp_native_fn);
+  BridgeThread& bt = c->runtime ? *static_cast<BridgeThread*>(c->runtime) : tl_bridge;
+  const uint64_t escape_rsp = c->escape_rsp;
+  if (!g.resume || !escape_rsp || escape_rsp < c->gpr[B4S_RSP] || (escape_rsp & 7)) {
+    Fatal("recomp: escape at guest 0x%llx (image offset 0x%llx, rsp 0x%llx, escape_rsp 0x%llx; native code entered from FEX "
+          "at image offset 0x%llx)%s",
+          (unsigned long long)rip, (unsigned long long)(rip - g.image), (unsigned long long)c->gpr[B4S_RSP],
+          (unsigned long long)escape_rsp, (unsigned long long)b4s_recomp_native_fn,
+          !g.resume ? (g.abi < 3 ? ": the module (contract ABI < 3) sets no escape_rsp" : " with B4S_RECOMP_ESCAPE=fatal")
+                    : ": escape_rsp is not the entry rsp of a live function");
+  }
+  Bump(bt.counters->escapes);
+  if (g_stats) {
+    std::lock_guard lock(g_fex_targets_mutex);
+    ++g_escape_sites[rip];
+  }
+  c->rip = rip;
+  c->escape_rsp = 0;
+  ResumeInGuest(bt, c, rip, escape_rsp);
 }
 
 #ifdef B4S_RECOMP_BRIDGE_TEST
@@ -1139,13 +1467,16 @@ extern "C" void b4s_recomp_note_unaligned(uintptr_t pc) {
 }
 
 extern "C" int b4s_recomp_bridge_load_table(const B4SRecompEntry* table, unsigned abi, const B4SRecompSrcInfo* src,
-                                            B4SRecompBindFn bind, const char* what) {
+                                            const B4SRecompVariant* variants, B4SRecompBindFn bind, const char* what) {
   if (g.entries) {
     Warn("recomp: a module is loaded already; %s is not used", what);
     return -1;
   }
-  if (abi != B4S_RECOMP_ABI) {
-    Warn("recomp: %s follows contract ABI %u, the runtime ABI %u: not used", what, abi, (unsigned)B4S_RECOMP_ABI);
+  // ABI 2 added the x87 state after ymm (an ABI 1 module never touches it and has the same layout before
+  // it), ABI 3 escape_rsp in the first reserved word (older modules leave it alone; their escapes are fatal).
+  static_assert(B4S_RECOMP_ABI == 3, "the ABIs this runtime takes");
+  if (abi < 1 || abi > B4S_RECOMP_ABI) {
+    Warn("recomp: %s follows contract ABI %u, the runtime takes 1 to %u: not used", what, abi, (unsigned)B4S_RECOMP_ABI);
     return -1;
   }
   uint64_t image_size = 0;
@@ -1167,33 +1498,114 @@ extern "C" int b4s_recomp_bridge_load_table(const B4SRecompEntry* table, unsigne
     }
     ++count;
   }
+  uint32_t nvariants = 0;
+  while (variants && variants[nvariants].fn) {
+    const B4SRecompVariant& v = variants[nvariants];
+    if (v.image_offset >= image_size || !v.size || (nvariants && v.image_offset < variants[nvariants - 1].image_offset)) {
+      Warn("recomp: %s: variant %u (image offset 0x%llx) is invalid (outside the image, no size, or not sorted): not used",
+           what, nvariants, (unsigned long long)v.image_offset);
+      return -1;
+    }
+    ++nvariants;
+  }
   if (!count) {
     Warn("recomp: %s has no functions: not used", what);
     return -1;
   }
+  if (nvariants && !src) {
+    Warn("recomp: %s has patched variants but no b4s_recomp_src to choose between them: not used", what);
+    return -1;
+  }
 
   g.what = what;
+  g.abi = abi;
+  g.x87 = abi >= 2;
   g.image = image;
   g.image_size = image_size;
   g.page = size_t(sysconf(_SC_PAGESIZE));
   g.mappings = ImageMappings(image, image + image_size);
-  g.entries = new Entry[count];
-  for (uint32_t k = 0; k < count; ++k) {
-    g.entries[k].guest = image + table[k].image_offset;
-    g.entries[k].fn = table[k].fn;
-    g.entries[k].tramp = 0;
-    g.entries[k].size = 0;
-    g.entries[k].odd_returns.store(0, std::memory_order_relaxed);
+  g.resume = abi >= 3;
+  if (const char* escape = getenv("B4S_RECOMP_ESCAPE"); escape && !strcmp(escape, "fatal")) {
+    g.resume = false;
   }
-  g.count = count;
+
+  // Entries: the table, plus offsets only a variant has. Per offset with variants, the first candidate whose
+  // hash matches the loaded image (relocated, patched by the loader and --patches) wins: the original, then
+  // the variants in table order; none = the offset runs under FEX (fn = nullptr: no entry patch, and its
+  // lookup slot sends native callers to FEX).
+  std::vector<uint64_t> extra;
+  for (uint32_t i = 0, k = 0; i < nvariants; ++i) {
+    while (k < count && table[k].image_offset < variants[i].image_offset) {
+      ++k;
+    }
+    if ((k == count || table[k].image_offset != variants[i].image_offset) &&
+        (extra.empty() || extra.back() != variants[i].image_offset)) {
+      extra.push_back(variants[i].image_offset);
+    }
+  }
+  const uint32_t total = count + uint32_t(extra.size());
+  g.entries = new Entry[total];
+  for (uint32_t k = 0, x = 0, n = 0; n < total; ++n) {
+    Entry& e = g.entries[n];
+    const bool from_table = x == extra.size() || (k < count && table[k].image_offset < extra[x]);
+    e.guest = image + (from_table ? table[k].image_offset : extra[x]);
+    e.fn = from_table ? table[k].fn : nullptr;
+    e.tramp = 0;
+    e.size = from_table && src ? src[k].size : 0;
+    e.fnv1a = from_table && src ? src[k].fnv1a : 0;
+    e.checked = false;
+    e.variant = nullptr;
+    e.odd_returns.store(0, std::memory_order_relaxed);
+    if (from_table) {
+      ++k;
+    } else {
+      ++x;
+    }
+  }
+  g.count = total;
+  uint32_t with_variants = 0, chose_variant = 0, chose_none = 0;
+  std::string chosen_list;
+  for (uint32_t i = 0, n = 0; i < nvariants;) {
+    const uint64_t guest = image + variants[i].image_offset;
+    while (g.entries[n].guest < guest) {
+      ++n;
+    }
+    Entry& e = g.entries[n];
+    ++with_variants;
+    bool done = false;
+    if (e.fn && Readable(e.guest, e.size) && Fnv1a(e.guest, e.size) == e.fnv1a) {
+      done = e.checked = true; // the original bytes: the table's own lift
+    }
+    for (; i < nvariants && image + variants[i].image_offset == guest; ++i) {
+      const B4SRecompVariant& v = variants[i];
+      if (!done && Readable(guest, v.size) && Fnv1a(guest, v.size) == v.fnv1a) {
+        e.fn = v.fn;
+        e.size = v.size;
+        e.fnv1a = v.fnv1a;
+        e.variant = v.label ? v.label : "?";
+        done = e.checked = true;
+        ++chose_variant;
+        if (chosen_list.size() < 400) {
+          char item[160];
+          snprintf(item, sizeof item, " 0x%llx (%s)", (unsigned long long)v.image_offset, e.variant);
+          chosen_list += item;
+        }
+      }
+    }
+    if (!done) {
+      e.fn = nullptr;
+      ++chose_none;
+    }
+  }
+
   int bits = 6;
-  while ((uint64_t(1) << bits) < uint64_t(count) * 2) {
+  while ((uint64_t(1) << bits) < uint64_t(total) * 2) {
     ++bits;
   }
   g.mask = (uint64_t(1) << bits) - 1;
   g.shift = 64 - bits;
   auto* map = new MapSlot[g.mask + 1]();
-  for (uint32_t k = 0; k < count; ++k) {
+  for (uint32_t k = 0; k < total; ++k) {
     uint64_t i = (g.entries[k].guest * 0x9E3779B97F4A7C15ull) >> g.shift;
     while (map[i].key) {
       i = (i + 1) & g.mask;
@@ -1210,13 +1622,40 @@ extern "C" int b4s_recomp_bridge_load_table(const B4SRecompEntry* table, unsigne
   }
   if (const char* stats = getenv("B4S_RECOMP_STATS"); stats && stats[0] == '1') {
     g_stats = true;
-    g_entry_counts = new std::atomic<uint64_t>[count]();
+    g_entry_counts = new std::atomic<uint64_t>[total]();
   }
-  Log("recomp: %s: contract ABI %u, %u functions (image offsets 0x%llx..0x%llx), code at %p..%p", what, abi, count,
-      (unsigned long long)table[0].image_offset, (unsigned long long)table[count - 1].image_offset, (void*)g.text_lo,
-      (void*)g.text_hi);
+
+  // The guest-code helper page (read-only, next to the image like the trampolines): the escape start.
+  auto* helper = static_cast<uint8_t*>(runtime_low_map ? runtime_low_map(g.page, PROT_READ | PROT_WRITE) : nullptr);
+  if (!helper) {
+    void* p = mmap(nullptr, g.page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    helper = p == MAP_FAILED ? nullptr : static_cast<uint8_t*>(p);
+  }
+  if (!helper) {
+    Warn("recomp: no helper page: escapes stop the game");
+    g.resume = false;
+  } else {
+    memset(helper, 0xCC, g.page);
+    static const uint8_t escape_start[15] = {
+      0x48, 0x8D, 0xA4, 0x24, 0x00, 0x01, 0x00, 0x00, // lea rsp, [rsp + 0x100]
+      0xFF, 0xA4, 0x24, 0x08, 0xFF, 0xFF, 0xFF};      // jmp qword ptr [rsp - 0xF8]
+    static_assert(kEscapeGap == 0x100, "the helper's displacements");
+    memcpy(helper + kHelperEscape, escape_start, sizeof escape_start);
+    mprotect(helper, g.page, PROT_READ);
+    g.helper = reinterpret_cast<uint64_t>(helper);
+  }
+
+  Log("recomp: %s: contract ABI %u%s, %u functions (image offsets 0x%llx..0x%llx), code at %p..%p; escapes %s", what, abi,
+      g.x87 ? " (x87 state copied)" : "", count, (unsigned long long)table[0].image_offset,
+      (unsigned long long)table[count - 1].image_offset, (void*)g.text_lo, (void*)g.text_hi,
+      g.resume ? "resume under FEX" : abi < 3 ? "stop the game (no escape_rsp before ABI 3)" : "stop the game (B4S_RECOMP_ESCAPE=fatal)");
+  if (nvariants) {
+    Log("recomp: %u patched variants for %u offsets: %u use a variant%s%s, %u the original, %u match none (FEX)", nvariants,
+        with_variants, chose_variant, chosen_list.empty() ? "" : ":", chosen_list.c_str(),
+        with_variants - chose_variant - chose_none, chose_none);
+  }
   LoadExports();
-  const uint32_t patched = PatchEntries(src);
+  const uint32_t patched = PatchEntries(src != nullptr);
   if (patched) {
     Log("recomp: trampolines at 0x%llx..0x%llx (16 bytes each, in table order of the patched functions)",
         (unsigned long long)g.tramp_lo, (unsigned long long)g.tramp_hi);
@@ -1243,6 +1682,7 @@ extern "C" void b4s_recomp_bridge_init(void) {
   const auto* abi = static_cast<const unsigned*>(dlsym(handle, "b4s_recomp_abi"));
   const auto* table = static_cast<const B4SRecompEntry*>(dlsym(handle, "b4s_recomp_table"));
   const auto* src = static_cast<const B4SRecompSrcInfo*>(dlsym(handle, "b4s_recomp_src"));
+  const auto* variants = static_cast<const B4SRecompVariant*>(dlsym(handle, "b4s_recomp_variants"));
   const auto bind = reinterpret_cast<B4SRecompBindFn>(dlsym(handle, "b4s_recomp_module_bind"));
   if (!abi || !table) {
     Warn("recomp: %s exports no b4s_recomp_abi / b4s_recomp_table: not used", local.c_str());
@@ -1254,7 +1694,7 @@ extern "C" void b4s_recomp_bridge_init(void) {
         "runtime use whatever b4s_recomp_call the dynamic linker found",
         local.c_str());
   }
-  if (b4s_recomp_bridge_load_table(table, *abi, src, bind, local.c_str()) != 0) {
+  if (b4s_recomp_bridge_load_table(table, *abi, src, variants, bind, local.c_str()) != 0) {
     dlclose(handle);
   }
 }

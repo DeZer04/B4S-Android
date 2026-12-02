@@ -43,7 +43,7 @@ check_log() { # the module was loaded and entered; nothing fatal
   log=$($A shell "cat $LOG")
   echo "$log" | grep -E '\[recomp  \]|recomp:' | head -n 12
   local ok=1
-  echo "$log" | grep -q 'recomp: .*contract ABI 1, [0-9]* functions' || { echo "CHECK: the module was not loaded"; ok=0; }
+  echo "$log" | grep -qE 'recomp: .*contract ABI [0-9]+( \(x87 state copied\))?, [0-9]+ functions' || { echo "CHECK: the module was not loaded"; ok=0; }
   echo "$log" | grep -q 'recomp: [0-9]* of [0-9]* entries patched' || { echo "CHECK: no patch summary"; ok=0; }
   echo "$log" | grep -q 'recomp: in 10 s: [1-9][0-9]* entries from FEX' || { echo "CHECK: no native entries reported yet"; ok=0; }
   if echo "$log" | grep -E 'recomp: (cannot|.*not used|escape at)|FATAL|STOP:'; then

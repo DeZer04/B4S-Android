@@ -40,10 +40,31 @@ extern __thread uint64_t b4s_recomp_native_fn;
  * function's size in bytes (from its FDE) and the FNV-1a 32 hash of the bytes it was lifted from. With it
  * the bridge skips functions the loaded image differs in (the loader's own patches: label waits, frame
  * step limit, 30 fps mode, --patches) and functions too small for the 5-byte entry patch. */
+#ifndef B4S_RECOMP_SRC_INFO_DEFINED
+#define B4S_RECOMP_SRC_INFO_DEFINED
 typedef struct B4SRecompSrcInfo {
     uint32_t size;
     uint32_t fnv1a;
 } B4SRecompSrcInfo;
+#endif
+
+/* Proposed contract addition, agreed with the lifter (2026-12-02): an optional module export
+ * `const B4SRecompVariant b4s_recomp_variants[]` (sorted by image offset, several entries per offset
+ * allowed, terminated by {0}): lifts of a function's bytes as a boot patch file (or another patch) leaves
+ * them. Per offset the bridge takes the first candidate whose hash matches the loaded image: the original
+ * (b4s_recomp_table + b4s_recomp_src, whose size must cover every byte a variant changes), then the
+ * variants in table order; none matching = the function runs under FEX. Generated code reaches an offset
+ * with variants only through b4s_recomp_call, so it gets the chosen one. */
+#ifndef B4S_RECOMP_VARIANT_DEFINED
+#define B4S_RECOMP_VARIANT_DEFINED
+typedef struct B4SRecompVariant {
+    uint64_t image_offset;
+    uint32_t size;  /* bytes hashed from the entry */
+    uint32_t fnv1a; /* FNV-1a 32 of them with this variant's patch applied */
+    void (*fn)(struct B4SRecompCtx *c);
+    const char *label; /* diagnostics: the patch file(s) */
+} B4SRecompVariant;
+#endif
 
 /* Module glue (tools/recomp/build_module.sh): the module defines b4s_recomp_call / b4s_recomp_escape as
  * forwarders and exports b4s_recomp_module_bind, which the bridge calls after dlopen with its own entry
@@ -52,11 +73,11 @@ typedef struct B4SRecompSrcInfo {
 typedef void (*B4SRecompRuntimeFn)(struct B4SRecompCtx *c, uint64_t address);
 typedef void (*B4SRecompBindFn)(B4SRecompRuntimeFn call, B4SRecompRuntimeFn escape);
 
-/* Registers a module's table without dlopen (also the second half of loading a .so): ABI check, lookup
- * table, entry patches. bind may be NULL when the generated code links against b4s_recomp_call directly
- * (tools/recomp/bridge_test on qemu). 0 on success. */
+/* Registers a module's table without dlopen (also the second half of loading a .so): ABI check (1 to 3),
+ * variant choice, lookup table, entry patches. src and variants may be NULL; bind may be NULL when the
+ * generated code links against b4s_recomp_call directly (tools/recomp/bridge_test on qemu). 0 on success. */
 int b4s_recomp_bridge_load_table(const struct B4SRecompEntry *table, unsigned abi, const B4SRecompSrcInfo *src,
-                                 B4SRecompBindFn bind, const char *what);
+                                 const B4SRecompVariant *variants, B4SRecompBindFn bind, const char *what);
 
 /* Implemented in cpu_fex.cpp (kept out of b4s_cpu.h, which every runtime file includes): HLE imports
  * called from recompiled native code instead of through the stub's syscall.

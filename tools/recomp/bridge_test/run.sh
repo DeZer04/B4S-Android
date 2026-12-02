@@ -5,7 +5,8 @@
 #      itself (B4S_RECOMP, dlopen, b4s_recomp_module_bind);
 #   2. arm64: a static Android binary with the module linked in, under qemu-aarch64 (recomp_bridge.S's host
 #      call with real AAPCS64 functions, FPCR).
-# Each runs once with every entry patched and once with B4S_RECOMP_FUNCS=<file>.
+# Each runs with every entry patched, with B4S_RECOMP_FUNCS=<file>, and with B4S_RECOMP_ESCAPE=fatal; arm64
+# also as an ABI 2 module (escapes fatal).
 # OUT (default /tmp/b4s-bridge-test) holds the builds; NDK (default ~/android-ndk-r28c).
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -27,6 +28,7 @@ clang++ -std=c++20 -O1 -g "${WARN[@]}" -DB4S_RECOMP_BRIDGE_TEST "${INC[@]}" \
   "$RT/b4s/recomp_bridge.cpp" "$HERE/test_bridge.cpp" -o "$OUT/host/test_bridge" -ldl -lpthread
 "$OUT/host/test_bridge" "$OUT/host/recomp_test.so"
 B4S_RECOMP_FUNCS=$OUT/funcs.txt TEST_FUNCS=1 "$OUT/host/test_bridge" "$OUT/host/recomp_test.so"
+B4S_RECOMP_ESCAPE=fatal TEST_ESCAPE_FATAL=1 "$OUT/host/test_bridge" "$OUT/host/recomp_test.so"
 
 echo "== arm64: static Android binary under qemu-aarch64, the module linked in"
 CC=("$NDKBIN/clang" --target=aarch64-linux-android30 -march=armv8.2-a)
@@ -39,4 +41,6 @@ CC=("$NDKBIN/clang" --target=aarch64-linux-android30 -march=armv8.2-a)
   -o "$OUT/arm64/test_bridge" -ldl
 qemu-aarch64 "$OUT/arm64/test_bridge"
 B4S_RECOMP_FUNCS=$OUT/funcs.txt TEST_FUNCS=1 qemu-aarch64 "$OUT/arm64/test_bridge"
+B4S_RECOMP_ESCAPE=fatal TEST_ESCAPE_FATAL=1 qemu-aarch64 "$OUT/arm64/test_bridge"
+TEST_ABI=2 TEST_ESCAPE_FATAL=1 qemu-aarch64 "$OUT/arm64/test_bridge"
 echo "bridge test: all passed"
