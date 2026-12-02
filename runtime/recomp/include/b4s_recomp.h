@@ -26,9 +26,10 @@ extern "C" {
 #endif
 
 #define B4S_RECOMP_IMAGE_BASE 0x800000000ull /* image offset 0 in guest (= host) addresses */
-#define B4S_RECOMP_ABI 2                     /* bump when this layout or the call protocol changes;
+#define B4S_RECOMP_ABI 3                     /* bump when this layout or the call protocol changes;
                                                 2: x87 state appended to B4SRecompCtx (ABI 1 modules
-                                                still work: their offsets are unchanged) */
+                                                still work: their offsets are unchanged);
+                                                3: escape_rsp set before b4s_recomp_escape */
 
 /* Register numbers in x86 encoding order. */
 enum {
@@ -78,7 +79,9 @@ typedef struct B4SRecompCtx {
     uint32_t pad0;
     uint64_t fs_base;  /* the guest's fs (TLS), gs unused */
     void *runtime;     /* the runtime's per-thread data (b4s_recomp_call needs it) */
-    uint64_t reserved[4];
+    uint64_t escape_rsp; /* ABI 3: the function's entry rsp (its return address is at [escape_rsp]), set
+                            by the generated code right before b4s_recomp_escape and nowhere else */
+    uint64_t reserved[3];
     B4SVec ymm[16] __attribute__((aligned(32)));
     B4SX87 x87;        /* ABI 2; the runtime copies it to/from FEX's x87 state at transitions */
 } B4SRecompCtx;
@@ -94,8 +97,11 @@ typedef void (*B4SRecompFn)(B4SRecompCtx *c);
  * been pushed by the caller (the callee pops it). */
 void b4s_recomp_call(B4SRecompCtx *c, uint64_t target);
 /* A path the lifter could not translate was reached at guest address `rip` (an unsupported instruction,
- * a jump into the middle of something): the runtime continues in FEX from there and returns when that
- * code returns to the function's caller. Does not return into the generated function. */
+ * a jump into the middle of something). The generated code has written its state back to c and set
+ * c->escape_rsp. The runtime continues in FEX from `rip` until that code returns to the function's
+ * caller (pops the return address at [escape_rsp]), leaves c as after that return (rsp = escape_rsp + 8,
+ * rip = the return address), and returns; the generated function then returns at once without touching c.
+ * Modules before ABI 3 do not set escape_rsp: the runtime treats their escapes as fatal. */
 void b4s_recomp_escape(B4SRecompCtx *c, uint64_t rip);
 
 /* Guest memory access. B4S_RECOMP_TSO=1 (default): x86 total-store-order emulation with acquire loads and
