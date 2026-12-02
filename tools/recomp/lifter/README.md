@@ -15,7 +15,33 @@ python3 -I tools/recomp/lifter/lift.py --eboot eboot.bin [--image boot-linked.bi
                               modules' functions (libc.prx ...; their .eh_frame_hdr is found in the image)
     --funcs all | leaf | <file of image offsets> | <lo-hi hex range> | <one hex offset>
                               (a list may name entry points without an FDE, e.g. thunks)
-    --exit-flags all|none     all (default, contract): CF PF AF ZF SF OF valid in c->rflags at calls/returns
+    --exit-flags all|none|auto  all (default): CF PF AF ZF SF OF valid in c->rflags at calls/returns;
+                              auto: a first pass records, per function, the flags it reads from its entry
+                              state and, per call site, the flags read after the call; flags are then
+                              materialized only at the calls/returns/tail jumps where someone reads them
+                              (whole program: import stubs followed to the module function, entry reads
+                              propagated through calls/tail jumps that get the entry flags unchanged,
+                              returns through tail jumps; indirect calls take the union over functions
+                              whose address is taken, i.e. in relocations/bindings or a rip-relative
+                              lea, without pushf-only readers). Exits to unknown code (unresolved
+                              indirect jmp, non-local rsp switch) do not count as readers in this model
+                              but still pass all six flags; a switch default passes what the table's
+                              targets read. Game (flag-model.json): 17 call sites, 4 returns, 2 entry
+                              readers (getcontext, longjmp); escapes pass the flags live there
+    --hot FILE                hot image offsets: B4S_HOT functions in hot_NNN.c (.text.hot, -O2), the
+                              rest B4S_COLD (B4S_COLD_MODE 0, default: plain; 1: clang's cold = optsize,
+                              like -Os; 2: + minsize, like -Oz. 1 and 2 hit an LLVM 18/19 SLP + optsize
+                              miscompile: a dropped `store <3 x i32>`, see b4s_x86_ops.h; only with
+                              -fno-slp-vectorize for those files). The attribute goes on a line of
+                              its own, so `void g_<x>(B4SRecompCtx *c)` stays a whole line (build_module.sh
+                              EXCLUDE renames definitions by that line)
+    --loader-variants         also lift runtime/b4s/loader.c's own patches as variants: B4S_DELTA_LIMIT
+                              3..16 x B4S_FPS30, --unlock-fps, and the B4S_LABEL_SLEEP GPU label waits
+                              (0xdbe380 0xdbe990 0xdbec30 0xdbed20). A label wait embeds the run-time
+                              address of an HLE stub (movabs rax, <stub>; call/jmp rax): its variant hashes
+                              the bytes up to that immediate only (b4s_recomp_variants size) and loads the
+                              immediate from the image (b4s_ldu64), so the call reaches the stub through
+                              b4s_recomp_call, which the bridge runs as an HLE call
     --emitted-scope selected|all   all: direct calls use g_<target> for every eboot function (link the full set)
 python3 -I tools/recomp/lifter/hotset.py --eboot eboot.bin --manifest build/recomp/all/manifest.jsonl \
     --image boot-linked.bin --seeds fexcalls.txt --out hot.txt jitprof-<pid>.txt
@@ -58,8 +84,10 @@ not (the header also sets it by pragma).
   adc/sbb, lahf/pushf, ...) whose flags all come from one cmp/sub, test/and/or/xor or (v)ucomiss/comiss gets a
   direct comparison of that producer's saved operands (`(int32_t)a < (int32_t)b`); anything else uses one
   `uint8_t` per flag that every producer reaching the reader computes. With `--exit-flags all` calls,
-  returns and tail jumps also read all six flags (the contract), escapes always do. Flags the SDM calls
-  undefined are produced as 0 (or a cheap formula): the tests mask them.
+  returns and tail jumps also read all six flags (the contract); with `--exit-flags auto` only what a
+  callee or caller actually reads. An escape that resumes at the instruction itself passes the flags
+  live there (backward flag liveness); a switch default the flags live at the table's targets; escapes
+  to unknown targets all six.
 - **Calls**: push the return address, write back, then `g_<target>(c)` for a target in the same output or
   `b4s_recomp_call(c, target)` for everything else (imports at 0x1061000-0x1062fff, indirect calls, other
   functions); reload, flags from `c->rflags`. `ret` pops and returns. Tail jumps out of the function are
@@ -82,6 +110,8 @@ not (the header also sets it by pragma).
 - **Memory**: GPR loads/stores go through `B4S_LDX/B4S_STX` (b4s_x86_ops.h): the contract's `B4S_LD/B4S_ST`
   (acquire/release under TSO) when the address is naturally aligned, else a plain unaligned access with an
   acquire fence after / release fence before (arm64 LDAR/STLR fault on misaligned addresses without LSE2).
+  Keep that slow path inline: as an out-of-line call it made the module 34 % larger (the call clobbers the
+  caller-saved registers on every access's slow path, so the allocator spills around them).
   Stack slots: base `rsp` → `B4S_LDS/B4S_STS` (FEX treats them as non-TSO; build_module.sh makes them plain),
   base `rbp` in functions with the `push rbp; mov rbp, rsp` prologue that never reassign rbp →
   `B4S_LDF/B4S_STF`; both default to the `B4S_LDX` path. `fs:` operands use `c->fs_base`, vector and string accesses `B4S_LDU/B4S_STU` (memcpy). Lock-prefixed
@@ -138,8 +168,15 @@ variants), never directly to one version.
 `--loader-variants` adds the runtime loader's own fixed-byte patches (runtime/b4s/loader.c): the frame-rate
 setter 0x56060 for every B4S_DELTA_LIMIT 3..16 (the float written over the 2.0 of `mov dword [rax+0x68],
 2.0`; 4 is the default) with and without B4S_FPS30=1 (the jne/jp after `vucomiss xmm0, 30.0` as nops), 29
-variants, and the 60 fps limiter bypass of --unlock-fps in 0xdabe40. The GPU label waits (0xdbec30,
-0xdbed20) are not fixed bytes (an HLE stub address) and stay under FEX.
+variants, and the 60 fps limiter bypass of --unlock-fps in 0xdabe40. The B4S_LABEL_SLEEP GPU label waits
+(sleep_on_gpu_labels, ported byte for byte: 0xdbe380, 0xdbe990, 0xdbec30, 0xdbed20) are not fixed bytes:
+`movabs rax, <stub>` holds the address b4s_host_stub chose at run time (an mmap'd stub area plus the slot
+index). Their variants are hashed only up to that immediate (size = bytes before it, so the hash covers the
+loader's `mov rdi, rax; mov esi, ecx; [mov edx, ecx;] movabs rax` but not the rest of the function) and the
+lifted `movabs` reads the immediate from the image (`b4s_ldu64`), so `call rax` goes to the stub through
+`b4s_recomp_call` (the bridge's HLE route). Weaker check than the other variants: bytes after the immediate
+are not verified (a fix needs a contract change, see STATUS.txt). build_module.sh EXCLUDE still drops
+the variants of excluded offsets (0xdbec30 0xdbed20 by default).
 
 ## Exactness notes
 

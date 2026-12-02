@@ -57,6 +57,25 @@
     else { B4S_FENCE_REL(); memcpy(B4S_PTR(void, b4s_xa_), &b4s_xv_, sizeof(T)); } }))
 #endif
 
+/* Hot/cold functions (lift.py --hot): hot ones in .text.hot at the build's -O2, cold ones in .text.unlikely.
+ * B4S_COLD_MODE: 0 plain -O2 (default), 1 cold attribute (clang: optsize, like -Os), 2 cold + minsize (like
+ * -Oz). Modes 1 and 2 are NOT safe with clang 18 / NDK r28c clang 19: under optsize the SLP vectorizer turns a
+ * B4SVec write-back into a `store <3 x i32>` whose lanes 1-2 the backend drops (x86 and arm64; difftest
+ * 29c3a0, 18c1c0: c->ymm[2] bytes 4..11 not written). -fno-slp-vectorize avoids it. */
+#ifndef B4S_COLD_MODE
+#define B4S_COLD_MODE 0
+#endif
+#ifndef B4S_HOT
+#define B4S_HOT __attribute__((hot))
+#if B4S_COLD_MODE == 0
+#define B4S_COLD
+#elif B4S_COLD_MODE == 1 || !defined(__clang__)
+#define B4S_COLD __attribute__((cold))
+#else
+#define B4S_COLD __attribute__((cold, minsize))
+#endif
+#endif
+
 /* Stack slots: base rsp (B4S_LDS/B4S_STS; FEX treats these as non-TSO) and base rbp in functions with the
  * push rbp; mov rbp, rsp prologue that never reassign rbp (B4S_LDF/B4S_STF, frame locals; FEX keeps those
  * TSO). Both default to the alignment-safe TSO path; a runtime that knows a class is thread-private can

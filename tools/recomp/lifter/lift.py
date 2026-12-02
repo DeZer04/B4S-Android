@@ -49,11 +49,139 @@ def load_reader(eboot, image):
     return img, img.read
 
 
-def _init(eboot, image, emitted, starts, exit_flags):
+def _init(eboot, image, emitted, starts, exit_flags, model=None, hot=frozenset()):
     img, read = load_reader(eboot, image)
     _G['read'] = read
     _G['dec'] = decode.Decoder(read)
-    _G['ctx'] = emit.Context(emitted, starts, exit_flags)
+    _G['ctx'] = emit.Context(emitted, starts, exit_flags, model=model, hot=hot)
+
+
+def _summary_batch(funcs):
+    """Phase 1 of --exit-flags auto: per function (flags read from its entry state, [(call target or -1,
+    flags read after the call)], tail-jump targets, indirect tail jumps)."""
+    dec, ctx = _G['dec'], _G['ctx']
+    ctx.summary = True
+    out = []
+    for s, e in funcs:
+        try:
+            f = dec.function(s, e)
+            L = emit.FuncLifter(f, ctx)
+            L.build()
+            entry, calls = L.summary()
+            sites = [(r.a, r.ctarget if r.ctarget is not None else -1, r.needbits)
+                     for r in L.recs if r.is_call and r.needbits]
+            rd = []
+            if entry:   # who reads the entry flags: instructions and exits reading a flag the entry defines
+                for r in L.recs[1:]:
+                    m = r.guses | r.buses
+                    for p in r.parts:
+                        if isinstance(p, emit.ExitPH) and isinstance(p.arg, int):
+                            m |= p.arg
+                    if r.IN and any(r.IN[k] & 1 for k, fl in enumerate(emit.FLAGS) if m & fl):
+                        rd.append(r)
+            # only pushf saves them (getcontext and the like): no flag-input convention, the saved word is
+            # restored by a context switch to a return point, where callers' post-call reads decide
+            pushf_only = bool(rd) and all(r.insn is not None and r.insn.m.startswith('pushf') for r in rd)
+            passes = []
+            for r, t in [(r, r.ctarget if r.ctarget is not None else -1) for r in L.recs if r.is_call] + \
+                    [(L.recs[k], t) for k, t in L.info.get('tail_sites', ())]:
+                m = 0
+                if r.IN:
+                    for k, fl in enumerate(emit.FLAGS):
+                        if r.IN[k] & 1:
+                            m |= fl
+                if m:
+                    passes.append((t, m))
+            readers = [(r.a, r.text) for r in rd][:4]
+            out.append((s, entry, [c for c in calls if c[1]], sorted(set(L.info['tail_jumps'])),
+                        L.info['jmp_indirect'], sites, readers, sorted(L.info.get('addr_taken', ())),
+                        pushf_only, passes))
+        except Exception:   # noqa: BLE001  (lifted as an escape stub: reads everything)
+            out.append((s, 0x8d5, [], [], 0, [], [], [], False, []))
+    return out
+
+
+def flag_model(summaries, resolve=lambda t: t, data_ptrs=frozenset()):
+    """Which flags must be valid where: entry_reads[f] (flags f reads from its entry state: callers and
+    tail-jumpers of f materialize them), ret_need[f] (flags some caller reads after f returns, also through
+    tail jumps), entry_any (for indirect calls/jumps)."""
+    details = {'call_sites': [(hex(s), hex(a), hex(t) if t >= 0 else 'indirect', hex(m))
+                              for s, _, _, _, _, sites, *_ in summaries for a, t, m in sites],
+               'entry_readers': [(hex(s), hex(er), [(hex(a), txt) for a, txt in rd], po)
+                                 for s, er, _, _, _, _, rd, _, po, _ in summaries if er]}
+    addr_taken = set(data_ptrs)
+    for x in summaries:
+        addr_taken.update(x[7])
+    pushf_only = {x[0] for x in summaries if x[8]}
+    passes = {x[0]: [(resolve(t) if t >= 0 else t, m) for t, m in x[9]] for x in summaries if x[9]}
+    # calls through import stubs: the module function behind the stub
+    summaries = [(s, er, [(resolve(t) if t >= 0 else t, p) for t, p in calls], [resolve(t) for t in tj], nind)
+                 for s, er, calls, tj, nind, *_ in summaries]
+    entry_reads = {s: er for s, er, _, _, _ in summaries if er}
+    ret_need = collections.defaultdict(int)
+    ind_post = 0
+    for s, _, calls, _, _ in summaries:
+        for t, post in calls:
+            if t < 0:
+                ind_post |= post
+            else:
+                ret_need[t] |= post
+    if ind_post:   # an indirect call site reads flags after the call: every function may be the callee
+        for s, *_ in summaries:
+            ret_need[s] |= ind_post
+    tails = {s: tj for s, _, _, tj, _ in summaries if tj}
+    ind_tail_need = 0
+    changed = True
+    while changed:
+        changed = False
+        for s, tj in tails.items():
+            need = ret_need.get(s, 0)
+            if not need:
+                continue
+            for t in tj:
+                if ret_need.get(t, 0) | need != ret_need.get(t, 0):
+                    ret_need[t] = ret_need.get(t, 0) | need
+                    changed = True
+    for s, _, _, _, nind in summaries:
+        if nind and ret_need.get(s):
+            ind_tail_need |= ret_need[s]
+    if ind_tail_need:   # an indirect tail jump must hand flags on to its unknown target's return
+        for s, *_ in summaries:
+            ret_need[s] = ret_need.get(s, 0) | ind_tail_need
+    # entry reads through calls and tail jumps that get the entry flags unchanged, to a fixpoint;
+    # strict: reads other than a pushf save (they decide entry_any, the mask for indirect calls)
+    entry_reads = collections.defaultdict(int, entry_reads)
+    strict = collections.defaultdict(int, {k: v for k, v in entry_reads.items() if k not in pushf_only})
+    entry_any = 0   # indirect calls can only reach functions whose address is taken
+    changed = True
+    while changed:
+        changed = False
+        entry_any = 0
+        for k, v in strict.items():
+            if k in addr_taken:
+                entry_any |= v
+        for s, ps in passes.items():
+            for t, m in ps:
+                er = entry_any if t < 0 else entry_reads.get(t, 0)
+                st = entry_any if t < 0 else strict.get(t, 0)
+                if er & m & ~entry_reads[s]:
+                    entry_reads[s] |= er & m
+                    changed = True
+                if st & m & ~strict[s]:
+                    strict[s] |= st & m
+                    changed = True
+    entry_reads = {k: v for k, v in entry_reads.items() if v}
+    model = {'entry_reads': entry_reads, 'ret_need': {k: v for k, v in ret_need.items() if v},
+             'entry_any': entry_any}
+    stats = {'functions reading entry flags': len(entry_reads),
+             'call sites reading flags after the call': sum(1 for _, _, c, _, _ in summaries for t, p in c if p),
+             'functions whose returns keep flags': len(model['ret_need']),
+             'indirect call sites reading flags after the call': sum(1 for _, _, c, _, _ in summaries for t, p in c if t < 0),
+             'entry_any': hex(entry_any), 'indirect tail need': hex(ind_tail_need),
+             'address-taken functions': len(addr_taken),
+             'entry readers only through pushf': sorted(hex(k) for k in pushf_only)}
+    model['details'] = details
+    return model, stats
 
 
 def _decode_batch(funcs):
@@ -118,7 +246,7 @@ def _overlay_reader(read, start, patched):
 def _lift_chunk(job):
     cid, funcs, outdir, src_name, fde = job[:5]
     variants = job[5] if len(job) > 5 else None   # {start: (hash, patched bytes, label)} for a variant chunk
-    prefix = 'var' if variants else 'chunk'
+    prefix = job[6] if len(job) > 6 else ('var' if variants else 'chunk')
     dec, ctx, read = _G['dec'], _G['ctx'], _G['read']
     texts = []
     manifest = []
@@ -133,11 +261,13 @@ def _lift_chunk(job):
         src_size = e - s
         name = f'g_{s:x}'
         vdec, vread = dec, read
+        meta = None
         if variants:
-            vh, vbytes, vlabel = variants[s]
+            vh, vbytes, vlabel, meta = variants[s]
             name = f'g_{s:x}_p{vh:08x}'
             vread = _overlay_reader(read, s, vbytes)
             vdec = decode.Decoder(vread)
+        ctx.runtime_imm = (meta or {}).get('runtime_imm', {})
         try:
             f = vdec.function(s, e)
             L = emit.FuncLifter(f, ctx, name)
@@ -145,6 +275,8 @@ def _lift_chunk(job):
             info = L.info
             if s not in fde:    # no FDE: the decoded extent
                 src_size = max([i.end for i in f.insns.values()] + [s + 1]) - s
+            if meta and meta.get('hash_end'):   # bytes from hash_end on are the loader's run-time choice
+                src_size = meta['hash_end'] - s
             tb, pb, ob = _undecoded(f, vread) if s in fde else (0, 0, 0)
             stats['undecoded_table_bytes'] += tb
             stats['undecoded_pad_bytes'] += pb
@@ -289,8 +421,11 @@ def main():
     ap.add_argument('--funcs', default='all')
     ap.add_argument('--out', required=True)
     ap.add_argument('--jobs', type=int, default=8)
-    ap.add_argument('--exit-flags', choices=('all', 'none'), default='all',
-                    help='materialize all status flags in c->rflags at calls/returns (contract) or not')
+    ap.add_argument('--exit-flags', choices=('all', 'none', 'auto'), default='all',
+                    help='flags in c->rflags at calls/returns: all (contract ABI <= 3), none, or auto: only '
+                         'where a callee reads its entry flags or a caller reads flags after the call '
+                         '(whole-program analysis, two passes)')
+    ap.add_argument('--hot', help='file of hot image offsets: B4S_HOT functions in hot_NNN.c, the rest B4S_COLD')
     ap.add_argument('--chunk-insns', type=int, default=30000)
     ap.add_argument('--chunk-funcs', type=int, default=400)
     ap.add_argument('--patches', nargs='*', default=[],
@@ -310,8 +445,9 @@ def main():
     starts = frozenset(fde | {s for s, _ in sel})
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    for old in out.glob('chunk_*.c'):
-        old.unlink()
+    for pat in ('chunk_*.c', 'hot_*.c'):
+        for old in out.glob(pat):
+            old.unlink()
     jobs = max(1, a.jobs)
     flags = a.exit_flags == 'all'
     sizes = {}
@@ -332,16 +468,55 @@ def main():
     variants = patch_variants(sources, sel, fde, a.eboot, a.image) if sources else {}
     if variants:   # the bridge picks original or variant at load time: no direct calls to these offsets
         emitted = emitted - frozenset(s for s, _ in variants)
-    groups = chunks(sel, a.chunk_insns, a.chunk_funcs, sizes)
+    hot = frozenset()
+    if a.hot:
+        hot = frozenset(int(l.split()[0], 16) for l in Path(a.hot).read_text().splitlines()
+                        if l.strip() and not l.startswith('#')) & frozenset(s for s, _ in sel)
+    groups = chunks([f for f in sel if f[0] in hot], a.chunk_insns, a.chunk_funcs, sizes)
+    nhot = len(groups)
+    groups += chunks([f for f in sel if f[0] not in hot], a.chunk_insns, a.chunk_funcs, sizes)
+    model = None
+    if a.exit_flags == 'auto':
+        tm = time.time()
+        with mp.Pool(jobs, _init, (a.eboot, a.image, emitted, starts, False)) as pool:
+            summaries = []
+            for res in pool.imap_unordered(_summary_batch, [g for g in groups]):
+                summaries.extend(res)
+        resolve, data_ptrs = lambda t: t, frozenset()
+        if a.image:
+            import image as bootimage
+            bimg = bootimage.BootImage(a.image)
+            stubs = {}
+
+            def resolve(t, bimg=bimg, stubs=stubs):
+                if t not in stubs:
+                    try:
+                        stubs[t] = bimg.stub_target(t) or t
+                    except Exception:   # noqa: BLE001
+                        stubs[t] = t
+                return stubs[t]
+            data_ptrs = frozenset(v for k, v, _ in bimg.relocs.values() if k == 0 and v in fde) | \
+                frozenset(b for b in bimg.bindings.values() if b in fde)
+        model, mstats = flag_model(summaries, resolve, data_ptrs)
+        if a.image:   # call sites name the stub: give stubs their module function's entry reads
+            for t in list(stubs):
+                g = stubs[t]
+                if g != t and g in model['entry_reads']:
+                    model['entry_reads'][t] = model['entry_reads'][g]
+        (out / 'flag-model.json').write_text(json.dumps(
+            {'stats': mstats, 'entry_reads': {hex(k): v for k, v in model['entry_reads'].items()},
+             'details': model.pop('details'),
+             'ret_need': {hex(k): v for k, v in model['ret_need'].items()}}, indent=0))
+        print(f'flag model ({time.time() - tm:.1f} s): {mstats}')
     name = Path(a.image or a.eboot).name
     manifest = []
     stats = collections.Counter()
     esc = collections.Counter()
     t1 = time.time()
-    with mp.Pool(jobs, _init, (a.eboot, a.image, emitted, starts, flags)) as pool:
-        work = [(k, g, str(out), name, fde) for k, g in enumerate(groups)]
-        for k, ((s, h), (e, vbytes, label)) in enumerate(sorted(variants.items())):
-            work.append((k, [(s, e)], str(out), name, fde, {s: (h, vbytes, label)}))
+    with mp.Pool(jobs, _init, (a.eboot, a.image, emitted, starts, flags, model, hot)) as pool:
+        work = [(k, g, str(out), name, fde, None, 'hot' if k < nhot else 'chunk') for k, g in enumerate(groups)]
+        for k, ((s, h), (e, vbytes, label, meta)) in enumerate(sorted(variants.items())):
+            work.append((k, [(s, e)], str(out), name, fde, {s: (h, vbytes, label, meta)}, 'var'))
         work.sort(key=lambda w: -sum(e - s for s, e in w[1]))   # big chunks first for load balance
         for cid, man, st, es in pool.imap_unordered(_lift_chunk, work):
             manifest.extend(man)
@@ -379,7 +554,10 @@ def loader_patches(read, sel):
     """The runtime loader's own fixed-byte patches (runtime/b4s/loader.c), as (label, [(offset, bytes)])
     sources: every B4S_DELTA_LIMIT (3..16 frames written over the 2.0 of `mov dword [rax+0x68], 2.0`) with
     and without B4S_FPS30 (the jne/jp after `vucomiss xmm0, 30.0` become nops), and --unlock-fps (the PC
-    port's 60 FPS limiter bypass). The GPU label waits are not fixed bytes (an HLE stub address)."""
+    port's 60 FPS limiter bypass). The GPU label waits (B4S_LABEL_SLEEP, sleep_on_gpu_labels) are not fixed
+    bytes: they embed the run-time address of an HLE stub. Their variants hash only the bytes before that
+    address (meta hash_end) and read it from the image at run time (meta runtime_imm), so they match
+    whatever stub the loader chose."""
     import struct
     delta_site = bytes([0xc7, 0x40, 0x68, 0x00, 0x00, 0x00, 0x40, 0xc7, 0x40, 0x64, 0x00, 0x00, 0xc8, 0x42])
     fps_site = bytes([0x75, 0x12, 0x7a, 0x10, 0x48, 0xb9, 0x8f, 0xc2, 0xef, 0x41, 0x8f, 0xc2, 0xef, 0x41,
@@ -415,7 +593,71 @@ def loader_patches(read, sel):
         disp = struct.unpack('<i', read(unlock + 61, 4))[0] + 1
         out.append(('loader --unlock-fps', [(unlock + 16, bytes([0xeb, 0x20])),
                                             (unlock + 59, bytes([0xe9]) + struct.pack('<i', disp) + bytes([0x90]))]))
+    for start, recs, meta in label_sleep_sites(read, sel):
+        out.append(('loader B4S_LABEL_SLEEP', recs, meta))
     return out
+
+
+def label_sleep_sites(read, sel):
+    """runtime/b4s/loader.c sleep_on_gpu_labels, byte for byte: the loop
+    `mov dword [rbp|rsp+d8], 0; jmp L; ...; I: inc dword [..]; L: mov edx, [rax]; cmp edx, ecx; jne I`
+    after `mov rax, [base+0x11008c8]; mov ecx, [base+0x11008d0]` becomes
+    `mov rdi, rax; mov esi, ecx; [mov edx, ecx;] movabs rax, <stub>; call rax (jmp rax in a leaf); nop...`.
+    Returns [(start, [(offset, bytes)], meta)] with the stub as 0 (meta: the imm64's offset)."""
+    import struct
+    out = []
+    for s, e in sel:
+        code = read(s, e - s)
+        k = code.find(bytes([0x8b, 0x10, 0x39, 0xca, 0x75]))
+        while k >= 0:
+            i = s + k
+            nxt = code.find(bytes([0x8b, 0x10, 0x39, 0xca, 0x75]), k + 1)
+            site = _label_site(read, i)
+            if site is not None:
+                start, end, leaf = site
+                b = bytearray([0x48, 0x89, 0xc7, 0x89, 0xce])
+                if end - start >= 19:
+                    b += bytes([0x89, 0xca])
+                imm = start + len(b) + 2
+                b += bytes([0x48, 0xb8]) + bytes(8) + bytes([0xff, 0xe0 if leaf else 0xd0])
+                b += bytes([0x90]) * (end - start - len(b))
+                out.append((start, [(start, bytes(b))], {'hash_end': imm, 'runtime_imm': {imm - 2: imm}}))
+                nxt = code.find(bytes([0x8b, 0x10, 0x39, 0xca, 0x75]), end - s)
+            k = nxt
+    return out
+
+
+def _label_site(read, i):
+    """(start, end, leaf) of a GPU label spin ending at i (mov edx, [rax]), or None (loader.c's tests)."""
+    rd32 = lambda a: int.from_bytes(read(a, 4), 'little')   # noqa: E731
+    b = read(i, 6)
+    end = i + 6
+    inc = end + (b[5] - 256 if b[5] >= 128 else b[5])
+    x = read(inc, 4)
+    if inc + 3 == i and x[0] == 0xff and x[1] == 0x45:
+        leaf = False
+    elif inc + 4 == i and x[0] == 0xff and x[1] == 0x44 and x[2] == 0x24:
+        leaf = True
+    else:
+        return None
+    d8 = read(i - 1, 1)[0]
+    reset = bytes([0xc7, 0x44, 0x24, d8, 0, 0, 0, 0]) if leaf else bytes([0xc7, 0x45, d8, 0, 0, 0, 0])
+    n = len(reset)
+    start = 0
+    st = inc - n - 2
+    while st + 40 > inc and st >= 16:
+        c = read(st, n + 2)
+        if c[:n] == reset and c[n] == 0xeb and st + n + 2 + (c[n + 1] - 256 if c[n + 1] >= 128 else c[n + 1]) == i:
+            start = st
+            break
+        st -= 1
+    if not start or rd32(start - 4) != 0x011008d0 or (rd32(start - 10) != 0x011008c8 and rd32(start - 12) != 0x011008c8):
+        return None
+    if leaf and read(end, 1)[0] != 0xc3:
+        return None
+    if end - start < 17:
+        return None
+    return start, end, leaf
 
 
 def patch_variants(sources, sel, fde, eboot, image):
@@ -423,7 +665,9 @@ def patch_variants(sources, sel, fde, eboot, image):
     sources: [(label, [(image offset, bytes)])]."""
     _, read = load_reader(eboot, image)
     found = {}
-    for src_label, recs in sources:
+    for src in sources:
+        src_label, recs = src[:2]
+        meta = src[2] if len(src) > 2 else None
         for s, e in sel:
             if s not in fde:
                 continue
@@ -437,11 +681,14 @@ def patch_variants(sources, sel, fde, eboot, image):
             buf = bytes(buf)
             if buf == read(s, e - s):
                 continue
-            key = (s, fnv1a(buf))
-            if key in found:
-                found[key] = (e, buf, found[key][2] + ' ' + src_label)
+            if meta:   # hashed only up to hash_end (bytes after it are written at run time)
+                key = (s, fnv1a(buf[:meta['hash_end'] - s]))
             else:
-                found[key] = (e, buf, src_label)
+                key = (s, fnv1a(buf))
+            if key in found:
+                found[key] = (e, buf, found[key][2] + ' ' + src_label, found[key][3])
+            else:
+                found[key] = (e, buf, src_label, meta)
     return found
 
 

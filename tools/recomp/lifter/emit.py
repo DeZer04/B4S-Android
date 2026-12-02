@@ -83,7 +83,7 @@ class Rec:
     __slots__ = ('idx', 'a', 'insn', 'parts', 'reads', 'writes', 'kills', 'uses', 'defs', 'maybe', 'pkind',
                  'pw', 'ptemps', 'pprelude', 'is_call', 'exits', 'succ', 'term', 'esc', 'reads_cond',
                  'IN', 'dirty_in', 'live_out', 'live_in', 'needbits', 'needtemps', 'nice', 'label',
-                 'text', 'falls')
+                 'text', 'falls', 'ctarget', 'guses', 'buses', 'flive')
 
     def __init__(self, idx, a, insn=None):
         self.idx, self.a, self.insn = idx, a, insn
@@ -105,12 +105,23 @@ class Rec:
         self.label = False
         self.text = insn.text if insn else ''
         self.falls = None
+        self.ctarget = None
+        self.guses = 0   # flags the guest instruction itself reads
+        self.buses = 0   # flags read by exits to other code (calls, returns, unknown targets)
+        self.flive = 0   # flags live at the instruction's start (backward liveness)
 
 
 class Context:
     """What the lifter knows beyond one function."""
 
-    def __init__(self, emitted, func_starts, exit_flags=True, stub_lo=0x1061000, stub_hi=0x1063000):
+    def __init__(self, emitted, func_starts, exit_flags=True, stub_lo=0x1061000, stub_hi=0x1063000, model=None,
+                 hot=frozenset()):
+        # model (--exit-flags auto): {'entry_reads': {fn: flags it reads from its entry state},
+        # 'ret_need': {fn: flags some caller reads after it returns}, 'entry_any': union of entry_reads}
+        self.model = model
+        self.hot = hot
+        self.summary = False   # phase 1 of --exit-flags auto
+        self.runtime_imm = {}  # {instruction address: image offset of an imm64 the loader writes at run time}
         self.emitted = emitted          # set of function starts emitted in this output (g_ callable)
         self.func_starts = func_starts  # all FDE function starts
         self.exit_flags = exit_flags
@@ -185,7 +196,10 @@ class FuncLifter:
             if op.index is not None:
                 raise Unsupported('rip+index')
             self.info['rip_refs'] += 1
-            return img(self.r.insn.end + op.disp)
+            t = self.r.insn.end + op.disp
+            if t in self.ctx.func_starts:
+                self.info.setdefault('addr_taken', set()).add(t)
+            return img(t)
         terms = []
         if op.base is not None:
             if op.base[0] != 'g':
@@ -249,6 +263,9 @@ class FuncLifter:
                 raise Unsupported(f'register {idx}')
             return self.gr(idx, w, hi)
         if op.t == 'i':
+            at = self.ctx.runtime_imm.get(self.r.insn.a) if self.r.insn is not None else None
+            if at is not None and bits == 64:   # read from the image as the CPU does (e.g. an HLE stub address)
+                return f'b4s_ldu64(B4S_IMG({at:#x}))'
             return lit(op.imm, bits)
         if op.t == 'm':
             return self.ld(op, bits, ea)
@@ -275,12 +292,14 @@ class FuncLifter:
     def cond(self, cc):
         cc = cc_of(cc)
         self.r.uses |= CC_USES[cc]
+        self.r.guses |= CC_USES[cc]
         ph = CondPH(self.r, cc)
         self.r.reads_cond.append(ph)
         return ph
 
     def flag(self, f):
         self.r.uses |= f
+        self.r.guses |= f
         ph = FlagPH(self.r, f)
         self.r.reads_cond.append(ph)
         return ph
@@ -293,10 +312,38 @@ class FuncLifter:
         return ProdPH(r)
 
     # exits
-    def exit_seq(self, mid, extra=0):
-        m = STATUS if mid else self.exitmask
+    def call_mask(self, target):
+        """Flags to materialize before calling / tail-jumping to target (None: unknown target)."""
+        m = self.ctx.model
+        if m is None:
+            return None
+        return m['entry_any'] if target is None else m['entry_reads'].get(target, 0)
+
+    def ret_mask(self):
+        m = self.ctx.model
+        return None if m is None else m['ret_need'].get(self.f.start, 0)
+
+    def summary(self):
+        """(flags read from the entry state, [(call target or -1, flags read after that call)])."""
+        calls = [(r.ctarget if r.ctarget is not None else -1, r.needbits) for r in self.recs if r.is_call]
+        return self.recs[0].needbits, calls
+
+    def exit_seq(self, mid, extra=0, bmask=None, at_self=True):
+        """Exit code: flags into c->rflags, dirty registers written back. mid: the runtime continues inside
+        guest code; at_self: right at this instruction (it re-executes under FEX), so only the flags live
+        there are needed (backward liveness, resolved in analyse_flags); otherwise (unknown target) all."""
+        m = STATUS if mid else (self.exitmask if bmask is None else bmask)
         self.r.uses |= m
         self.r.exits.append(extra)
+        if mid and at_self == 'succ':   # switch default: the flags live at the table's targets
+            return [ExitPH(self.r, m, 'succ'), SyncOutPH(self.r, extra)]
+        if mid and at_self:
+            return [ExitPH(self.r, m, 'self'), SyncOutPH(self.r, extra)]
+        if mid and self.ctx.summary:
+            # an exit into unknown code (indirect tail jump, non-local jump): ABI code there does not read
+            # flags a caller left; such exits do not make callers or callees materialize flags
+            return [ExitPH(self.r, 0), SyncOutPH(self.r, extra)]
+        self.r.buses |= m
         return [ExitPH(self.r, m), SyncOutPH(self.r, extra)]
 
     def escape(self, addr_c, reason=None):
@@ -306,7 +353,8 @@ class FuncLifter:
     def tail(self, target):
         """Continue at image offset `target` outside this function (tail jump / fall-off)."""
         self.info['tail_jumps'].append(target)
-        self.emit(*self.exit_seq(False))
+        self.info.setdefault('tail_sites', []).append((self.r.idx, target))
+        self.emit(*self.exit_seq(False, 0, self.call_mask(target)))
         if target in self.ctx.emitted:
             self.emit(f'B4S_TAILCALL(g_{target:x}(c));')
         else:
@@ -323,7 +371,8 @@ class FuncLifter:
             return   # rsp is set again (restored) before any ret / indirect jmp / tail jump: a local switch
         from emit_int import BIT
         self.info['nonlocal_rsp'] += 1
-        self.emit(' ', *self.exit_seq(True, BIT(RSP)), f'c->rip = {img(i.end)}; b4s_recomp_escape(c, {img(i.end)}); return;')
+        self.emit(' ', *self.exit_seq(True, BIT(RSP), at_self=False),
+                  f'c->rip = {img(i.end)}; b4s_recomp_escape(c, {img(i.end)}); return;')
         self.r.term = True
 
     def _reaches_exit(self, a):
@@ -389,6 +438,7 @@ class FuncLifter:
             if rec.insn is None:
                 rec.term = True
                 if rec.a in f.bad:
+                    rec.guses = STATUS
                     rec.esc = 'undecodable'
                     self.info['escapes'] += 1
                     self.info['escape_insns'].append('(undecodable)')
@@ -439,13 +489,42 @@ class FuncLifter:
             del self.info['calls_direct'][save[1]:]
             self.info['calls_indirect'], self.info['calls_import'], self.info['jmp_indirect'] = save[2:]
             rec.term = True
+            rec.guses = STATUS   # unknown semantics: everything may be read
             rec.esc = str(e) or i.m
             self.info['escapes'] += 1
             self.info['escape_insns'].append(i.m if str(e) in (i.m, '') else f'{i.m}: {e}')
             self.escape(img(i.a))
 
     # -- flags analysis --------------------------------------------------------------------------------
+    def flag_liveness(self):
+        """Backward liveness of the six status flags over the function: exits at an instruction itself
+        then only materialize what the guest code from there can read."""
+        recs = self.recs
+        live = [0] * len(recs)
+        changed = True
+        while changed:
+            changed = False
+            for r in reversed(recs):
+                out = 0
+                for s in r.succ:
+                    out |= live[s]
+                v = r.guses | r.buses | (out & ~r.defs)
+                if v != live[r.idx]:
+                    live[r.idx] = v
+                    changed = True
+        for r in recs:
+            r.flive = live[r.idx]
+            for p in r.parts:
+                if isinstance(p, ExitPH) and p.arg2 == 'self':
+                    p.arg = STATUS & r.flive
+                elif isinstance(p, ExitPH) and p.arg2 == 'succ':
+                    out = 0
+                    for s in r.succ:
+                        out |= live[s]
+                    p.arg = STATUS & out
+
     def analyse_flags(self):
+        self.flag_liveness()
         recs = self.recs
         n = len(recs)
         preds = [[] for _ in range(n)]
@@ -648,7 +727,8 @@ class FuncLifter:
             if r.needtemps:
                 ty = 'double' if r.pkind == 'fcmp' else 'uint64_t'
                 temps.append((ty, [f'f{r.idx}{nm}' for nm in NICE[r.pkind]]))
-        lines = [f'void {self.name}(B4SRecompCtx *c)', '{']
+        attr = [] if not self.ctx.hot else ['B4S_HOT' if f.start in self.ctx.hot else 'B4S_COLD']
+        lines = attr + [f'void {self.name}(B4SRecompCtx *c)', '{']
         g = [GN[k] for k in range(16) if used >> k & 1]
         if g:
             lines.append('    uint64_t ' + ', '.join(g) + ';')

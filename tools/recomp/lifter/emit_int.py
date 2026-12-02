@@ -881,11 +881,11 @@ def h_jmp(L, i):
     targets = L.f.switch.get(i.a)
     if targets:
         cases = ' '.join(f'case {img(x)}: {L.goto(x)}' for x in sorted(set(targets)))
-        L.emit(f'{{ uint64_t t = {t}; switch (t) {{ {cases} default: ', *L.exit_seq(True),
+        L.emit(f'{{ uint64_t t = {t}; switch (t) {{ {cases} default: ', *L.exit_seq(True, at_self='succ'),
                'c->rip = t; b4s_recomp_call(c, t); return; } }')
         return
     L.info['jmp_indirect'] += 1
-    L.emit(f'{{ uint64_t t = {t}; ', *L.exit_seq(True), 'c->rip = t; b4s_recomp_call(c, t); return; }')
+    L.emit(f'{{ uint64_t t = {t}; ', *L.exit_seq(True, at_self=False), 'c->rip = t; b4s_recomp_call(c, t); return; }')
 
 
 @handler('call')
@@ -903,12 +903,13 @@ def h_call(L, i):
             call = f'g_{T:x}(c);'
         else:
             call = f'c->rip = {img(T)}; b4s_recomp_call(c, {img(T)});'
-        L.emit('{ ' + push_code(L, ret) + ' ', *L.exit_seq(False, BIT(RSP)), call, ' ')
+        L.r.ctarget = T
+        L.emit('{ ' + push_code(L, ret) + ' ', *L.exit_seq(False, BIT(RSP), L.call_mask(T)), call, ' ')
     else:
         check_int_ops(i)
         L.info['calls_indirect'] += 1
         t = L.rd(i.ops[0], 64)
-        L.emit(f'{{ uint64_t t = {t}; ' + push_code(L, ret) + ' ', *L.exit_seq(False, BIT(RSP)),
+        L.emit(f'{{ uint64_t t = {t}; ' + push_code(L, ret) + ' ', *L.exit_seq(False, BIT(RSP), L.call_mask(None)),
                'c->rip = t; b4s_recomp_call(c, t); ')
     if i.a in L.f.noret:
         # the callee does not return (its fall-through is data): if it ever does, the context is complete
@@ -922,4 +923,4 @@ def h_call(L, i):
 def h_ret(L, i):
     n = 8 + (i.ops[0].imm & 0xffff if i.ops and i.ops[0].t == 'i' else 0)
     use(L, RSP, True, True, True)
-    L.emit(f'rsp += {n}; ', *L.exit_seq(False, BIT(RSP)), 'return;')
+    L.emit(f'rsp += {n}; ', *L.exit_seq(False, BIT(RSP), L.ret_mask()), 'return;')
