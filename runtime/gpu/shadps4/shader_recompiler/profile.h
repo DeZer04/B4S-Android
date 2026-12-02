@@ -54,8 +54,12 @@ struct Profile {
     bool needs_unorm_fixup{};
     bool needs_clip_distance_emulation{};
     bool supports_shader_stencil_export{};
+    /// B4S: translation toggles (b4s_shader_flags.h), 0 by default. The struct's last padding byte
+    /// before: its size, and so the caches' stored profiles, stay as they were.
+    u8 b4s_shader_flags{};
 
     bool operator==(const Profile&) const = default;
 };
+static_assert(sizeof(Profile) == 64, "the pipeline cache stores the Profile's bytes");
 
 } // namespace Shader

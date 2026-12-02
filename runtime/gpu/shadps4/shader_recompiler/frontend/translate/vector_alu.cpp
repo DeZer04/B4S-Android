@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <limits>
+#include "shader_recompiler/b4s_shader_flags.h"
 #include "shader_recompiler/frontend/opcodes.h"
 #include "shader_recompiler/frontend/translate/translate.h"
 #include "shader_recompiler/ir/attribute.h"
@@ -24,7 +26,7 @@ void Translator::EmitVectorAlu(const GcnInst& inst) {
     case Opcode::V_SUBREV_F32:
         return V_SUBREV_F32(inst);
     case Opcode::V_MAC_LEGACY_F32:
-        return V_MAC_F32(inst);
+        return NanSafe() ? V_MAD_LEGACY_F32(inst, true) : V_MAC_F32(inst);
     case Opcode::V_MUL_LEGACY_F32:
         return V_MUL_LEGACY_F32(inst);
     case Opcode::V_MUL_F32:
@@ -168,23 +170,23 @@ void Translator::EmitVectorAlu(const GcnInst& inst) {
     case Opcode::V_EXP_F32:
         return V_EXP_F32(inst);
     case Opcode::V_LOG_CLAMP_F32:
-        return V_LOG_F32(inst);
+        return NanSafe() ? V_CLAMPED_F32(inst) : V_LOG_F32(inst);
     case Opcode::V_LOG_F32:
         return V_LOG_F32(inst);
     case Opcode::V_RCP_F32:
         return V_RCP_F32(inst);
     case Opcode::V_RCP_LEGACY_F32:
-        return V_RCP_LEGACY_F32(inst);
+        return NanSafe() ? V_CLAMPED_F32(inst) : V_RCP_LEGACY_F32(inst);
     case Opcode::V_RCP_F64:
         return V_RCP_F64(inst);
     case Opcode::V_RCP_IFLAG_F32:
         return V_RCP_F32(inst);
     case Opcode::V_RCP_CLAMP_F32:
-        return V_RCP_F32(inst);
+        return NanSafe() ? V_CLAMPED_F32(inst) : V_RCP_F32(inst);
     case Opcode::V_RSQ_CLAMP_F32:
-        return V_RSQ_F32(inst);
+        return NanSafe() ? V_CLAMPED_F32(inst) : V_RSQ_F32(inst);
     case Opcode::V_RSQ_LEGACY_F32:
-        return V_RSQ_F32(inst);
+        return NanSafe() ? V_CLAMPED_F32(inst) : V_RSQ_F32(inst);
     case Opcode::V_RSQ_F32:
         return V_RSQ_F32(inst);
     case Opcode::V_SQRT_F32:
@@ -414,7 +416,7 @@ void Translator::EmitVectorAlu(const GcnInst& inst) {
 
         // VOP3a
     case Opcode::V_MAD_LEGACY_F32:
-        return V_MAD_F32(inst);
+        return NanSafe() ? V_MAD_LEGACY_F32(inst, false) : V_MAD_F32(inst);
     case Opcode::V_MAD_F32:
         return V_MAD_F32(inst);
     case Opcode::V_MAD_I32_I24:
@@ -614,6 +616,53 @@ void Translator::V_MUL_LEGACY_F32(const GcnInst& inst) {
     const IR::U1 src1_zero{ir.FPEqual(src1, zero)};
     const IR::U1 either_zero{ir.LogicalOr(src0_zero, src1_zero)};
     SetDst(inst.dst[0], IR::F32{ir.Select(either_zero, zero, ir.FPMul(src0, src1))});
+}
+
+bool Translator::NanSafe() const {
+    return (profile.b4s_shader_flags & B4sNanSafe) != 0;
+}
+
+// B4S_SHADER_NANSAFE: v_mad_legacy_f32 / v_mac_legacy_f32 multiply with DX9 rules, as v_mul_legacy_f32
+// (0 * x = 0, also for x = Inf or NaN), then add; unrounded-product fusion as V_MAD_F32 (none).
+void Translator::V_MAD_LEGACY_F32(const GcnInst& inst, bool mac) {
+    const IR::F32 src0{GetSrc<IR::F32>(inst.src[0])};
+    const IR::F32 src1{GetSrc<IR::F32>(inst.src[1])};
+    const IR::F32 addend{mac ? GetSrc<IR::F32>(inst.dst[0]) : GetSrc<IR::F32>(inst.src[2])};
+    const IR::F32 zero{ir.Imm32(0.0f)};
+    const IR::U1 either_zero{ir.LogicalOr(ir.FPEqual(src0, zero), ir.FPEqual(src1, zero))};
+    const IR::F32 product{ir.Select(either_zero, zero, ir.FPMul(src0, src1))};
+    SetDst(inst.dst[0], ir.FPAdd(product, addend));
+}
+
+// B4S_SHADER_NANSAFE: v_rcp/v_rsq/v_log _clamp give ±max_float where the plain form gives ±Inf;
+// v_rcp/v_rsq _legacy give ±0 there. NaN stays NaN.
+void Translator::V_CLAMPED_F32(const GcnInst& inst) {
+    const IR::F32 src0{GetSrc<IR::F32>(inst.src[0])};
+    IR::F32 result;
+    bool legacy = false;
+    switch (inst.opcode) {
+    case Opcode::V_RCP_CLAMP_F32:
+        result = IR::F32{ir.FPRecip(src0)};
+        break;
+    case Opcode::V_RCP_LEGACY_F32:
+        result = IR::F32{ir.FPRecip(src0)};
+        legacy = true;
+        break;
+    case Opcode::V_RSQ_CLAMP_F32:
+        result = IR::F32{ir.FPRecipSqrt(src0)};
+        break;
+    case Opcode::V_RSQ_LEGACY_F32:
+        result = IR::F32{ir.FPRecipSqrt(src0)};
+        legacy = true;
+        break;
+    default: // V_LOG_CLAMP_F32
+        result = ir.FPLog2(src0);
+        break;
+    }
+    const IR::U1 positive{ir.FPGreaterThan(result, ir.Imm32(0.0f))};
+    const float big = legacy ? 0.0f : std::numeric_limits<float>::max();
+    const IR::F32 bound{ir.Select(positive, ir.Imm32(big), ir.Imm32(-big))};
+    SetDst(inst.dst[0], IR::F32{ir.Select(ir.FPIsInf(result), bound, result)});
 }
 
 void Translator::V_MUL_I32_I24(const GcnInst& inst, bool is_signed) {

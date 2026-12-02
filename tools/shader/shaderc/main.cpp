@@ -5,7 +5,7 @@
 // device, and reports time, failures and what varies between permutations of one program.
 //
 //   b4s-shaderc --gcn gcn_shaders.bin --recipe recipe.zip [--out dir] [--profile turnip-a710|lavapipe]
-//               [--jobs N] [--repeat N] [--passes dir [--slot-out dir]]
+//               [--jobs N] [--repeat N] [--passes dir [--slot-out dir]] [--shader-flags N] [--opstats]
 //
 // Output (--out): <pgm>_<perm>.spv per translated permutation, failures.txt. Derived from the game: keep
 // it on the player's device or under build/, never in git or the APK.
@@ -14,7 +14,11 @@
 // permutation of a program the dump has is translated again in the API-slot layout
 // (shader_recompiler/slot_layout.h) with the program's IRO, twice (its recorded binding start and
 // zero, which must give the same SPIR-V), and its binding table is checked against the slots the game
-// bound in each pass. --slot-out: that SPIR-V and the binding tables (<pgm>_<perm>.spv / .slots).
+// bound in each pass. --slot-out: that SPIR-V and the binding tables (<pgm>_<perm>.spv / .slots), and
+// features.tsv (per permutation: stage, params written, discard, FragCoord read, depth written).
+//
+// --shader-flags N: Profile::b4s_shader_flags (shader_recompiler/b4s_shader_flags.h; 1 NANSAFE, 2 NANVIS,
+// 4 INVARIANT). --opstats: GCN opcode use (and the clamp modifier) over the recipe's and the dump's programs.
 
 #include <algorithm>
 #include <atomic>
@@ -33,11 +37,14 @@
 #include <unordered_map>
 #include <vector>
 
+#include <magic_enum/magic_enum.hpp>
 #include <miniz.h>
 
 #include "common/hash.h"
 #include "common/serdes.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
+#include "shader_recompiler/frontend/decode.h"
+#include "shader_recompiler/ir/attribute.h"
 #include "shader_recompiler/frontend/fetch_shader.h"
 #include "shader_recompiler/info.h"
 #include "shader_recompiler/profile.h"
@@ -393,6 +400,8 @@ struct SlotResult {   // a recipe permutation translated in the slot layout
     bool start_nonzero = false, start_independent = false;
     u64 iro_hash = 0;
     u32 ud_regs = 0, stage = 0;
+    u32 params = 0;   // parameter exports written (0 for a VS: position only, a depth-pass candidate)
+    bool discard = false, frag_coord = false, depth = false;
 };
 
 const char* ClassName(Shader::SlotClass c) {
@@ -437,7 +446,17 @@ int main(int argc, char** argv) {
     std::string gcn_path, recipe_path, out_dir, profile_name = "turnip-a710", passes_dir, slot_out_dir;
     unsigned jobs = std::max(1u, std::thread::hardware_concurrency() / 2);
     int repeat = 1;
+    unsigned shader_flags = 0;
+    bool opstats = false;
+    for (int i = 1; i < argc; ++i) {
+        if (std::string(argv[i]) == "--opstats") {
+            opstats = true;
+            argv[i] = const_cast<char*>("");
+        }
+    }
     for (int i = 1; i + 1 < argc; i += 2) {
+        while (i + 1 < argc && !*argv[i]) ++i;
+        if (i + 1 >= argc) break;
         const std::string k = argv[i];
         if (k == "--gcn") gcn_path = argv[i + 1];
         else if (k == "--recipe") recipe_path = argv[i + 1];
@@ -447,6 +466,7 @@ int main(int argc, char** argv) {
         else if (k == "--repeat") repeat = std::max(1, std::atoi(argv[i + 1]));
         else if (k == "--passes") passes_dir = argv[i + 1];
         else if (k == "--slot-out") slot_out_dir = argv[i + 1];
+        else if (k == "--shader-flags") shader_flags = unsigned(std::strtoul(argv[i + 1], nullptr, 0));
     }
     if (gcn_path.empty() || recipe_path.empty()) {
         std::fprintf(stderr, "usage: b4s-shaderc --gcn pack --recipe recipe.zip [--out dir] [--profile "
@@ -501,7 +521,59 @@ int main(int argc, char** argv) {
     }
     std::vector<SlotResult> slot_results(dump.empty() ? 0 : metas.size());
 
-    const Shader::Profile profile = MakeProfile(profile_name);
+    const Shader::Profile profile = [&] {
+        auto p = MakeProfile(profile_name);
+        p.b4s_shader_flags = u8(shader_flags);
+        return p;
+    }();
+    if (shader_flags) std::printf("shader flags: %#x\n", shader_flags);
+
+    if (opstats) {
+        // GCN opcodes of the recipe's programs and the dump's, as TranslateProgram decodes them
+        std::set<u64> pgms, in_dump;
+        for (const auto& m : metas) pgms.insert(m.info.pgm_hash);
+        for (const auto& [h, d] : dump) pgms.insert(h), in_dump.insert(h);
+        struct OpStat { u64 count = 0, clamp = 0, omod = 0; u32 programs = 0, dump_programs = 0; };
+        std::map<std::string, OpStat> ops;
+        u32 decoded = 0, decoded_dump = 0;
+        for (const u64 h : pgms) {
+            const auto code = pack.code.find(h);
+            if (code == pack.code.end()) continue;
+            Shader::Gcn::GcnCodeSlice slice(code->second.data(), code->second.data() + code->second.size());
+            Shader::Gcn::GcnDecodeContext decoder;
+            std::set<std::string> seen;
+            while (!slice.atEnd()) {
+                const auto inst = decoder.decodeInstruction(slice);
+                const std::string name{magic_enum::enum_name(inst.opcode)};
+                auto& st = ops[name];
+                ++st.count;
+                if (inst.dst_count && inst.dst[0].output_modifier.clamp) ++st.clamp;
+                if (inst.dst_count && inst.dst[0].output_modifier.multiplier != 0.f) ++st.omod;
+                if (seen.insert(name).second) {
+                    ++st.programs;
+                    st.dump_programs += in_dump.count(h) != 0;
+                }
+            }
+            ++decoded;
+            decoded_dump += in_dump.count(h) != 0;
+        }
+        std::printf("opstats: %u programs decoded (%u of the dump's)\n"
+                    "  %-24s %9s %8s %8s %8s %8s\n", decoded, decoded_dump, "opcode", "uses", "programs",
+                    "dump", "clamp", "omod");
+        u64 clamp_total = 0;
+        for (const auto& [name, st] : ops) {
+            clamp_total += st.clamp;
+            const bool interesting =
+                name.find("LEGACY") != std::string::npos || name.find("CLAMP") != std::string::npos ||
+                name.find("_F32") != std::string::npos || name.find("_F16") != std::string::npos ||
+                name.find("_F64") != std::string::npos || name.starts_with("EXP") || name.find("CMPX") != std::string::npos;
+            if (interesting || st.clamp)
+                std::printf("  %-24s %9llu %8u %8u %8llu %8llu\n", name.c_str(), (unsigned long long)st.count,
+                            st.programs, st.dump_programs, (unsigned long long)st.clamp,
+                            (unsigned long long)st.omod);
+        }
+        std::printf("  clamp modifier uses in all: %llu\n", (unsigned long long)clamp_total);
+    }
     Shader::Info::any_replay.store(true);
     std::vector<Result> results(metas.size());
     std::vector<std::vector<u32>> spirv(out_dir.empty() ? 0 : metas.size());
@@ -611,6 +683,11 @@ int main(int argc, char** argv) {
                     sr.iro_hash = info.slot_iro_hash;
                     sr.ud_regs = info.ud_mask.NumRegs();
                     sr.start_nonzero = rec.spec.start.unified || rec.spec.start.buffer || rec.spec.start.user_data;
+                    for (u32 p = 0; p < 32; ++p)
+                        sr.params += info.stores.GetAny(Shader::IR::Attribute(u32(Shader::IR::Attribute::Param0) + p));
+                    sr.discard = info.has_discard;
+                    sr.frag_coord = info.loads.GetAny(Shader::IR::Attribute::FragCoord);
+                    sr.depth = info.stores.Get(Shader::IR::Attribute::Depth);
                     if (sr.failed) {
                         sr.fit_reason = sr.ud_regs > Shader::SlotUdCount(sr.stage) ? "user data"
                                         : info.buffers.size() > Shader::SlotBufOffsetCount(sr.stage) ? "buffers"
@@ -811,6 +888,16 @@ int main(int argc, char** argv) {
                     progs, perms, seq_distinct, spirv.empty() ? " (needs --out)" : "", slot_distinct);
         if (!slot_out_dir.empty()) {
             std::filesystem::create_directories(slot_out_dir);
+            std::ofstream feat{std::filesystem::path(slot_out_dir) / "features.tsv"};
+            feat << "pgm\tperm\tstage\tparams\tdiscard\tfrag_coord\tdepth\n";
+            for (size_t i = 0; i < metas.size(); ++i) {
+                const auto& sr = slot_results[i];
+                if (sr.status != "ok") continue;
+                char h[24];
+                std::snprintf(h, sizeof h, "%#018llx", (unsigned long long)metas[i].info.pgm_hash);
+                feat << h << '\t' << metas[i].perm_idx << '\t' << StageName(metas[i].info.hw_stage) << '\t'
+                     << sr.params << '\t' << sr.discard << '\t' << sr.frag_coord << '\t' << sr.depth << '\n';
+            }
             for (size_t i = 0; i < metas.size(); ++i) {
                 const auto& sr = slot_results[i];
                 if (sr.status != "ok") continue;

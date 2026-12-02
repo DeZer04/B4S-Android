@@ -3,6 +3,7 @@
 
 #include "shader_recompiler/backend/spirv/emit_spirv_instructions.h"
 #include "shader_recompiler/backend/spirv/spirv_emit_context.h"
+#include "shader_recompiler/b4s_shader_flags.h"
 
 namespace Shader::Backend::SPIRV {
 namespace {
@@ -32,6 +33,15 @@ Id EmitConvertS16F64(EmitContext& ctx, Id value) {
 }
 
 Id EmitConvertS32F32(EmitContext& ctx, Id value) {
+    if (ctx.profile.b4s_shader_flags & B4sNanSafe) {
+        // B4S_SHADER_NANSAFE: GCN gives 0 for NaN and saturates; OpConvertFToS leaves both undefined
+        const Id f{ctx.F32[1]};
+        const Id clamped{ctx.OpFClamp(f, value, ctx.ConstF32(-2147483648.0f), ctx.ConstF32(2147483520.0f))};
+        const Id converted{ctx.OpSelect(
+            ctx.U32[1], ctx.OpFOrdGreaterThanEqual(ctx.U1[1], value, ctx.ConstF32(2147483648.0f)),
+            ctx.ConstU32(0x7fffffffu), ctx.OpConvertFToS(ctx.U32[1], clamped))};
+        return ctx.OpSelect(ctx.U32[1], ctx.OpIsNan(ctx.U1[1], value), ctx.u32_zero_value, converted);
+    }
     return ctx.OpConvertFToS(ctx.U32[1], value);
 }
 
@@ -56,6 +66,15 @@ Id EmitConvertU16F64(EmitContext& ctx, Id value) {
 }
 
 Id EmitConvertU32F32(EmitContext& ctx, Id value) {
+    if (ctx.profile.b4s_shader_flags & B4sNanSafe) {
+        // B4S_SHADER_NANSAFE: GCN gives 0 for NaN and saturates; OpConvertFToU leaves both undefined
+        const Id f{ctx.F32[1]};
+        const Id clamped{ctx.OpFClamp(f, value, ctx.ConstF32(0.0f), ctx.ConstF32(4294967040.0f))};
+        const Id converted{ctx.OpSelect(
+            ctx.U32[1], ctx.OpFOrdGreaterThanEqual(ctx.U1[1], value, ctx.ConstF32(4294967296.0f)),
+            ctx.ConstU32(0xffffffffu), ctx.OpConvertFToU(ctx.U32[1], clamped))};
+        return ctx.OpSelect(ctx.U32[1], ctx.OpIsNan(ctx.U1[1], value), ctx.u32_zero_value, converted);
+    }
     return ctx.OpConvertFToU(ctx.U32[1], value);
 }
 

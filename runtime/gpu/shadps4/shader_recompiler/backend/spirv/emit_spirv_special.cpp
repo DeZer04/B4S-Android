@@ -3,6 +3,7 @@
 
 #include "shader_recompiler/backend/spirv/emit_spirv_instructions.h"
 #include "shader_recompiler/backend/spirv/spirv_emit_context.h"
+#include "shader_recompiler/b4s_shader_flags.h"
 #include "shader_recompiler/ir/debug_print.h"
 #include "shader_recompiler/ir/microinstruction.h"
 
@@ -18,12 +19,21 @@ void EmitPrologue(EmitContext& ctx) {
     ctx.DefineBufferProperties();
 }
 
+/// B4S_SHADER_INVARIANT: NoContraction on the position fix-ups too (translated arithmetic has it).
+static Id PositionOp(EmitContext& ctx, Id op) {
+    if (ctx.profile.b4s_shader_flags & B4sInvariant) {
+        ctx.Decorate(op, spv::Decoration::NoContraction);
+    }
+    return op;
+}
+
 void ConvertDepthMode(EmitContext& ctx) {
     const Id type{ctx.F32[1]};
     const Id position{ctx.OpLoad(ctx.F32[4], ctx.output_position)};
     const Id z{ctx.OpCompositeExtract(type, position, 2u)};
     const Id w{ctx.OpCompositeExtract(type, position, 3u)};
-    const Id screen_depth{ctx.OpFMul(type, ctx.OpFAdd(type, z, w), ctx.Constant(type, 0.5f))};
+    const Id screen_depth{PositionOp(
+        ctx, ctx.OpFMul(type, PositionOp(ctx, ctx.OpFAdd(type, z, w)), ctx.Constant(type, 0.5f)))};
     const Id vector{ctx.OpCompositeInsert(ctx.F32[4], screen_depth, position, 2u)};
     ctx.OpStore(ctx.output_position, vector);
 }
@@ -56,12 +66,16 @@ void ConvertPositionToClipSpace(EmitContext& ctx) {
     const Id yscale{ctx.OpLoad(type, yscale_ptr)};
     const Id vport_w =
         ctx.Constant(type, float(std::min<u32>(ctx.profile.max_viewport_width / 2, 8_KB)));
-    const Id wnd_x = ctx.OpFAdd(type, ctx.OpFMul(type, x, xscale), xoffset);
-    const Id ndc_x = ctx.OpFSub(type, ctx.OpFDiv(type, wnd_x, vport_w), ctx.Constant(type, 1.f));
+    const Id wnd_x =
+        PositionOp(ctx, ctx.OpFAdd(type, PositionOp(ctx, ctx.OpFMul(type, x, xscale)), xoffset));
+    const Id ndc_x = PositionOp(
+        ctx, ctx.OpFSub(type, PositionOp(ctx, ctx.OpFDiv(type, wnd_x, vport_w)), ctx.Constant(type, 1.f)));
     const Id vport_h =
         ctx.Constant(type, float(std::min<u32>(ctx.profile.max_viewport_height / 2, 8_KB)));
-    const Id wnd_y = ctx.OpFAdd(type, ctx.OpFMul(type, y, yscale), yoffset);
-    const Id ndc_y = ctx.OpFSub(type, ctx.OpFDiv(type, wnd_y, vport_h), ctx.Constant(type, 1.f));
+    const Id wnd_y =
+        PositionOp(ctx, ctx.OpFAdd(type, PositionOp(ctx, ctx.OpFMul(type, y, yscale)), yoffset));
+    const Id ndc_y = PositionOp(
+        ctx, ctx.OpFSub(type, PositionOp(ctx, ctx.OpFDiv(type, wnd_y, vport_h)), ctx.Constant(type, 1.f)));
     const Id vector{ctx.OpCompositeConstruct(ctx.F32[4], std::array<Id, 4>({ndc_x, ndc_y, z, w}))};
     ctx.OpStore(ctx.output_position, vector);
 }
@@ -186,7 +200,39 @@ static void EmitFragmentMotion(EmitContext& ctx) {
                     ctx.OpSelect(f32_type, front, dy, zero), valid, depth}));
 }
 
+// B4S_SHADER_NANVIS (diagnostic): magenta in MRT0 when any float colour export is NaN or Inf.
+static void EmitNanVisibility(EmitContext& ctx) {
+    Id bad{};
+    for (u32 i = 0; i < IR::NumRenderTargets; ++i) {
+        const auto& out = ctx.frag_outputs[i];
+        if (!Sirit::ValidId(out.id) || out.is_integer || out.component_type.value != ctx.F32[1].value) {
+            continue;
+        }
+        const u32 n = out.num_components;
+        const Id value{ctx.OpLoad(ctx.F32[n], out.id)};
+        Id test{ctx.OpLogicalOr(ctx.U1[n], ctx.OpIsNan(ctx.U1[n], value), ctx.OpIsInf(ctx.U1[n], value))};
+        if (n > 1) {
+            test = ctx.OpAny(ctx.U1[1], test);
+        }
+        bad = Sirit::ValidId(bad) ? ctx.OpLogicalOr(ctx.U1[1], bad, test) : test;
+    }
+    const auto& mrt0 = ctx.frag_outputs[0];
+    if (!Sirit::ValidId(bad) || !Sirit::ValidId(mrt0.id) || mrt0.is_integer ||
+        mrt0.component_type.value != ctx.F32[1].value) {
+        return;
+    }
+    const u32 n = mrt0.num_components;
+    const Id one{ctx.ConstF32(1.0f)};
+    const std::array<Id, 4> magenta{one, ctx.f32_zero_value, one, one};
+    const Id color{n == 1 ? one : ctx.ConstantComposite(ctx.F32[n], std::span<const Id>(magenta.data(), n))};
+    const Id value{ctx.OpLoad(ctx.F32[n], mrt0.id)};
+    ctx.OpStore(mrt0.id, ctx.OpSelect(ctx.F32[n], bad, color, value));
+}
+
 void EmitEpilogue(EmitContext& ctx) {
+    if (ctx.hw_stage == HwStage::Fragment && (ctx.profile.b4s_shader_flags & B4sNanVis)) {
+        EmitNanVisibility(ctx);
+    }
     if (Sirit::ValidId(ctx.motion_out_cur)) {
         EmitVertexMotion(ctx);
     }

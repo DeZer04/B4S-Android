@@ -21,6 +21,7 @@
 #include "core/debug_state.h"
 #include "core/emulator_settings.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
+#include "shader_recompiler/b4s_shader_flags.h"
 #include "shader_recompiler/info.h"
 #include "shader_recompiler/recompiler.h"
 #include "shader_recompiler/runtime_info.h"
@@ -415,6 +416,12 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
         .needs_clip_distance_emulation = instance.GetDriverID() == vk::DriverId::eNvidiaProprietary,
         .supports_shader_stencil_export = instance_.IsShaderStencilExportSupported(),
     };
+    // B4S: B4S_SHADER_NANSAFE / NANVIS / INVARIANT (shader_recompiler/b4s_shader_flags.h)
+    profile.b4s_shader_flags = Shader::B4sShaderFlagsFromEnv();
+    if (profile.b4s_shader_flags) {
+        LOG_INFO(Render_Vulkan, "Shader translation toggles {:#x} (B4S_SHADER_*): own pipeline cache",
+                 profile.b4s_shader_flags);
+    }
     WarmUp();
 
     // engine: persist the driver's pipeline cache in the game's user/cache directory. Without
