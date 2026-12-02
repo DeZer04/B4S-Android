@@ -137,12 +137,19 @@ void g_1c00(B4SRecompCtx *c) {
     RET();
 }
 
+/* 0x1d00: call the linked libc's strcasecmp export at 0x3200 (rdi, rsi): the host's libc, not FEX */
+void g_1d00(B4SRecompCtx *c) {
+    push(c, BASE + 0x1d10);
+    b4s_recomp_call(c, BASE + 0x3200);
+    RET();
+}
+
 #define NOP32 0x7d1efe45u /* FNV-1a 32 of 32 bytes of 0x90 */
 const B4SRecompEntry b4s_recomp_table[] = {
     {0x1000, g_1000}, {0x1100, g_1100}, {0x1200, g_1200}, {0x1300, g_1300}, {0x1400, g_1400}, {0x1500, g_1500},
     {0x1550, g_1550}, {0x1600, g_1600}, {0x1700, g_1700}, {0x1800, g_1800}, {0x1900, g_1900}, {0x1a00, g_1a00},
-    {0x1b00, g_1b00}, {0x1c00, g_1c00}, {0, 0}};
+    {0x1b00, g_1b00}, {0x1c00, g_1c00}, {0x1d00, g_1d00}, {0, 0}};
 const B4SRecompSrcInfo b4s_recomp_src[] = {
     {32, NOP32}, {32, NOP32}, {32, NOP32}, {32, NOP32}, {32, NOP32},     {32, NOP32}, {32, NOP32},
-    {32, NOP32}, {32, NOP32}, {32, ~NOP32}, {32, NOP32}, {32, NOP32}, {32, NOP32}, {3, 0}};
+    {32, NOP32}, {32, NOP32}, {32, ~NOP32}, {32, NOP32}, {32, NOP32}, {32, NOP32}, {3, 0}, {32, NOP32}};
 const unsigned b4s_recomp_abi = B4S_RECOMP_ABI;

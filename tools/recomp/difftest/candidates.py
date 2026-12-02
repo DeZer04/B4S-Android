@@ -7,8 +7,11 @@ system instructions (int3/ud2/syscall/rdtsc/cpuid...) and SSE4a (AMD only: an In
 natively), and `uflags`: the RFLAGS bits (CF 0x1, PF 0x4, AF 0x10, ZF 0x40, SF 0x80, OF 0x800) that may be
 undefined when the function returns (the last writer on some path leaves them undefined: shifts by more
 than one leave OF undefined, mul/imul SF ZF AF PF, div everything...), which the harness does not compare.
+Calls pass the flags through (an emulated import changes none) and add what the callee may leave
+undefined; tail jumps and indirect jumps are exits like ret (callees' values: a fixpoint over the call
+graph; an indirect callee counts as leaving all six undefined).
 `globals`: image offsets of the data (non-executable segments) it addresses rip-relatively (loads, stores
-and lea), which the harness randomizes in some seeds; `callees`: direct call targets.
+and lea), which the harness randomizes in some seeds; `callees`: direct call and tail jump targets.
 Numbers and offsets only, no code bytes; still keep the output with the other game-derived files
 (build/recomp/ or the remote work folder).
 
@@ -73,36 +76,52 @@ def flag_effect(insn):
     return written, undefined
 
 
+CALLEE = 16  # state bits 16..27: flags that may still hold a callee's value (shifted FLAG bits)
+
+
 def undefined_at_return(insns):
-    """Union over all `ret`s of the flags whose last writer on some path left them undefined."""
+    """(U, M, indirect) at the exits (ret, tail jump, indirect jump): U the flags whose last writer on some
+    path left them undefined, M (FLAG bits) the flags that may come from a callee unchanged, indirect
+    whether an indirect call or jump may supply them."""
     index = {insn.address: k for k, insn in enumerate(insns)}
     effect = [flag_effect(insn) for insn in insns]
     state = [None] * len(insns)
     state[0] = 0
     work = [0]
     result = 0
+    indirect = False
+    start, end = insns[0].address, insns[-1].address + insns[-1].size
     while work:
         k = work.pop()
         insn = insns[k]
+        st = state[k]
         written, undefined = effect[k]
-        out = (state[k] & ~written) | undefined
         succ = []
-        if insn.group(capstone.CS_GRP_RET):
-            result |= state[k]
-        elif insn.group(capstone.CS_GRP_JUMP):
-            ops = insn.operands
-            target = ops[0].imm if ops and ops[0].type == x86.X86_OP_IMM else None
-            if target is not None and target in index:
-                succ.append(index[target])
-            if insn.mnemonic != 'jmp':
-                succ.append(k + 1)
-        else:
+        ops = insn.operands
+        target = ops[0].imm if ops and ops[0].type == x86.X86_OP_IMM else None
+        if insn.group(capstone.CS_GRP_CALL):
+            out = st | ALL << CALLEE  # flags pass through, or the callee's
+            indirect |= target is None
             succ.append(k + 1)
+        else:
+            out = (st & ~written & ~(written << CALLEE)) | undefined
+            if insn.group(capstone.CS_GRP_RET):
+                result |= st
+            elif insn.group(capstone.CS_GRP_JUMP):
+                if target is not None and target in index:
+                    succ.append(index[target])
+                elif target is None or not start <= target < end:  # indirect or tail jump: an exit
+                    result |= st | ALL << CALLEE
+                    indirect |= target is None
+                if insn.mnemonic != 'jmp':
+                    succ.append(k + 1)
+            else:
+                succ.append(k + 1)
         for j in succ:
             if j < len(insns) and (state[j] is None or out & ~state[j]):
                 state[j] = out if state[j] is None else state[j] | out
                 work.append(j)
-    return result
+    return result & 0xFFFF, (result >> CALLEE) & ALL, indirect
 
 
 def data_ranges(path):
@@ -127,13 +146,15 @@ def analyse(md, code, start, end, data=()):
             f['calls'] += 1
             if not (ops and ops[0].type == x86.X86_OP_IMM):
                 f['icall'] += 1
-            elif len(callees) < 32 and f'{ops[0].imm:x}' not in callees:
+            elif f'{ops[0].imm:x}' not in callees:
                 callees.append(f'{ops[0].imm:x}')
         elif insn.group(capstone.CS_GRP_JUMP):
             if ops and ops[0].type == x86.X86_OP_IMM:
                 t = ops[0].imm
                 if not start <= t < end:
                     f['tail'] += 1
+                    if f'{t:x}' not in callees:
+                        callees.append(f'{t:x}')
                 elif t <= insn.address:
                     f['loop'] += 1
             else:
@@ -173,7 +194,7 @@ def analyse(md, code, start, end, data=()):
         f['simd'] += uses_vec
     f['decoded'] = pos == end - start
     f['leaf'] = f['decoded'] and not (f['calls'] or f['tail'] or f['ijmp'])
-    f['uflags'] = undefined_at_return(insns) if insns else 0
+    f['uflags'], f['ucallee'], f['uindirect'] = undefined_at_return(insns) if insns else (0, 0, False)
     f['globals'] = globals_
     f['callees'] = callees
     return f
@@ -188,10 +209,31 @@ def main():
     md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64)
     md.detail = True
     leaves = 0
+    facts = []
+    for start, end in funcs:
+        f = analyse(md, img.read(start, end - start), start, end, data)
+        leaves += f['leaf']
+        facts.append(f)
+    # callees' undefined flags reach the caller's exits through M: a few rounds over the call graph
+    u = {f['off']: f['uflags'] for f in facts}
+    for _ in range(4):
+        changed = False
+        for f in facts:
+            if not f['ucallee']:
+                continue
+            via = ALL if f['uindirect'] else 0
+            for c in f['callees']:
+                via |= u.get(c, 0)
+            new = f['uflags'] | (f['ucallee'] & via)
+            if new != u[f['off']]:
+                u[f['off']] = new
+                changed = True
+        if not changed:
+            break
     with open(sys.argv[2], 'w') as out:
-        for start, end in funcs:
-            f = analyse(md, img.read(start, end - start), start, end, data)
-            leaves += f['leaf']
+        for f in facts:
+            f['uflags'] = u[f['off']]
+            del f['ucallee'], f['uindirect']
             out.write(json.dumps(f, separators=(',', ':')) + '\n')
     print(f'{len(funcs)} functions, {leaves} leaves -> {sys.argv[2]}')
 

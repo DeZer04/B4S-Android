@@ -6,7 +6,8 @@ usage: python3 summarize.py results.jsonl [--candidates candidates.jsonl] [--ima
 Failures are grouped by the class set of their first failing seed (e.g. "flags:CF gpr:rax"). Each group
 shows the mnemonics that best separate its functions from the passing ones and a minimal reproducer: its
 smallest function with the failing seed, the differences, the inputs, the command that re-runs exactly that
-case and (with --image and capstone) the function's disassembly. Contains game code: keep it on the test host.
+case, (with --image and capstone) the function's disassembly and (with --manifest, whose "file" names the
+chunk) its generated C. Contains game code: keep it on the test host.
 """
 import argparse
 import collections
@@ -50,6 +51,24 @@ def load_disasm(image, facts):
     return listing, mnemonics
 
 
+def generated_c(out_dir, chunk, off, limit=120):
+    """The lines of g_<off> in out_dir/chunk, or []."""
+    try:
+        text = (Path(out_dir) / chunk).read_text(errors='replace').splitlines()
+    except OSError:
+        return []
+    head = f'void g_{off:x}(B4SRecompCtx *c)'
+    for i, line in enumerate(text):
+        if line.startswith(head) and not line.rstrip().endswith(';'):
+            body = []
+            for line2 in text[i:]:
+                body.append(line2)
+                if line2.startswith('}') or len(body) >= limit:
+                    break
+            return body
+    return []
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('results')
@@ -72,6 +91,12 @@ def main():
     listing = mnemonics = None
     if a.image:
         listing, mnemonics = load_disasm(a.image, facts)
+    chunk_of = {}
+    if a.manifest:
+        for line in open(a.manifest):
+            m = json.loads(line)
+            if m.get('file'):
+                chunk_of[int(str(m['off']), 16)] = m['file']
 
     st = collections.Counter(r['status'] for r in rows)
     npass = st['pass'] + st['pass-escape']
@@ -168,6 +193,13 @@ def main():
                     p(f'    | {line}')
             except Exception as e:  # noqa: BLE001
                 p(f'    (no disassembly: {e})')
+        off = int(r['fn'], 16)
+        if off in chunk_of:
+            body = generated_c(a.out_dir, chunk_of[off], off)
+            if body:
+                p(f'    generated ({chunk_of[off]}):')
+                for line in body:
+                    p(f'    C {line}')
         others = [x['fn'] for x in rs[1:a.examples + 1]]
         if others:
             p(f"  more: {' '.join(others)}{' ...' if len(rs) > a.examples + 1 else ''}")

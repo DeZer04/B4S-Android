@@ -109,8 +109,8 @@ extern const unsigned b4s_recomp_abi __attribute__((weak));
 
 static struct {
     int seeds, jobs, verbose, only_seed, escape_native, twin, mxcsr_modes, max_details, fork, import_na, data_import_na;
-    int native_ms, gen_ms, child_s;
-} cfg = {24, 1, 0, -1, 1, 0, 0, 3, 1, 0, 0, 300, 3000, 120};
+    int flags_soft, native_ms, gen_ms, child_s;
+} cfg = {24, 1, 0, -1, 1, 0, 0, 3, 1, 0, 0, 0, 300, 3000, 300};
 
 static __attribute__((noreturn, format(printf, 1, 2))) void die(const char *fmt, ...) {
     va_list ap;
@@ -308,10 +308,11 @@ static int aligned_access_at(uint64_t rip) {
 
 /* ---- inputs: value generators ---- */
 static uint64_t pool[8]; /* per seed: values shared by registers and memory */
-/* Per seed (seed / 4 % 4): 0 mixed values, 1 float-heavy memory and xmm (NaN, inf, denormals more often),
+/* Per seed (seed / 4 % 5): 0 mixed values, 1 float-heavy memory and xmm (NaN, inf, denormals more often),
  * 2 equality-heavy (registers and memory mostly from a pool of 4 values, so compare-equal paths run),
- * 3 pointer-heavy memory (object graphs: 3/4 of the qwords point into the arena). */
-enum { FLAVOR_MIX, FLAVOR_FLOAT, FLAVOR_EQUAL, FLAVOR_PTR };
+ * 3 pointer-heavy memory (object graphs: 3/4 of the qwords point into the arena), 4 only pointers (deep
+ * object graphs of non-leaf code: every qword of memory points into the arena, 16-byte aligned). */
+enum { FLAVOR_MIX, FLAVOR_FLOAT, FLAVOR_EQUAL, FLAVOR_PTR, FLAVOR_PTR_ONLY };
 static int flavor;
 
 /* A pointer near an arena anchor (7/8 within +-64 KiB, 1/8 within +-4 MiB), mostly aligned. */
@@ -397,6 +398,10 @@ static void fill_mem(Rng *g, uint8_t *p, size_t n) {
     for (size_t i = 0; i < n / 8; ++i) {
         const uint64_t r = rnext(g);
         const unsigned sel = (unsigned)(r >> 59); /* 0..31 */
+        if (flavor == FLAVOR_PTR_ONLY) {
+            q[i] = arena_ptr_from(r) & ~(uint64_t)15;
+            continue;
+        }
         if (flavor == FLAVOR_FLOAT && (r & 3)) { /* 3/4 floats */
             q[i] = sel < 4 ? f64_bits(g) : sel < 8 ? arena_ptr_from(r) : f32_bits(g) | (uint64_t)f32_bits(g) << 32;
             continue;
@@ -523,13 +528,19 @@ static const char *where(uint64_t a, char *buf, size_t n) {
     return buf;
 }
 
-/* ---- import calls: emulated (rax = rdx = 0, xmm0 = xmm1 = 0 in bits 127:0, return) and logged identically
- * by both runs ---- */
+/* ---- import calls, and calls into arena data (function pointers the inputs made up, e.g. virtual calls):
+ * emulated (rax = rdx = 0, xmm0 = xmm1 = 0 in bits 127:0, return) and logged identically by both runs ---- */
 typedef struct {
-    int index;
+    int index;       /* import index, -1: a call into the arena */
+    uint64_t target; /* the trap slot or the arena address */
     uint64_t regs[7]; /* rdi rsi rdx rcx r8 r9 rsp at the call */
     uint8_t xmm[4][16];
 } ImportCall;
+static int emulated_target(uint64_t a) {
+    if (a >= FTRAP_BASE && a < FTRAP_BASE + 16 * import_count) return !((a - FTRAP_BASE) & 15);
+    return a >= ARENA_BASE && a < ARENA_BASE + ARENA_BYTES;
+}
+static const char *call_name(const ImportCall *c) { return c->index >= 0 ? import_names[c->index] : "arena-call"; }
 static ImportCall ilog[MAX_IMPORT_CALLS], native_ilog[MAX_IMPORT_CALLS];
 static int nilog, nnative_ilog;
 
@@ -546,10 +557,11 @@ static void on_signal(int sig, siginfo_t *si, void *ucv) {
     const uint64_t addr = (uint64_t)si->si_addr;
     if (sig == SIGSEGV && arena_touch(addr)) return;
     sigjmp_buf *j = active_jmp;
-    if (sig == SIGSEGV && j && !cfg.import_na && is_import_trap(addr) && (uint64_t)gr[REG_RIP] == addr &&
-        nilog < MAX_IMPORT_CALLS && !((addr - FTRAP_BASE) & 15)) {
+    if (sig == SIGSEGV && j && !cfg.import_na && emulated_target(addr) && (uint64_t)gr[REG_RIP] == addr &&
+        nilog < MAX_IMPORT_CALLS) {
         ImportCall *c = &ilog[nilog++];
-        c->index = (int)((addr - FTRAP_BASE) / 16);
+        c->index = is_import_trap(addr) ? (int)((addr - FTRAP_BASE) / 16) : -1;
+        c->target = addr;
         const int regs[7] = {REG_RDI, REG_RSI, REG_RDX, REG_RCX, REG_R8, REG_R9, REG_RSP};
         for (int i = 0; i < 7; ++i) c->regs[i] = (uint64_t)gr[regs[i]];
         for (int i = 0; i < 4; ++i) memcpy(c->xmm[i], &uc->uc_mcontext.fpregs->_xmm[i], 16);
@@ -624,8 +636,15 @@ static void classify_signal(Outcome *o) {
 }
 static void sanitize_flags(DtState *s) { s->rflags = (s->rflags & (FLAGS_IN | B4S_DF)) | 0x202; }
 
+static double native_cpu_ms; /* the last native run's CPU time: the generated run may take 30 times as long */
+static double cpu_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t);
+    return (double)t.tv_sec * 1e3 + (double)t.tv_nsec / 1e6;
+}
 static void run_native(uint64_t target, const DtState *in, Outcome *o) {
     sigjmp_buf j;
+    const double t0 = cpu_ms();
     memset(o, 0, sizeof *o);
     nilog = 0;
     dt_in = *in;
@@ -644,6 +663,7 @@ static void run_native(uint64_t target, const DtState *in, Outcome *o) {
         _mm_setcsr(0x1F80);
         classify_signal(o);
     }
+    native_cpu_ms = cpu_ms() - t0;
 }
 
 static B4SRecompCtx gctx __attribute__((aligned(64)));
@@ -676,14 +696,15 @@ void b4s_recomp_call(B4SRecompCtx *c, uint64_t target) {
     Outcome *o = gen_o;
     if (!o) die("b4s_recomp_call outside a generated run");
     if (!o->calls++) o->first_call = target;
-    if (is_import_trap(target)) {
-        if (cfg.import_na || nilog == MAX_IMPORT_CALLS || ((target - FTRAP_BASE) & 15)) {
-            o->kind = RK_IMPORT;
-            o->import = (int)((target - FTRAP_BASE) / 16);
-            gen_abort(2);
-        }
+    if (is_import_trap(target) && (cfg.import_na || nilog == MAX_IMPORT_CALLS || ((target - FTRAP_BASE) & 15))) {
+        o->kind = RK_IMPORT;
+        o->import = (int)((target - FTRAP_BASE) / 16);
+        gen_abort(2);
+    }
+    if (emulated_target(target) && !cfg.import_na && nilog < MAX_IMPORT_CALLS) {
         ImportCall *ic = &ilog[nilog++];
-        ic->index = (int)((target - FTRAP_BASE) / 16);
+        ic->index = is_import_trap(target) ? (int)((target - FTRAP_BASE) / 16) : -1;
+        ic->target = target;
         for (int i = 0; i < 6; ++i) ic->regs[i] = c->gpr[ARG_REG[i]];
         ic->regs[6] = c->gpr[B4S_RSP];
         for (int i = 0; i < 4; ++i) memcpy(ic->xmm[i], c->ymm[i].u8, 16);
@@ -745,6 +766,7 @@ void dt_bridge_import(uint32_t index, const uint64_t gpr[8], const void *vec, ui
     if (nilog == MAX_IMPORT_CALLS) return;
     ImportCall *ic = &ilog[nilog++];
     ic->index = (int)index;
+    ic->target = FTRAP_BASE + 16 * (uint64_t)index;
     for (int i = 0; i < 6; ++i) ic->regs[i] = gpr[i];
     ic->regs[6] = rsp;
     for (int i = 0; i < 4; ++i) memcpy(ic->xmm[i], (const uint8_t *)vec + 16 * i, 16);
@@ -753,6 +775,13 @@ int dt_bridge_trap_index(uint64_t address) {
     return is_import_trap(address) && !((address - FTRAP_BASE) & 15) ? (int)((address - FTRAP_BASE) / 16) : -1;
 }
 const char *dt_bridge_import_name(int index) { return import_names[index]; }
+/* The bridge's b4s_recomp_escape (its Fatal message, before the abort): end the case as an escape. */
+__attribute__((noreturn)) void dt_bridge_escape(uint64_t rip) {
+    Outcome *o = gen_o;
+    if (!o) abort();
+    if (!o->escapes++) o->escape_rip = rip;
+    gen_abort(3);
+}
 uint64_t dt_bridge_image_size(void) { return image_size; }
 
 static void bridge_entry(B4SRecompCtx *c) {
@@ -837,7 +866,8 @@ static void run_gen(B4SRecompFn fn, uint64_t target, const DtState *in, Outcome 
     const int r = sigsetjmp(gen_jmp, 1);
     if (!r) {
         active_jmp = &gen_jmp;
-        arm_timer(cfg.gen_ms);
+        const double limit = native_cpu_ms * 30 > cfg.gen_ms ? native_cpu_ms * 30 : cfg.gen_ms;
+        arm_timer((int)limit);
 #ifdef DT_BRIDGE
         bridge_bad_return = 0;
         if (fn != twin_fn) fn = bridge_entry;
@@ -848,6 +878,7 @@ static void run_gen(B4SRecompFn fn, uint64_t target, const DtState *in, Outcome 
         o->kind = RK_OK;
         ctx_to_state(&gctx, &o->st);
     } else {
+        disarm_timer();
         _mm_setcsr(0x1F80);
         if (r == 1) classify_signal(o);
         else if (r == 3) o->kind = RK_ESCAPE;
@@ -865,7 +896,7 @@ static void gen_input(const Item *it, int seed, Input *in) {
     const uint64_t h = it->off * 0x9E3779B97F4A7C15ull ^ (uint64_t)(seed + 1) * 0xD1B54A32D192ED03ull;
     rseed(&rin, h);
     page_seed = rnext(&rin);
-    flavor = seed / 4 % 4;
+    flavor = seed / 4 % 5;
     for (int i = 0; i < 8; ++i) pool[i] = i == 1 ? edge_value(&rin) : i == 2 || i >= 5 ? (uint32_t)rnext(&rin) : rbelow(&rin, 64);
     fill_mem(&rin, regions[stack_region].snap, regions[stack_region].size);
     const uint64_t land = (uint64_t)dt_native_landing;
@@ -1163,8 +1194,9 @@ static void compare_state(SeedResult *s, const Input *in, const DtState *n, cons
         }
     static const struct { uint32_t bit; const char *name; } FL[] = {
         {B4S_CF, "CF"}, {B4S_PF, "PF"}, {B4S_ZF, "ZF"}, {B4S_SF, "SF"}, {B4S_OF, "OF"}, {B4S_DF, "DF"}};
-    const uint64_t fd = (n->rflags ^ g->rflags) & FLAGS_CMP & ~(uint64_t)cur_uflags;
-    if ((n->rflags ^ g->rflags) & FLAGS_CMP & cur_uflags) add_class(s->soft, sizeof s->soft, "flags-undef");
+    const uint64_t soft_flags = cfg.flags_soft ? FLAGS_CMP : cur_uflags;
+    const uint64_t fd = (n->rflags ^ g->rflags) & FLAGS_CMP & ~soft_flags;
+    if ((n->rflags ^ g->rflags) & FLAGS_CMP & soft_flags) add_class(s->soft, sizeof s->soft, "flags-undef");
     for (size_t i = 0; i < sizeof FL / sizeof *FL; ++i)
         if (fd & FL[i].bit) {
             char c[16];
@@ -1204,21 +1236,22 @@ static void compare_imports(SeedResult *s) {
     if (nnative_ilog != nilog) {
         add_class(s->classes, sizeof s->classes, "import-calls");
         add_diff(s, "import calls: native %d, generated %d (first: native %s, generated %s)", nnative_ilog, nilog,
-                 nnative_ilog ? import_names[native_ilog[0].index] : "-", nilog ? import_names[ilog[0].index] : "-");
+                 nnative_ilog ? call_name(&native_ilog[0]) : "-", nilog ? call_name(&ilog[0]) : "-");
         return;
     }
     static const char *const RN[7] = {"rdi", "rsi", "rdx", "rcx", "r8", "r9", "rsp"};
     for (int i = 0; i < nilog; ++i) {
         const ImportCall *a = &native_ilog[i], *b = &ilog[i];
-        if (a->index != b->index) {
+        if (a->index != b->index || a->target != b->target) {
             add_class(s->classes, sizeof s->classes, "import-calls");
-            add_diff(s, "import call %d: native %s, generated %s", i, import_names[a->index], import_names[b->index]);
+            add_diff(s, "import call %d: native %s %#" PRIx64 ", generated %s %#" PRIx64, i, call_name(a), a->target,
+                     call_name(b), b->target);
             return;
         }
         for (int r = 0; r < 7; ++r)
             if (a->regs[r] != b->regs[r]) {
                 add_class(s->classes, sizeof s->classes, "import-args");
-                add_diff(s, "import call %d (%s) %s exp %#" PRIx64 " got %#" PRIx64, i, import_names[a->index], RN[r],
+                add_diff(s, "import call %d (%s) %s exp %#" PRIx64 " got %#" PRIx64, i, call_name(a), RN[r],
                          a->regs[r], b->regs[r]);
             }
         for (int x = 0; x < 4; ++x)
@@ -1227,7 +1260,7 @@ static void compare_imports(SeedResult *s) {
                 hex_bytes(e, a->xmm[x], 16);
                 hex_bytes(g, b->xmm[x], 16);
                 add_class(s->classes, sizeof s->classes, "import-args");
-                add_diff(s, "import call %d (%s) xmm%d exp %s got %s", i, import_names[a->index], x, e, g);
+                add_diff(s, "import call %d (%s) xmm%d exp %s got %s", i, call_name(a), x, e, g);
             }
     }
 }
@@ -1269,6 +1302,10 @@ static void test_seed(const Item *it, B4SRecompFn fn, int seed, SeedResult *s, I
                  on.kind == RK_TIMEOUT ? "timeout" : on.overflow ? "arena-overflow" : misaligned ? "misaligned"
                  : on.kind == RK_IMPORT ? (on.import_data ? "data-import" : "import") : "native-sigill");
         if (on.kind == RK_IMPORT) add_diff(s, "%s", dn);
+    } else if (og.kind == RK_ESCAPE && on.kind == RK_FAULT && on.sig.rip == og.escape_rip) {
+        /* the generated code escapes exactly where the original faults (idiv by 0, misaligned movaps...) */
+        s->status = S_NA;
+        snprintf(s->classes, sizeof s->classes, "escape-at-fault");
     } else if (og.kind == RK_ESCAPE) {
         s->status = S_ESCAPE;
         snprintf(s->classes, sizeof s->classes, "escape");
@@ -1477,7 +1514,7 @@ static void run_all(const Item *items, size_t n, FILE *out) {
 static void usage(void) {
     fputs("usage: difftest --image boot-linked.bin [--list FILE | --fn HEX...] [--seeds N] [--seed S] [--jobs J]\n"
           "                [--out FILE] [--verbose] [--no-fork] [--no-escape-native] [--import-na] [--data-import-na]\n"
-          "                [--twin]\n"
+          "                [--twin] [--flags-soft]\n"
           "                [--mxcsr-modes] [--native-ms N] [--gen-ms N] [--child-s N] [--details N] [--print-table]\n"
           "  --list: lines \"<hex image offset> [L] [u=<hex>] [s=<size>] [g=<hex>,<hex>...]\" (L: leaf, so any\n"
           "          b4s_recomp_call fails the case; u: RFLAGS bits the function may leave undefined, soft\n"
@@ -1515,6 +1552,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(a, "--no-escape-native")) cfg.escape_native = 0;
         else if (!strcmp(a, "--import-na")) cfg.import_na = 1;
         else if (!strcmp(a, "--data-import-na")) cfg.data_import_na = 1;
+        else if (!strcmp(a, "--flags-soft")) cfg.flags_soft = 1;
         else if (!strcmp(a, "--twin")) cfg.twin = 1;
         else if (!strcmp(a, "--mxcsr-modes")) cfg.mxcsr_modes = 1;
         else if (!strcmp(a, "--native-ms")) cfg.native_ms = atoi(ARG());

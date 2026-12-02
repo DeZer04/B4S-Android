@@ -42,6 +42,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -65,6 +66,7 @@
 
 extern "C" __attribute__((weak)) uintptr_t runtime_probe_image(uint64_t* size); // b4s/loader.c: the guest image
 extern "C" __attribute__((weak)) void* runtime_low_map(size_t size, int prot);  // pcport/runtime_memory.c
+extern "C" __attribute__((weak)) const char* runtime_symbol(const char* nid);  // pcport/runtime.c: NID -> name
 
 __thread uint64_t b4s_recomp_native_fn;
 
@@ -226,6 +228,105 @@ std::atomic<uint64_t>* g_entry_counts;
 std::mutex g_fex_targets_mutex;
 std::unordered_map<uint64_t, uint64_t> g_fex_targets;
 
+// The linked modules' function exports the game imports (libc.prx with native_libc), from the boot file's
+// binding table: for names in the reports, and for HostRoutes.
+struct Export {
+  uint64_t addr;
+  std::string label; // symbol name (runtime_symbol), else NID#library
+};
+std::vector<Export> g_exports; // sorted by address
+
+// B4S_RECOMP_HOST_LIBC (default on): native calls to libc.prx's string and memory functions run the host's
+// libc through the HLE call path instead of the guest's libc under FEX (same C semantics; guest pointers are
+// host pointers). FEX-run code keeps calling the guest's. memcpy is memmove: the guest's copies forward, so
+// an overlapping caller must not break.
+uint64_t HostMemcpy(void* d, const void* s, size_t n) {
+  return reinterpret_cast<uintptr_t>(memmove(d, s, n));
+}
+uint64_t HostMemmove(void* d, const void* s, size_t n) {
+  return reinterpret_cast<uintptr_t>(memmove(d, s, n));
+}
+uint64_t HostMemset(void* d, int c, size_t n) {
+  return reinterpret_cast<uintptr_t>(memset(d, c, n));
+}
+int HostMemcmp(const void* a, const void* b, size_t n) {
+  return memcmp(a, b, n);
+}
+uint64_t HostMemchr(const void* s, int c, size_t n) {
+  return reinterpret_cast<uintptr_t>(memchr(s, c, n));
+}
+uint64_t HostStrlen(const char* s) {
+  return strlen(s);
+}
+uint64_t HostStrnlen(const char* s, size_t n) {
+  return strnlen(s, n);
+}
+int HostStrcmp(const char* a, const char* b) {
+  return strcmp(a, b);
+}
+int HostStrncmp(const char* a, const char* b, size_t n) {
+  return strncmp(a, b, n);
+}
+int HostStrcasecmp(const char* a, const char* b) {
+  return strcasecmp(a, b);
+}
+int HostStrncasecmp(const char* a, const char* b, size_t n) {
+  return strncasecmp(a, b, n);
+}
+uint64_t HostStrchr(const char* s, int c) {
+  return reinterpret_cast<uintptr_t>(strchr(s, c));
+}
+uint64_t HostStrrchr(const char* s, int c) {
+  return reinterpret_cast<uintptr_t>(strrchr(s, c));
+}
+uint64_t HostStrstr(const char* s, const char* t) {
+  return reinterpret_cast<uintptr_t>(strstr(s, t));
+}
+uint64_t HostStrcpy(char* d, const char* s) {
+  return reinterpret_cast<uintptr_t>(strcpy(d, s));
+}
+uint64_t HostStrncpy(char* d, const char* s, size_t n) {
+  return reinterpret_cast<uintptr_t>(strncpy(d, s, n));
+}
+uint64_t HostStrcat(char* d, const char* s) {
+  return reinterpret_cast<uintptr_t>(strcat(d, s));
+}
+uint64_t HostStrncat(char* d, const char* s, size_t n) {
+  return reinterpret_cast<uintptr_t>(strncat(d, s, n));
+}
+const struct {
+  const char* name;
+  const void* fn;
+} kHostLibc[] = {
+  {"memcpy", reinterpret_cast<const void*>(HostMemcpy)},   {"memmove", reinterpret_cast<const void*>(HostMemmove)},
+  {"memset", reinterpret_cast<const void*>(HostMemset)},   {"memcmp", reinterpret_cast<const void*>(HostMemcmp)},
+  {"memchr", reinterpret_cast<const void*>(HostMemchr)},   {"strlen", reinterpret_cast<const void*>(HostStrlen)},
+  {"strnlen", reinterpret_cast<const void*>(HostStrnlen)}, {"strcmp", reinterpret_cast<const void*>(HostStrcmp)},
+  {"strncmp", reinterpret_cast<const void*>(HostStrncmp)}, {"strcasecmp", reinterpret_cast<const void*>(HostStrcasecmp)},
+  {"strncasecmp", reinterpret_cast<const void*>(HostStrncasecmp)}, {"strchr", reinterpret_cast<const void*>(HostStrchr)},
+  {"strrchr", reinterpret_cast<const void*>(HostStrrchr)}, {"strstr", reinterpret_cast<const void*>(HostStrstr)},
+  {"strcpy", reinterpret_cast<const void*>(HostStrcpy)},   {"strncpy", reinterpret_cast<const void*>(HostStrncpy)},
+  {"strcat", reinterpret_cast<const void*>(HostStrcat)},   {"strncat", reinterpret_cast<const void*>(HostStrncat)},
+};
+struct HostRoute {
+  uint64_t addr; // the guest function
+  uint32_t index; // an HLE stub index of its own (counts, the current-import record), never run
+  const void* fn;
+};
+std::vector<HostRoute> g_host_routes; // sorted by address
+
+const HostRoute* FindRoute(uint64_t address) {
+  const auto it = std::lower_bound(g_host_routes.begin(), g_host_routes.end(), address,
+                                   [](const HostRoute& r, uint64_t a) { return r.addr < a; });
+  return it != g_host_routes.end() && it->addr == address ? &*it : nullptr;
+}
+
+const char* ExportName(uint64_t address) {
+  const auto it = std::lower_bound(g_exports.begin(), g_exports.end(), address,
+                                   [](const Export& e, uint64_t a) { return e.addr < a; });
+  return it != g_exports.end() && it->addr == address ? it->label.c_str() : nullptr;
+}
+
 // What a b4s_recomp_call target is, cached per thread (direct-mapped by address).
 enum : uint8_t { kUnknown, kNative, kHle, kGuest };
 struct CallCache {
@@ -329,6 +430,14 @@ const CallCache& Classify(BridgeThread& bt, uint64_t target) {
   CallCache r {target, target, nullptr, nullptr, 0, kGuest};
   uint64_t t = target;
   for (int hop = 0; hop < 4; ++hop) {
+    // A libc.prx string/memory function runs the host's libc, even where the module has a recompiled copy
+    // (the lifter now lifts the linked modules too): the host's is the optimized one.
+    if (const HostRoute* route = FindRoute(t)) {
+      r.kind = kHle;
+      r.hle = route->fn;
+      r.index = route->index;
+      break;
+    }
     if (B4SRecompFn fn = Lookup(t)) {
       r.kind = kNative;
       r.native = fn;
@@ -569,6 +678,125 @@ bool Selection(std::vector<uint64_t>& selected) {
   return true;
 }
 
+// The boot image file (BBPROBE5) the loader read: B4S_RECOMP_BOOT, else boot-linked.bin next to B4S_RECOMP
+// (the app keeps both in /sdcard/B4S/boot/), else the loader's own argument (the adb binaries).
+std::string BootPath() {
+  if (const char* path = getenv("B4S_RECOMP_BOOT"); path && *path) {
+    return path;
+  }
+  if (const char* module = getenv("B4S_RECOMP"); module && strrchr(module, '/')) {
+    const std::string path = std::string(module, strrchr(module, '/') + 1) + "boot-linked.bin";
+    if (access(path.c_str(), R_OK) == 0) {
+      return path;
+    }
+  }
+  std::string args;
+  if (FILE* f = fopen("/proc/self/cmdline", "re")) {
+    char buffer[4096];
+    for (size_t n; (n = fread(buffer, 1, sizeof buffer, f)) > 0;) {
+      args.append(buffer, n);
+    }
+    fclose(f);
+  }
+  bool first = true, skip = false;
+  for (size_t at = 0; at < args.size(); at += strlen(args.c_str() + at) + 1) {
+    const char* arg = args.c_str() + at;
+    if (first || skip) {
+      first = skip = false;
+      continue;
+    }
+    if (arg[0] == '-') {
+      skip = strcmp(arg, "--list-imports") && strcmp(arg, "--unlock-fps"); // the loader's options with a value
+      continue;
+    }
+    return arg;
+  }
+  return "";
+}
+
+// g_exports from the boot file's native bindings (import index -> address in the image, kind 1 = function)
+// and import names; symbol names through the runtime's NID table.
+void LoadExports() {
+  const std::string path = BootPath();
+  FILE* f = path.empty() ? nullptr : fopen(path.c_str(), "rb");
+  if (!f) {
+    Log("recomp: no boot file (B4S_RECOMP_BOOT%s%s): calls into FEX are reported by address only, no host libc",
+        path.empty() ? "" : " ", path.c_str());
+    return;
+  }
+  uint64_t h[13] = {}; // size entry ns nr imports capabilities procparam tls[4] modules ; then bindings
+  char magic[8] = {};
+  bool ok = fread(magic, 1, 8, f) == 8 && !memcmp(magic, "BBPROBE5", 8) && fread(h, 8, 12, f) == 12;
+  const uint64_t size = h[0], ns = h[2], imports = h[4], modules = h[11];
+  ok = ok && size == g.image_size && ns <= 64 && imports <= 100000 && modules <= 16 && fseek(f, long(modules * 7 * 8), SEEK_CUR) == 0;
+  uint64_t nb = 0;
+  ok = ok && fread(&nb, 8, 1, f) == 1 && nb <= imports;
+  std::vector<uint64_t> bindings(nb * 3);
+  ok = ok && (!nb || fread(bindings.data(), 8, nb * 3, f) == nb * 3) && fseek(f, long(ns * 3 * 8), SEEK_CUR) == 0;
+  std::vector<char> names(imports * 128);
+  ok = ok && (!imports || fread(names.data(), 128, imports, f) == imports);
+  fclose(f);
+  if (!ok) {
+    Warn("recomp: %s is not the boot file of the loaded image (BBPROBE5, image size 0x%llx): no export names, no host libc",
+         path.c_str(), (unsigned long long)g.image_size);
+    return;
+  }
+  for (uint64_t i = 0; i < nb; ++i) {
+    const uint64_t index = bindings[i * 3], address = bindings[i * 3 + 1], kind = bindings[i * 3 + 2];
+    if (kind != 1 || index >= imports || address >= size) {
+      continue;
+    }
+    char* name = &names[index * 128];
+    name[127] = 0;
+    const char* symbol = runtime_symbol ? runtime_symbol(name) : nullptr;
+    g_exports.push_back({g.image + address, symbol ? symbol : name});
+  }
+  std::sort(g_exports.begin(), g_exports.end(), [](const Export& a, const Export& b) { return a.addr < b.addr; });
+  g_exports.erase(std::unique(g_exports.begin(), g_exports.end(), [](const Export& a, const Export& b) { return a.addr == b.addr; }),
+                  g_exports.end());
+
+  if (const char* host = getenv("B4S_RECOMP_HOST_LIBC"); host && host[0] == '0') {
+    Log("recomp: %s: %zu native exports named; host libc off (B4S_RECOMP_HOST_LIBC=0)", path.c_str(), g_exports.size());
+    return;
+  }
+  std::string routed;
+  for (const Export& e : g_exports) {
+    for (const auto& host : kHostLibc) {
+      if (e.label != host.name) {
+        continue;
+      }
+      uint32_t index;
+      const void* fn;
+      const char* name;
+      const uint64_t stub = b4s_host_stub(host.fn, host.name);
+      if (!stub || !b4s_cpu_hle_stub_info(stub, &index, &fn, &name)) {
+        Warn("recomp: no HLE stub left for host %s", host.name);
+        continue;
+      }
+      g_host_routes.push_back({e.addr, index, host.fn});
+      routed += ' ';
+      routed += host.name;
+    }
+  }
+  std::sort(g_host_routes.begin(), g_host_routes.end(), [](const HostRoute& a, const HostRoute& b) { return a.addr < b.addr; });
+  // A recompiled copy of a routed function (the lifter lifts the linked modules too) is not called through
+  // b4s_recomp_call: its lookup slot keeps the key (probing) but loses the function, so Classify takes the
+  // route. Its own entry from FEX and direct calls from other recompiled functions stay native.
+  uint32_t replaced = 0;
+  for (const HostRoute& route : g_host_routes) {
+    for (uint64_t i = (route.addr * 0x9E3779B97F4A7C15ull) >> g.shift; g.map[i].key; i = (i + 1) & g.mask) {
+      if (g.map[i].key == route.addr) {
+        g.map[i].fn = nullptr;
+        ++replaced;
+        break;
+      }
+    }
+  }
+  Log("recomp: %s: %zu native exports named; native calls to%s run the host's libc (B4S_RECOMP_HOST_LIBC=0: the "
+      "guest's under FEX; %u of them also recompiled)",
+      path.c_str(), g_exports.size(), routed.empty() ? " (none of them)" : routed.c_str(), replaced);
+}
+
 struct Patch {
   uint64_t at;
   uint8_t bytes[14];
@@ -805,9 +1033,10 @@ void Reporter() {
     std::sort(targets.begin(), targets.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
     line = "recomp: calls into FEX since start by target (image offset):";
     for (size_t i = 0; i < targets.size() && i < 16; ++i) {
-      char item[48];
-      snprintf(item, sizeof item, " 0x%llx=%llu", (unsigned long long)(targets[i].first - g.image),
-               (unsigned long long)targets[i].second);
+      char item[160];
+      const char* name = ExportName(targets[i].first);
+      snprintf(item, sizeof item, " 0x%llx%s%s=%llu", (unsigned long long)(targets[i].first - g.image), name ? " " : "",
+               name ? name : "", (unsigned long long)targets[i].second);
       line += item;
     }
     Log("%s", line.c_str());
@@ -986,6 +1215,7 @@ extern "C" int b4s_recomp_bridge_load_table(const B4SRecompEntry* table, unsigne
   Log("recomp: %s: contract ABI %u, %u functions (image offsets 0x%llx..0x%llx), code at %p..%p", what, abi, count,
       (unsigned long long)table[0].image_offset, (unsigned long long)table[count - 1].image_offset, (void*)g.text_lo,
       (void*)g.text_hi);
+  LoadExports();
   const uint32_t patched = PatchEntries(src);
   if (patched) {
     Log("recomp: trampolines at 0x%llx..0x%llx (16 bytes each, in table order of the patched functions)",

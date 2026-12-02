@@ -17,7 +17,7 @@ thread-local that stays 0.
 | `runtime/b4s/recomp_bridge.S` | `b4s_recomp_host_call`: an AAPCS64 call returning x0, x1, q0, q1 (host_call.S returns x0, q0 only) |
 | `runtime/b4s/cpu_fex.cpp` | marked additions: the tagged syscall goes to the bridge; SIGBUS emulation for native code; `N recomp` profile rows; the bridge's init at the first guest call; `b4s_cpu_hle_stub_info/begin/end` |
 | `runtime/CMakeLists.txt` | the two sources in `b4s_core`, `recomp/include` for them |
-| `tools/recomp/build_module.sh` | generated C folder -> `recomp.so` (NDK, arm64, API 30) + unstripped copy |
+| `tools/recomp/build_module.sh` | generated C folder -> `recomp.so` (NDK, arm64, API 30) + unstripped copy; `EXCLUDE`, `PATCHES`, `STACK_TSO`, `MARCH` options |
 | `tools/recomp/bridge_test/` | unit test against a stand-in for FEX: x86-64 (dlopen path) and arm64 under qemu |
 | `tools/recomp/phone_recomp_test.sh` | phone test for the main session (push, smoke, A/B bench, profile); not run |
 
@@ -85,7 +85,14 @@ The caller has pushed the return address. In order:
    `ff 25`, 16 bytes apart at 0x1061xxx) through its slot, up to 4 hops, to a recompiled function, an HLE
    stub, or guest code.
 3. **HLE import** (an HLE stub, or a PLT stub whose slot holds one, including the inline memcpy/memset
-   stubs, whose host function is called instead): exactly what `HandleSyscall` passes: rdi, rsi, rdx, rcx,
+   stubs, whose host function is called instead), and **libc.prx string/memory functions** (with
+   `native_libc` the game's libc imports bind to the linked libc.prx, guest code: memcpy, memmove, memset,
+   memcmp, memchr, strlen, strnlen, strcmp, strncmp, strcasecmp, strncasecmp, strchr, strrchr, strstr,
+   strcpy, strncpy, strcat, strncat run the host's libc instead, same C semantics, memcpy as memmove,
+   also where the module has a recompiled copy (lifter v4 lifts the linked modules too);
+   `B4S_RECOMP_HOST_LIBC=0` sends them to FEX again; FEX-run code keeps using the guest's libc). On the
+   phone (2026-12-02 smoke run) native code called strcasecmp and strncasecmp ~50k times a second through
+   FEX. Arguments: exactly what `HandleSyscall` passes: rdi, rsi, rdx, rcx,
    r8, r9, then stack[0], stack[1] in x6/x7 and 8 more stack words (stack = rsp + 8), xmm0-7 in q0-q7.
    `b4s_cpu_hle_begin/end` do the syscall path's bookkeeping (HLE call count, `B4S_HLE_STATS`, the current
    import for crash reports and the profiler, host FPCR while the host runs). Results: rax = x0, rdx = x1,
@@ -124,9 +131,15 @@ counts them and names the last site. The lifter's current output does every non-
 `B4S_LD`/`B4S_ST` (vector and float moves use the relaxed `B4S_LDU`/`B4S_STU`; see the LIFT notes), so
 this is a performance risk to watch in the first phone run.
 
-rsp-based accesses (the lifter's `B4S_LDS`/`B4S_STS`, 461k of the full output's 1.58 M accesses) are plain
-loads and stores in modules from `build_module.sh` (`STACK_TSO=0`, the default): FEX does the same
-(`OpcodeDispatcher::IsNonTSOReg`: base register rsp = no TSO), and plain accesses cannot fault on alignment.
+Stack accesses (the lifter's `B4S_LDS`/`B4S_STS`, 461k of the v1 full output's 1.58 M accesses) can be
+built as plain loads and stores (`build_module.sh STACK_TSO=0`): on the v1 output that removes 37 % of the
+release stores (STLR 916k -> 574k) and 1.9 MB of code, and plain accesses cannot fault on alignment. FEX
+exempts rsp-based accesses only (`OpcodeDispatcher::IsNonTSOReg`); lifter v3 routes rbp-based frame locals
+through the same macros, and a frame variable the owner polls while another thread writes it needs acquire
+loads. Lifter v4 (13:27) keeps them apart (`B4S_LDF`/`B4S_STF` for rbp, TSO), so `build_module.sh` picks
+`STACK_TSO=0` when the headers have `B4S_LDF` and 1 otherwise. v4 also makes every other integer access
+alignment-safe (`B4S_LDX`/`B4S_STX`: LDAR/STLR when aligned, else a plain access with a fence, FEX's half
+barrier), which removes the SIGBUS emulations the phone run showed.
 
 ## Environment
 
@@ -134,7 +147,9 @@ loads and stores in modules from `build_module.sh` (`STACK_TSO=0`, the default):
 |---|---|
 | `B4S_RECOMP=<path>` | the module (unset: nothing happens) |
 | `B4S_RECOMP_FUNCS=all\|none\|<file>` | which entries FEX enters natively (file: hex image offsets, `#` comments) |
-| `B4S_RECOMP_STATS=1` | per-function entry counts and the guest targets native code calls into FEX for, every 10 s |
+| `B4S_RECOMP_STATS=1` | per-function entry counts and the guest targets native code calls into FEX for (with export names), every 10 s |
+| `B4S_RECOMP_HOST_LIBC=0` | libc.prx string/memory functions called from native code run under FEX (default: the host's libc) |
+| `B4S_RECOMP_BOOT=<file>` | the boot file whose binding table names the linked modules' exports (default: `boot-linked.bin` next to `B4S_RECOMP`, as the app keeps them, else the loader's argument) |
 | `B4S_JIT_PROFILE=<Hz>` (existing) | native time shows as `N recomp 0x<offset>` rows (the function entered from FEX) |
 | `B4S_PRIVATE_DIR` (set by the app) | where the module is copied before loading |
 
@@ -146,9 +161,10 @@ recomp: <path>: contract ABI 1, 20687 functions (image offsets 0xda0..0x1061170)
 recomp: B4S_RECOMP_FUNCS=<file>: 40 image offsets
 recomp: 40 of 20687 entries patched (20647 not selected, 0 too small, 0 start with ret, 0 differ, 0 unreadable, 0 out of jump range)
 recomp: trampolines at 0x...  (16 bytes each, in table order of the patched functions)
+recomp: /sdcard/B4S/boot/boot-linked.bin: 98 native exports named; native calls to strcasecmp strncasecmp ... run the host's libc (B4S_RECOMP_HOST_LIBC=0: the guest's under FEX)
 recomp: in 10 s: 812345 entries from FEX, 1234 native calls through b4s_recomp_call, 5678 HLE calls from native code, 90 calls into FEX; deepest nesting 2
 recomp: entries in 10 s by image offset: 0x... (STATS)
-recomp: calls into FEX since start by target (image offset): 0x... (STATS)
+recomp: calls into FEX since start by target (image offset): 0x1557090 strcasecmp=... (STATS; names of the linked modules' exports)
 ```
 
 Failure lines: `recomp: cannot load ...`, `... not used`, `recomp: N functions differ from the loaded image`,
@@ -158,13 +174,18 @@ Failure lines: `recomp: cannot load ...`, `... not used`, `recomp: N functions d
 
 Script: `tools/recomp/phone_recomp_test.sh` (uses `tools/phone/app_test.sh` and `app_bench.sh`).
 
-1. **Module**: on rn4qsla, `tools/recomp/build_module.sh <lift out dir> ~/ag/recomp/bridge/<set>/recomp.so`
-   (prints size, function count, exports, undefined symbols). Copy it to the PC (not into the repo).
+1. **Module**: on rn4qsla, `PATCHES="<the --patches files>" tools/recomp/build_module.sh <lift out dir>
+   ~/ag/recomp/bridge/<set>/recomp.so` (prints size, function count, exports, undefined symbols, the
+   exclusions). PATCHES (and EXCLUDE for anything else) keeps functions the loader patches out of native
+   code (below). Ready-made: `~/ag/recomp/bridge/hot/recomp.so` (LIFT's v4 hot set of 13:27: 3,147
+   functions, alignment-safe accesses, `b4s_recomp_src`; built with every `build/out/patches-*.bin`, so 5
+   functions excluded: 3,142 entries, 16.6 MB) with `hot/funcs-top20.txt` and `hot/funcs-top200.txt` (the
+   busiest profile seeds over all threads first). The module of the first smoke run is `hot-1251/`.
+   Copy them to the PC (not into the repo).
 2. **APK** with this runtime (libmain.so from the normal build; nothing else changes).
-3. **First run, few functions**: a funcs file with 5-20 hot functions from the battle JIT profile that
-   have `escapes == 0` and `jmp_indirect == 0` in LIFT's `manifest.jsonl`, are not loader-patched
-   (0xdbec30, 0xdbe3cc, 0xdbe9eb, 0xdbed20 and the frame-rate code around 0x56060/0x560a1 are), and do
-   not use x87.
+3. **First run, few functions**: `hot/funcs-top20.txt` (the 20 busiest profile seeds in the module), or
+   any list of functions with `escapes == 0` in LIFT's `manifest.jsonl` (unresolved indirect jumps are
+   fine: they go through `b4s_recomp_call`).
    `phone_recomp_test.sh push recomp.so funcs.txt`, then `phone_recomp_test.sh smoke`: checks the load,
    patch summary and the first `in 10 s` line with entries > 0, and that there is no error/escape/FATAL.
 4. **Correctness**: play the battle route a few minutes (`app_bench.sh` route) with `B4S_RECOMP_STATS=1`;
@@ -241,10 +262,19 @@ performance number.
   3,933 start with `ret` (skipped), and for the other 786 the bytes up to 5 are int3/nop alignment padding
   (no function starts within 5 bytes of another's entry), so the 5-byte patch never touches a neighbour in
   this eboot. Another eboot needs the check again (or `b4s_recomp_src`, proposal below).
-- **Loader patches inside recompiled functions** (label waits at 0xdbec30 and co., frame-step limit,
-  30 fps mode, `--patches`): native code was lifted from the original bytes. With `b4s_recomp_src` the
-  bridge skips their entries, but native callers still call them directly; the lifter should leave those
-  functions out (or lift the patched bytes: the label-wait patch's stub address is only known at run time).
+- **Loader patches inside recompiled functions**: native code was lifted from the original bytes, so a
+  recompiled copy of a patched function silently undoes the patch, and native callers reach it by a direct
+  C call that no entry check sees. LIFT's hot set contained four (found by the loader's own byte
+  signatures): 0xdbec30 and 0xdbed20 (GPU label waits, `B4S_LABEL_SLEEP`, default on; 0xdbec30 is the
+  profile's 66.9 % spin), 0x56060 (frame-step limit, default on, and `B4S_FPS30`), 0xdabe40
+  (`--unlock-fps`). `build_module.sh EXCLUDE=...` drops them from the table and turns their definitions
+  into stubs that call `b4s_recomp_call` with their address, so FEX runs the patched code (and drops the
+  same positions from `b4s_recomp_src`). krixsan's `--patches` files patch more: every resolution file
+  rewrites 0x1d8bc0 and 0xaea780 (480p also 0xd51530, 540p-shadow512-mobile-max 0xaaa3f0 and 0xabcc00),
+  all in LIFT's hot set; `build_module.sh PATCHES=<files>` finds such functions through the lifter's
+  `manifest.jsonl` and excludes them. With `b4s_recomp_src` the bridge also refuses entries whose bytes
+  differ at run time (checked: LIFT's hashes match boot-linked.bin, and no relocation lands in a hot
+  function), but that alone does not stop direct calls from other recompiled functions.
 - **Longjmp/exceptions across native frames** (host stack leaks / wrong returns); `scePthreadExit` does a
   host longjmp out of the whole guest call, which also unwinds native frames (fine: the thread ends).
 - **Host stack**: native<->FEX alternation costs host stack per level (guest threads' host stacks are

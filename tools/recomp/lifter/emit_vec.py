@@ -643,5 +643,5 @@ def h_movmsk(L, i):
 @handler('vstmxcsr')
 def h_vstmxcsr(L, i):
     d = i.ops[0]
-    L.emit(f'B4S_ST(uint32_t, {L.ea(d)}, c->mxcsr);')
+    L.emit(f'B4S_STX(uint32_t, {L.ea(d)}, c->mxcsr);')
     L.info['writes_mem'] = True

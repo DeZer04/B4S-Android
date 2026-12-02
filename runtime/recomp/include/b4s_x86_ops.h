@@ -32,11 +32,54 @@
 
 #define B4S_IMG(off) (B4S_RECOMP_IMAGE_BASE + (uint64_t)(off))
 
-/* Stack accesses (base register rsp). Same policy as other memory by default; a runtime that knows the
- * guest stacks are thread-private can define these as plain accesses before including this header. */
+/* Integer (GPR) guest memory accesses of the generated code. x86 allows any alignment, but under TSO
+ * B4S_LD/B4S_ST are acquire/release atomics, which fault on a misaligned address on arm64 without LSE2
+ * (Cortex-A78/A55). B4S_LDX/B4S_STX keep B4S_LD/B4S_ST (the contract's ordering policy) for naturally
+ * aligned addresses and otherwise do a plain unaligned access with the matching fence: acquire after a
+ * load, release before a store (FEX's "half barrier" for unaligned TSO accesses). The branch is
+ * predictable; byte accesses have no check. With B4S_RECOMP_TSO=0 both paths are plain. */
+#if B4S_RECOMP_TSO
+#define B4S_FENCE_ACQ() __atomic_thread_fence(__ATOMIC_ACQUIRE)
+#define B4S_FENCE_REL() __atomic_thread_fence(__ATOMIC_RELEASE)
+#else
+#define B4S_FENCE_ACQ() ((void)0)
+#define B4S_FENCE_REL() ((void)0)
+#endif
+#ifndef B4S_LDX
+#define B4S_LDX(T, addr) __extension__({ \
+    uint64_t b4s_xa_ = (uint64_t)(addr); T b4s_xv_; \
+    if (__builtin_expect((b4s_xa_ & (sizeof(T) - 1)) == 0, 1)) b4s_xv_ = B4S_LD(T, b4s_xa_); \
+    else { memcpy(&b4s_xv_, B4S_PTR(const void, b4s_xa_), sizeof(T)); B4S_FENCE_ACQ(); } \
+    b4s_xv_; })
+#define B4S_STX(T, addr, v) ((void)__extension__({ \
+    uint64_t b4s_xa_ = (uint64_t)(addr); T b4s_xv_ = (T)(v); \
+    if (__builtin_expect((b4s_xa_ & (sizeof(T) - 1)) == 0, 1)) B4S_ST(T, b4s_xa_, b4s_xv_); \
+    else { B4S_FENCE_REL(); memcpy(B4S_PTR(void, b4s_xa_), &b4s_xv_, sizeof(T)); } }))
+#endif
+
+/* Stack slots: base rsp (B4S_LDS/B4S_STS; FEX treats these as non-TSO) and base rbp in functions with the
+ * push rbp; mov rbp, rsp prologue that never reassign rbp (B4S_LDF/B4S_STF, frame locals; FEX keeps those
+ * TSO). Both default to the alignment-safe TSO path; a runtime that knows a class is thread-private can
+ * define it as plain (memcpy) accesses before including this header (tools/recomp/build_module.sh
+ * STACK_TSO=0 does that for B4S_LDS/B4S_STS). */
 #ifndef B4S_LDS
-#define B4S_LDS(T, addr) B4S_LD(T, addr)
-#define B4S_STS(T, addr, v) B4S_ST(T, addr, v)
+#define B4S_LDS(T, addr) B4S_LDX(T, addr)
+#define B4S_STS(T, addr, v) B4S_STX(T, addr, v)
+#endif
+#ifndef B4S_LDF
+#define B4S_LDF(T, addr) B4S_LDX(T, addr)
+#define B4S_STF(T, addr, v) B4S_STX(T, addr, v)
+#endif
+
+/* Tail jump to another generated function: a guaranteed tail call where the compiler supports it, so a
+ * chain of tail jumps cannot grow the host stack even without optimization. */
+#if defined(__clang__) && defined(__has_attribute)
+#if __has_attribute(musttail)
+#define B4S_TAILCALL(call) do { __attribute__((musttail)) return call; } while (0)
+#endif
+#endif
+#ifndef B4S_TAILCALL
+#define B4S_TAILCALL(call) do { call; return; } while (0)
 #endif
 
 #define B4S_INL static inline __attribute__((always_inline, unused))

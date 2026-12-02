@@ -322,7 +322,10 @@ def h_mul(L, i):
                 code = (f'uint64_t b = {b}; int64_t p = (int64_t)({S}){L.gr(RAX, w)} * ({S})b; '
                         f'{L.gw(RAX, w, "(uint64_t)p")} {L.gw(RDX, w, f"(uint64_t)p >> {w}")}')
                 h = f'(p != ({S})p)'
-        L.emit(f'{{ {code} ', L.produce('direct', w, {'cf': h, 'of': h}), ' }')
+        lo = 'p' if w < 64 or not signed else '(uint64_t)p'
+        if w == 64 and not signed:
+            lo = '(uint64_t)p'
+        L.emit(f'{{ {code} ', L.produce('direct', w, _mul_flags(h, lo, w)), ' }')
         return
     d = ops[0]
     w = d.size * 8
@@ -339,7 +342,12 @@ def h_mul(L, i):
         code = (f'uint64_t a = {a}, b = {b}; int64_t p = (int64_t)({S})a * ({S})b; '
                 f'{L.wr(d, "(uint64_t)p")}')
         h = f'(p != ({S})p)'
-    L.emit(f'{{ {code} ', L.produce('direct', w, {'cf': h, 'of': h}), ' }')
+    L.emit(f'{{ {code} ', L.produce('direct', w, _mul_flags(h, '(uint64_t)p', w)), ' }')
+
+
+def _mul_flags(h, lo, w):
+    """CF = OF = h; SF and PF from the low w bits of the product, ZF = AF = 0 (what the test host does)."""
+    return {'cf': h, 'of': h, 'sf': f'(((uint64_t)({lo}) >> {w - 1}) & 1)', 'pf': f'b4s_pf((uint64_t)({lo}))'}
 
 
 @handler('div', 'idiv')
@@ -356,8 +364,7 @@ def h_div(L, i):
         call = f'b4s_div{sg}{w}({L.gr(RDX, w)}, {L.gr(RAX, w)}, b, &q, &rm)'
         wr = f'{L.gw(RAX, w, "q")} {L.gw(RDX, w, "rm")}'
     L.emit(f'{{ uint64_t b = {b}, q, rm; if (!{call}) {{ ', *L.exit_seq(True),
-           f'c->rip = {img(i.a)}; b4s_recomp_escape(c, {img(i.a)}); return; }} {wr} ',
-           L.produce('direct', w, {}), ' }')
+           f'c->rip = {img(i.a)}; b4s_recomp_escape(c, {img(i.a)}); return; }} {wr} }}')
 
 
 # -- shifts and rotates ------------------------------------------------------------------------------------
@@ -395,7 +402,7 @@ def h_shift(L, i):
             cf = f'((a >> {w - k}) & 1)' if k <= w else '0'
         else:
             cf = f'((n <= {w}) ? ((a >> ({w} - n)) & 1) : 0)'
-        of = f'((((r >> {w - 1}) & 1)) ^ {cf})'
+        of = f'(((a >> {w - 1}) ^ (a >> {w - 2})) & 1)'
     elif m == 'shr':
         r = 'a >> n'
         cf = '((a >> (n - 1)) & 1)'
@@ -430,10 +437,12 @@ def h_rot(L, i):
         return
     fn = 'b4s_rol' if i.m == 'rol' else 'b4s_ror'
     r = f'{fn}(a, n % {w}, {w})'
+    # OF as if the count were 1, from the original operand (SDM: undefined for counts > 1; this is what the
+    # Intel test host does, and equal to the defined value for count 1)
     if i.m == 'rol':
-        temps = {'cf': '(r & 1)', 'of': f'(((r >> {w - 1}) ^ r) & 1)'}
+        temps = {'cf': '(r & 1)', 'of': f'(((a >> {w - 1}) ^ (a >> {w - 2})) & 1)'}
     else:
-        temps = {'cf': f'((r >> {w - 1}) & 1)', 'of': f'(((r >> {w - 1}) ^ (r >> {w - 2})) & 1)'}
+        temps = {'cf': f'((r >> {w - 1}) & 1)', 'of': f'(((a >> {w - 1}) ^ a) & 1)'}
     head = f'{{ {decl}uint64_t a = {a}, n = {cexpr}; uint64_t r = {r}; '
     if k is not None:
         L.emit(head + L.wr(d, 'r', w, ea) + ' ', L.produce('direct', w, temps, defs=CF | OF), ' }')
@@ -466,8 +475,8 @@ def h_shld(L, i):
     else:
         r = trunc(w, f'(a >> n) | (b << ({w} - n))')
         cf = '((a >> (n - 1)) & 1)'
-    temps = {'cf': cf, 'of': f'(((r ^ a) >> {w - 1}) & 1)', 'zf': '(r == 0)', 'sf': f'((r >> {w - 1}) & 1)',
-             'pf': 'b4s_pf(r)'}
+    of = f'(((a >> {w - 1}) ^ (a >> {w - 2})) & 1)' if i.m == 'shld' else f'(((a >> {w - 1}) ^ b) & 1)'
+    temps = {'cf': cf, 'of': of, 'zf': '(r == 0)', 'sf': f'((r >> {w - 1}) & 1)', 'pf': 'b4s_pf(r)'}
     head = f'{{ {decl}uint64_t a = {a}, b = {b}, n = {cexpr}; '
     if k is not None:
         L.emit(head + f'uint64_t r = {r}; ' + L.wr(d, 'r', w, ea) + ' ', L.produce('direct', w, temps), ' }')
@@ -490,7 +499,7 @@ def h_bt(L, i):
     m = i.m
     newv = {'bts': 'a | (1ull << k)', 'btr': 'a & ~(1ull << k)', 'btc': 'a ^ (1ull << k)'}.get(m)
     temps = {'cf': '((a >> k) & 1)'}
-    defs = CF | OF | SF | AF | PF
+    defs = CF   # OF SF AF PF: undefined, unchanged on the test host
     if d.t == 'r':
         if i.lock:
             raise Unsupported('lock bt reg')
@@ -507,7 +516,7 @@ def h_bt(L, i):
         eac = (f'uint64_t off = {L.rd(s, w)}; uint64_t ea = {L.ea(d)} + (uint64_t)(((int64_t)({STYPE[w]})off >> {sh})'
                f' * {w // 8}), k = off & {w - 1}; ')
     if newv is None:
-        L.emit(f'{{ {eac}uint64_t a = B4S_LD({T}, ea); ', L.produce('direct', w, temps, defs=defs), ' }')
+        L.emit(f'{{ {eac}uint64_t a = B4S_LDX({T}, ea); ', L.produce('direct', w, temps, defs=defs), ' }')
         return
     L.info['writes_mem'] = True
     if i.lock:
@@ -517,7 +526,7 @@ def h_bt(L, i):
         L.emit(f'{{ {eac}uint64_t a = {fn}({ptr(T, "ea")}, ({T}){mv}, __ATOMIC_SEQ_CST); (void)a; ',
                L.produce('direct', w, temps, defs=defs), ' }')
         return
-    L.emit(f'{{ {eac}uint64_t a = B4S_LD({T}, ea); B4S_ST({T}, ea, {newv}); ',
+    L.emit(f'{{ {eac}uint64_t a = B4S_LDX({T}, ea); B4S_STX({T}, ea, {newv}); ',
            L.produce('direct', w, temps, defs=defs), ' }')
 
 
@@ -527,9 +536,12 @@ def h_bsf(L, i):
     d, s = i.ops
     w = d.size * 8
     v = '__builtin_ctzll(s)' if i.m == 'bsf' else '(63 - __builtin_clzll(s))'
+    old = L.rd(d, w)
     st = L.wr(d, v, w)
     cond_write(L, d)
-    L.emit(f'{{ uint64_t s = {L.rd(s, w)}; if (s) {{ {st} }} ', L.produce('direct', w, {'zf': '(s == 0)'}), ' }')
+    # PF = parity of the destination afterwards, CF OF SF AF = 0 (test host; SDM: undefined)
+    L.emit(f'{{ uint64_t s = {L.rd(s, w)}, o = {old}; if (s) {{ {st} }} ',
+           L.produce('direct', w, {'zf': '(s == 0)', 'pf': f'b4s_pf(s ? (uint64_t){v} : o)'}), ' }')
 
 
 @handler('tzcnt', 'lzcnt', 'popcnt')
@@ -556,7 +568,7 @@ def h_bextr(L, i):
     d, s, c = i.ops
     w = d.size * 8
     L.emit(f'{{ uint64_t r = b4s_bextr({L.rd(s, w)}, {L.rd(c, w)}, {w}); {L.wr(d, "r")} ',
-           L.produce('logic', w, {'r': 'r'}), ' }')
+           L.produce('direct', w, {'zf': '(r == 0)'}), ' }')   # SF PF AF: 0 on the test host
 
 
 @handler('andn')
@@ -565,7 +577,7 @@ def h_andn(L, i):
     d, a, b = i.ops
     w = d.size * 8
     L.emit(f'{{ uint64_t r = {trunc(w, f"~{L.rd(a, w)} & {L.rd(b, w)}")}; {L.wr(d, "r")} ',
-           L.produce('logic', w, {'r': 'r'}), ' }')
+           L.produce('direct', w, {'zf': '(r == 0)', 'sf': f'((r >> {w - 1}) & 1)'}), ' }')   # PF AF: 0 (host)
 
 
 @handler('blsi', 'blsr', 'blsmsk')
@@ -807,7 +819,7 @@ def h_jmp(L, i):
     if targets:
         cases = ' '.join(f'case {img(x)}: {L.goto(x)}' for x in sorted(set(targets)))
         L.emit(f'{{ uint64_t t = {t}; switch (t) {{ {cases} default: ', *L.exit_seq(True),
-               'c->rip = t; b4s_recomp_escape(c, t); return; } }')
+               'c->rip = t; b4s_recomp_call(c, t); return; } }')
         return
     L.info['jmp_indirect'] += 1
     L.emit(f'{{ uint64_t t = {t}; ', *L.exit_seq(True), 'c->rip = t; b4s_recomp_call(c, t); return; }')
@@ -821,6 +833,7 @@ def h_call(L, i):
         T = i.target
         if L.ctx.stub_lo <= T < L.ctx.stub_hi:
             L.info['calls_import'] += 1
+            L.info['import_targets'].append(T)
         else:
             L.info['calls_direct'].append(T)
         if T in L.ctx.emitted:

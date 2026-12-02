@@ -20,8 +20,8 @@ only the harness.
 | Generated runner | Fills `B4SRecompCtx` with the same registers, flags, MXCSR and ymm. The same return address is already at `[rsp]` (the caller has pushed it). Then it calls `g_<hex>(ctx)`. |
 | `b4s_recomp_call` (test version) | Counts the call. An import trap is emulated (see below). Any other target runs natively, as the runtime's FEX fallback would: the return address the caller pushed is swapped for the landing pad, the call runs, the original address is put back, and the state is copied into the ctx. So non-leaf functions are tested with unlifted callees run natively. A function the list marks as a leaf (`L`) fails with `unexpected-call` if it calls this. |
 | `b4s_recomp_escape` (test version) | Records the escape. The rest of the function runs natively from that guest address; it returns through the landing pad. The state is then compared, and a pass counts as `pass-escape`. `--no-escape-native` stops the case with status `escape` instead. |
-| Import calls | Both sides emulate an import call the same way: `rax = rdx = 0` and `xmm0 = xmm1 = 0` (bits 127:0), and the callee pops the return address. Each call is logged (import, rdi rsi rdx rcx r8 r9 rsp, xmm0-3) and the two logs must match: classes `import-calls` and `import-args`. `--import-na` makes such a case "not applicable" instead. |
-| Faults | SIGSEGV/SIGBUS/SIGILL/SIGFPE/SIGTRAP and the per-run CPU timer (SIGVTALRM) end a run through `siglongjmp` (on an alternate signal stack). If both runs fault with the same signal, the case is not applicable. For SIGSEGV/SIGBUS the fault address must also match. Any other combination is a failure. |
+| Import calls | Both sides emulate an import call the same way: `rax = rdx = 0` and `xmm0 = xmm1 = 0` (bits 127:0), and the callee pops the return address. Each call is logged (import, rdi rsi rdx rcx r8 r9 rsp, xmm0-3) and the two logs must match: classes `import-calls` and `import-args`. `--import-na` makes such a case "not applicable" instead. Calls into arena data are emulated and logged the same way: these are function pointers the inputs made up, such as virtual calls through random objects. |
+| Faults | SIGSEGV/SIGBUS/SIGILL/SIGFPE/SIGTRAP and the per-run CPU timer (SIGVTALRM) end a run through `siglongjmp` (on an alternate signal stack). If both runs fault with the same signal, the case is not applicable. For SIGSEGV/SIGBUS the fault address must also match. Any other combination is a failure, with two exceptions that are also not applicable: `fault-order` and `misaligned` (see the n/a reasons below). |
 | Isolation | Each function runs in its own `fork()`ed child, and results come back through shared memory. A child that dies, for example because the generated code corrupted the harness or overran the per-function timeout, is reported as `crash` with the seed it was on. |
 
 ### Inputs
@@ -30,7 +30,7 @@ Inputs are deterministic per (function, seed); `--seed S` reruns exactly one cas
 
 - **GPRs:** edge values (0, ±1, INT32/INT64 min and max, 0x80000000, 63/64/65 for shift counts, 32-bit values with garbage in the upper half...), random 64/32-bit values, small ints, and values from a per-seed pool. Argument registers are pointers in a pattern that cycles with `seed % 4`: all args, only rdi, half of them, or none. `rsp` points into a 128 KiB guest stack; `rsp + 8` is 16-byte aligned, and 4 KiB of random "caller frame" (stack arguments) sit above it.
 - **Arena:** 64 MiB at `0x600000000`, PROT_NONE until touched. The signal handler fills each page on first touch, deterministically per seed and page, so the native and generated runs see the same bytes and untouched pages cost nothing. Contents are a mix of arena pointers (clustered around 4 anchors), small ints, zeros, floats, edge values and pool values.
-- **Flavours** (`seed / 4 % 4`): 0 is mixed. 1 is float-heavy: memory and xmm hold more NaN (quiet, signalling, with payloads), ±inf, denormals and ±2^31. 2 is equality-heavy: registers and memory come mostly from 4 pool values, so compare-equal branches get taken. 3 is pointer-heavy: object graphs.
+- **Flavours** (`seed / 4 % 5`): 0 is mixed. 1 is float-heavy: memory and xmm hold more NaN (quiet, signalling, with payloads), ±inf, denormals and ±2^31. 2 is equality-heavy: registers and memory come mostly from 4 pool values, so compare-equal branches get taken. 3 is pointer-heavy: object graphs. 4 is pointers only: every qword of memory is a 16-byte-aligned arena pointer, which gives non-leaf code deep object graphs.
 - **xmm/ymm:** f32 or f64 lanes from edge and random values; the upper 128 bits are random, to catch missing VEX zeroing.
 - **Flags and MXCSR:** CF PF AF ZF SF OF are random. MXCSR is 0x1F80; `--mxcsr-modes` adds FTZ/DAZ and other rounding modes in one seed of eight.
 - **Globals:** the list's `g=` gives the image offsets the function addresses RIP-relatively in data segments. Even seeds give each of them an arena pointer (3/4) or a random value. Odd seeds keep the loaded values, except that null globals are usually replaced.
@@ -59,6 +59,7 @@ Soft differences are reported but do not fail the case:
 tools/recomp/difftest/run.sh ~/ag/recomp/lift/out/leaf            # leaf functions of the table
 DT_MODE=all tools/recomp/difftest/run.sh ~/ag/recomp/lift/out/all  # everything (callees run natively)
 tools/recomp/difftest/run.sh <out dir> my.list                     # only these offsets
+tools/recomp/difftest/watch.sh --bridge                            # every new lifter output, then latest.txt
 ```
 
 `run.sh` does the following:
@@ -79,7 +80,7 @@ This mode tests BRIDGE's runtime side (`runtime/b4s/recomp_bridge.cpp`, read-onl
 - **HLE calls:** every import trap counts as a resolved HLE stub. The host function logs the call the way the native import emulation does and returns zeros in x0, x1, q0 and q1.
 - **FEX callbacks:** `backend::RunCallback` runs the x86 code natively, so the bridge's state conversions are compared against native execution. Those conversions cover registers, compacted flags, ymm, MXCSR and rsp bookkeeping.
 
-When the bridge loads the table, it writes the entry patches into the image. The harness puts the original code back afterwards, so the native side is untouched.
+So callees in the table run recompiled too, and whole call trees are compared (outside bridge mode, a callee reached through `b4s_recomp_call` runs natively). When the bridge loads the table, it writes the entry patches into the image. The harness puts the original code back afterwards, so the native side is untouched.
 
 Functions with escapes are skipped, using the manifest's `escapes` field, because the bridge aborts at an escape. Results go to `results/<out>-bridge-latest.*`; `latest.*` is left alone.
 
@@ -87,11 +88,11 @@ The harness itself:
 
 ```
 difftest --image boot-linked.bin [--list FILE | --fn HEX...] [--seeds N] [--seed S] [--jobs J] [--out FILE]
-         [--verbose] [--no-fork] [--no-escape-native] [--import-na] [--data-import-na] [--twin]
-         [--mxcsr-modes] [--native-ms 300] [--gen-ms 3000] [--child-s 120] [--details 3] [--print-table]
+         [--verbose] [--no-fork] [--no-escape-native] [--import-na] [--data-import-na] [--twin] [--flags-soft]
+         [--mxcsr-modes] [--native-ms 300] [--gen-ms 3000] [--child-s 300] [--details 3] [--print-table]
 ```
 
-List lines are `<hex offset> [L] [u=<hex>] [g=<hex>,...]`. `--twin` runs the native code on the generated side too, which checks that the harness is deterministic (no generated code needed). `disasm.py boot-linked.bin candidates.jsonl <hex>...` prints a function.
+List lines are `<hex offset> [L] [u=<hex>] [g=<hex>,...]`. `--twin` runs the native code on the generated side too, which checks that the harness is deterministic (no generated code needed). `--flags-soft` reports every flag difference as soft, for outputs that do not materialize flags at returns (`hot-noflags`). `disasm.py boot-linked.bin candidates.jsonl <hex>...` prints a function.
 
 To repeat one failure exactly:
 
@@ -143,11 +144,12 @@ n/a reasons:
 | Reason | Meaning |
 |---|---|
 | `fault-null`, `fault-gp`, `fault-wild`, `fault-exec`, `fault-exec-arena`, `fault-image`, `fault-stack`, `fault-fpe`, `fault-trap` | Both sides took the same fault. The suffix names it: a null pointer, a non-canonical address, an unmapped address, a jump to a bad address, a jump into arena data, a write to read-only image memory, a guest stack overrun, a division error or a trap instruction. |
-| `timeout` | The native run did not finish within 300 ms of CPU time. |
+| `timeout` | The native run did not finish within 300 ms of CPU time. (The generated run gets the larger of 3 s and 30 times the native run's CPU time before `gen-timeout`.) |
 | `import`, `data-import` | With `--import-na` or `--data-import-na`. |
 | `native-sigill` | The host CPU lacks an instruction, for example AMD SSE4a on Intel. |
 | `arena-overflow` | More than 4096 arena pages were touched. |
 | `misaligned` | The native side took a #GP on an instruction that needs aligned memory (movaps, vmovdqa, legacy SSE m128...), and the generated side did something else. The inputs gave it a misaligned pointer, which the game never does. Capstone (`DT_CAPSTONE`, which `run.sh` points at the wheel's `libcapstone.so`) decodes the instruction. |
+| `escape-at-fault` | The generated code stopped at `b4s_recomp_escape` (with `--no-escape-native`, or in bridge mode) on the very instruction where the original faults: a division by zero, or a misaligned movaps. |
 | `fault-order` | Both sides took SIGSEGV/SIGBUS, either within 64 KiB of each other (the same bad object) or both at wild addresses (null, unmapped or non-canonical; compiled code that addresses through rsp/rbp gets SIGBUS there). Only the first faulting access differs; the contract lets the compiler reorder relaxed `B4S_LDU`/`B4S_STU` accesses. |
 
 ## Files
@@ -155,6 +157,7 @@ n/a reasons:
 - `difftest.c`, `dt_tramp.S`: the harness.
 - `dt_bridge.cpp`: the glue for bridge mode.
 - `run.sh`: the driver.
+- `watch.sh`: tests every new or changed lifter output (`--loop N` repeats every N seconds; `--bridge` adds bridge mode for the hot sets) and composes `results/latest.txt`.
 - `candidates.py`: facts about the eboot's functions, using capstone and the FDE table read by `tools/phone/jit_profile.py`.
 - `pick.py`: builds the function list.
 - `summarize.py`: writes the report.

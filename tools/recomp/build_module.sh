@@ -11,8 +11,12 @@
 #   JOBS     parallel compiles (default 8)
 #   OPT      optimization (default -O2)
 #   CFLAGS_EXTRA  more compiler flags
-#   STACK_TSO  0 (default): rsp-based guest accesses (the lifter's B4S_LDS/B4S_STS) are plain loads/stores,
-#            as FEX does (OpcodeDispatcher IsNonTSOReg: base register rsp = no TSO); 1: acquire/release
+#   EXCLUDE  "<hex image offsets>": functions to run under FEX (see below)
+#   PATCHES  "<patch files>": the loader's --patches files; functions they patch are added to EXCLUDE
+#   STACK_TSO  0: the lifter's rsp-based accesses (B4S_LDS/B4S_STS) are plain loads/stores, as FEX does
+#            (OpcodeDispatcher IsNonTSOReg: base rsp = no TSO); 1: acquire/release. Default 0 when the
+#            headers keep rbp-based frame locals apart (B4S_LDF/B4S_STF, lifter v4+), else 1 (lifter v3 put
+#            them into B4S_LDS too, and a frame variable another thread writes needs acquire loads).
 #   MARCH    android -march (default armv8.2-a like the runtime; armv8.2-a+rcpc makes the TSO loads LDAPR,
 #            cheaper than LDAR and what FEX uses where the cores have RCpc, as the X6's A78/A55 do)
 #   RECOMP_INC    the contract headers (b4s_recomp.h, the lifter's b4s_x86_ops.h; default runtime/recomp/include)
@@ -44,6 +48,39 @@ JOBS=${JOBS:-8}
 OPT=${OPT:--O2}
 NDK=${NDK:-$HOME/android-ndk-r28c}
 [ -f "$INC/b4s_recomp.h" ] || { echo "no contract header at $INC/b4s_recomp.h"; exit 1; }
+if [ -z "${STACK_TSO:-}" ]; then
+  grep -q 'B4S_LDF' "$INC/b4s_x86_ops.h" 2>/dev/null && STACK_TSO=0 || STACK_TSO=1
+fi
+
+# PATCHES="<patch files>": the loader's --patches files (BBPATCH2/G3PATCH2, krixsan's resolution and shadow
+# patches). Every function of the lifter's manifest.jsonl with a patched byte goes to EXCLUDE: its native
+# copy has the original bytes, and recompiled callers would reach it by a direct call.
+if [ -n "${PATCHES:-}" ]; then
+  [ -f "$SRC/manifest.jsonl" ] || { echo "PATCHES needs the lifter's $SRC/manifest.jsonl"; exit 1; }
+  # shellcheck disable=SC2086
+  patched=$(python3 -I - "$SRC/manifest.jsonl" $PATCHES <<'PY'
+import bisect, json, struct, sys
+funcs = sorted((int(j['off'], 16), int(j['off'], 16) + int(j['size'])) for j in map(json.loads, open(sys.argv[1])))
+starts = [f[0] for f in funcs]
+hit = set()
+for path in sys.argv[2:]:
+    with open(path, 'rb') as f:
+        if f.read(8) not in (b'BBPATCH2', b'G3PATCH2'):
+            sys.exit(f'{path}: not a BBPATCH2/G3PATCH2 patch file')
+        base, count = struct.unpack('<QQ', f.read(16))
+        for _ in range(count):
+            offset, length = struct.unpack('<QQ', f.read(16))
+            f.read(length)
+            for a in range(offset, offset + length):
+                i = bisect.bisect_right(starts, a) - 1
+                if i >= 0 and a < funcs[i][1]:
+                    hit.add(funcs[i][0])
+print(' '.join(hex(h) for h in sorted(hit)))
+PY
+) || exit 1
+  echo "PATCHES: functions with patched bytes: ${patched:-none}"
+  EXCLUDE="${EXCLUDE:-} $patched"
+fi
 
 case "$TARGET" in
 android)
@@ -74,7 +111,7 @@ cat > "$OBJ/b4s_recomp_module.h.new" <<'EOF'
 /* tools/recomp/build_module.sh: the module's exports; everything else is hidden (-fvisibility=hidden). */
 #include "b4s_recomp.h"
 #if !B4S_STACK_TSO && !defined(B4S_LDS)
-/* rsp-based accesses as plain (possibly unaligned) loads and stores: a thread's own stack, FEX does the same */
+/* STACK_TSO=0: the lifter's stack accesses as plain (possibly unaligned) loads and stores */
 #define B4S_LDS(T, addr) ({ T b4s_v_; memcpy(&b4s_v_, B4S_PTR(const void, addr), sizeof(T)); b4s_v_; })
 #define B4S_STS(T, addr, v) ((void)({ T b4s_v_ = (T)(v); memcpy(B4S_PTR(void, addr), &b4s_v_, sizeof(T)); }))
 #endif
@@ -106,7 +143,7 @@ for f in b4s_recomp_module.h glue.c; do
   cmp -s "$OBJ/$f.new" "$OBJ/$f" 2>/dev/null && rm "$OBJ/$f.new" || mv "$OBJ/$f.new" "$OBJ/$f"
 done
 
-CFLAGS=("${ARCH[@]}" "$OPT" -g0 -std=gnu11 -fPIC -fvisibility=hidden -DB4S_RECOMP_TSO=1 -DB4S_STACK_TSO="${STACK_TSO:-0}"
+CFLAGS=("${ARCH[@]}" "$OPT" -g0 -std=gnu11 -fPIC -fvisibility=hidden -DB4S_RECOMP_TSO=1 -DB4S_STACK_TSO="$STACK_TSO"
   -ffp-contract=off -fwrapv -fno-strict-aliasing -fno-math-errno -fno-delete-null-pointer-checks -fno-omit-frame-pointer
   -Wall -Wno-unused-function -Wno-unused-variable -Wno-unused-label -Wno-unused-but-set-variable
   -I"$INC" -I"$SRC" -include "$OBJ/b4s_recomp_module.h" ${CFLAGS_EXTRA:-})
@@ -133,12 +170,14 @@ if [ -n "${EXCLUDE:-}" ]; then
   declare -A EDITS=()
   table=$SRC/table.c
   stubs="/* tools/recomp/build_module.sh EXCLUDE: run under FEX through the runtime */"
+  declare -A SEEN=()
   for x in $EXCLUDE; do
     x=$(printf '%x' "$((16#${x#0x}))")
+    [ -n "${SEEN[$x]:-}" ] && continue
+    SEEN[$x]=1
     def=$(grep -l -x "void g_$x(B4SRecompCtx \*c)" "$SRC"/*.c | head -1)
     if [ -z "$def" ]; then echo "EXCLUDE: g_$x is not defined in $SRC (skipped)"; continue; fi
     EDITS[$def]+="s/^void g_$x\\(B4SRecompCtx \\*c\\)\$/void g_${x}__lifted(B4SRecompCtx *c)/;"
-    EDITS[$table]+="/^[[:space:]]*\\{0x0*${x}ull, g_${x}\\},[[:space:]]*\$/d;"
     stubs+=$'\n'"void g_$x(B4SRecompCtx *c) { b4s_recomp_call(c, B4S_RECOMP_IMAGE_BASE + 0x${x}ull); }"
   done
   for f in "${!EDITS[@]}"; do
@@ -147,6 +186,39 @@ if [ -n "${EXCLUDE:-}" ]; then
     cmp -s "$out.new" "$out" 2>/dev/null && rm "$out.new" || mv "$out.new" "$out"
     for i in "${!SOURCES[@]}"; do [ "${SOURCES[$i]}" = "$f" ] && SOURCES[$i]=$out; done
   done
+  # table.c: drop the excluded functions' entries from b4s_recomp_table and the same positions from the
+  # parallel b4s_recomp_src (one entry per line in both), and fix b4s_recomp_count.
+  out=$OBJ/patched/table.c
+  python3 -I - "$table" "$out.new" "${!SEEN[@]}" <<'PY' || exit 1
+import re, sys
+src, dst, drop = sys.argv[1], sys.argv[2], {int(x, 16) for x in sys.argv[3:]}
+lines = open(src).read().split('\n')
+out, block, index, gone, removed = [], None, 0, set(), 0
+for line in lines:
+    if re.search(r'\bb4s_recomp_table\s*\[\]', line):
+        block, index = 'table', 0
+    elif re.search(r'\bb4s_recomp_src\s*\[\]', line):
+        block, index = 'src', 0
+    elif block and line.strip().startswith('};'):
+        block = None
+    elif block == 'table' and (m := re.match(r'\s*\{0x([0-9a-f]+)ull, g_[0-9a-f]+\},', line)):
+        index += 1
+        if int(m.group(1), 16) in drop:
+            gone.add(index - 1)
+            removed += 1
+            continue
+    elif block == 'src' and re.match(r'\s*\{\d+u?, 0x[0-9a-f]+u?\},', line):
+        index += 1
+        if index - 1 in gone:
+            continue
+    out.append(line)
+text = '\n'.join(out)
+text = re.sub(r'(const unsigned b4s_recomp_count = )(\d+);', lambda m: f'{m.group(1)}{int(m.group(2)) - removed};', text)
+open(dst, 'w').write(text)
+print(f'EXCLUDE: table.c without {removed} entries (b4s_recomp_table and b4s_recomp_src)')
+PY
+  cmp -s "$out.new" "$out" 2>/dev/null && rm "$out.new" || mv "$out.new" "$out"
+  for i in "${!SOURCES[@]}"; do [ "${SOURCES[$i]}" = "$table" ] && SOURCES[$i]=$out; done
   printf '%s\n' "$stubs" > "$OBJ/excluded.c.new"
   cmp -s "$OBJ/excluded.c.new" "$OBJ/excluded.c" 2>/dev/null && rm "$OBJ/excluded.c.new" || mv "$OBJ/excluded.c.new" "$OBJ/excluded.c"
   SOURCES+=("$OBJ/excluded.c")
@@ -191,4 +263,4 @@ printf 'module %s: %s bytes (unstripped %s), %s generated functions from %d file
 seconds() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.1f", b - a }'; }
 printf 'compile %s s, link+strip %s s (%s, %s jobs); warnings: %s (logs %s/log)\n' \
   "$(seconds "$start" "$compiled")" "$(seconds "$compiled" "$end")" "$OPT" "$JOBS" "$warnings" "$OBJ"
-printf 'exports: %s\nundefined (libc/libm): %s\n' "$exports" "$undefined"
+printf 'exports: %s\nundefined (libc/libm): %s\nSTACK_TSO=%s EXCLUDE=%s\n' "$exports" "$undefined" "$STACK_TSO" "${EXCLUDE:-}"

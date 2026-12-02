@@ -127,7 +127,8 @@ class FuncLifter:
         self.info = dict(escapes=0, escape_insns=[], writes_mem=False, writes_stack=False, reads_globals=False,
                          rip_refs=0, calls_direct=[], calls_indirect=0, calls_import=0, tail_jumps=[],
                          jmp_indirect=0, switches=len(fn.switch), bad=len(fn.bad), insns=len(fn.insns),
-                         falloff=len(fn.falloff), mem_rmw_lock=0, noreturn_calls=len(fn.noret))
+                         falloff=len(fn.falloff), mem_rmw_lock=0, noreturn_calls=len(fn.noret),
+                         import_targets=[])
         self.exitmask = STATUS if ctx.exit_flags else 0
         self.rbp_frame = _rbp_frame(fn)
         self.tmp = 0
@@ -172,8 +173,12 @@ class FuncLifter:
 
     def ea(self, op):
         """Address expression (uint64_t) of a memory operand."""
-        if op.seg is not None:
+        if op.seg is not None and op.seg != 'fs':
             raise Unsupported(f'segment {op.seg}')
+        if op.seg == 'fs':   # TLS: the guest's fs base from the context
+            op2 = _copy_op(op)
+            op2.seg = None
+            return f'(c->fs_base + {self.ea(op2)})'
         if op.base is not None and op.base[0] == 'ip':
             if op.index is not None:
                 raise Unsupported('rip+index')
@@ -202,24 +207,32 @@ class FuncLifter:
         return f'({e})' if terms and (op.index is not None or d) else e
 
     def stack(self, op):
-        """Stack slot: based on rsp, or on rbp in a function with the frame-pointer prologue."""
-        return op.base is not None and op.base[0] == 'g' and (
-            op.base[1] == RSP or (op.base[1] == RBP and self.rbp_frame))
+        """'S': rsp-based stack slot (FEX: no TSO); 'F': rbp-based slot of a frame-pointer function;
+        None: other memory."""
+        if op.seg is not None or op.base is None or op.base[0] != 'g':
+            return None
+        if op.base[1] == RSP:
+            return 'S'
+        if op.base[1] == RBP and self.rbp_frame:
+            return 'F'
+        return None
 
     def ld(self, op, bits, ea=None):
         e = ea or self.ea(op)
         if self.rip(op):
             self.info['reads_globals'] = True
-        mac = 'B4S_LDS' if self.stack(op) else 'B4S_LD'
+        k = self.stack(op)
+        mac = 'B4S_LDS' if k == 'S' else 'B4S_LDF' if k == 'F' else 'B4S_LDX'
         return f'{mac}({UTYPE[bits]}, {e})'
 
     def st(self, op, bits, val, ea=None):
         e = ea or self.ea(op)
-        if self.stack(op):
+        k = self.stack(op)
+        if k:
             self.info['writes_stack'] = True
-            return f'B4S_STS({UTYPE[bits]}, {e}, {val});'
+            return f'B4S_ST{k}({UTYPE[bits]}, {e}, {val});'
         self.info['writes_mem'] = True
-        return f'B4S_ST({UTYPE[bits]}, {e}, {val});'
+        return f'B4S_STX({UTYPE[bits]}, {e}, {val});'
 
     @staticmethod
     def rip(op):
@@ -293,7 +306,7 @@ class FuncLifter:
         self.info['tail_jumps'].append(target)
         self.emit(*self.exit_seq(False))
         if target in self.ctx.emitted:
-            self.emit(f'g_{target:x}(c); return;')
+            self.emit(f'B4S_TAILCALL(g_{target:x}(c));')
         else:
             self.emit(f'c->rip = {img(target)}; b4s_recomp_call(c, {img(target)}); return;')
 
@@ -433,7 +446,7 @@ class FuncLifter:
                         inwork[s] = True
                         heapq.heappush(heap, s)
         for r in recs:
-            r.IN = IN[r.idx] or zero
+            r.IN = IN[r.idx] or (1,) * 6   # unreachable (only after an escape): flags from the entry (ctx)
         # decide, per reader, how each flag is obtained
         for r in recs:
             if not r.uses:
@@ -651,6 +664,14 @@ class FuncLifter:
                 if s:
                     out.append(s)
         return ' '.join(x for x in out if x)
+
+
+def _copy_op(op):
+    from decode import Op
+    o = Op()
+    for k in Op.__slots__:
+        setattr(o, k, getattr(op, k))
+    return o
 
 
 def _rbp_frame(f):

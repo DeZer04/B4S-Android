@@ -11,6 +11,7 @@
 //     path, where the "FEX" behind backend::RunCallback is the real x86 code run natively by difftest.
 // So the bridge's state conversions (registers, compacted flags, ymm, MXCSR, rsp bookkeeping, HLE argument
 // and return marshalling) are checked against native execution on the game's own functions.
+// The bridge's escape (Fatal, then abort) is caught in Message and ends the case as an escape.
 #include "b4s_recomp.h"
 #include "bridge_test_backend.h"
 #include "recomp_bridge.h"
@@ -27,6 +28,7 @@ int dt_bridge_trap_index(uint64_t address);
 const char* dt_bridge_import_name(int index);
 uint64_t dt_bridge_image_size(void);
 uint64_t dt_bridge_enter(uint32_t k, uint64_t gpr[16], uint64_t* rflags, uint32_t* mxcsr, B4SVec ymm[16]);
+[[noreturn]] void dt_bridge_escape(uint64_t rip);
 }
 
 namespace {
@@ -82,6 +84,12 @@ void WriteFPCR(uint64_t value) {
   g_fpcr = value;
 }
 void Message(int error, const char* text) {
+  // b4s_recomp_escape's Fatal: the case ends as an escape (difftest decides: misaligned input or not)
+  // instead of the abort that follows.
+  unsigned long long rip;
+  if (error && sscanf(text, "recomp: escape at guest 0x%llx", &rip) == 1) {
+    dt_bridge_escape(rip);
+  }
   fprintf(stderr, "[bridge%s] %s\n", error ? " ERROR" : "", text);
 }
 void RunCallback(Thread* T, uint64_t target) { // FEX's HandleCallback / CallbackReturn

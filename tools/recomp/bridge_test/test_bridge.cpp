@@ -87,7 +87,7 @@ uint8_t Code(uint64_t offset) {
   return *reinterpret_cast<const uint8_t*>(kBase + offset);
 }
 
-// ---- HLE functions (index 0 sum10, 1 fadd, 2 pair, 3 ret42) ----
+// ---- HLE functions (index 0 sum10, 1 fadd, 2 pair, 3 ret42; 4 registered by the bridge: host strcasecmp) ----
 void NoteHle() {
   g_hle_rsp = g_hle_thread->gregs[B4S_RSP]; // what a nested b4s_guest_call would build below
 }
@@ -130,8 +130,8 @@ void HleRet42(const uint64_t*, const void*, const uint64_t*, uint64_t* ret) {
   ret[0] = 42;
 }
 #endif
-const void* const kHle[4] = {reinterpret_cast<const void*>(HleSum10), reinterpret_cast<const void*>(HleFadd),
-                             reinterpret_cast<const void*>(HlePair), reinterpret_cast<const void*>(HleRet42)};
+const void* kHle[5] = {reinterpret_cast<const void*>(HleSum10), reinterpret_cast<const void*>(HleFadd),
+                       reinterpret_cast<const void*>(HlePair), reinterpret_cast<const void*>(HleRet42), nullptr};
 
 uint64_t Guest(B4STestThread* T, uint64_t rip);
 } // namespace
@@ -140,6 +140,11 @@ uint64_t Guest(B4STestThread* T, uint64_t rip);
 extern "C" void b4s_recomp_host_call(const void* fn, const uint64_t gpr[8], const void* vec, const uint64_t* stack, uint64_t,
                                      uint64_t ret[6]) {
   memset(ret, 0, 6 * sizeof *ret);
+  if (fn == kHle[4]) { // the bridge's own host-libc function: integer arguments only, the same registers on x86-64
+    ret[0] = reinterpret_cast<uint64_t (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t)>(const_cast<void*>(fn))(
+      gpr[0], gpr[1], gpr[2], gpr[3], gpr[4], gpr[5]);
+    return;
+  }
   reinterpret_cast<void (*)(const uint64_t*, const void*, const uint64_t*, uint64_t*)>(const_cast<void*>(fn))(gpr, vec, stack, ret);
 }
 #endif
@@ -147,7 +152,7 @@ extern "C" void b4s_recomp_host_call(const void* fn, const uint64_t gpr[8], cons
 // ---- what cpu_fex.cpp and the loader provide in the runtime ----
 extern "C" int b4s_cpu_hle_stub_info(uint64_t address, uint32_t* index, const void** fn, const char** name) {
   const uint64_t base = reinterpret_cast<uint64_t>(g_stubs);
-  if (address < base + 16 || address >= base + 16 * 5 || (address - base) % 16) {
+  if (address < base + 16 || address >= base + 16 * 6 || (address - base) % 16 || !kHle[(address - base) / 16 - 1]) {
     return 0;
   }
   *index = uint32_t((address - base) / 16 - 1);
@@ -163,6 +168,16 @@ extern "C" void b4s_cpu_hle_begin(uint32_t index, uint64_t call_site, B4SHleScop
 }
 extern "C" void b4s_cpu_hle_end(const B4SHleScope*) {
   --g_hle_open;
+}
+extern "C" uint64_t b4s_host_stub(const void* fn, const char*) { // the bridge's host-libc routes
+  if (kHle[4]) {
+    return 0; // one slot in this test
+  }
+  kHle[4] = fn;
+  return Stub(4);
+}
+extern "C" const char* runtime_symbol(const char* nid) {
+  return !strncmp(nid, "AV6ipCNa4Rw", 11) ? "strcasecmp" : nullptr;
 }
 extern "C" uintptr_t runtime_probe_image(uint64_t* size) {
   *size = kImageSize;
@@ -287,6 +302,10 @@ void MakeImage() {
   }
   memset(img + 0x1550, 0x90, 32);
   memset(img + 0x1c00, 0x90, 3);
+  memset(img + 0x1d00, 0x90, 32);
+  memcpy(img + 0x9000, "Hello", 6);
+  memcpy(img + 0x9010, "hELLO", 6);
+  memcpy(img + 0x9020, "abd", 4);
   // PLT stubs: jmp [rip+slot] ; push i ; jmp <plt0>, slots at 0x8000
   const uint64_t slots[5] = {Stub(0), Stub(1), Stub(2), kBase + 0x3000, kBase + 0x1000};
   for (int i = 0; i < 5; ++i) {
@@ -301,6 +320,23 @@ void MakeImage() {
   }
   mprotect(img, 0x8000, PROT_READ); // code read-only, as the loader leaves it
 }
+// A boot file (BBPROBE5) as far as the bridge reads it: one import, strcasecmp of the linked libc, bound to
+// image offset 0x3200 (B4S_RECOMP_BOOT).
+void MakeBootFile(const char* path) {
+  uint64_t head[13] = {kImageSize, 0, 1, 0, 1, 1, 0, 0, 0, 0, 0, 1};
+  const uint64_t module[7] = {0x3000, 0x1000, 0x3000, 0, 0, 0, 0}, nb = 1, binding[3] = {0, 0x3200, 1},
+                 segment[3] = {0, kImageSize, 5};
+  char name[128] = "AV6ipCNa4Rw#libc";
+  FILE* f = fopen(path, "wb");
+  fwrite("BBPROBE5", 1, 8, f);
+  fwrite(head, 8, 12, f);
+  fwrite(module, 8, 7, f);
+  fwrite(&nb, 8, 1, f);
+  fwrite(binding, 8, 3, f);
+  fwrite(segment, 8, 3, f);
+  fwrite(name, 1, 128, f);
+  fclose(f);
+}
 } // namespace
 
 #ifdef BRIDGE_TEST_STATIC
@@ -314,6 +350,10 @@ int main(int argc, char** argv) {
   g_stubs = static_cast<uint8_t*>(mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
   memset(g_stubs, 0xCC, 4096);
   MakeImage();
+  char boot[64];
+  snprintf(boot, sizeof boot, "/tmp/b4s-bridge-test-%d.bin", int(getpid()));
+  MakeBootFile(boot);
+  setenv("B4S_RECOMP_BOOT", boot, 1);
 #ifdef BRIDGE_TEST_STATIC
   (void)argc;
   (void)argv;
@@ -326,6 +366,7 @@ int main(int argc, char** argv) {
   setenv("B4S_RECOMP", argv[1], 1);
   b4s_recomp_bridge_init();
 #endif
+  unlink(boot);
   B4STestThread* T = NewThread();
 
   if (getenv("TEST_FUNCS")) { // B4S_RECOMP_FUNCS lists 0x1000 and 0x1500 (and an offset that is no function)
@@ -341,7 +382,7 @@ int main(int argc, char** argv) {
   }
 
   // Entry patches: jmp rel32 everywhere except the function whose bytes differ and the 3-byte one.
-  for (uint64_t offset : {0x1000, 0x1100, 0x1200, 0x1300, 0x1400, 0x1500, 0x1550, 0x1600, 0x1700, 0x1900, 0x1a00, 0x1b00}) {
+  for (uint64_t offset : {0x1000, 0x1100, 0x1200, 0x1300, 0x1400, 0x1500, 0x1550, 0x1600, 0x1700, 0x1900, 0x1a00, 0x1b00, 0x1d00}) {
     CHECK_EQ(Code(offset), 0xE9);
   }
   CHECK_EQ(Code(0x1800), 0x90);
@@ -438,6 +479,17 @@ int main(int argc, char** argv) {
   CallFromFex(T, kBase + 0x1b00, 16);
   CHECK_EQ(T->gregs[B4S_RAX], 0x1b00);
   T->gregs[B4S_RSP] = sp;
+
+  // 9b. a libc.prx export (from the boot file) called from native code runs the host's strcasecmp: no FEX
+  //     (the stand-in has no guest code at 0x3200 and would fail)
+  T->gregs[B4S_RDI] = kBase + 0x9000;
+  T->gregs[B4S_RSI] = kBase + 0x9010;
+  CallFromFex(T, kBase + 0x1d00);
+  CHECK_EQ(uint32_t(T->gregs[B4S_RAX]), 0);
+  CHECK_EQ(g_hle_index, 4);
+  T->gregs[B4S_RSI] = kBase + 0x9020;
+  CallFromFex(T, kBase + 0x1d00);
+  CHECK(int32_t(T->gregs[B4S_RAX]) > 0, "strcasecmp(Hello, abd) > 0");
 
   // 10. another thread (its own bridge data)
   std::thread([] {
