@@ -1,0 +1,100 @@
+# eboot code census (eboot.bin)
+
+- functions (FDEs): 48537, leaf functions (no call): 20683
+- code bytes: 16,405,982, instructions: 3,486,594, distinct mnemonics: 277
+- function size: median 72 B, 90th percentile 765 B, largest 206,856 B
+- functions with bytes capstone could not decode at the end: 2051 (87,135 B)
+
+## Control flow and memory
+- conditional jumps: 252,191
+- direct calls: 173,418
+- direct calls to non-function starts: 19,040
+- direct jumps: 67,026
+- indirect calls: 36,933
+- indirect calls through rip-relative slots: 1
+- indirect jumps: 8,209
+- indirect jumps through an indexed table: 4
+- lock prefix: 648
+- returns: 37,120
+- special: cld: 101
+- special: hlt: 27
+- special: int: 9
+- special: int3: 16
+- special: lahf: 6
+- special: popfq: 12
+- special: prefetcht0: 857
+- special: pushfq: 8
+- special: sahf: 7
+- special: std: 143
+- special: ud2: 2
+- tail jumps out of the function: 13,866
+- pages targeted by direct calls to non-function starts (stubs?): 0x1061000 x18225, 0x1062000 x763, 0x105a000 x38, 0x4e253000 x1, 0x69373000 x1, -0x16173000 x1, 0x285c7000 x1, -0x107ee000 x1
+
+## Instruction groups (capstone)
+- avx: 507,857
+- mode64: 498,300
+- branch_relative: 492,672
+- novlx: 91,982
+- cmov: 5,034
+- bmi: 4,665
+- sse1: 857
+- privilege: 173
+- fpu: 48
+- not64bitmode: 46
+- int: 36
+- mmx: 7
+- iret: 5
+- rtm: 2
+- sse42: 1
+
+## Top 50 mnemonics
+- mov: 1,417,876 (40.7 %, cumulative 40.7 %)
+- call: 210,351 (6.0 %, cumulative 46.7 %)
+- vmovss: 200,038 (5.7 %, cumulative 52.4 %)
+- lea: 188,940 (5.4 %, cumulative 57.9 %)
+- je: 142,233 (4.1 %, cumulative 61.9 %)
+- test: 129,539 (3.7 %, cumulative 65.7 %)
+- pop: 117,056 (3.4 %, cumulative 69.0 %)
+- push: 110,992 (3.2 %, cumulative 72.2 %)
+- cmp: 102,471 (2.9 %, cumulative 75.1 %)
+- jmp: 75,235 (2.2 %, cumulative 77.3 %)
+- xor: 74,339 (2.1 %, cumulative 79.4 %)
+- vmulss: 72,135 (2.1 %, cumulative 81.5 %)
+- add: 68,143 (2.0 %, cumulative 83.4 %)
+- jne: 62,370 (1.8 %, cumulative 85.2 %)
+- vaddss: 49,673 (1.4 %, cumulative 86.7 %)
+- ret: 37,103 (1.1 %, cumulative 87.7 %)
+- nop: 26,636 (0.8 %, cumulative 88.5 %)
+- vmovaps: 26,320 (0.8 %, cumulative 89.2 %)
+- and: 25,122 (0.7 %, cumulative 90.0 %)
+- vxorps: 22,111 (0.6 %, cumulative 90.6 %)
+- vsubss: 21,609 (0.6 %, cumulative 91.2 %)
+- or: 21,146 (0.6 %, cumulative 91.8 %)
+- vucomiss: 18,965 (0.5 %, cumulative 92.4 %)
+- movzx: 16,424 (0.5 %, cumulative 92.8 %)
+- vmulps: 14,602 (0.4 %, cumulative 93.3 %)
+- vmovups: 14,503 (0.4 %, cumulative 93.7 %)
+- sub: 14,418 (0.4 %, cumulative 94.1 %)
+- inc: 13,436 (0.4 %, cumulative 94.5 %)
+- shl: 12,752 (0.4 %, cumulative 94.8 %)
+- shr: 12,595 (0.4 %, cumulative 95.2 %)
+- vaddps: 10,888 (0.3 %, cumulative 95.5 %)
+- ja: 10,829 (0.3 %, cumulative 95.8 %)
+- vpshufd: 10,261 (0.3 %, cumulative 96.1 %)
+- jb: 9,647 (0.3 %, cumulative 96.4 %)
+- jbe: 9,362 (0.3 %, cumulative 96.7 %)
+- vbroadcastss: 7,427 (0.2 %, cumulative 96.9 %)
+- vinsertps: 6,307 (0.2 %, cumulative 97.1 %)
+- movabs: 5,935 (0.2 %, cumulative 97.2 %)
+- imul: 5,895 (0.2 %, cumulative 97.4 %)
+- jae: 5,763 (0.2 %, cumulative 97.6 %)
+- vdivss: 5,732 (0.2 %, cumulative 97.7 %)
+- dec: 5,688 (0.2 %, cumulative 97.9 %)
+- movsxd: 5,646 (0.2 %, cumulative 98.0 %)
+- vcvtsi2ss: 5,486 (0.2 %, cumulative 98.2 %)
+- bextr: 4,092 (0.1 %, cumulative 98.3 %)
+- vmovdqa: 3,080 (0.1 %, cumulative 98.4 %)
+- vsqrtss: 2,729 (0.1 %, cumulative 98.5 %)
+- jg: 2,720 (0.1 %, cumulative 98.6 %)
+- vmovhlps: 2,495 (0.1 %, cumulative 98.6 %)
+- js: 2,489 (0.1 %, cumulative 98.7 %)
