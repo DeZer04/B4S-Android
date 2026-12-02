@@ -9,6 +9,12 @@
 //                    last in the same command buffer (DynamicState epoch); the graphics pipeline bind is
 //                    also keyed on that epoch (a pass recorded in between, e.g. scene resampling, binds
 //                    its own pipeline).
+//   BB_REC_COPYFENCE=1 (with BB_REC_NOTIFY) a copy publishes its completion after a load fence (dmb ishld)
+//                    with a plain store instead of a store-release: the waiting thread needs the copy's
+//                    reads of guest memory done (the guest may rewrite it after the label), not its stores
+//                    into the staging ring (the submission, later on the same thread, makes those
+//                    visible to the GPU). A store-release waits for the copy's write-combined stores
+//                    to drain (inferred: ~1 us per copy on the X6 recording thread).
 // Counters for the "Submit:" line (BB_FRAME_STATS=1).
 
 #pragma once
@@ -43,6 +49,16 @@ inline bool Dedup() {
         "BB_REC_DEDUP", "unchanged vertex input is not recorded again in a command buffer");
     return on;
 }
+
+inline bool CopyFence() {
+    static const bool on = Detail::Flag(
+        "BB_REC_COPYFENCE",
+        "guest copies publish their completion after a load fence, not with a store-release");
+    return on;
+}
+/// CopyFence() read once by the Scheduler's constructor: a plain bool for the per-copy path (a
+/// function-local static's guard is a load-acquire on every call).
+inline bool copy_fence = false;
 
 /// Recorded and skipped vkCmdSetVertexInputEXT calls (BB_FRAME_STATS).
 inline std::atomic<u64> vertex_inputs{0}, vertex_inputs_skipped{0};

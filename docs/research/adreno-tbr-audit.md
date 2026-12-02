@@ -454,3 +454,62 @@ pass"; the draws after it continue the pass.
     change / part of an image / reads in one layout, with the most frequent layout pairs.
   - If they are hazards, the fix is to transition the images before the pass begins. That needs to
     know what the pass will sample (DRAW's planned passes).
+
+## The recording thread's guest copies, and HOIST on the GPU thread (2026-12-03, agent GPU; built, not run)
+
+**What a copy costs (code; cost per copy inferred):**
+- SmallGuestCopy puts a closure into the ordered chunk, and NoteHostCopySource takes a mutex and
+  hashes the granules on the GPU command thread.
+- On the recording thread the closure runs CopySparseMemory: a memcpy into the stream ring or a staging
+  block. Both are write-combined memory: VMA picks HOST_ACCESS_SEQUENTIAL_WRITE, so not cached.
+- Each copy then publishes `host_copies_done`: a store-release with BB_REC_NOTIFY, seq_cst without it.
+- The 2026-11-25 profile put the stall on ordering against the previous copy's write-combined stores.
+  That points at the write-combined destination plus a release per copy, not at the memcpy.
+- 15–21k copies per frame at about 1–1.4 µs each give the 20–25 ms of "ordered tasks". The label then
+  waits for them ("blocked: host copies" 17–41 %).
+
+**Levers, cheapest first:**
+1. **The copy threads, no build:** `BB_TOGGLE_FILE=<file>` holding `524288` (re-read every 250 ms, so it
+   can be switched during one battle).
+   - Small copies go to the copy threads in batches (256 copies or 512 KiB per wakeup) instead of the
+     recording thread.
+   - Order is kept: the submission's ordered task waits for them (BbCopy::WaitAsync), labels wait in
+     WaitHostCopies, and WRITE_DATA/DMA check the noted sources.
+   - Expected (inferred): "ordered tasks" falls by the copies' ~20 ms. The waits move to
+     "copies waited" and "blocked: copy threads".
+2. **Cached ring, no build:** `B4S_STAGING_CACHED=1` puts the stream ring and the staging in cached,
+   coherent memory.
+   - The copies then write cached lines, with no write-combined stores to drain.
+   - The GPU reads that memory through IO coherency (snooped). Small per-frame data; the cost to the GPU is
+     unknown.
+   - New in 303b1c48:
+     - a line `B4S: Stream memory: ...` / `HostUncached memory: ...` says which memory the rings
+       got;
+     - with no cached coherent type, it falls back to the old memory and says so (it used to
+       assert).
+3. **`BB_REC_COPYFENCE=1`** (with BB_REC_NOTIFY):
+   - Each copy publishes after a load fence (`dmb ishld`), with a plain store instead of a
+     store-release.
+   - The waiter only needs the copy's reads of guest memory done; the submission, later on the same
+     thread, makes the stores visible to the GPU.
+   - Formally this ordering is outside the C++ model. In practice it holds on ARMv8 and x86.
+4. **Fewer copies (not done; needs the new "guest copies" line first):**
+   - Within one guest submission (reset at labels and CP writes), reuse or copy ahead the HOIST
+     vertex parts of one V#.
+   - For the constants, DRAW's native path.
+
+**HOIST and the GPU thread (code):**
+- DrawVertexRange read every indexed draw's index list (up to 64k indices) before checking whether any
+  binding needed it, so static meshes in the arena were scanned for nothing.
+- Each hoisted stream also adds a host copy (closure, mutex, hash) on that thread.
+- Now (303b1c48):
+  - the list is read only for a vertex-rate V# the CPU has written; clean V#s bind as before HOIST;
+  - the scan is branch-free (vectorized min/max).
+- Inferred: it reverses most of the 14.9 → 18.7 µs/draw, unless that was thermal (main's control run
+  tells).
+
+**New stats line (BB_TBR_STATS):** "TBR: guest copies per frame", with:
+- count and MB;
+- the share into the stream ring, and of that BB_TBR_HOIST's vertex parts;
+- the share into staging;
+- the split by binding (vertex, index, shader buffers, indirect, other).

@@ -194,6 +194,10 @@ Scheduler::Scheduler(const Instance& instance, bool threaded_recording)
     Tbr::MergeClears();
     Tbr::StoreNone();
     Tbr::ElideBarriers();
+    // B4S BB_REC_COPYFENCE: only with BB_REC_NOTIFY (the per-copy store it replaces).
+    if (threaded_recording && Rec::BatchNotify()) {
+        Rec::copy_fence = Rec::CopyFence();
+    }
 }
 
 Scheduler::~Scheduler() {
@@ -521,6 +525,32 @@ void Scheduler::TbrNoteBegin(Tbr::PassEnd after, bool resume, u32 clears, u32 st
                     per_frame(Tbr::streams_skipped_bytes.exchange(0)) / 1e6,
                     per_frame(Tbr::image_flips.exchange(0)),
                     per_frame(Tbr::clears_in_pass.exchange(0)));
+    }
+    // The guest memory copies (the recording thread's host copies): where they go, and for which
+    // binding. Their count and size set the recording thread's "ordered tasks" time.
+    {
+        double count = 0, bytes = 0;
+        std::string by_binding;
+        for (u32 i = 0; i < Tbr::guest_copies.size(); ++i) {
+            const double n = per_frame(Tbr::guest_copies[i].exchange(0, std::memory_order_relaxed));
+            const double b =
+                per_frame(Tbr::guest_copy_bytes[i].exchange(0, std::memory_order_relaxed)) / 1e6;
+            count += n;
+            bytes += b;
+            char part[96];
+            std::snprintf(part, sizeof(part), "%s%s %.0f (%.2f MB)", i ? ", " : "",
+                          Tbr::UploadNames[i], n, b);
+            by_binding += part;
+        }
+        const double ring = per_frame(Tbr::ring_copies.exchange(0));
+        const double ring_mb = per_frame(Tbr::ring_copy_bytes.exchange(0)) / 1e6;
+        const double parts = per_frame(Tbr::part_copies.exchange(0));
+        const double parts_mb = per_frame(Tbr::part_copy_bytes.exchange(0)) / 1e6;
+        std::printf("TBR: guest copies per frame: %.0f (%.2f MB); into the stream ring %.0f "
+                    "(%.2f MB; BB_TBR_HOIST vertex parts %.0f, %.2f MB), into staging %.0f "
+                    "(%.2f MB); by binding: %s\n",
+                    count, bytes, ring, ring_mb, parts, parts_mb, count - ring, bytes - ring_mb,
+                    by_binding.c_str());
     }
     // The image barriers that ended a pass (Runtime::FlushBarriers), by kind, and the most frequent
     // kinds with their layouts: what BB_TBR_BARRIER could leave out, what needs moving before a pass.

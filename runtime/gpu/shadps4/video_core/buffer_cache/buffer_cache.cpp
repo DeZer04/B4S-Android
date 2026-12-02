@@ -643,6 +643,9 @@ void BufferCache::RunGuestCopy(const BbCopy::Item& item) {
 // idle most of the time); PoolSmallCopies (toggle 524288) batches them for the copy threads.
 // Each source is noted once the copy is queued (a WaitHostCopies started after the note covers it).
 void BufferCache::SmallGuestCopy(const BbCopy::Item& item) {
+    // B4S (BB_TBR_STATS): what the copies are ("TBR: guest copies").
+    Vulkan::Tbr::NoteGuestCopy(item.size,
+                               item.extra == reinterpret_cast<u64>(static_cast<Buffer*>(&stream_buffer)));
     // B4S BB_DECODE_COPIES=1 (default off; docs/research/pm4-cpu-path.md): the snapshot is taken
     // here, when the draw is decoded, as the hardware would read it then. Nothing is left pending:
     // no source note (WRITE_DATA/DMA need not wait), and an end-of-pipe label decoded later no
@@ -1187,6 +1190,8 @@ std::optional<std::pair<const Buffer*, u64>> BufferCache::ObtainReadPart(VAddr b
                     .extra = reinterpret_cast<u64>(static_cast<Buffer*>(&stream_buffer)),
                 });
                 TraceBinding(addr, size, false, 3);
+                Vulkan::Tbr::Count(Vulkan::Tbr::part_copies);
+                Vulkan::Tbr::Count(Vulkan::Tbr::part_copy_bytes, size);
                 in_ring = true;
                 return std::pair<const Buffer*, u64>{&stream_buffer, dest - lo};
             }

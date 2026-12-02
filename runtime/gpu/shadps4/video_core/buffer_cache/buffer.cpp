@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <numeric>
+#include <string>
+#include <cstdio>
+#include <atomic>
 
 #include "common/alignment.h"
 #include "common/assert.h"
@@ -129,6 +132,25 @@ void UniqueBuffer::Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
         VkBuffer unsafe_buffer{};
         VkResult result = vmaCreateBuffer(allocator, &buffer_ci_unsafe, &alloc_ci, &unsafe_buffer,
                                           &allocation, out_alloc_info);
+#ifdef B4S_ANDROID
+        // B4S_STAGING_CACHED=1 without a cached, coherent memory type (the driver offers none):
+        // the ring stays in the memory it had, said once.
+        if (result != VK_SUCCESS && required) {
+            static bool told = false;
+            if (!told) {
+                told = true;
+                std::printf("B4S: B4S_STAGING_CACHED=1: no cached coherent memory (%d); the upload "
+                            "rings stay write-combined\n",
+                            (int)result);
+            }
+            VmaAllocationCreateInfo plain_ci = alloc_ci;
+            plain_ci.requiredFlags = 0;
+            plain_ci.flags = (plain_ci.flags & ~VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT) |
+                             VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;
+            result = vmaCreateBuffer(allocator, &buffer_ci_unsafe, &plain_ci, &unsafe_buffer,
+                                     &allocation, out_alloc_info);
+        }
+#endif
         if (result != VK_SUCCESS) {
             std::fprintf(stderr, "[UniqueBuffer::Create] vmaCreateBuffer failed (%d) for size=%llu, mem_type=%d, retrying without WITHIN_BUDGET\n",
                          (int)result, (unsigned long long)buffer_ci.size, (int)mem_type);
@@ -252,6 +274,23 @@ Buffer::Buffer(const Vulkan::Instance& instance, VAddr cpu_addr_, u64 size_bytes
             mapped_data = std::span<u8>{std::bit_cast<u8*>(alloc_info.pMappedData), size_bytes};
         }
         is_coherent = property_flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+#ifdef B4S_ANDROID
+        // B4S: which memory the CPU's copies go into (write-combined or cached), once per type.
+        if (mem_type == MemoryType::Stream || mem_type == MemoryType::HostUncached) {
+            static std::atomic<u32> told{0};
+            const u32 bit = 1u << static_cast<u32>(mem_type);
+            if (!(told.fetch_or(bit, std::memory_order_relaxed) & bit)) {
+                const std::string name{BufferTypeName(mem_type)};
+                std::printf("B4S: %s memory: %s%s%s%s\n", name.c_str(),
+                            property_flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT ? "device-local " : "",
+                            property_flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT ? "host-visible " : "",
+                            property_flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT ? "coherent " : "",
+                            property_flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT
+                                ? "cached"
+                                : "uncached (write-combined)");
+            }
+        }
+#endif
     }
 }
 

@@ -172,6 +172,25 @@ inline void Count(std::atomic<u64>& counter, u64 n = 1) {
     }
 }
 
+/// Guest memory copies (BufferCache::SmallGuestCopy: the recording thread's host copies, or the
+/// copy threads' with toggle 524288) by the binding being resolved, count and bytes; those into
+/// the stream ring, and of them BB_TBR_HOIST's vertex parts (ObtainReadPart).
+inline std::array<std::atomic<u64>, u32(Upload::Count)> guest_copies{}, guest_copy_bytes{};
+inline std::atomic<u64> ring_copies{0}, ring_copy_bytes{0}, part_copies{0}, part_copy_bytes{0};
+
+inline void NoteGuestCopy(u64 size, bool into_ring) {
+    if (Stats()) {
+        const u8 origin = upload_origin.load(std::memory_order_relaxed);
+        const u32 i = origin < u32(Upload::Count) ? origin : 0;
+        guest_copies[i].fetch_add(1, std::memory_order_relaxed);
+        guest_copy_bytes[i].fetch_add(size, std::memory_order_relaxed);
+        if (into_ring) {
+            ring_copies.fetch_add(1, std::memory_order_relaxed);
+            ring_copy_bytes.fetch_add(size, std::memory_order_relaxed);
+        }
+    }
+}
+
 /// A buffer copy or update about to end the open render pass (`rendering`), by upload kind.
 inline void NotePassUpload(bool rendering) {
     if (rendering && Stats()) {

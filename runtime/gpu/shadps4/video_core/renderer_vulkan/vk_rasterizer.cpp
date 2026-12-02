@@ -4,7 +4,9 @@
 #ifndef _WIN32
 #include <dlfcn.h>
 #endif
+#include <limits>
 #include <map>
+#include <type_traits>
 #include <unordered_set>
 #include <xxhash.h>
 #include "video_core/renderer_vulkan/ui_composition.h"
@@ -2706,24 +2708,31 @@ std::optional<std::pair<u64, u64>> Rasterizer::DrawVertexRange(const GraphicsPip
         return std::nullopt;
     }
     const bool restart = (regs.enable_primitive_restart & 1) != 0;
-    u32 lowest = ~0u, highest = 0;
-    bool any = false;
-    const auto scan = [&](const auto* indices, u32 restart_value) {
-        for (u32 i = 0; i < count; ++i) {
-            const u32 index = indices[i];
-            if (restart && index == restart_value) {
-                continue;
+    // Branch-free, so the compiler vectorizes it (NEON umin/umax over 8 or 4 indices at a time):
+    // a restart value counts as neither the lowest nor the highest.
+    const auto scan = [count, restart](const auto* indices, auto restart_value) {
+        using T = std::remove_cv_t<std::remove_pointer_t<decltype(indices)>>;
+        T lowest = std::numeric_limits<T>::max(), highest = 0;
+        if (restart) {
+            for (u32 i = 0; i < count; ++i) {
+                const T index = indices[i];
+                const bool skip = index == restart_value;
+                lowest = std::min<T>(lowest, skip ? std::numeric_limits<T>::max() : index);
+                highest = std::max<T>(highest, skip ? T(0) : index);
             }
-            lowest = std::min(lowest, index);
-            highest = std::max(highest, index);
-            any = true;
+            // Only restarts: lowest stays at the maximum, above highest.
+            return std::pair<u32, u32>{lowest, highest};
         }
+        for (u32 i = 0; i < count; ++i) {
+            lowest = std::min<T>(lowest, indices[i]);
+            highest = std::max<T>(highest, indices[i]);
+        }
+        return std::pair<u32, u32>{lowest, highest};
     };
-    if (is_index16) {
-        scan(reinterpret_cast<const u16*>(address), 0xFFFFu);
-    } else {
-        scan(reinterpret_cast<const u32*>(address), 0xFFFFFFFFu);
-    }
+    const auto [lowest, highest] =
+        is_index16 ? scan(reinterpret_cast<const u16*>(address), u16(0xFFFFu))
+                   : scan(reinterpret_cast<const u32*>(address), u32(0xFFFFFFFFu));
+    const bool any = lowest <= highest;
     const s64 first = s64(lowest) + vertex_offset;
     if (!any || first < 0) {
         return std::nullopt;
@@ -2841,9 +2850,18 @@ void Rasterizer::ResolveVertexBuffers(const GraphicsPipeline* pipeline,
     bool any_part = false;
     if (vertex_part_draw.valid && Tbr::Hoist() && guest_buffers.size() <= parts.size()) {
         // The elements a binding can fetch: by vertex index (DrawVertexRange), or per instance
-        // (firstInstance + instance / divisor; divisor 0: firstInstance alone).
-        const auto vertices = DrawVertexRange(pipeline, vertex_part_draw.is_indexed,
-                                              vertex_part_draw.index_offset);
+        // (firstInstance + instance / divisor; divisor 0: firstInstance alone). The index list is
+        // read only once a binding needs it: a V# the CPU has not written (static meshes in the
+        // arena) has nothing to upload, and binds as before without its part (it scanned every
+        // indexed draw's indices: GPU thread 14.9 -> 18.7 us/draw with HOIST, 2026-12-03).
+        std::optional<std::optional<std::pair<u64, u64>>> vertex_memo;
+        const auto vertex_range = [&]() -> const std::optional<std::pair<u64, u64>>& {
+            if (!vertex_memo) {
+                vertex_memo.emplace(DrawVertexRange(pipeline, vertex_part_draw.is_indexed,
+                                                    vertex_part_draw.index_offset));
+            }
+            return *vertex_memo;
+        };
         const u64 first_instance = GetDrawOffsets(regs, pipeline->GetStage(Shader::SwStage::Vertex),
                                                   pipeline->GetFetchShader())
                                        .second;
@@ -2853,11 +2871,13 @@ void Rasterizer::ResolveVertexBuffers(const GraphicsPipeline* pipeline,
             for (u32 i = 0; i < guest_buffers.size() && i < bindings.size(); ++i) {
                 const auto& vb = guest_buffers[i];
                 const u64 size = vb.GetSize();
-                if (vb.base_address == 0 || size <= VideoCore::BufferCache::STREAM_THRESHOLD) {
+                if (vb.base_address == 0 || size <= VideoCore::BufferCache::STREAM_THRESHOLD ||
+                    !buffer_cache.IsRegionCpuModified(vb.base_address, size)) {
                     continue;
                 }
                 u64 first = 0, last = 0;
                 if (bindings[i].inputRate == vk::VertexInputRate::eVertex) {
+                    const auto& vertices = vertex_range();
                     if (!vertices) {
                         continue;
                     }

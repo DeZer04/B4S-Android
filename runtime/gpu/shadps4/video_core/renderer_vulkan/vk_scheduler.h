@@ -1036,7 +1036,13 @@ public:
             // with a release store and checked against wake_at once for the chunk (AnnounceCopies):
             // a seq_cst store and load here drained every copy's write-combined staging stores.
             if (copies_in_batch.load(std::memory_order_relaxed)) {
-                host_copies_done.store(seq, std::memory_order_release);
+                if (Rec::copy_fence) {
+                    // B4S BB_REC_COPYFENCE: the copy's loads before the store, not its stores.
+                    std::atomic_thread_fence(std::memory_order_acquire);
+                    host_copies_done.store(seq, std::memory_order_relaxed);
+                } else {
+                    host_copies_done.store(seq, std::memory_order_release);
+                }
                 copies_unannounced.store(seq, std::memory_order_relaxed);
                 return;
             }
