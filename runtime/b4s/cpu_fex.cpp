@@ -12,6 +12,7 @@
 // Nested host -> guest calls (from inside an HLE call) save and restore the guest state.
 
 #include "b4s_cpu.h"
+#include "recomp_bridge.h" // B4S static recompilation (b4s/recomp_bridge.cpp)
 
 #include <FEXCore/Config/Config.h>
 #include <FEXCore/Core/Context.h>
@@ -161,12 +162,14 @@ thread_local uint64_t tl_current_hle_rip;
 // the RIPs to the eboot's functions. Nothing runs when unset.
 constexpr uint64_t kSampleHle = 1ull << 63;   // | the import's name (a string literal)
 constexpr uint64_t kSampleHost = 1ull << 62;  // | 0: in host code with no guest block entered yet
+constexpr uint64_t kSampleNative = 1ull << 61; // | image offset: recompiled native code (B4S_RECOMP, b4s/recomp_bridge.cpp)
 struct ProfThread {
   int tid {};
   std::mutex lock;                            // held while the sampler reads T; the thread's exit takes it
   std::atomic<bool> live {true};
   InternalThreadState* T {};
   const char** hle {};                        // the thread's tl_current_hle
+  const uint64_t* native {};                  // the thread's b4s_recomp_native_fn
   clockid_t clock {};
   uint64_t last_cpu_ns {};
 };
@@ -198,6 +201,12 @@ public:
     auto& S = Frame->State;
     const uint64_t index = S.gregs[X86::REG_RAX] & 0xFFFFFFFFu;
     if (index >= g_stub_count.load(std::memory_order_acquire)) {
+      // B4S static recompilation: the trampoline of a recompiled function (b4s/recomp_bridge.cpp)
+      // traps with a tagged number; the bridge runs it natively and sets where FEX continues.
+      if ((index & ~uint64_t(B4S_RECOMP_ENTRY_MASK)) == B4S_RECOMP_ENTRY_TAG) {
+        b4s_recomp_enter_from_fex(Frame, uint32_t(index & B4S_RECOMP_ENTRY_MASK));
+        return;
+      }
       Fatal("guest syscall with unknown HLE index %llu at rip 0x%llx", (unsigned long long)index, (unsigned long long)S.rip);
     }
     if (!g_stubs[index].fn) {
@@ -385,6 +394,18 @@ void OnSigbus(int sig, siginfo_t* info, void* raw) {
       return;
     }
   }
+  // B4S static recompilation: the same for recompiled native code, whose TSO loads and stores are
+  // LDAR/STLR as well (b4s_recomp.h B4S_LD/B4S_ST); emulated in place (not JIT code, nothing to backpatch).
+  if (c.T && b4s_recomp_owns_pc(pc)) {
+    const auto offset = FEXCore::ArchHelpers::Arm64::HandleUnalignedAccess(
+      c.T, FEXCore::ArchHelpers::Arm64::UnalignedHandlerType::HalfBarrier, pc, reinterpret_cast<uint64_t*>(uc->uc_mcontext.regs),
+      false);
+    if (offset) {
+      b4s_recomp_note_unaligned(pc);
+      uc->uc_mcontext.pc = pc + *offset;
+      return;
+    }
+  }
   ChainSignal(g_prev_sigbus, sig, info, raw);
 }
 
@@ -465,6 +486,7 @@ void StartThreadProfile(ThreadCpu& c) {
   r->tid = gettid();
   r->T = c.T;
   r->hle = &tl_current_hle;
+  r->native = &b4s_recomp_native_fn;
   if (pthread_getcpuclockid(pthread_self(), &r->clock) != 0) {
     delete r;
     return;
@@ -526,6 +548,8 @@ void ProfReporter(std::string path) {
       uint64_t sample;
       if (const char* hle = __atomic_load_n(r->hle, __ATOMIC_RELAXED)) {
         sample = kSampleHle | reinterpret_cast<uintptr_t>(hle);
+      } else if (const uint64_t native = __atomic_load_n(r->native, __ATOMIC_RELAXED)) {
+        sample = kSampleNative | native;
       } else if (const uint64_t header = __atomic_load_n(&r->T->CurrentFrame->State.InlineJITBlockHeader, __ATOMIC_RELAXED)) {
         sample = CTX->RestoreRIPFromHostPC(r->T, header); // the block's first guest instruction
       } else {
@@ -579,6 +603,9 @@ void ProfReporter(std::string path) {
           places["H " + std::string(reinterpret_cast<const char*>(sample & ~kSampleHle))] += count;
         } else if (sample & kSampleHost) {
           places["P host"] += count;
+        } else if (sample & kSampleNative) {
+          snprintf(line, sizeof line, "N recomp 0x%llx", (unsigned long long)(sample & ~kSampleNative));
+          places[line] += count;
         } else if (sample >= stubs_begin && sample < stubs_end && sample >= stubs_begin + kStubSize) {
           const uint64_t index = (sample - stubs_begin) / kStubSize - 1;
           const char* name = index < g_stub_count.load(std::memory_order_acquire) ? g_stubs[index].name : nullptr;
@@ -811,6 +838,10 @@ extern "C" void b4s_cpu_set_guest_stack(void* base, uint64_t size) {
 }
 
 extern "C" uint64_t b4s_guest_call(uint64_t fn, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
+  // B4S static recompilation: B4S_RECOMP's module is loaded and its entries patched before the first
+  // guest code runs (the loader has relocated and patched the image by then; FEX has compiled nothing).
+  static std::once_flag recomp_once;
+  std::call_once(recomp_once, b4s_recomp_bridge_init);
   ThreadCpu& c = CurrentThread();
   auto& S = c.T->CurrentFrame->State;
   const bool nested = c.depth > 0;
@@ -876,4 +907,51 @@ extern "C" const char* b4s_cpu_current_hle(uint64_t* guest_call_site) {
     *guest_call_site = tl_current_hle_rip;
   }
   return tl_current_hle;
+}
+
+// ---- B4S static recompilation (b4s/recomp_bridge.cpp): HLE imports called from native code ----
+extern "C" int b4s_cpu_hle_stub_info(uint64_t address, uint32_t* index, const void** fn, const char** name) {
+  const uint64_t base = reinterpret_cast<uint64_t>(g_stub_area);
+  if (!g_stub_area || address < base + kStubSize || address >= base + kStubSize * (kMaxStubs + 1) || (address - base) % kStubSize) {
+    return 0;
+  }
+  const uint64_t i = (address - base) / kStubSize - 1;
+  // An unresolved import (or an inline stub's second half) has no function: FEX runs the stub, which
+  // reports it as before.
+  if (i >= g_stub_count.load(std::memory_order_acquire) || !g_stubs[i].fn) {
+    return 0;
+  }
+  *index = uint32_t(i);
+  *fn = g_stubs[i].fn;
+  *name = g_stubs[i].name;
+  return 1;
+}
+
+extern "C" void b4s_cpu_hle_begin(uint32_t index, uint64_t call_site, B4SHleScope* scope) {
+  CountHleCall();
+  if (g_hle_stats) {
+    g_stub_calls[index].fetch_add(1, std::memory_order_relaxed);
+  }
+  scope->outer_hle = tl_current_hle;
+  scope->outer_site = tl_current_hle_rip;
+  tl_current_hle = g_stubs[index].name;
+  tl_current_hle_rip = call_site;
+  scope->guest_fpcr = ReadFPCR();
+  scope->switched = scope->guest_fpcr != g_host_fpcr;
+  if (scope->switched) {
+    WriteFPCR(g_host_fpcr);
+  }
+  scope->index = index;
+  scope->start = g_hle_stats ? Ticks() : 0;
+}
+
+extern "C" void b4s_cpu_hle_end(const B4SHleScope* scope) {
+  if (g_hle_stats) {
+    g_stub_ticks[scope->index].fetch_add(Ticks() - scope->start, std::memory_order_relaxed);
+  }
+  if (scope->switched || ReadFPCR() != scope->guest_fpcr) {
+    WriteFPCR(scope->guest_fpcr);
+  }
+  tl_current_hle = scope->outer_hle;
+  tl_current_hle_rip = scope->outer_site;
 }

@@ -52,8 +52,10 @@ target_link_libraries(fexcore INTERFACE
 # B4S glue: FEX guest CPU, host-call trampoline, POSIX compat, Android logging.
 add_library(b4s_core STATIC
   b4s/cpu_fex.cpp b4s/host_call.S b4s/compat_posix.c b4s/log_android.c b4s/thread_placement.c
-  b4s/perf_android.c b4s/label_wait.c)
+  b4s/perf_android.c b4s/label_wait.c
+  b4s/recomp_bridge.cpp b4s/recomp_bridge.S) # static recompilation: B4S_RECOMP (docs/research/recomp-bridge.md)
 target_include_directories(b4s_core PUBLIC b4s pcport)
+target_include_directories(b4s_core PRIVATE recomp/include)
 target_link_libraries(b4s_core PUBLIC fexcore)
 
 # The PC port's runtime sources (probe.c, the x86 loader, is replaced by b4s/loader.c).

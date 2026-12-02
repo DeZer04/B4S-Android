@@ -1,0 +1,463 @@
+// tools/recomp/bridge_test: unit test of runtime/b4s/recomp_bridge.cpp (compiled with
+// -DB4S_RECOMP_BRIDGE_TEST against bridge_test_backend.h instead of FEX). run.sh builds it twice:
+//   - x86-64 host: test_module.c built by tools/recomp/build_module.sh TARGET=host and loaded through the
+//     bridge's own B4S_RECOMP path (dlopen, ABI check, b4s_recomp_module_bind glue); the HLE host call is
+//     a C stand-in;
+//   - arm64 (static Android binary under qemu-aarch64, -DBRIDGE_TEST_STATIC): the module linked in, the
+//     real recomp_bridge.S host call with AAPCS64 functions, the real FPCR.
+// A fake image at B4S_RECOMP_IMAGE_BASE holds 32 nop bytes per function, PLT stubs (jmp [rip+slot]) and
+// their slots; "FEX" is an emulator for exactly what FEX does around the bridge: run a patched entry
+// (follow the jmp, execute the trampoline up to its syscall, hand the tagged number to the bridge, execute
+// its ret), HandleCallback (push the marker, run, pop) and two small guest functions.
+// TEST_FUNCS=1 (with B4S_RECOMP_FUNCS=<file>) checks the selection file instead.
+#include "b4s_cpu.h"
+#include "b4s_recomp.h"
+#include "bridge_test_backend.h"
+#include "recomp_bridge.h"
+
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <thread>
+
+#ifndef MAP_FIXED_NOREPLACE
+#define MAP_FIXED_NOREPLACE 0x100000
+#endif
+
+namespace {
+int failures, checks;
+#define CHECK(cond, what)                                                       \
+  do {                                                                          \
+    ++checks;                                                                   \
+    if (!(cond)) {                                                              \
+      ++failures;                                                               \
+      printf("FAIL %s:%d: %s (%s)\n", __FILE__, __LINE__, #cond, what);         \
+    }                                                                           \
+  } while (0)
+#define CHECK_EQ(a, b)                                                                                         \
+  do {                                                                                                         \
+    ++checks;                                                                                                  \
+    const unsigned long long va = (unsigned long long)(a), vb = (unsigned long long)(b);                       \
+    if (va != vb) {                                                                                            \
+      ++failures;                                                                                              \
+      printf("FAIL %s:%d: %s == %s: 0x%llx != 0x%llx\n", __FILE__, __LINE__, #a, #b, va, vb);                  \
+    }                                                                                                          \
+  } while (0)
+
+constexpr uint64_t kBase = B4S_RECOMP_IMAGE_BASE;
+constexpr uint64_t kImageSize = 0x10000;
+constexpr uint64_t kMarker = 0x7ffe00000000ull;  // the callback-return marker's stand-in
+constexpr uint64_t kCaller = kBase + 0x5000;     // the "FEX code" that calls the functions
+constexpr uint64_t kCallRet = 0x123450;          // FEX's call-ret stack pointer at the outermost level
+uint8_t* g_stubs;                                // fake HLE stub area: stub i at +16 * (i + 1)
+B4STestThread* volatile g_hle_thread;            // the guest thread an HLE function runs for
+#if !defined(__aarch64__)
+uint64_t g_fake_fpcr;
+#endif
+uint32_t g_hle_index;
+uint64_t g_hle_site, g_hle_rsp;
+int g_hle_open;
+
+uint64_t Load64(uint64_t a) {
+  uint64_t v;
+  memcpy(&v, reinterpret_cast<const void*>(a), 8);
+  return v;
+}
+void Store64(uint64_t a, uint64_t v) {
+  memcpy(reinterpret_cast<void*>(a), &v, 8);
+}
+void Push(B4STestThread* T, uint64_t v) {
+  T->gregs[B4S_RSP] -= 8;
+  Store64(T->gregs[B4S_RSP], v);
+}
+uint64_t Pop(B4STestThread* T) {
+  const uint64_t v = Load64(T->gregs[B4S_RSP]);
+  T->gregs[B4S_RSP] += 8;
+  return v;
+}
+uint64_t Stub(int i) {
+  return reinterpret_cast<uint64_t>(g_stubs) + 16 * uint64_t(i + 1);
+}
+uint8_t Code(uint64_t offset) {
+  return *reinterpret_cast<const uint8_t*>(kBase + offset);
+}
+
+// ---- HLE functions (index 0 sum10, 1 fadd, 2 pair, 3 ret42) ----
+void NoteHle() {
+  g_hle_rsp = g_hle_thread->gregs[B4S_RSP]; // what a nested b4s_guest_call would build below
+}
+#if defined(__aarch64__)
+uint64_t HleSum10(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7,
+                  uint64_t a8, uint64_t a9) {
+  NoteHle();
+  return a0 + a1 + a2 + a3 + a4 + a5 + a6 + a7 + a8 * 1000 + a9 * 100000;
+}
+double HleFadd(double a, double b) {
+  return a + 2 * b;
+}
+struct Pair {
+  uint64_t a, b;
+};
+Pair HlePair(uint64_t x) {
+  return {x + 1, x + 2};
+}
+uint64_t HleRet42() {
+  return 42;
+}
+#else
+// The x86-64 host has no AAPCS64: the stand-in host call hands over the marshalled arrays as they are.
+void HleSum10(const uint64_t* gpr, const void*, const uint64_t* stack, uint64_t* ret) {
+  NoteHle();
+  ret[0] = gpr[0] + gpr[1] + gpr[2] + gpr[3] + gpr[4] + gpr[5] + gpr[6] + gpr[7] + stack[0] * 1000 + stack[1] * 100000;
+}
+void HleFadd(const uint64_t*, const void* vec, const uint64_t*, uint64_t* ret) {
+  double a, b;
+  memcpy(&a, static_cast<const uint8_t*>(vec), 8);
+  memcpy(&b, static_cast<const uint8_t*>(vec) + 16, 8);
+  const double r = a + 2 * b;
+  memcpy(&ret[2], &r, 8);
+}
+void HlePair(const uint64_t* gpr, const void*, const uint64_t*, uint64_t* ret) {
+  ret[0] = gpr[0] + 1;
+  ret[1] = gpr[0] + 2;
+}
+void HleRet42(const uint64_t*, const void*, const uint64_t*, uint64_t* ret) {
+  ret[0] = 42;
+}
+#endif
+const void* const kHle[4] = {reinterpret_cast<const void*>(HleSum10), reinterpret_cast<const void*>(HleFadd),
+                             reinterpret_cast<const void*>(HlePair), reinterpret_cast<const void*>(HleRet42)};
+
+uint64_t Guest(B4STestThread* T, uint64_t rip);
+} // namespace
+
+#if !defined(__aarch64__)
+extern "C" void b4s_recomp_host_call(const void* fn, const uint64_t gpr[8], const void* vec, const uint64_t* stack, uint64_t,
+                                     uint64_t ret[6]) {
+  memset(ret, 0, 6 * sizeof *ret);
+  reinterpret_cast<void (*)(const uint64_t*, const void*, const uint64_t*, uint64_t*)>(const_cast<void*>(fn))(gpr, vec, stack, ret);
+}
+#endif
+
+// ---- what cpu_fex.cpp and the loader provide in the runtime ----
+extern "C" int b4s_cpu_hle_stub_info(uint64_t address, uint32_t* index, const void** fn, const char** name) {
+  const uint64_t base = reinterpret_cast<uint64_t>(g_stubs);
+  if (address < base + 16 || address >= base + 16 * 5 || (address - base) % 16) {
+    return 0;
+  }
+  *index = uint32_t((address - base) / 16 - 1);
+  *fn = kHle[*index];
+  *name = "fake";
+  return 1;
+}
+extern "C" void b4s_cpu_hle_begin(uint32_t index, uint64_t call_site, B4SHleScope* scope) {
+  g_hle_index = index;
+  g_hle_site = call_site;
+  ++g_hle_open;
+  scope->index = index;
+}
+extern "C" void b4s_cpu_hle_end(const B4SHleScope*) {
+  --g_hle_open;
+}
+extern "C" uintptr_t runtime_probe_image(uint64_t* size) {
+  *size = kImageSize;
+  return kBase;
+}
+extern "C" void* runtime_low_map(size_t size, int prot) {
+  void* p = mmap(reinterpret_cast<void*>(kBase + 0x100000), size, prot, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+  return p == MAP_FAILED ? nullptr : p;
+}
+
+namespace backend {
+uint64_t ReadFPCR() {
+#if defined(__aarch64__)
+  uint64_t v;
+  __asm__ volatile("mrs %0, fpcr" : "=r"(v));
+  return v;
+#else
+  return g_fake_fpcr;
+#endif
+}
+void WriteFPCR(uint64_t value) {
+#if defined(__aarch64__)
+  __asm__ volatile("msr fpcr, %0" : : "r"(value));
+#else
+  g_fake_fpcr = value;
+#endif
+}
+void Message(int error, const char* text) {
+  printf("  %s %s\n", error ? "[bridge ERROR]" : "[bridge]", text);
+  fflush(stdout);
+}
+void RunCallback(Thread* T, uint64_t target) { // FEX's HandleCallback / CallbackReturn
+  T->gregs[B4S_RSP] -= 16;
+  Store64(T->gregs[B4S_RSP], kMarker);
+  T->callret_sp += 0x10; // moves while guest code runs; the bridge puts the outer value back
+  CHECK_EQ(Guest(T, target), kMarker);
+  T->gregs[B4S_RSP] += 8;
+}
+} // namespace backend
+
+namespace {
+// Runs the guest function at rip (its return address at [rsp]) as FEX would, including its ret; returns
+// where it returned to.
+uint64_t Guest(B4STestThread* T, uint64_t rip) {
+  const auto* code = reinterpret_cast<const uint8_t*>(rip);
+  uint64_t tramp = 0;
+  if (code[0] == 0xE9) {
+    int32_t rel;
+    memcpy(&rel, code + 1, 4);
+    tramp = rip + 5 + int64_t(rel);
+  } else if (code[0] == 0xFF && code[1] == 0x25 && !code[2] && !code[3] && !code[4] && !code[5]) {
+    tramp = Load64(rip + 6);
+  }
+  if (tramp) { // a patched entry: the trampoline, then the syscall into the bridge
+    const auto* t = reinterpret_cast<const uint8_t*>(tramp);
+    CHECK(t[0] == 0x50 && t[1] == 0x51 && t[2] == 0x41 && t[3] == 0x53 && t[4] == 0xB8 && t[9] == 0x0F && t[10] == 0x05 &&
+            t[11] == 0xC3,
+          "trampoline bytes");
+    uint32_t eax;
+    memcpy(&eax, t + 5, 4);
+    Push(T, T->gregs[B4S_RAX]);
+    Push(T, T->gregs[B4S_RCX]);
+    Push(T, T->gregs[B4S_R11]);
+    T->gregs[B4S_RAX] = eax;
+    T->gregs[B4S_RCX] = tramp + 11; // syscall: rcx = the next rip, r11 = rflags
+    T->gregs[B4S_R11] = T->flags;
+    T->rip = tramp + 9;
+    CHECK_EQ(eax & ~B4S_RECOMP_ENTRY_MASK, B4S_RECOMP_ENTRY_TAG);
+    b4s_recomp_test_enter(T, eax & B4S_RECOMP_ENTRY_MASK);
+    if (T->rip == tramp + 11) {
+      return Pop(T); // the trampoline's ret
+    }
+    return T->rip; // continued at the return address directly
+  }
+  switch (rip - kBase) {
+  case 0x3000: { // rdi *= 3 ; call 0x1000 (rsi = 1) ; flags = 0x8d3 ; ret
+    T->gregs[B4S_RDI] *= 3;
+    T->gregs[B4S_RSI] = 1;
+    Push(T, kBase + 0x3010);
+    CHECK_EQ(Guest(T, kBase + 0x1000), kBase + 0x3010);
+    T->flags = 0x8d3;
+    return Pop(T);
+  }
+  case 0x3100: // rax = [rsp+8] + [rsp+16] ; ret
+    T->gregs[B4S_RAX] = Load64(T->gregs[B4S_RSP] + 8) + Load64(T->gregs[B4S_RSP] + 16);
+    return Pop(T);
+  default: CHECK(false, "no guest code there"); return 0;
+  }
+}
+
+// FEX code at kCaller: call target.
+void CallFromFex(B4STestThread* T, uint64_t target, int64_t popped = 0) {
+  const uint64_t sp = T->gregs[B4S_RSP];
+  Push(T, kCaller);
+  CHECK_EQ(Guest(T, target), kCaller);
+  CHECK_EQ(T->gregs[B4S_RSP], sp + popped);
+  CHECK_EQ(T->callret_sp, kCallRet);
+}
+
+B4STestThread* NewThread() {
+  auto* T = new B4STestThread {};
+  auto* stack = static_cast<uint8_t*>(mmap(nullptr, 1 << 16, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+  T->gregs[B4S_RSP] = reinterpret_cast<uint64_t>(stack) + (1 << 16) - 256;
+  T->mxcsr = 0x1F80;
+  T->flags = 0x202;
+  T->fs = 0x7777000;
+  T->callret_sp = kCallRet;
+  g_hle_thread = T;
+  return T;
+}
+
+void MakeImage() {
+  auto* img = static_cast<uint8_t*>(mmap(reinterpret_cast<void*>(kBase), kImageSize, PROT_READ | PROT_WRITE,
+                                         MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0));
+  if (img != reinterpret_cast<uint8_t*>(kBase)) {
+    printf("cannot map the fake image at 0x%llx\n", (unsigned long long)kBase);
+    exit(2);
+  }
+  memset(img, 0xCC, kImageSize);
+  for (uint64_t offset = 0x1000; offset < 0x1c00; offset += 0x100) {
+    memset(img + offset, 0x90, 32);
+  }
+  memset(img + 0x1550, 0x90, 32);
+  memset(img + 0x1c00, 0x90, 3);
+  // PLT stubs: jmp [rip+slot] ; push i ; jmp <plt0>, slots at 0x8000
+  const uint64_t slots[5] = {Stub(0), Stub(1), Stub(2), kBase + 0x3000, kBase + 0x1000};
+  for (int i = 0; i < 5; ++i) {
+    uint8_t* p = img + 0x4000 + 16 * i;
+    const int32_t disp = int32_t((0x8000 + 8 * i) - (0x4000 + 16 * i + 6));
+    p[0] = 0xFF;
+    p[1] = 0x25;
+    memcpy(p + 2, &disp, 4);
+    p[6] = 0x68;
+    p[7] = uint8_t(i);
+    memcpy(img + 0x8000 + 8 * i, &slots[i], 8);
+  }
+  mprotect(img, 0x8000, PROT_READ); // code read-only, as the loader leaves it
+}
+} // namespace
+
+#ifdef BRIDGE_TEST_STATIC
+extern "C" const B4SRecompEntry b4s_recomp_table[];
+extern "C" const unsigned b4s_recomp_abi;
+extern "C" const B4SRecompSrcInfo b4s_recomp_src[];
+#endif
+
+int main(int argc, char** argv) {
+  setvbuf(stdout, nullptr, _IONBF, 0);
+  g_stubs = static_cast<uint8_t*>(mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+  memset(g_stubs, 0xCC, 4096);
+  MakeImage();
+#ifdef BRIDGE_TEST_STATIC
+  (void)argc;
+  (void)argv;
+  CHECK_EQ(b4s_recomp_bridge_load_table(b4s_recomp_table, b4s_recomp_abi, b4s_recomp_src, nullptr, "linked-in test module"), 0);
+#else
+  if (argc < 2) {
+    printf("usage: test_bridge <module.so>\n");
+    return 2;
+  }
+  setenv("B4S_RECOMP", argv[1], 1);
+  b4s_recomp_bridge_init();
+#endif
+  B4STestThread* T = NewThread();
+
+  if (getenv("TEST_FUNCS")) { // B4S_RECOMP_FUNCS lists 0x1000 and 0x1500 (and an offset that is no function)
+    CHECK_EQ(Code(0x1000), 0xE9);
+    CHECK_EQ(Code(0x1500), 0xE9);
+    CHECK_EQ(Code(0x1100), 0x90);
+    CHECK_EQ(Code(0x1300), 0x90);
+    T->gregs[B4S_RDI] = 4;
+    CallFromFex(T, kBase + 0x1500);
+    CHECK_EQ(T->gregs[B4S_RAX], 113);
+    printf("%s: %d checks, %d failed (B4S_RECOMP_FUNCS)\n", failures ? "FAILED" : "passed", checks, failures);
+    return failures ? 1 : 0;
+  }
+
+  // Entry patches: jmp rel32 everywhere except the function whose bytes differ and the 3-byte one.
+  for (uint64_t offset : {0x1000, 0x1100, 0x1200, 0x1300, 0x1400, 0x1500, 0x1550, 0x1600, 0x1700, 0x1900, 0x1a00, 0x1b00}) {
+    CHECK_EQ(Code(offset), 0xE9);
+  }
+  CHECK_EQ(Code(0x1800), 0x90);
+  CHECK_EQ(Code(0x1c00), 0x90);
+
+  // 1. a leaf from FEX: arguments, rax, the registers the trampoline pushed, flags, ymm untouched
+  T->gregs[B4S_RDI] = 5;
+  T->gregs[B4S_RSI] = 7;
+  T->gregs[B4S_RAX] = 0x3333;
+  T->gregs[B4S_RCX] = 0x1111;
+  T->gregs[B4S_R11] = 0x2222;
+  T->flags = 0x202 | B4S_ZF | B4S_CF;
+  for (int i = 0; i < 16; ++i) {
+    for (int j = 0; j < 4; ++j) {
+      T->ymm[i].u64[j] = 0x0101010101010101ull * uint64_t(i * 4 + j + 1);
+    }
+  }
+  const B4SVec ymm5 = T->ymm[5];
+  CallFromFex(T, kBase + 0x1000);
+  CHECK_EQ(T->gregs[B4S_RAX], 12);
+  CHECK_EQ(T->gregs[B4S_RCX], 0x1111);
+  CHECK_EQ(T->gregs[B4S_R11], 0x2222);
+  CHECK_EQ(T->gregs[B4S_RDI], 5);
+  CHECK_EQ(T->flags, 0x202 | B4S_CF); // ZF cleared by the function, the rest kept
+  CHECK(!memcmp(&T->ymm[5], &ymm5, sizeof ymm5), "ymm5 kept");
+  CHECK_EQ(T->fs, 0x7777000);
+
+  // 2. a direct C call between generated functions
+  CallFromFex(T, kBase + 0x1100);
+  CHECK_EQ(T->gregs[B4S_RAX], 24);
+
+  // 3. indirect calls: a recompiled function, an HLE stub, a PLT stub leading to a recompiled function,
+  //    and a recompiled function whose entry is not patched
+  T->gregs[B4S_RDX] = kBase + 0x1000;
+  CallFromFex(T, kBase + 0x1200);
+  CHECK_EQ(T->gregs[B4S_RAX], 13);
+  T->gregs[B4S_RDX] = Stub(3);
+  CallFromFex(T, kBase + 0x1200);
+  CHECK_EQ(T->gregs[B4S_RAX], 43);
+  T->gregs[B4S_RDX] = kBase + 0x4040;
+  CallFromFex(T, kBase + 0x1200);
+  CHECK_EQ(T->gregs[B4S_RAX], 13);
+  T->gregs[B4S_RDX] = kBase + 0x1800;
+  CallFromFex(T, kBase + 0x1200);
+  CHECK_EQ(T->gregs[B4S_RAX], 0x1801);
+  CallFromFex(T, kBase + 0x1900);
+  CHECK_EQ(T->gregs[B4S_RAX], 12);
+
+  // 4. an import through its PLT stub with ten arguments (four on the stack)
+  const uint64_t sp = T->gregs[B4S_RSP];
+  CallFromFex(T, kBase + 0x1300);
+  CHECK_EQ(T->gregs[B4S_RAX], 1 + 2 + 3 + 4 + 5 + 6 + 7 + 8 + 9 * 1000 + 10 * 100000);
+  CHECK_EQ(g_hle_index, 0);
+  CHECK_EQ(g_hle_site, kBase + 0x1320);
+  CHECK_EQ(g_hle_rsp, sp - 8 - 32 - 8); // FEX's rsp during the call: the native frame's, at the return address
+  CHECK_EQ(g_hle_open, 0);
+
+  // 5. vector argument and result; a two-register result (rax, rdx)
+  const double a = 1.5, b = 2.25;
+  memcpy(&T->ymm[0].u64[0], &a, 8);
+  memcpy(&T->ymm[1].u64[0], &b, 8);
+  T->gregs[B4S_RDI] = 10;
+  CallFromFex(T, kBase + 0x1400);
+  double r;
+  memcpy(&r, &T->ymm[8].u64[0], 8); // the module keeps fadd's xmm0 in xmm8 (pair's call clobbers xmm0)
+  CHECK(r == 6.0, "fadd result in xmm0");
+  CHECK_EQ(T->gregs[B4S_RAX], 11);
+  CHECK_EQ(T->gregs[B4S_RDX], 12);
+
+  // 6. native -> FEX (guest 0x3000 through a PLT stub) -> native (0x1000 through its patched entry)
+  T->gregs[B4S_RDI] = 4;
+  CallFromFex(T, kBase + 0x1500);
+  CHECK_EQ(T->gregs[B4S_RAX], 113);
+  CHECK_EQ(T->gregs[B4S_R8], 0x8d3); // the guest code's flags came back into the native code
+  T->gregs[B4S_RAX] = 0;
+  CallFromFex(T, kBase + 0x1550); // guest code reading two stack arguments
+  CHECK_EQ(T->gregs[B4S_RAX], 42);
+
+  // 7. ldmxcsr in native code: the FEX state and FPCR follow (round down = FPCR.RMode 2)
+  const uint64_t fpcr = backend::ReadFPCR();
+  CallFromFex(T, kBase + 0x1700);
+  CHECK_EQ(T->mxcsr, 0x3F80);
+  CHECK_EQ((backend::ReadFPCR() >> 22) & 3, 2);
+  backend::WriteFPCR(fpcr);
+  T->mxcsr = 0x1F80;
+
+  // 8. the upper half of a ymm register written in native code
+  CallFromFex(T, kBase + 0x1a00);
+  CHECK_EQ(T->ymm[3].u64[2], 0xDEAD0003);
+  CHECK_EQ(T->ymm[3].u64[3], 0xBEEF0003);
+  CHECK_EQ(T->ymm[3].u64[0], 0x0101010101010101ull * 13);
+
+  // 9. ret 16: FEX continues at the return address with rsp past the arguments
+  CallFromFex(T, kBase + 0x1b00, 16);
+  CHECK_EQ(T->gregs[B4S_RAX], 0x1b00);
+  T->gregs[B4S_RSP] = sp;
+
+  // 10. another thread (its own bridge data)
+  std::thread([] {
+    B4STestThread* T2 = NewThread();
+    T2->gregs[B4S_RDI] = 4;
+    CallFromFex(T2, kBase + 0x1500);
+    CHECK_EQ(T2->gregs[B4S_RAX], 113);
+  }).join();
+  g_hle_thread = T;
+
+  // 11. an escape stops the process with its message
+  const pid_t child = fork();
+  if (!child) {
+    CallFromFex(T, kBase + 0x1600);
+    _exit(0);
+  }
+  int status = 0;
+  waitpid(child, &status, 0);
+  CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGABRT, "escape aborts");
+
+  printf("%s: %d checks, %d failed\n", failures ? "FAILED" : "passed", checks, failures);
+  return failures ? 1 : 0;
+}

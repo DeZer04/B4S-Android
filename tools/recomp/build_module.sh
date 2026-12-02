@@ -1,0 +1,194 @@
+#!/usr/bin/env bash
+# B4S static recompilation: compiles a folder of the lifter's generated C into the module the runtime loads
+# with B4S_RECOMP=<module> (runtime/b4s/recomp_bridge.cpp; docs/research/recomp-bridge.md).
+#
+#   tools/recomp/build_module.sh <dir with generated .c files> [out.so]
+#
+# Environment:
+#   NDK      Android NDK (default ~/android-ndk-r28c)
+#   TARGET   android (default: arm64, API 30, ARMv8.2 like the runtime) or host (the build machine's own
+#            compiler, for tools/recomp/bridge_test)
+#   JOBS     parallel compiles (default 8)
+#   OPT      optimization (default -O2)
+#   CFLAGS_EXTRA  more compiler flags
+#   STACK_TSO  0 (default): rsp-based guest accesses (the lifter's B4S_LDS/B4S_STS) are plain loads/stores,
+#            as FEX does (OpcodeDispatcher IsNonTSOReg: base register rsp = no TSO); 1: acquire/release
+#   MARCH    android -march (default armv8.2-a like the runtime; armv8.2-a+rcpc makes the TSO loads LDAPR,
+#            cheaper than LDAR and what FEX uses where the cores have RCpc, as the X6's A78/A55 do)
+#   RECOMP_INC    the contract headers (b4s_recomp.h, the lifter's b4s_x86_ops.h; default runtime/recomp/include)
+# Output: out.so (stripped; default <dir>/recomp.so), out.unstripped.so (symbols: simpleperf --symfs,
+# addr2line), objects in out.obj/ (reused while a source, the headers and the flags are unchanged).
+#
+# Besides the generated files the module gets glue.c: b4s_recomp_call / b4s_recomp_escape as forwarders to
+# what the runtime passes to b4s_recomp_module_bind after dlopen (an app's libmain.so is not in the global
+# symbol scope of the libraries it opens), so the module needs nothing from the runtime at link time:
+# -Wl,--no-undefined checks that only libc/libm remain undefined. Everything is hidden except
+# b4s_recomp_table, b4s_recomp_abi, b4s_recomp_src (optional) and b4s_recomp_module_bind (calls between
+# generated functions stay direct branches, no PLT).
+#
+# Flags that matter for x86 semantics (the lifter's tested set, ~/ag/recomp/lift/STATUS.txt, plus the
+# module's own): -ffp-contract=off (no FMA fusion: the Jaguar rounds every mul and add), -fwrapv (wrapping
+# signed arithmetic), -fno-strict-aliasing (guest memory is accessed through any type), -fno-math-errno
+# (sqrt and co. as instructions), B4S_RECOMP_TSO=1 (acquire/release guest memory accesses, b4s_recomp.h).
+#
+# Generated code and modules are derived from the game: never commit them or put them in the APK.
+set -euo pipefail
+SRC=${1:?usage: build_module.sh <dir with generated .c files> [out.so]}
+SRC=$(cd "$SRC" && pwd)
+OUT=${2:-$SRC/recomp.so}
+OUT=$(cd "$(dirname "$OUT")" && pwd)/$(basename "$OUT")
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+INC=${RECOMP_INC:-$HERE/../../runtime/recomp/include}
+TARGET=${TARGET:-android}
+JOBS=${JOBS:-8}
+OPT=${OPT:--O2}
+NDK=${NDK:-$HOME/android-ndk-r28c}
+[ -f "$INC/b4s_recomp.h" ] || { echo "no contract header at $INC/b4s_recomp.h"; exit 1; }
+
+case "$TARGET" in
+android)
+  BIN=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin
+  CC=("$BIN/clang" --target=aarch64-linux-android30)
+  ARCH=(-march="${MARCH:-armv8.2-a}")
+  LINK=(-fuse-ld=lld -Wl,-z,max-page-size=16384)
+  STRIP=$BIN/llvm-strip
+  NM=$BIN/llvm-nm
+  ;;
+host)
+  CC=(clang)
+  ARCH=()
+  LINK=(-fuse-ld=lld)
+  STRIP=$(command -v llvm-strip || command -v strip)
+  NM=$(command -v llvm-nm || command -v nm)
+  ;;
+*) echo "TARGET is android or host"; exit 1 ;;
+esac
+
+OBJ=${OUT%.so}.obj
+mkdir -p "$OBJ/log"
+start=$(date +%s.%N)
+
+# What the module exports, force-included ahead of every file (a declaration's visibility carries over to
+# the definition), and the glue.
+cat > "$OBJ/b4s_recomp_module.h.new" <<'EOF'
+/* tools/recomp/build_module.sh: the module's exports; everything else is hidden (-fvisibility=hidden). */
+#include "b4s_recomp.h"
+#if !B4S_STACK_TSO && !defined(B4S_LDS)
+/* rsp-based accesses as plain (possibly unaligned) loads and stores: a thread's own stack, FEX does the same */
+#define B4S_LDS(T, addr) ({ T b4s_v_; memcpy(&b4s_v_, B4S_PTR(const void, addr), sizeof(T)); b4s_v_; })
+#define B4S_STS(T, addr, v) ((void)({ T b4s_v_ = (T)(v); memcpy(B4S_PTR(void, addr), &b4s_v_, sizeof(T)); }))
+#endif
+extern const B4SRecompEntry b4s_recomp_table[] __attribute__((visibility("default")));
+extern const unsigned b4s_recomp_abi __attribute__((visibility("default")));
+#ifndef B4S_RECOMP_SRC_INFO_DEFINED
+#define B4S_RECOMP_SRC_INFO_DEFINED
+/* Optional, proposed (runtime/b4s/recomp_bridge.h): per table entry the function's size and the FNV-1a 32
+ * hash of the bytes it was lifted from, so the runtime leaves functions the loaded image differs in alone. */
+typedef struct B4SRecompSrcInfo {
+    uint32_t size;
+    uint32_t fnv1a;
+} B4SRecompSrcInfo;
+#endif
+extern const B4SRecompSrcInfo b4s_recomp_src[] __attribute__((visibility("default")));
+EOF
+cat > "$OBJ/glue.c.new" <<'EOF'
+/* tools/recomp/build_module.sh: the runtime's entry points, bound after dlopen (runtime/b4s/recomp_bridge.cpp). */
+typedef void (*B4SRecompRuntimeFn)(B4SRecompCtx *c, uint64_t address);
+static B4SRecompRuntimeFn bound_call, bound_escape;
+__attribute__((visibility("default"))) void b4s_recomp_module_bind(B4SRecompRuntimeFn call, B4SRecompRuntimeFn escape) {
+    bound_call = call;
+    bound_escape = escape;
+}
+void b4s_recomp_call(B4SRecompCtx *c, uint64_t target) { bound_call(c, target); }
+void b4s_recomp_escape(B4SRecompCtx *c, uint64_t rip) { bound_escape(c, rip); }
+EOF
+for f in b4s_recomp_module.h glue.c; do
+  cmp -s "$OBJ/$f.new" "$OBJ/$f" 2>/dev/null && rm "$OBJ/$f.new" || mv "$OBJ/$f.new" "$OBJ/$f"
+done
+
+CFLAGS=("${ARCH[@]}" "$OPT" -g0 -std=gnu11 -fPIC -fvisibility=hidden -DB4S_RECOMP_TSO=1 -DB4S_STACK_TSO="${STACK_TSO:-0}"
+  -ffp-contract=off -fwrapv -fno-strict-aliasing -fno-math-errno -fno-delete-null-pointer-checks -fno-omit-frame-pointer
+  -Wall -Wno-unused-function -Wno-unused-variable -Wno-unused-label -Wno-unused-but-set-variable
+  -I"$INC" -I"$SRC" -include "$OBJ/b4s_recomp_module.h" ${CFLAGS_EXTRA:-})
+STAMP="${CC[*]} ${CFLAGS[*]} EXCLUDE=${EXCLUDE:-}"
+if [ "$(cat "$OBJ/flags.txt" 2>/dev/null)" != "$STAMP" ]; then
+  rm -f "$OBJ"/*.o
+  printf '%s' "$STAMP" > "$OBJ/flags.txt"
+fi
+# Headers changed: everything again.
+NEWEST_H=$(find "$INC" "$SRC" "$OBJ/b4s_recomp_module.h" -maxdepth 1 -name '*.h' -newer "$OBJ/flags.txt" -print -quit)
+[ -n "$NEWEST_H" ] && rm -f "$OBJ"/*.o && touch "$OBJ/flags.txt"
+
+mapfile -t SOURCES < <(find "$SRC" -maxdepth 1 -name '*.c' | sort)
+[ ${#SOURCES[@]} -gt 0 ] || { echo "no .c files in $SRC"; exit 1; }
+SOURCES+=("$OBJ/glue.c")
+
+# EXCLUDE="<hex image offsets>": functions that must not run natively, typically because the loader patches
+# their bytes at run time (v1.02: GPU label waits 0xdbec30 0xdbed20, frame timing 0x56060, and 0xdabe40 with
+# --unlock-fps). Their table entries are dropped and their definitions renamed (g_<x>__lifted); a stub with
+# the original name hands every native call to the runtime, which finds no recompiled function there and
+# runs the (patched) guest code under FEX. Sources are not touched: edited copies go to out.obj/patched/.
+if [ -n "${EXCLUDE:-}" ]; then
+  mkdir -p "$OBJ/patched"
+  declare -A EDITS=()
+  table=$SRC/table.c
+  stubs="/* tools/recomp/build_module.sh EXCLUDE: run under FEX through the runtime */"
+  for x in $EXCLUDE; do
+    x=$(printf '%x' "$((16#${x#0x}))")
+    def=$(grep -l -x "void g_$x(B4SRecompCtx \*c)" "$SRC"/*.c | head -1)
+    if [ -z "$def" ]; then echo "EXCLUDE: g_$x is not defined in $SRC (skipped)"; continue; fi
+    EDITS[$def]+="s/^void g_$x\\(B4SRecompCtx \\*c\\)\$/void g_${x}__lifted(B4SRecompCtx *c)/;"
+    EDITS[$table]+="/^[[:space:]]*\\{0x0*${x}ull, g_${x}\\},[[:space:]]*\$/d;"
+    stubs+=$'\n'"void g_$x(B4SRecompCtx *c) { b4s_recomp_call(c, B4S_RECOMP_IMAGE_BASE + 0x${x}ull); }"
+  done
+  for f in "${!EDITS[@]}"; do
+    out=$OBJ/patched/$(basename "$f")
+    sed -E "${EDITS[$f]}" "$f" > "$out.new"
+    cmp -s "$out.new" "$out" 2>/dev/null && rm "$out.new" || mv "$out.new" "$out"
+    for i in "${!SOURCES[@]}"; do [ "${SOURCES[$i]}" = "$f" ] && SOURCES[$i]=$out; done
+  done
+  printf '%s\n' "$stubs" > "$OBJ/excluded.c.new"
+  cmp -s "$OBJ/excluded.c.new" "$OBJ/excluded.c" 2>/dev/null && rm "$OBJ/excluded.c.new" || mv "$OBJ/excluded.c.new" "$OBJ/excluded.c"
+  SOURCES+=("$OBJ/excluded.c")
+  echo "EXCLUDE: $(grep -c '^void g_' "$OBJ/excluded.c") functions run under FEX instead ($EXCLUDE)"
+fi
+export OBJ
+compile_one() { # <source> <compiler and flags...>
+  local src=$1 name obj
+  shift
+  name=$(basename "${src%.c}")
+  obj=$OBJ/$name.o
+  [ "$src" = "$OBJ/glue.c" ] && obj=$OBJ/zz_glue.o
+  if [ -f "$obj" ] && [ "$obj" -nt "$src" ]; then return 0; fi
+  if ! "$@" -c "$src" -o "$obj" > "$OBJ/log/$name.log" 2>&1; then
+    echo "FAILED $src"
+    rm -f "$obj"
+  fi
+}
+export -f compile_one
+printf '%s\0' "${SOURCES[@]}" | xargs -0 -P "$JOBS" -I{} bash -c 'compile_one "$@"' _ {} "${CC[@]}" "${CFLAGS[@]}" \
+  > "$OBJ/failed.txt" || true
+if [ -s "$OBJ/failed.txt" ]; then
+  cat "$OBJ/failed.txt"
+  head -n 40 "$(grep -l -m1 'error' "$OBJ"/log/*.log | head -1)" 2>/dev/null || true
+  exit 1
+fi
+compiled=$(date +%s.%N)
+warnings=$(cat "$OBJ"/log/*.log 2>/dev/null | grep -c 'warning:' || true)
+
+find "$OBJ" -maxdepth 1 -name '*.o' | sort > "$OBJ/objects.txt"
+UNSTRIPPED=${OUT%.so}.unstripped.so
+"${CC[@]}" -shared "${LINK[@]}" -Wl,--no-undefined -Wl,-Bsymbolic -Wl,-soname,b4s_recomp.so -Wl,--build-id \
+  -o "$UNSTRIPPED" @"$OBJ/objects.txt" -lm
+"$STRIP" --strip-unneeded -o "$OUT" "$UNSTRIPPED"
+end=$(date +%s.%N)
+
+functions=$("$NM" --defined-only "$UNSTRIPPED" | grep -c ' [tT] g_' || true)
+undefined=$("$NM" -D --undefined-only "$OUT" | awk '{print $NF}' | sort -u | tr '\n' ' ')
+exports=$("$NM" -D --defined-only "$OUT" | awk '{print $NF}' | sort -u | tr '\n' ' ')
+printf 'module %s: %s bytes (unstripped %s), %s generated functions from %d files\n' "$OUT" "$(stat -c %s "$OUT")" \
+  "$(stat -c %s "$UNSTRIPPED")" "$functions" "$((${#SOURCES[@]} - 1))"
+seconds() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.1f", b - a }'; }
+printf 'compile %s s, link+strip %s s (%s, %s jobs); warnings: %s (logs %s/log)\n' \
+  "$(seconds "$start" "$compiled")" "$(seconds "$compiled" "$end")" "$OPT" "$JOBS" "$warnings" "$OBJ"
+printf 'exports: %s\nundefined (libc/libm): %s\n' "$exports" "$undefined"
