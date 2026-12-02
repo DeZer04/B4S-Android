@@ -81,6 +81,11 @@ clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -DB4S_NDRA
   -I"$ROOT/runtime/b4s" -I"$ROOT/runtime/recomp/include" \
   "$ROOT/runtime/b4s/ndraw_stats.cpp" "$HERE/test_marker.cpp" -o "$OUT/test_marker" -lpthread
 "$OUT/test_marker"
+echo "== B4S_NDRAW_NATIVE=1: the run splitting"
+clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -DB4S_NDRAW_TEST \
+  -I"$ROOT/runtime/b4s" -I"$ROOT/runtime/recomp/include" \
+  "$ROOT/runtime/b4s/ndraw_stats.cpp" "$HERE/test_native.cpp" -o "$OUT/test_native" -lpthread
+"$OUT/test_native"
 
 echo "== B4S_NDRAW_NATIVE: viewports and scissors against the game's own 0xdc02a0"
 if [ -n "${GAME_CODE:-}" ]; then

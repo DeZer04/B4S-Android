@@ -11,6 +11,7 @@
 // The GPU command thread calls all of this (the draw pipe off; with it on the compare is skipped).
 #pragma once
 #include <cstdint>
+#include <vector>
 
 namespace AmdGpu {
 union Regs;
@@ -21,7 +22,9 @@ class GraphicsPipeline;
 
 namespace BbNdraw {
 
-enum class Mode : int { Off = 0, Shadow = 1 };
+/// Shadow: compare only. Native (B4S_NDRAW_NATIVE=1): runs of post-pass draws drawn from their objects (version-3
+/// markers), the rest compared. Compare: as Shadow for now (the image compare is a TODO, design doc §15.4).
+enum class Mode : int { Off = 0, Shadow = 1, Native = 2, Compare = 3 };
 Mode GetMode();
 inline bool Active() {
     return GetMode() != Mode::Off;
@@ -32,10 +35,13 @@ inline bool Active() {
 /// count, the context index, the frame number, the GfxContext (2). Written by b4s/ndraw_stats.cpp.
 constexpr std::uint32_t MarkerMagic = 0x4E445257u;
 constexpr std::uint32_t MarkerDwords = 11;
-constexpr std::uint32_t MarkerVersion = 2;
+constexpr std::uint32_t MarkerVersion = 2;       // a run the executor writes PM4 for
+constexpr std::uint32_t MarkerNativeVersion = 3; // a run drawn from its objects (B4S_NDRAW_NATIVE=1)
 
-/// The decoder reached a marker: `payload` = the NOP's data block, `dwords` long.
-void OnMarker(const std::uint32_t* payload, std::uint32_t dwords);
+/// The decoder reached a marker: `payload` = the NOP's data block, `dwords` long. For a native run, the PM4 the
+/// executor would have written for it (registers, user data, NUM_INSTANCES, DRAW_INDEX_AUTO per draw): the
+/// decoder applies it through its own register path and draws (liverpool.cpp). Else null.
+const std::vector<std::uint32_t>* OnMarker(const std::uint32_t* payload, std::uint32_t dwords);
 /// A PM4 draw packet, before the renderer filters it: compares the registers and draw parameters with the
 /// next expected draw of the current chunk.
 void OnDraw(const AmdGpu::Regs& regs, bool indexed, std::uint32_t index_offset);

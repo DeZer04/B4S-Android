@@ -569,3 +569,57 @@ are counted without the CUE part.
   1. Phone shadow run with the fields of §15.3. Every mismatching field is a gap to close before any replay.
   2. Replay with `=compare`.
   3. `=1` for the post class only.
+
+### 15.5 Native replay of the post-pass class (`B4S_NDRAW_NATIVE=1`): built, not run yet
+
+**Guest side, `runtime/b4s/ndraw_stats.cpp` (`NativeSplit`).**
+- It acts only when the renderer reports ready (`b4s_ndraw_native_ready`: mode 1 and no `BB_DRAW_PIPE`).
+- An entry is eligible when it is an auto draw of at most 6 vertices without an index buffer, with an RT set, a
+  state set and a VS + PS pass whose VS object has no ES. A run of eligible entries:
+  - gets a version-3 marker carrying a copy of its entries;
+  - gets no PM4;
+  - then the CUE's VS and PS are marked dirty (+0xc19a, +0xc199).
+- Every other run:
+  - gets its version-2 marker;
+  - then the executor, with the descriptor narrowed to the run and rsp back at the entry value (the return
+    address is still there), rdi and rsi set again.
+- At the end the descriptor is restored and rsp is popped, as the executor's `ret` would do.
+- A CUE that mirrors draws for dispatch (+0xc58c), or a chunk with nothing eligible, goes to the executor whole.
+- Counters appear in the 5 s report when the statistics walk is on.
+
+**Renderer side, `runtime/gpu/shim/bbport_ndraw.cpp` and `liverpool.cpp`.**
+- At a version-3 marker the shadow walk runs as usual. It also emits, per draw, the PM4 the executor would have
+  written for the run:
+  - every tracked register whose value changed (context, sh and uconfig);
+  - the user data, with table pointers into a 4 MB host ring;
+  - NUM_INSTANCES = 1;
+  - DRAW_INDEX_AUTO (initiator 2).
+- The decoder applies these packets with `ApplyGraphicsRegisterPacket`, and calls `Rasterizer::Draw(false, 0,
+  nullptr)` at each draw. The draw-preparation workers' checksum chain then no longer matches, so later prepared
+  draws fall back to the normal path.
+- The native draws are compared like the PM4 ones: their expected state is the same walk. So the shadow fields
+  also check the emission round trip through the decoder.
+- The `Native runs (B4S_NDRAW_NATIVE=1): …` line gives runs and draws per frame.
+
+**`=compare`:** a stub. It runs the shadow compare only, and its log line says the image compare is a TODO. The
+copy sequence of §15.4 needs the GPU agent.
+
+**Tests:**
+- `tools/ndraw/test/test_native.cpp` builds a fake sRender, GfxContext and executor, and a chunk of
+  [indexed, post, post, indexed, post with ES, post] (32 checks):
+  - the runs and their markers, in order with the executor's PM4;
+  - the entry copies;
+  - the executor's two calls with the narrowed descriptor and the restored rsp;
+  - the CUE dirty flags;
+  - the descriptor and rsp at the end;
+  - a chunk with nothing eligible;
+  - the dispatch-mirror case.
+- The renderer side has no offline test: it needs the phone.
+
+**Not covered** (the executor writes these, but neither the walk nor the replay does):
+- POLY_OFFSET_DB_FMT_CNTL (3);
+- VGT_SHADER_STAGES_EN / VGT_GS_MODE (changed only around GS pipelines; none in battle);
+- the context-0 entry registers.
+
+A native run keeps what the PM4 before it left in these. They are expected to be the same values; the image
+compare would show it if not.

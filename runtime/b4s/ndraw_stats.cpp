@@ -27,6 +27,9 @@
 // InputResourceOffsets tables and the fetch shader (format: docs/research/ndraw-native-design.md §14; reader:
 // tools/ndraw/ndraw_passes.py). Passes are deduplicated by content, not by pointer.
 //
+// B4S_NDRAW_NATIVE=1 (design doc §15.4-15.5): runs of post-pass draws get a version-3 marker instead of
+// the executor's PM4; the renderer draws them itself (NativeSplit below).
+//
 // B4S_NDRAW_NATIVE (shadow; docs/research/ndraw-native-design.md): before the executor writes its PM4 for a
 // chunk, the wrapper puts a private NOP (payload gpu/shim/bbport_ndraw.h MarkerMagic, version 2: sRender, a
 // host copy of the chunk's entries and their count, the context, the frame, the GfxContext) into the context's command buffer
@@ -75,6 +78,9 @@
 #if defined(__ANDROID__) && !defined(B4S_NDRAW_TEST)
 #include <android/log.h>
 #endif
+
+// B4S_NDRAW_NATIVE=1: whether the renderer replays native runs (gpu/shim/bbport_ndraw.cpp; absent in tests).
+extern "C" int b4s_ndraw_native_ready(void) __attribute__((weak));
 
 namespace {
 
@@ -658,6 +664,7 @@ struct State {
   B4SRecompFn original = nullptr;
   int level = 0; // B4S_NDRAW_STATS: 1 summaries, 2 also a line per frame (0: no walk, markers only)
   bool markers = false; // B4S_NDRAW_NATIVE
+  bool native = false;  // B4S_NDRAW_NATIVE=1: post-pass runs drawn by the renderer (NativeSplit)
   Seen seen[kNumCats];
   // the open frame
   bool open = false;
@@ -678,6 +685,7 @@ struct State {
   size_t frame_offset = 0;
 } * g;
 std::atomic<bool> g_capturing {false};
+std::atomic<uint64_t> g_native_runs {0}, g_native_draws {0}, g_pm4_runs {0}; // B4S_NDRAW_NATIVE=1 (NativeSplit)
 thread_local Chunk* tl_chunk;
 thread_local int tl_pipe[2] = {-1, -1};
 
@@ -1032,6 +1040,10 @@ void Report(State& s, double seconds) {
       t[kDraws] ? double(t[kWalkNs]) / 1000.0 / double(t[kDraws]) : 0.0,
       t[kDraws] ? double(t[kMergeNs]) / 1000.0 / double(t[kDraws]) : 0.0, double(t[kWalkNs] + t[kMergeNs]) / 1e6 / n,
       double(s.max_cost_ns) / 1e6);
+  if (s.native) {
+    Log("ndraw: B4S_NDRAW_NATIVE=1: %.1f native runs/frame (%.1f draws), %.1f executor runs/frame",
+        double(g_native_runs.exchange(0)) / n, double(g_native_draws.exchange(0)) / n, double(g_pm4_runs.exchange(0)) / n);
+  }
   if (g_pass_dump) {
     const PassDump& d = *g_pass_dump;
     Log("ndraw: passes: %llu distinct written (%llu KB, %llu with something unreadable) to %s; %llu pass pointers looked at",
@@ -1254,11 +1266,14 @@ struct EntryRing {
   uint64_t at = 0;
 };
 EntryRing g_entry_rings[4];
-void WriteMarker(uint64_t srender, uint32_t ctx) {
+// The marker for `count` entries from `list` (a host copy goes into the marker): version 2 for a run the
+// executor writes PM4 for (the renderer compares), 3 for a run the renderer draws itself (B4S_NDRAW_NATIVE=1).
+// False when the command buffer has no room or the run is too long to copy: no marker.
+bool WriteMarker(uint64_t srender, uint32_t ctx, uint64_t list, uint32_t count, uint32_t version) {
   const uint64_t desc = srender + kCtxDesc + 0x20ull * ctx;
   const uint64_t gfx = R64(desc + 8); // the GfxContext; its command buffer at +0: end +8, cursor +0x10
   if (!gfx) {
-    return;
+    return false;
   }
   const uint64_t cursor = R64(gfx + 0x10), end = R64(gfx + 8);
   constexpr uint32_t kDwords = 12; // header + MarkerDwords (bbport_ndraw.h)
@@ -1266,12 +1281,11 @@ void WriteMarker(uint64_t srender, uint32_t ctx) {
     if (!g_markers_skipped.fetch_add(1, std::memory_order_relaxed)) {
       Warn("ndraw: no room for a marker in a command buffer (the chunk is not compared; counted, first only)");
     }
-    return;
+    return false;
   }
-  // The chunk's list entries, copied: the half of the flattened list the executor reads now is rewritten by
+  // The run's list entries, copied: the half of the flattened list the executor reads now is rewritten by
   // sRender::render two iterations later, while the GPU command thread may still be decoding this command
   // buffer (its objects in cDraw's block stay until its own label: feasibility doc §12.9).
-  const uint32_t count = R32(desc + 0x18);
   const uint64_t bytes = 16ull * count;
   EntryRing& ring = g_entry_rings[ctx & 3];
   if (!ring.bytes) {
@@ -1281,22 +1295,96 @@ void WriteMarker(uint64_t srender, uint32_t ctx) {
     if (!g_markers_skipped.fetch_add(1, std::memory_order_relaxed)) {
       Warn("ndraw: a chunk of %u entries is too long to copy for its marker (not compared; counted, first only)", count);
     }
-    return;
+    return false;
   }
   if (ring.at + bytes > kEntryRing) {
     ring.at = 0;
   }
   uint8_t* copy = ring.bytes.get() + ring.at;
   ring.at += (bytes + 15) & ~uint64_t(15);
-  memcpy(copy, reinterpret_cast<const void*>(R64(desc + 0x10)), bytes);
+  memcpy(copy, reinterpret_cast<const void*>(list), bytes);
   const uint64_t entries = reinterpret_cast<uint64_t>(copy);
   const uint32_t packet[kDwords] = {
     0xC0001000u | ((kDwords - 2) << 16), // type-3 NOP
-    0x4E445257u, 2u, uint32_t(srender), uint32_t(srender >> 32), uint32_t(entries), uint32_t(entries >> 32),
+    0x4E445257u, version, uint32_t(srender), uint32_t(srender >> 32), uint32_t(entries), uint32_t(entries >> 32),
     count, ctx, R32(srender + 0x6789c), uint32_t(gfx), uint32_t(gfx >> 32)};
   memcpy(reinterpret_cast<void*>(cursor), packet, sizeof packet);
   const uint64_t next = cursor + sizeof packet;
   memcpy(reinterpret_cast<void*>(gfx + 0x10), &next, 8);
+  return true;
+}
+
+// B4S_NDRAW_NATIVE=1: whether a top-level entry is one the renderer draws itself (the post-pass class: an auto
+// draw of at most 6 vertices without an index buffer, with an RT set, a state set and a VS + PS pass; ES/GS
+// pipelines are not modelled). gpu/shim/bbport_ndraw.cpp replays such runs from their marker.
+bool NativeEligible(uint64_t entry) {
+  const uint64_t cmd = R64(entry + 8);
+  if (!cmd || ((R32(cmd) >> 16) & 0xf) != 0 || R32(cmd + 0x28) > 6) {
+    return false;
+  }
+  const uint64_t binding = R64(cmd + 0x18), geometry = R64(cmd + 0x20);
+  if (!R64(cmd + 8) || !R64(cmd + 0x10) || !binding || (geometry && R64(geometry + 0x38))) {
+    return false;
+  }
+  const uint64_t pass = R64(binding + 8);
+  const uint64_t vso = pass ? R64(pass + 0x28) : 0;
+  return vso && !R64(vso + 0x20) && R64(pass + 0x30);
+}
+
+// B4S_NDRAW_NATIVE=1: the chunk split into runs. A run of eligible entries gets a version-3 marker and no PM4;
+// every other run gets its version-2 marker and the executor, on that part of the list (the descriptor's entries
+// and count narrowed: the executor reads them at its entry and clears its state record per call). The executor's
+// `ret` pops the return address, so each further call starts again from the entry rsp (the address is still
+// there) with rdi and rsi set again. After a native run the CUE (GfxContext +0x2c8) gets its VS and PS marked
+// dirty (+0xc19a, +0xc199): the next preDraw sets the shaders again, so the renderer's registers and the CUE agree.
+// False (nothing done) when no entry is eligible, or the CUE mirrors draws for dispatch (+0xc58c: not modelled).
+bool NativeSplit(B4SRecompCtx* c, uint64_t srender, uint32_t ctx) {
+  const uint64_t desc = srender + kCtxDesc + 0x20ull * ctx;
+  const uint64_t gfx = R64(desc + 8), entries = R64(desc + 0x10);
+  const uint32_t count = R32(desc + 0x18);
+  if (!gfx || !entries || R8(gfx + 0x2c8 + 0xc58c)) {
+    return false;
+  }
+  uint32_t first = 0;
+  while (first < count && !NativeEligible(entries + 16ull * first)) {
+    ++first;
+  }
+  if (first == count) {
+    return false;
+  }
+  const uint64_t rsp = c->gpr[B4S_RSP];
+  for (uint32_t a = 0; a < count;) {
+    const bool native = NativeEligible(entries + 16ull * a);
+    uint32_t b = a + 1;
+    while (b < count && NativeEligible(entries + 16ull * b) == native) {
+      ++b;
+    }
+    const uint64_t list = entries + 16ull * a;
+    if (native && WriteMarker(srender, ctx, list, b - a, 3)) {
+      const uint8_t dirty = 1;
+      memcpy(reinterpret_cast<void*>(gfx + 0x2c8 + 0xc199), &dirty, 1);
+      memcpy(reinterpret_cast<void*>(gfx + 0x2c8 + 0xc19a), &dirty, 1);
+      g_native_runs.fetch_add(1, std::memory_order_relaxed);
+      g_native_draws.fetch_add(b - a, std::memory_order_relaxed);
+    } else {
+      if (g->markers) {
+        WriteMarker(srender, ctx, list, b - a, 2);
+      }
+      memcpy(reinterpret_cast<void*>(desc + 0x10), &list, 8);
+      const uint32_t n = b - a;
+      memcpy(reinterpret_cast<void*>(desc + 0x18), &n, 4);
+      c->gpr[B4S_RSP] = rsp;
+      c->gpr[B4S_RDI] = srender;
+      c->gpr[B4S_RSI] = ctx;
+      g->original(c);
+      g_pm4_runs.fetch_add(1, std::memory_order_relaxed);
+    }
+    a = b;
+  }
+  memcpy(reinterpret_cast<void*>(desc + 0x10), &entries, 8); // the descriptor as the game left it
+  memcpy(reinterpret_cast<void*>(desc + 0x18), &count, 4);
+  c->gpr[B4S_RSP] = rsp + 8; // returned, as the executor's own `ret` would have
+  return true;
 }
 
 void Executor(B4SRecompCtx* c) {
@@ -1305,8 +1393,12 @@ void Executor(B4SRecompCtx* c) {
   if (g->level > 0) {
     Observe(srender, ctx);
   }
+  if (g->native && b4s_ndraw_native_ready && b4s_ndraw_native_ready() && NativeSplit(c, srender, ctx)) {
+    return;
+  }
   if (g->markers) {
-    WriteMarker(srender, ctx);
+    const uint64_t desc = srender + kCtxDesc + 0x20ull * ctx;
+    WriteMarker(srender, ctx, R64(desc + 0x10), R32(desc + 0x18), 2);
   }
   g->original(c);
 }
@@ -1328,6 +1420,7 @@ extern "C" void b4s_ndraw_init(void) {
   auto* s = new State;
   s->level = level > 0 || frames > 0 || pass_dump ? std::max(level, 1) : 0;
   s->markers = markers;
+  s->native = markers && strcmp(native, "1") == 0;
   if (const char* dir = getenv("B4S_NDRAW_DUMP_DIR"); dir && *dir) {
     s->dump_dir = dir;
   } else if (const char* log = getenv("B4S_LOG_FILE"); log && strrchr(log, '/')) {
@@ -1383,8 +1476,10 @@ extern "C" void b4s_ndraw_init(void) {
   }
   if (s->markers) {
     Log("ndraw: B4S_NDRAW_NATIVE=%s: a marker ahead of each chunk of the executor 0x%llx (the renderer compares "
-        "the draws after it)",
-        native, (unsigned long long)kExecutor);
+        "the draws after it)%s",
+        native, (unsigned long long)kExecutor,
+        s->native ? "; runs of post-pass draws (auto, at most 6 vertices, no index buffer) drawn by the renderer "
+                    "instead of the executor, once the renderer reports it is ready" : "");
   }
   if (s->level > 0) {
     Log("ndraw: statistics on (B4S_NDRAW_STATS=%d): the executor 0x%llx is walked before it runs; a summary every 5 "

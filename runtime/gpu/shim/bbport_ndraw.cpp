@@ -36,6 +36,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -181,6 +182,8 @@ const std::unordered_map<u32, int> kSlots = [] {
 static_assert(sizeof(AmdGpu::Image) == 32 && sizeof(AmdGpu::Sampler) == 16 && sizeof(AmdGpu::Buffer) == 16,
               "T#, S#, V# sizes");
 
+u64 NativeTable(const u32* dwords, u32 n); // B4S_NDRAW_NATIVE=1 (below)
+
 // The executor's state record for one chunk, and the expected state it implies.
 struct Walk {
     std::vector<Expected>& draws;
@@ -192,6 +195,10 @@ struct Walk {
     std::vector<u8>& arena_written;
     std::vector<TableCopy>& tables;
     u64 cue; // the GfxContext's CUE (+0x2c8), for the fields the executor does not set; 0 unknown
+    // B4S_NDRAW_NATIVE=1, a native run: the PM4 the executor would have written (null: compare only), the real
+    // addresses of the tables (by index), and what was emitted so far.
+    std::vector<u32>* stream = nullptr;
+    std::vector<u64>* table_addresses = nullptr;
     std::vector<u32> value = std::vector<u32>(kTracked.size());
     std::vector<bool> known = std::vector<bool>(kTracked.size());
     u64 rtset = 0, stateset = 0, binding = 0, rtv[4] = {}, dsv = 0, blend = 0, dss = 0, rs = 0, ib = 0;
@@ -261,6 +268,9 @@ struct Walk {
             }
         }
         u64 Table(u32 stage, const u32* dwords, u32 n) {
+            if (w.table_addresses) { // a native run: the table the user data points at, in host memory
+                w.table_addresses->push_back(NativeTable(dwords, n));
+            }
             const u32 index = u32(w.tables.size());
             w.tables.push_back({u32(w.arena.size()), n});
             const auto& written = w.lcue.Written(stage);
@@ -282,6 +292,51 @@ struct Walk {
             value[it->second] = v;
             known[it->second] = true;
         }
+    }
+
+    // A native run's PM4: every register the executor has written by now whose value changed since it was last
+    // emitted (SET_CONTEXT_REG / SET_SH_REG / SET_UCONFIG_REG, one each), the user data (table pointers as host
+    // addresses), NUM_INSTANCES = 1 once, then DRAW_INDEX_AUTO (draw initiator 2, as 0xee8240 writes it).
+    std::vector<u32> emitted_value = std::vector<u32>(kTracked.size());
+    std::vector<bool> emitted = std::vector<bool>(kTracked.size());
+    u32 ud_value[2][16] = {};
+    bool ud_emitted[2][16] = {}, instances_emitted = false;
+    void Packet(u32 index, u32 v) {
+        const u32 opcode = index >= Uc ? 0x79 : index >= Ctx ? 0x69 : 0x76;
+        const u32 offset = index >= Uc ? index - Uc : index >= Ctx ? index - Ctx : index - Sh;
+        stream->insert(stream->end(), {0xC0016000u | (opcode << 8), offset, v});
+    }
+    void Emit(u32 count) {
+        for (std::size_t i = 0; i < kTracked.size(); ++i) {
+            if (known[i] && (!emitted[i] || emitted_value[i] != value[i])) {
+                Packet(kTracked[i].index, value[i]);
+                emitted[i] = true;
+                emitted_value[i] = value[i];
+            }
+        }
+        for (u32 st = 0; st < 2; ++st) {
+            for (u32 i = 0; i < 16; ++i) {
+                const UserDataSlot& slot = ud.slot[st][i];
+                if (!slot.kind) {
+                    continue;
+                }
+                u32 v = slot.value;
+                if (slot.kind >= 2) {
+                    const u64 address = (*table_addresses)[slot.value] + 4ull * slot.offset;
+                    v = slot.kind == 2 ? u32(address) : u32(address >> 32);
+                }
+                if (!ud_emitted[st][i] || ud_value[st][i] != v) {
+                    Packet(Sh + (st ? 0x4c : 0x0c) + i, v);
+                    ud_emitted[st][i] = true;
+                    ud_value[st][i] = v;
+                }
+            }
+        }
+        if (!instances_emitted) {
+            stream->insert(stream->end(), {0xC0002F00u, 1u}); // NUM_INSTANCES
+            instances_emitted = true;
+        }
+        stream->insert(stream->end(), {0xC0012D00u, count, 2u}); // DRAW_INDEX_AUTO
     }
 
     void Binding(u64 B) {
@@ -557,6 +612,9 @@ struct Walk {
         sharps.insert(sharps.end(), draw_sharps.begin(), draw_sharps.end());
         e.sharps_end = u32(sharps.size());
         draws.push_back(e);
+        if (stream) {
+            Emit(count);
+        }
         if (instances) {
             instances_one = true; // the executor resets NUM_INSTANCES to 1 after an instanced draw
         }
@@ -652,6 +710,29 @@ std::vector<UserData> g_user_data;
 std::vector<u32> g_arena;
 std::vector<u8> g_arena_written;
 std::vector<TableCopy> g_tables;
+// B4S_NDRAW_NATIVE=1: the current native run's PM4 and table addresses (GPU command thread), and the host memory
+// those tables live in: a ring of 4 MB, used again only many frames later (the renderer reads the sharps through
+// the user data when it draws).
+std::vector<u32> g_native_stream;
+std::vector<u64> g_table_addresses;
+std::unique_ptr<u32[]> g_native_ring;
+std::size_t g_native_at;
+constexpr std::size_t kNativeRingDwords = 1u << 20;
+std::atomic<u64> native_runs, native_draws;
+
+u64 NativeTable(const u32* dwords, u32 n) {
+    if (!g_native_ring) {
+        g_native_ring.reset(new u32[kNativeRingDwords]);
+    }
+    const std::size_t size = (std::size_t(n) + 3) & ~std::size_t(3);
+    if (g_native_at + size > kNativeRingDwords) {
+        g_native_at = 0;
+    }
+    u32* table = g_native_ring.get() + g_native_at;
+    std::memcpy(table, dwords, 4ull * n);
+    g_native_at += size;
+    return reinterpret_cast<u64>(table);
+}
 std::size_t g_next = 0;
 const Expected* g_current = nullptr;
 
@@ -677,23 +758,50 @@ void Example(u8 field, const char* what, u32 reg, u64 want, u64 got, const Expec
 
 } // namespace
 
+} // namespace BbNdraw
+
+/// B4S_NDRAW_NATIVE=1: whether the renderer draws native runs (b4s/ndraw_stats.cpp asks before it skips the
+/// executor). Not with the draw pipe (BB_DRAW_PIPE=1): its registers run ahead of the decoder.
+extern "C" int b4s_ndraw_native_ready(void) {
+    static const bool ready = [] {
+        const char* pipe = std::getenv("BB_DRAW_PIPE");
+        const bool on = BbNdraw::GetMode() == BbNdraw::Mode::Native && !(pipe && pipe[0] && pipe[0] != '0');
+        if (BbNdraw::GetMode() == BbNdraw::Mode::Native && !on) {
+            std::printf("GPU: B4S_NDRAW_NATIVE=1 needs the draw pipe off (BB_DRAW_PIPE): shadow compare only\n");
+        }
+        return on;
+    }();
+    return ready ? 1 : 0;
+}
+
+namespace BbNdraw {
+
 Mode GetMode() {
     static const Mode mode = [] {
         const char* env = std::getenv("B4S_NDRAW_NATIVE");
         if (!env || !*env || env[0] == '0') {
             return Mode::Off;
         }
-        std::printf("GPU: nDraw native front end: shadow compare (B4S_NDRAW_NATIVE=%s): the game's executor still "
-                    "writes PM4; each draw is compared with the state its nDraw objects imply%s\n",
-                    env, std::strcmp(env, "shadow") ? " (native replay is not built yet)" : "");
-        return Mode::Shadow;
+        const Mode m = std::strcmp(env, "1") == 0         ? Mode::Native
+                       : std::strcmp(env, "compare") == 0 ? Mode::Compare
+                                                          : Mode::Shadow;
+        std::printf("GPU: nDraw native front end (B4S_NDRAW_NATIVE=%s): %s; each draw the executor writes is "
+                    "compared with the state its nDraw objects imply\n",
+                    env,
+                    m == Mode::Native ? "runs of post-pass draws drawn from their objects (no executor PM4), the "
+                                        "rest compared"
+                    : m == Mode::Compare
+                        ? "the image compare is not built yet (TODO, design doc §15.4): shadow compare only"
+                        : "shadow compare");
+        return m;
     }();
     return mode;
 }
 
-void OnMarker(const u32* payload, u32 dwords) {
-    if (dwords < MarkerDwords || payload[0] != MarkerMagic || payload[1] != MarkerVersion) {
-        return;
+const std::vector<u32>* OnMarker(const u32* payload, u32 dwords) {
+    const bool native = dwords >= MarkerDwords && payload[1] == MarkerNativeVersion;
+    if (dwords < MarkerDwords || payload[0] != MarkerMagic || (payload[1] != MarkerVersion && !native)) {
+        return nullptr;
     }
     markers.fetch_add(1, std::memory_order_relaxed);
     if (g_next < g_draws.size()) {
@@ -712,11 +820,23 @@ void OnMarker(const u32* payload, u32 dwords) {
     const u64 entries = payload[4] | u64(payload[5]) << 32;
     const u32 count = payload[6];
     if (!entries || count > 0x40000) {
-        return;
+        return nullptr;
     }
     const u64 gfx = payload[9] | u64(payload[10]) << 32;
     Walk walk{g_draws, g_checks, g_sharps, g_vbs, g_user_data, g_arena, g_arena_written, g_tables, gfx ? gfx + 0x2c8 : 0};
+    if (native) { // the guest skipped the executor for this run (b4s/ndraw_stats.cpp NativeSplit): draw it here
+        g_native_stream.clear();
+        g_table_addresses.clear();
+        walk.stream = &g_native_stream;
+        walk.table_addresses = &g_table_addresses;
+    }
     walk.Run(entries, count);
+    if (!native) {
+        return nullptr;
+    }
+    native_runs.fetch_add(1, std::memory_order_relaxed);
+    native_draws.fetch_add(g_draws.size(), std::memory_order_relaxed);
+    return &g_native_stream;
 }
 
 void OnDraw(const AmdGpu::Regs& regs, bool indexed, u32 index_offset) {
@@ -896,6 +1016,12 @@ void Report(double frames, double seconds) {
     }
     const double tex = fetched[0].exchange(0) / frames, smp = fetched[1].exchange(0) / frames,
                  buf = fetched[2].exchange(0) / frames;
+    const double runs = native_runs.exchange(0) / frames, drawn = native_draws.exchange(0) / frames;
+    if (GetMode() == Mode::Native) {
+        std::printf("Native runs (B4S_NDRAW_NATIVE=1): %.1f runs/frame, %.1f draws/frame drawn from their objects "
+                    "(compared below with the rest)\n",
+                    runs, drawn);
+    }
     std::printf("Native shadow (B4S_NDRAW_NATIVE): %.1f markers/frame; draws compared %.0f/frame, %.1f %% fully matched "
                 "(%s); PM4 draws without a marker %.1f/frame, expected draws not seen %.1f/frame; mismatches per "
                 "frame by field:%s; descriptors read per frame: T# %.0f (%.1f unexplained), S# %.0f (%.1f), "
