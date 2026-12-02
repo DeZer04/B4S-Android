@@ -4,8 +4,10 @@
 #pragma once
 
 #include <algorithm>
+#include <cstddef>
 #include <span>
 #include "common/types.h"
+#include "shader_recompiler/slot_layout.h"
 #include "shader_recompiler/frontend/tessellation.h"
 #include "video_core/amdgpu/pixel_format.h"
 #include "video_core/amdgpu/regs_shader.h"
@@ -35,6 +37,11 @@ enum class SwStage : u32 {
 };
 
 constexpr u32 MaxStageTypes = static_cast<u32>(SwStage::NumLogicalStages);
+
+/// B4S: the stage number of the slot layout (slot_layout.h): 0 the VS object (VS, ES, LS), 1 PS, 2 GS, 3 CS.
+constexpr u32 SlotStage(HwStage stage) {
+    return stage == HwStage::Fragment ? 1 : stage == HwStage::Geometry ? 2 : stage == HwStage::Compute ? 3 : 0;
+}
 constexpr auto MaxEmulatedClipDistances = 4u;
 
 constexpr HwStage StageFromIndex(size_t index) noexcept {
@@ -296,6 +303,9 @@ struct RuntimeInfo {
         HwFragmentRuntimeInfo fs;
         HwComputeRuntimeInfo cs;
     } hw;
+    /// B4S: the API-slot descriptor layout (slot_layout.h); off unless a front end sets it. Kept last:
+    /// cache metas store the members before it as they always did (vk_pipeline_serialization.cpp).
+    SlotLayout slot_layout;
 
     void Initialize(HwStage stage, SwStage l_stage) {
         memset(this, 0, sizeof(*this));
@@ -308,7 +318,7 @@ struct RuntimeInfo {
 
     bool operator==(const RuntimeInfo& other) const noexcept {
         return hw_stage == other.hw_stage && sw_stage == other.sw_stage && props == other.props &&
-               HasSameSwInfo(other.sw) && HasSameHwInfo(other.hw);
+               HasSameSwInfo(other.sw) && HasSameHwInfo(other.hw) && slot_layout == other.slot_layout;
     }
 
     bool HasSameSwInfo(const SwInfo& other) const noexcept {
@@ -353,6 +363,11 @@ struct RuntimeInfo {
         }
     }
 };
+
+/// B4S: the bytes of a RuntimeInfo a cache .meta holds (StageSpecialization::Serialize): the members
+/// before slot_layout, as before the slot layout existed, so older metas and PC recipes stay readable.
+/// A stage's slot layout travels in the meta's optional trailing block (RegisterShaderMeta).
+constexpr size_t RuntimeInfoSerializedBytes = offsetof(RuntimeInfo, slot_layout);
 
 } // namespace Shader
 

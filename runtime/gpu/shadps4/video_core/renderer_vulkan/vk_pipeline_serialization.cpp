@@ -24,6 +24,7 @@
 #include "shader_recompiler/frontend/fetch_shader.h"
 #include "shader_recompiler/info.h"
 #include "shader_recompiler/recompiler.h"
+#include "shader_recompiler/slot_layout_compute.h"
 #include "video_core/cache_storage.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
@@ -41,6 +42,10 @@ static constexpr u32 ShaderMetaVersion = 0x100u | 9u;
 static constexpr u32 ShaderMetaVersion = 9u;   // recipe: fetch shader V# descriptors serialized
 #endif
 static constexpr u32 PcShaderMetaVersion = 9u;
+// B4S: set in the meta version of a permutation in the slot layout (shader_recompiler/slot_layout.h): its
+// meta ends in a slot block. Builds without the slot layout reject the version, so they never take
+// such a permutation for one in the sequential layout.
+static constexpr u32 SlotMetaFlag = 0x200u;
 static constexpr u32 PipelineKeyVersion = 7u;  // engine: GS permutations re-indexed; MSAA setting
 
 // bbport: shader binaries carry no version of their own inside the blob, so embed the version in
@@ -104,7 +109,8 @@ void RegisterShaderMeta(const Shader::Info& info,
     Serialization::Archive ar;
     Serialization::Writer meta{ar};
 
-    meta.Write(Serialization::ShaderMetaVersion);
+    const bool slot_layout = spec.runtime_info.slot_layout.Enabled();
+    meta.Write(Serialization::ShaderMetaVersion | (slot_layout ? Serialization::SlotMetaFlag : 0u));
     meta.Write(Serialization::ShaderBinaryVersion);
 
     meta.Write(perm_hash);
@@ -130,6 +136,9 @@ void RegisterShaderMeta(const Shader::Info& info,
     for (const auto& sharp : sharps) {
         extra.Write(&sharp, sizeof(sharp));
     }
+    if (slot_layout) {
+        Shader::SerializeSlotState(ar, info, spec.runtime_info);
+    }
 
     Storage::DataBase::Instance().Save(Storage::BlobType::ShaderMeta,
                                        fmt::format("{:#018x}", perm_hash), ar.TakeOff());
@@ -153,6 +162,8 @@ bool LoadShaderMeta(Serialization::Archive& ar, Shader::Info& info,
 
     u32 meta_version{};
     meta.Read(meta_version);
+    const bool slot_layout = (meta_version & Serialization::SlotMetaFlag) != 0;
+    meta_version &= ~Serialization::SlotMetaFlag;
     const bool valid_meta_version =
         sharps ? (meta_version == Serialization::ShaderMetaVersion ||
                   meta_version == Serialization::PcShaderMetaVersion || meta_version == 8u)
@@ -189,6 +200,22 @@ bool LoadShaderMeta(Serialization::Archive& ar, Shader::Info& info,
             sharps->clear();
         }
     }
+    if (slot_layout) {
+        // B4S: the slot block follows the fetch V#s (read above for a recipe, skipped here otherwise)
+        if (!sharps) {
+            Serialization::Reader extra{ar};
+            u32 count{};
+            extra.Read(count);
+            if (count > 64) {
+                return false;
+            }
+            ar.Advance(count * sizeof(Shader::Info::ReplaySharp));
+        }
+        if (!Shader::DeserializeSlotState(ar, info, spec.runtime_info)) {
+            return false;
+        }
+    }
+    spec.slot_state = Shader::GetSlotState(info, spec.runtime_info);
 
     // Motion vertex shaders embed session-local buffer device addresses. They must be
     // recompiled for the current allocation, never loaded from a previous process.
@@ -396,6 +423,11 @@ bool PipelineCache::LoadPipelineStage(Serialization::Archive& ar, size_t stage) 
             module = it->module;
         } else {
             module = compile();
+        }
+        // B4S slot layout: the program's Info carries the binding table of the slot layout it is used in
+        if (spec.runtime_info.slot_layout.Enabled() &&
+            it_pgm.value()->info.slot_iro_hash != program->info.slot_iro_hash) {
+            Shader::AdoptSlotState(it_pgm.value()->info, program->info);
         }
     }
     it_pgm.value()->InsertPermut(module, std::move(spec), perm_idx);
@@ -853,7 +885,7 @@ void PipelineCache::PrebuildFromRecipe() {
                            std::ios::binary};
         u32 versions[2]{};
         if (meta.read(reinterpret_cast<char*>(versions), sizeof(versions)) &&
-            versions[0] == Serialization::ShaderMetaVersion &&
+            (versions[0] & ~Serialization::SlotMetaFlag) == Serialization::ShaderMetaVersion &&
             versions[1] == Serialization::ShaderBinaryVersion) {
             own.insert(pgm);
         }
@@ -1440,7 +1472,9 @@ void StageSpecialization::Serialize(Serialization::Archive& ar) const {
     Serialization::Writer spec{ar};
 
     spec.Write(start);
-    spec.Write(runtime_info);
+    // B4S: the members before slot_layout, as before it existed (runtime_info.h); the slot layout goes in
+    // the meta's slot block
+    spec.Write(&runtime_info, RuntimeInfoSerializedBytes);
 
     spec.Write(bitset.to_string());
 
@@ -1462,7 +1496,8 @@ bool StageSpecialization::Deserialize(Serialization::Archive& ar) {
     Serialization::Reader spec{ar};
 
     spec.Read(start);
-    spec.Read(runtime_info);
+    spec.Read(&runtime_info, RuntimeInfoSerializedBytes);
+    runtime_info.slot_layout = {};
 
     std::string bits{};
     spec.Read(bits);

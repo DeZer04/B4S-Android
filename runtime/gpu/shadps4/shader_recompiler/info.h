@@ -129,6 +129,12 @@ struct Info : InfoPersistent {
     std::span<const u32> user_data;
     std::vector<u32> flattened_ud_buf;
     PersistentSrtInfo srt_info;
+    /// B4S slot layout (slot_layout.h): where each flattened dword past the user data came from (the SRT
+    /// flatten pass), and the stage's descriptors under the slot layout (translation; cache metas keep it).
+    std::vector<SrtOrigin> srt_origins;
+    std::vector<SlotBinding> slot_bindings;
+    bool slot_layout_failed{}; ///< the slot layout was asked for but the stage does not fit it
+    u64 slot_iro_hash{};       ///< the SlotLayout::iro_hash slot_bindings / slot_layout_failed are for (0: none)
 
     AttributeFlags loads{};
     AttributeFlags stores{};

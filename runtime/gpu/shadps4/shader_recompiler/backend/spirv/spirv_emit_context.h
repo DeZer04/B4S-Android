@@ -348,6 +348,7 @@ public:
     struct BufferDefinition {
         u32 binding;
         BufferType buffer_type;
+        bool cb_bounds{}; ///< B4S slot layout: a constant buffer, reads past its bound range return 0
         std::array<Id, u32(PointerSize::NumClass)> offsets;
         std::array<BufferSpv, u32(PointerType::NumAlias)> aliases;
 
@@ -421,7 +422,7 @@ private:
                                     bool output, bool loaded = false, bool array = false);
 
     BufferSpv DefineBuffer(bool is_written, bool is_coherent, u32 elem_shift,
-                           BufferType buffer_type, Id data_type);
+                           BufferType buffer_type, Id data_type, u32 set, u32 bind);
 
     Id DefineFloat32ToUfloatM5(u32 mantissa_bits, std::string_view name);
     Id DefineUfloatM5ToFloat32(u32 mantissa_bits, std::string_view name);

@@ -11,6 +11,7 @@
 #include "shader_recompiler/ir/program.h"
 #include "shader_recompiler/profile.h"
 #include "shader_recompiler/recompiler.h"
+#include "shader_recompiler/slot_layout_compute.h"
 
 namespace Shader {
 
@@ -145,6 +146,8 @@ IR::Program TranslateProgram(const std::span<const u32>& code, Pools& pools, Inf
     }
     Shader::Optimization::CollectShaderInfoPass(program, profile);
     Shader::IR::DumpProgram(program, info);
+    // B4S: the API-slot layout's bindings (only when runtime_info.slot_layout is on)
+    Shader::ComputeSlotBindings(info, runtime_info);
 
     return program;
 }

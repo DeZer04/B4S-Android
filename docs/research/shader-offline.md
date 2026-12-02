@@ -263,7 +263,65 @@ final class ShaderPrepare {   // to be added by the main session; no UI
 ## Interface with DRAW (nDraw native front end)
 - **Agreed key:** code hash (the OrbShdr hash) + stage + InputLayout elements + IRO; no guest pointers.
 - The translator already gives everything except the slot-addressed layout: the per-permutation resource lists (`Info::buffers/images/samplers` with their sharp locations), the user-data mask, and the vertex attributes from the fetch data.
-- **Next:** from DRAW's per-pass dump, map each resource's sharp location (user SGPR or table dword) through the IRO to (class, API slot) and emit the binding table next to the SPIR-V. That is the step that removes binding-start permutations (74 of the 75 extra permutations above).
+- **Done (M2, below):** each resource's sharp location is mapped through the IRO to (class, API slot), and the binding table is emitted with the SPIR-V. This removes the binding-start permutations.
+
+## M2: the API-slot layout (2026-12-03; design doc `ndraw-native-design.md` §16)
+Off by default. A stage opts in through its `RuntimeInfo::slot_layout` (the IRO of its Gnmx shader object). Every other stage is translated as before, byte for byte.
+
+**Code** (`runtime/gpu/shadps4/shader_recompiler/`):
+- `slot_layout.h`: the layout, `SlotLayout` (IRO bytes plus an FNV-1a hash; the hash 0 means off), `SlotBinding` (one row of the binding table), the fixed numbering and the push windows.
+- `slot_layout.cpp` / `slot_layout_compute.h`: `ComputeSlotBindings` (called at the end of `TranslateProgram`), `SlotMode`, `GetSlotState`, the cache block, `AdoptSlotState`.
+- The SRT flatten pass records where each flattened dword came from (`Info::srt_origins`: root user SGPR, pointer depth, dword). A sharp read through a table pointer is matched against the IRO by that origin.
+- The SPIR-V backend places descriptors from the table, reads user data and buffer offsets from the stage's own push window, and bounds-checks CB reads.
+- `third_party/sirit`: `OpArrayLength` added (the only change there).
+
+**Layout.** Stage number: 0 for the VS object (VS, ES, LS), 1 for PS, 2 for GS, 3 for CS.
+
+| | binding | what |
+|---|---|---|
+| set 0 | stage·64 + s | sampled image in texture (resource) slot s (0–15 read-only, 16–31 RW) |
+| set 0 | stage·64 + 32 + s | sampler slot s |
+| set 0 | stage·64 + 48 + n | sampled image / sampler that no IRO slot names |
+| set 1 | stage·32 + s | constant buffer slot s, as a storage buffer; a read past the bound range returns 0 (`OpArrayLength` + select) |
+| set 1 | stage·32 + 16 + n | every other buffer (resource-slot buffers, RW, the renderer's own: clip planes, flat buffer, ...) and every storage image |
+
+- n counts in the translator's order (buffers, images, samplers).
+- Set 0 holds only what DRAW can cache. Storage images go to set 1, as §16 asks. A feedback-loop or attached depth image is a per-draw decision of the binder, not the translator's.
+- **Push data:** user-data registers at `ud_regs[UdBase(stage) + i]`: VS 0–5, PS 6–11, GS 12–15, CS 0–15. Buffer offsets at `buf_offsets[BufOffsetBase(stage) + buffer index]`: VS 0–15, PS 16–31, GS 32–39, CS 0–39.
+- **When a stage does not fit**, `Info::slot_layout_failed` is set and its SPIR-V keeps the sequential layout. Reasons: more than 16 unnamed descriptors in a set, push data past its window, two resources in one binding, or a hull stage. Such a draw must go the PM4 way, with a runtime info without `slot_layout`. None of the dump's 262 permutations hits this.
+
+**Contract for the binding code (DRAW for nDraw, GPU for PM4):**
+1. **Opt in:** `rt.slot_layout.Set(iro, 0xdc, Shader::SlotStage(hw_stage))` after `Initialize`, in `BuildRuntimeInfo` or the nDraw equivalent.
+2. **Check after `GetProgram`:** `Shader::SlotMode(*info, rt)` must be true. Then bind from `info->slot_bindings`: {cls, slot, set, binding, type, count, resource}.
+   - `cls`/`slot` say where the descriptor comes from: the game's API slot for Texture/Sampler/ConstBuffer.
+   - For OtherBuffer/OtherImage (slot 0xff), use `info->buffers/images/samplers[resource]`, as PM4 does now.
+   - `set`/`binding`/`type` say where it goes.
+   - The pipeline layout is the union of the stages' tables. Holes are fine.
+3. **Set 1:** bind exact per-draw ranges, as GPU asked. With `needs_buffer_offsets`, bind from the aligned-down address and push the remainder in the stage's window; the in-shader check still ends at the bound range's end.
+4. **Permutations:** under the slot layout `StageSpecialization` ignores the binding start. This is the stored `slot_state`, never a read of `info`.
+   - A specialization whose Info lacks this IRO's table matches nothing.
+   - `GetProgram` copies a newly compiled permutation's table into the program's Info and its `info_template`. A program binary has one IRO, as in the dump: no program had two.
+   - Workers' Info copies made before that stay without the table and miss, so the GPU thread handles those draws.
+5. **Cache:** the spec writes the RuntimeInfo bytes before `slot_layout`, exactly as before, so existing caches and the PC recipe (meta 9) load unchanged.
+   - A slot-layout permutation's meta has version | 0x200 and ends in an `SLT1` block: the layout, IRO hash, failure flag and table.
+   - Builds without M2 reject that version, so they can never take a slot-layout permutation for a sequential one.
+
+**Validated** with `b4s-shaderc --passes` (the dump `build/phone-logs/20261203-t5-shadow/ndraw-passes-20261203-045236.bin`, extracted) over the PC recipe:
+- **Default layout:**
+  - 2,578 of 2,578 SPIR-V byte-identical to the pre-M2 build; `failures.txt` identical.
+  - All 2,655 metas still read.
+- **Dump coverage:**
+  - 236 dump programs, none with more than one IRO across the 232 passes.
+  - 214 have recipe permutations. 206 of them translate: 262 permutations. The other 8 are the known `resources-differ` failures, also in the default layout.
+- **Slot layout:**
+  - All 262 fit. `spirv-val --target-env vulkan1.3`: 262 valid.
+  - All 134 permutations with a non-zero recorded binding start give the same SPIR-V with a zero start.
+  - Distinct SPIR-V for these programs: 262 in the sequential layout, 207 in the slot layout.
+- **Binding table against the game's bindings** (`pass<n>.txt`): 668 (permutation, pass) pairs.
+  - Every slot the shader names is one the game bound, and every slot the game bound is named.
+  - Descriptors: 1,006 CBs (set 1), 284 textures and 249 samplers (set 0), and 136 unnamed buffers. The unnamed ones are all the renderer's clip-plane buffer (VS with clip-distance emulation).
+
+**Later, behind its own switch:** CBs as UBO-dynamic, when the CB ring gets dynamic offsets (§16: only once shader reads are shown never to pass their CB).
 
 ## Next
 1. **Prepare helper** (launcher / libmain; owner to assign):
@@ -278,6 +336,6 @@ final class ShaderPrepare {   // to be added by the main session; no UI
    - Read the phone's `profile.bin` from its cache dir (next phone session) and make `turnip-a710` exact.
    - Then compare the tool's SPIR-V with the phone's cached `.spv` for the same permutations. This gives a byte-for-byte reference.
 4. **With DRAW:**
-   - From its per-pass dump: map each resource's sharp location through the IRO to (class, API slot) and emit a binding table per program.
+   - Wire the slot layout into nDraw (contract above), then PM4's `BindResources` (GPU).
    - Check the IRO against what the Shdr input-usage slots predict.
-   - Prepare the SPIR-V backend change for slot-addressed bindings (dynamic-offset UBOs for the CB ring instead of SSBOs in one push set).
+   - UBO-dynamic CBs behind their own switch, once the CB ring has dynamic offsets.

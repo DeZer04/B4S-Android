@@ -1303,9 +1303,19 @@ PipelineCache::Result PipelineCache::GetProgram(PipelineSelection& sel, HwStage 
     if (it == program->modules.end()) {
         auto new_info = Shader::Info(hw_stage, sw_stage, params);
         module = CompileModule(new_info, runtime_info, params.code, perm_idx, binding);
+        // B4S slot layout: the program's Info carries the binding table of the slot layout last
+        // compiled (one IRO per program binary), and the permutation's specialization knows it now
+        const bool slot_layout = runtime_info.slot_layout.Enabled();
+        if (slot_layout) {
+            Shader::AdoptSlotState(info, new_info);
+            spec.slot_state = Shader::GetSlotState(info, runtime_info);
+        }
 
         RegisterShaderMeta(info, spec.fetch_shader_data, spec, perm_hash, perm_idx);
         std::unique_lock lk{programs_mutex};
+        if (slot_layout && program->info_template) {
+            Shader::AdoptSlotState(*program->info_template, new_info);
+        }
         program->AddPermut(module, std::move(spec));
     } else {
         info.AddBindings(binding);

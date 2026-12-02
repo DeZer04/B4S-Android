@@ -10,6 +10,7 @@
 #include "shader_recompiler/frontend/fetch_shader.h"
 #include "shader_recompiler/info.h"
 #include "shader_recompiler/profile.h"
+#include "shader_recompiler/slot_layout_compute.h"
 
 namespace Shader {
 
@@ -90,11 +91,15 @@ struct StageSpecialization {
     boost::container::small_vector<FMaskSpecialization, 8> fmasks;
     boost::container::small_vector<SamplerSpecialization, 16> samplers;
     Backend::Bindings start{};
+    /// B4S: the stage's slot layout as known when this was made (not serialized: LoadShaderMeta sets
+    /// it from the meta's slot block; GetProgram after compiling a permutation).
+    SlotState slot_state{};
 
     StageSpecialization() = default;
     StageSpecialization(const Info& info_, RuntimeInfo runtime_info_, const Profile& profile_,
                         Backend::Bindings start_)
-        : info{&info_}, runtime_info{runtime_info_}, start{start_} {
+        : info{&info_}, runtime_info{runtime_info_}, start{start_},
+          slot_state{GetSlotState(info_, runtime_info_)} {
         fetch_shader_data = Gcn::ParseFetchShader(info_);
         if (info_.sw_stage == SwStage::Vertex && fetch_shader_data) {
             // Specialize shader on VS input number types to follow spec.
@@ -213,6 +218,14 @@ struct StageSpecialization {
             return false;
         }
 
+        // B4S slot layout (slot_layout.h; runtime_info compared it above): a stage translated in it does
+        // not depend on the bindings of the stages before it, so `start` does not split permutations. A
+        // specialization whose Info does not hold the table of this IRO matches nothing: the caller would
+        // bind with another table. (info is not read here: a stored permutation's may be gone.)
+        if (slot_state == SlotState::Unknown || other.slot_state == SlotState::Unknown) {
+            return false;
+        }
+
         // For VS which only generates geometry and doesn't have any inputs, its start
         // bindings still may change as they depend on previously processed FS. The check below
         // handles this case and prevents generation of redundant permutations. This is also safe
@@ -221,7 +234,8 @@ struct StageSpecialization {
             return true;
         }
 
-        if (start != other.start) {
+        const bool fixed = slot_state == SlotState::Fixed && other.slot_state == SlotState::Fixed;
+        if (!fixed && start != other.start) {
             return false;
         }
 

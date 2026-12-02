@@ -9,6 +9,7 @@
 #include "shader_recompiler/ir/microinstruction.h"
 #include "shader_recompiler/ir/patch.h"
 #include "shader_recompiler/runtime_info.h"
+#include "shader_recompiler/slot_layout_compute.h"
 
 #include <magic_enum/magic_enum.hpp>
 
@@ -47,7 +48,10 @@ static std::pair<Id, bool> OutputAttrComponentType(EmitContext& ctx, IR::Attribu
 }
 
 Id EmitGetUserData(EmitContext& ctx, IR::ScalarReg reg) {
-    const u32 index = ctx.binding.user_data + ctx.info.ud_mask.Index(reg);
+    // B4S slot layout: the stage's fixed window of ud_regs (slot_layout.h), not after the previous stages'
+    const u32 base = SlotMode(ctx.info, ctx.runtime_info) ? SlotUdBase(SlotStage(ctx.info.hw_stage))
+                                                          : ctx.binding.user_data;
+    const u32 index = base + ctx.info.ud_mask.Index(reg);
     const u32 half = PushData::UdRegsIndex + (index >> 2);
     const Id ud_ptr{ctx.OpAccessChain(ctx.TypePointer(spv::StorageClass::PushConstant, ctx.U32[1]),
                                       ctx.push_data_block, ctx.ConstU32(half),
@@ -75,6 +79,14 @@ Id EmitReadConstBuffer(EmitContext& ctx, u32 handle, Id index) {
         index = ctx.OpIAdd(ctx.U32[1], index, offset);
     }
     const auto [id, pointer_type] = buffer.Alias(PointerType::U32);
+    if (buffer.cb_bounds) {
+        // B4S slot layout: the bound range is the constant buffer; a read past it returns 0, as on GCN
+        const Id length{ctx.OpArrayLength(ctx.U32[1], id, 0U)};
+        const Id inside{ctx.OpULessThan(ctx.U1[1], index, length)};
+        const Id safe{ctx.OpSelect(ctx.U32[1], inside, index, ctx.u32_zero_value)};
+        const Id value{ctx.OpLoad(ctx.U32[1], ctx.OpAccessChain(pointer_type, id, ctx.u32_zero_value, safe))};
+        return ctx.OpSelect(ctx.U32[1], inside, value, ctx.u32_zero_value);
+    }
     const Id ptr{ctx.OpAccessChain(pointer_type, id, ctx.u32_zero_value, index)};
     const Id result{ctx.OpLoad(ctx.U32[1], ptr)};
     return result;

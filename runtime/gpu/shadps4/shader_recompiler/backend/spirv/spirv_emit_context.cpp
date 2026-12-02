@@ -8,6 +8,7 @@
 #include "shader_recompiler/ir/attribute.h"
 #include "shader_recompiler/ir/microinstruction.h"
 #include "shader_recompiler/runtime_info.h"
+#include "shader_recompiler/slot_layout_compute.h"
 
 #include <boost/container/static_vector.hpp>
 #include <fmt/format.h>
@@ -810,7 +811,8 @@ void EmitContext::DefinePushDataBlock() {
 }
 
 EmitContext::BufferSpv EmitContext::DefineBuffer(bool is_written, bool is_coherent, u32 elem_shift,
-                                                 BufferType buffer_type, Id data_type) {
+                                                 BufferType buffer_type, Id data_type, u32 set,
+                                                 u32 bind) {
     // Define array type.
     const Id record_array_type{TypeRuntimeArray(data_type)};
     // Define block struct type. Don't perform decorations twice on the same Id.
@@ -828,8 +830,8 @@ EmitContext::BufferSpv EmitContext::DefineBuffer(bool is_written, bool is_cohere
     const Id struct_pointer_type{TypePointer(storage_class, struct_type)};
     const Id pointer_type = TypePointer(storage_class, data_type);
     const Id id{AddGlobalVariable(struct_pointer_type, storage_class)};
-    Decorate(id, spv::Decoration::Binding, binding.unified);
-    Decorate(id, spv::Decoration::DescriptorSet, 0U);
+    Decorate(id, spv::Decoration::Binding, bind);
+    Decorate(id, spv::Decoration::DescriptorSet, set);
     if (!is_written) {
         Decorate(id, spv::Decoration::NonWritable);
     } else if (is_coherent) {
@@ -857,7 +859,8 @@ EmitContext::BufferSpv EmitContext::DefineBuffer(bool is_written, bool is_cohere
         Name(id, "ssbo_shmem");
         break;
     default:
-        Name(id, fmt::format("ssbo_{}", binding.buffer));
+        // B4S: under the slot layout (set 1) by its slot binding, which does not depend on other stages
+        Name(id, set ? fmt::format("ssbo_s{}_{}", set, bind) : fmt::format("ssbo_{}", binding.buffer));
         break;
     }
     interfaces.push_back(id);
@@ -865,7 +868,15 @@ EmitContext::BufferSpv EmitContext::DefineBuffer(bool is_written, bool is_cohere
 };
 
 void EmitContext::DefineBuffers() {
-    for (const auto& desc : info.buffers) {
+    // B4S slot layout (slot_layout.h): set 1 at the slot binding; buffer offsets in the stage's window
+    const bool slot_mode = SlotMode(info, runtime_info);
+    const u32 slot_stage = SlotStage(info.hw_stage);
+    for (u32 index = 0; index < info.buffers.size(); ++index) {
+        const auto& desc = info.buffers[index];
+        const SlotBinding* slot =
+            slot_mode ? FindSlotBinding(info, SlotDescriptor::StorageBuffer, index) : nullptr;
+        const u32 set = slot ? slot->set : 0U;
+        const u32 bind = slot ? slot->binding : binding.unified;
         const auto buf_sharp = desc.GetSharp(info);
         // MTYPE class 3 marks guest buffers shared between invocations; shared
         // memory lowered to a storage buffer needs the same guarantee.
@@ -882,26 +893,29 @@ void EmitContext::DefineBuffers() {
         }
 
         // Define aliases depending on the shader usage.
-        auto& spv_buffer = buffers.emplace_back(binding.buffer++, desc.buffer_type);
+        const u32 offset_index = slot ? SlotBufOffsetBase(slot_stage) + index : binding.buffer;
+        ++binding.buffer;
+        auto& spv_buffer = buffers.emplace_back(offset_index, desc.buffer_type);
+        spv_buffer.cb_bounds = slot && slot->cls == SlotClass::ConstBuffer;
         if (True(desc.used_types & IR::Type::U64)) {
             spv_buffer.Alias(PointerType::U64) =
-                DefineBuffer(desc.is_written, is_coherent, 3, desc.buffer_type, U64);
+                DefineBuffer(desc.is_written, is_coherent, 3, desc.buffer_type, U64, set, bind);
         }
-        if (True(desc.used_types & IR::Type::U32)) {
+        if (True(desc.used_types & IR::Type::U32) || spv_buffer.cb_bounds) {
             spv_buffer.Alias(PointerType::U32) =
-                DefineBuffer(desc.is_written, is_coherent, 2, desc.buffer_type, U32[1]);
+                DefineBuffer(desc.is_written, is_coherent, 2, desc.buffer_type, U32[1], set, bind);
         }
         if (True(desc.used_types & IR::Type::F32)) {
             spv_buffer.Alias(PointerType::F32) =
-                DefineBuffer(desc.is_written, is_coherent, 2, desc.buffer_type, F32[1]);
+                DefineBuffer(desc.is_written, is_coherent, 2, desc.buffer_type, F32[1], set, bind);
         }
         if (True(desc.used_types & IR::Type::U16)) {
             spv_buffer.Alias(PointerType::U16) =
-                DefineBuffer(desc.is_written, is_coherent, 1, desc.buffer_type, U16);
+                DefineBuffer(desc.is_written, is_coherent, 1, desc.buffer_type, U16, set, bind);
         }
         if (True(desc.used_types & IR::Type::U8)) {
             spv_buffer.Alias(PointerType::U8) =
-                DefineBuffer(desc.is_written, is_coherent, 0, desc.buffer_type, U8);
+                DefineBuffer(desc.is_written, is_coherent, 0, desc.buffer_type, U8, set, bind);
         }
         ++binding.unified;
     }
@@ -1013,7 +1027,12 @@ Id ImageType(EmitContext& ctx, const ImageResource& desc, Id sampled_type) {
 }
 
 void EmitContext::DefineImagesAndSamplers() {
-    for (const auto& image_desc : info.images) {
+    // B4S slot layout: set 0 at the slot binding (slot_layout.h)
+    const bool slot_mode = SlotMode(info, runtime_info);
+    for (u32 image_index = 0; image_index < info.images.size(); ++image_index) {
+        const auto& image_desc = info.images[image_index];
+        const SlotBinding* slot =
+            slot_mode ? FindSlotBinding(info, SlotDescriptor::SampledImage, image_index) : nullptr;
         const auto sharp = image_desc.GetSharp(info);
         const auto nfmt = sharp.GetNumberFmt();
         const bool is_integer = AmdGpu::IsInteger(nfmt);
@@ -1031,9 +1050,9 @@ void EmitContext::DefineImagesAndSamplers() {
 
         const Id pointer_type{TypePointer(spv::StorageClass::UniformConstant, pointee_type)};
         const Id id{AddGlobalVariable(pointer_type, spv::StorageClass::UniformConstant)};
-        Decorate(id, spv::Decoration::Binding, binding.unified);
+        Decorate(id, spv::Decoration::Binding, slot ? u32(slot->binding) : binding.unified);
         binding.unified += num_bindings;
-        Decorate(id, spv::Decoration::DescriptorSet, 0U);
+        Decorate(id, spv::Decoration::DescriptorSet, slot ? u32(slot->set) : 0U);
         Name(id, fmt::format("{}_{}{}", hw_stage, "img", images.size()));
         images.push_back({
             .data_types = &data_types,
@@ -1057,10 +1076,13 @@ void EmitContext::DefineImagesAndSamplers() {
     }
     sampler_type = TypeSampler();
     sampler_pointer_type = TypePointer(spv::StorageClass::UniformConstant, sampler_type);
-    for (const auto& samp_desc : info.samplers) {
+    for (u32 sampler_index = 0; sampler_index < info.samplers.size(); ++sampler_index) {
+        const SlotBinding* slot =
+            slot_mode ? FindSlotBinding(info, SlotDescriptor::Sampler, sampler_index) : nullptr;
         const Id id{AddGlobalVariable(sampler_pointer_type, spv::StorageClass::UniformConstant)};
-        Decorate(id, spv::Decoration::Binding, binding.unified++);
-        Decorate(id, spv::Decoration::DescriptorSet, 0U);
+        Decorate(id, spv::Decoration::Binding, slot ? u32(slot->binding) : binding.unified);
+        ++binding.unified;
+        Decorate(id, spv::Decoration::DescriptorSet, slot ? u32(slot->set) : 0U);
         Name(id, fmt::format("{}_{}{}", hw_stage, "samp", samplers.size()));
         samplers.push_back(id);
         interfaces.push_back(id);

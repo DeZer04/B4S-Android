@@ -199,6 +199,11 @@ struct PassInfo {
     // Bumped during codegen to assign offsets to readconsts
     u16 dst_off_dw;
 
+    // B4S slot layout: where each flattened dword comes from (origins[dst_off_dw - NUM_USER_DATA_REGS])
+    std::vector<SrtOrigin> origins;
+    u32 root_sgpr = 0xff;
+    u32 depth = 0;
+
     PtrUserList* GetUsesAsPointer(IR::Inst* inst) {
         auto it = pointer_uses.find(inst);
         if (it != pointer_uses.end()) {
@@ -628,6 +633,7 @@ static void VisitPointer(const IR::Value& off_dw, IR::Inst* subtree, PassInfo& p
     }
     PassInfo::PtrUserList* use_list = pass_info.GetUsesAsPointer(subtree);
     ASSERT(use_list);
+    ++pass_info.depth;
 
     // First copy all the src data from this tree level
     // That way, all data that was contiguous in the guest SRT is also contiguous in the
@@ -648,6 +654,11 @@ static void VisitPointer(const IR::Value& off_dw, IR::Inst* subtree, PassInfo& p
         }
         c.mov(ptr[rsi + (pass_info.dst_off_dw << 2)], r10d);
 
+        pass_info.origins.push_back({
+            .sgpr = u8(pass_info.depth == 1 ? pass_info.root_sgpr : 0xff),
+            .depth = u8(std::min<u32>(pass_info.depth, 255)),
+            .dword = u16(src_off_dw.IsImmediate() ? std::min<u32>(src_off_dw.U32(), 0xffff) : 0xffff),
+        });
         SetFlatbufOffset(use, pass_info.dst_off_dw);
         pass_info.dst_off_dw++;
     }
@@ -660,6 +671,7 @@ static void VisitPointer(const IR::Value& off_dw, IR::Inst* subtree, PassInfo& p
     }
 
     PopPtr(c);
+    --pass_info.depth;
 }
 
 static void GenerateSrtProgram(Info& info, PassInfo& pass_info) {
@@ -688,8 +700,11 @@ static void GenerateSrtProgram(Info& info, PassInfo& pass_info) {
     ASSERT(pass_info.dst_off_dw == info.srt_info.flattened_bufsize_dw);
 
     for (const auto& [sgpr_base, root] : pass_info.srt_roots) {
+        pass_info.root_sgpr = static_cast<u32>(sgpr_base);
+        pass_info.depth = 0;
         VisitPointer(IR::Value(static_cast<u32>(sgpr_base)), root, pass_info, c);
     }
+    info.srt_origins = std::move(pass_info.origins);
 
     c.ret();
     c.ready();
