@@ -1,6 +1,6 @@
 # Offline shader translation (roadmap 3.2): status
 
-Agent LIFT, 2026-12-02. Paused by the owner after the first round. Below: what is done, what is still open, and the next steps.
+Agent LIFT, 2026-12-02. Round 1: shader sources and the runtime's key. Round 2: host translator, measurements, phone design.
 
 Goal: no GCN parsing or SPIR-V generation while the game runs. Translate the shaders ahead of time and warm
 the Vulkan pipelines up front. Everything derived from the game (GCN packs, recipes, SPIR-V) is made on the
@@ -76,34 +76,101 @@ player's device, or on the player's own PC. It never goes into git or the APK.
 - **The PC release's recipe:** `Basara4_PC_release_v2.1.2/shaders/recipe.zip` has 2,655 `.meta` + 487 `.key` (copied to rn4qsla `~/ag/recomp/lift/shader/pc_recipe.zip` for tests only).
 - **The phone's own cache:** the phone already writes the same `.meta`/`.key` files while playing (`files/gpu/cache/<serial>/`) and loads them at the next start (970 pipelines in the last phone log).
 
-## Open
-1. **A host CLI around the runtime's translator** (replay mode, no Vulkan): translate every recipe `.meta` with the BBGCN002 pack, time it, validate with spirv-val, and diff permutations of the same program to see which spec fields actually vary.
-   - Build plan, from the dependency survey:
-     - all of `shadps4/shader_recompiler/**`;
-     - `video_core/amdgpu/pixel_format.cpp`;
-     - `shim/common/{assert,logging/log}.cpp`;
-     - `common/{io_file,path_util,error,string_util,thread,signal_context,decoder}.cpp`;
-     - sirit, magic_enum, miniz, Boost headers (third_party/deps), fmt (FEX External), and xbyak on x86 or the `srt_vm` bytecode walker (`-DB4S_SRT_HOST_TEST`) to match the phone.
-   - Stub or shadow: `shader_info_collection_pass.cpp`'s unused `buffer_cache.h` include, `runtime_disabled_optimizations`, `AmdGpu::BbNoMsaa`.
-   - The host has clang 18, cmake, ninja, spirv-tools and Vulkan headers. It has no fmt, Boost or Zydis packages, so those must be vendored.
-   - Not started (paused before the build).
-2. **Translation cost** on the host, then on a phone core: is translating at Prepare cheap enough?
-3. **Where permutations come from for a first run:** the recipe is recorded draw state.
-   - Options:
-     - (a) the player's own cache, which only helps after a first play;
-     - (b) record a recipe on the player's PC;
-     - (c) synthesize specializations from the package metadata (Shdr resource and input-usage tables → IRO) plus pass objects, InputLayouts and texture formats; needs DRAW's per-pass dump;
-     - (d) translate at load time, when a package or pass is created, instead of at first draw.
-   - (c)+(d) is the only route that covers a first run without shipping recorded data.
+## Round 2: host translator and measurements
 
-## Next (when resumed)
-1. Build the CLI on rn4qsla (vendored deps, `~/ag/recomp/lift/shader/`) and run it over `pc_recipe.zip`. Report: shaders/s, failures, SPIR-V validity, and the fields that differ between permutations of one program.
-2. Phone delivery design:
-   - At the launcher's Prepare step, `spk_pack` logic (Java or a libmain helper) builds `gcn_shaders.bin` from the player's `nativePS4/sa/PS4`.
-   - The runtime's existing `PrebuildFromRecipe` path then translates and creates pipelines during loading. Moving it from first start to Prepare needs a Vulkan device in the launcher process.
-   - Pre-create the ~150 hot battle pipelines into the VkPipelineCache (`pipeline.bin`).
-3. **With DRAW** (nDraw native front end, ndraw-native-design.md §9.1). Agreed: key = code hash + stage + InputLayout elements + IRO, with no guest pointers.
-   - DRAW is adding per-pass records with code bytes to `B4S_NDRAW_DUMP`.
-   - From those: an API-slot binding table per program (class, slot → binding, descriptor type) and vertex attribute locations by InputLayout element.
-   - The IRO can probably be computed offline from the Shdr input-usage slots (Gnmx generateInputResourceOffsetTable). Check that against the dump.
-   - Today all buffers are storage buffers in one push-descriptor set whose binding numbers accumulate across stages. A slot-addressed layout with dynamic-offset UBOs for the CB ring needs a change in the SPIR-V backend's binding assignment.
+### The tool
+- `tools/shader/shaderc/` is the runtime's own `shadps4/shader_recompiler` (all of it, unchanged) as an x86-64 CLI.
+  - **Build:** CMake + Ninja, clang 18; deps vendored from the repo (sirit, miniz, magic_enum, xbyak, Boost and Vulkan-Headers from `third_party/deps`, fmt from FEX). It builds in ~1 min with 6 jobs on rn4qsla.
+  - **Shims (tool-local only, nothing in runtime/ changed):**
+    - `stub/Zydis/Zydis.h`: the SRT walker's disassembly dump and x86 fault patch only.
+    - an empty `stub/video_core/buffer_cache/buffer_cache.h`: an unused include.
+    - `stubs.cpp`: `runtime_disabled_optimizations`, `BbNoMsaa`, and the decoder.
+  - The `.meta` (de)serialization is copied from vk_pipeline_serialization.cpp:951-1066.
+- **Usage:** `b4s-shaderc --gcn gcn_shaders.bin --recipe recipe.zip [--out dir] [--profile turnip-a710|lavapipe] [--jobs N]`.
+  - It replays every `.meta` exactly as `PipelineCache::PrebuildFromRecipe` does: `Info::replay` with the recorded flattened user data, fetch data and fetch V#s, then `TranslateProgram` + `EmitSPIRV`, then the same "same resources" acceptance check.
+  - It writes `<pgm>_<perm>.spv` and `failures.txt`.
+  - It reports per-stage times, permutations per program, which specialization parts differ, and the VS+PS pairs of the pipeline keys.
+- **Profile presets:**
+  - `turnip-a710`: the phone's driver is Turnip / Mesa 27-devel on Adreno 710, per the phone log. Its features are written from Turnip's support, not read from the phone.
+  - `lavapipe`: the build host's own Vulkan device.
+
+### Results on the PC release recipe (2,655 `.meta`, 487 `.key`) with the full game pack
+| | |
+|---|---|
+| translated and accepted | 2,578 of 2,655 (97.1 %); 0 programs missing from the pack |
+| rejected | 77, all PS: this runtime's translation has one storage buffer and two user-data registers fewer than the PC build that recorded them (a pointer read the PC build kept as a buffer). The phone's own PrebuildFromRecipe applies the same check, so these 77 compile at first draw there too. |
+| spirv-val --target-env vulkan1.3 | 2,578 / 2,578 valid |
+| deterministic | yes: a second run is byte-identical |
+| profile dependence | turnip-a710 vs lavapipe: all 2,578 modules differ, so SPIR-V belongs to a device profile |
+| time, 1 thread (rn4qsla, i7-10870H) | 4.0 s for 2,578. PS mean 1.69 ms (median 1.50, p95 3.6, max 82); VS mean 0.41 ms |
+| time, 6 threads | 1.1 s wall |
+| SPIR-V size | 78.6 MB (≈30 KB per module), gzip ≈ 3.8× |
+| permutations | 2,580 programs: 2,521 with one permutation, 48 with 2, 8 with 3, 2 with 4, 1 with 6 |
+| what differs between permutations | VS: binding start only (74; the FS bound first shifts set 0); PS: runtime info (1) |
+| pipeline keys | 487 graphics, 364 distinct VS+PS permutation pairs; every key's stages are in the recipe |
+
+**Validation:**
+- No runtime-produced reference SPIR-V exists for these keys: the PC recipe ships without .spv, and the phone cache has not been pulled.
+- The tool runs the same translator source and the same acceptance check as the device. Its output is valid and deterministic. Only the Profile has to match.
+
+### Time on the phone
+- **What the phone does today at every start:** the phone logs (`build/phone-logs/*`) show WarmUp creating pipelines from its own cache:
+  - "Shaders: 970 pipelines loaded from the cache in 17.4-25.1 s", ~20 ms per pipeline;
+  - "504 in 6.5-10.4 s".
+  - This is serial (one `ForEachBlob` loop, vk_pipeline_serialization.cpp:858), with the 9.5 MB VkPipelineCache loaded.
+  - The driver's pipeline creation, not translation, dominates the start.
+- **Estimates for a mid phone (Poco X6: 4× Cortex-A78 2.4 GHz):**
+
+  | Step | Single thread | 4 big cores |
+  |---|---|---|
+  | Translation (host 4.0 s; A78 assumed ~2.5× slower per thread) | ~10 s | ~3 s |
+  | GCN pack, decompressing and scanning 1.9 GB of packages (rn4qsla Python: 10.5 s; native zlib on an A78 ~400 MB/s) | ~6 s | ~2 s |
+  | Pipeline creation, 487 keys at the logged ~20 ms each | ~10 s | ~3 s (pipeline creation is thread-safe; the VkPipelineCache is internally synchronized) |
+  | **Total** | **~25 s** | **~8 s** |
+
+  Only programs a recipe names are needed: 2,580 programs ≈ 7 MB.
+
+## Phone design: generate at Prepare, per device profile
+1. **Inputs, all from the player:**
+   - **GCN code:** from `nativePS4/sa/PS4/*.arc` (spk_pack logic).
+   - **Recipe:** the permutations, from one of:
+     - (a) the player's own cache. The runtime already writes `.meta`/`.key` while playing; a zip of `files/gpu/cache/<serial>/*.meta,*.key` is a recipe, so it can move to another device or survive a driver update that wipes the cache.
+     - (b) a recipe the player imports, e.g. `shaders/recipe.zip` from the PC release they own.
+     - (c) later, recipes built from DRAW's per-pass dumps (code hash + stage + InputLayout + IRO), which can cover passes before they are drawn.
+   - No recipe or GCN data is shipped.
+2. **Prepare step "Shaders"** (launcher, native helper in libmain; zlib and file I/O only):
+   - Read the recipe's `.meta` names and `Info::pgm_hash`.
+   - Inflate the shader packages and keep only those programs.
+   - Write `files/gpu/shaders/gcn_shaders.bin` (BBGCN002) and `files/gpu/shaders/recipe.zip`.
+   - Estimated ~2-6 s.
+3. **Game start: the runtime's existing `PrebuildFromRecipe`,** with `BB_GCN_SHADERS` / `BB_SHADER_RECIPE` pointed at those files (GameActivity env).
+   - It translates once per recipe and device profile: the `recipe.done` marker lives in the profile-keyed cache dir, and a driver update wipes cache and marker, so it re-runs.
+   - It writes the normal `.spv`/`.meta`/`.key` cache and creates the pipelines into `pipeline.bin`.
+   - From then on WarmUp loads instead of translating. No GCN parsing or SPIR-V generation happens during play for anything the recipe covers.
+4. **Runtime changes worth making** (renderer owner):
+   - (a) Run PrebuildFromRecipe's translation and WarmUp's pipeline creation on a pool of the 4 big cores. Today both are serial; this saves ~15 s → ~5 s at the first start and ~20 s → ~6 s at every start.
+   - (b) Create the ~150 hot battle pipelines first, before the title screen; the rest in the background.
+   - (c) Optional: run step 3 inside Prepare instead of the first start. That needs a Vulkan device and the renderer's Profile in the launcher process, so step 3 as is comes first.
+5. **Moving SPIR-V between devices:** only between identical profiles. The Profile bytes are stored in the cache (`profile.bin`), and the recipe is the portable part.
+
+## Interface with DRAW (nDraw native front end)
+- **Agreed key:** code hash (the OrbShdr hash) + stage + InputLayout elements + IRO; no guest pointers.
+- The translator already gives everything except the slot-addressed layout: the per-permutation resource lists (`Info::buffers/images/samplers` with their sharp locations), the user-data mask, and the vertex attributes from the fetch data.
+- **Next:** from DRAW's per-pass dump, map each resource's sharp location (user SGPR or table dword) through the IRO to (class, API slot) and emit the binding table next to the SPIR-V. That is the step that removes binding-start permutations (74 of the 75 extra permutations above).
+
+## Next
+1. **Prepare helper** (launcher / libmain; owner to assign):
+   - Recipe → program list.
+   - Inflate `nativePS4/sa/PS4/*.arc` → subset `gcn_shaders.bin` (format and parser in `tools/shader/spk_pack.py`).
+   - Set `BB_GCN_SHADERS` / `BB_SHADER_RECIPE` in GameActivity.
+   - Recipe sources: the player's own cache zip, or an imported one.
+2. **Renderer** (owner to assign):
+   - Run PrebuildFromRecipe's translation loop and WarmUp's pipeline creation on 4 threads.
+   - Create the hot battle pipelines first.
+3. **Exact profile:**
+   - Read the phone's `profile.bin` from its cache dir (next phone session) and make `turnip-a710` exact.
+   - Then compare the tool's SPIR-V with the phone's cached `.spv` for the same permutations. This gives a byte-for-byte reference.
+4. **With DRAW:**
+   - From its per-pass dump: map each resource's sharp location through the IRO to (class, API slot) and emit a binding table per program.
+   - Check the IRO against what the Shdr input-usage slots predict.
+   - Prepare the SPIR-V backend change for slot-addressed bindings (dynamic-offset UBOs for the CB ring instead of SSBOs in one push set).
