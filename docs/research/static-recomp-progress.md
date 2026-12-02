@@ -1,6 +1,6 @@
 # Progres rekompilasi statis — B4S-Android
 
-**Branch:** `static-recomp` · **Diperbarui:** 2 Desember 2026, 15:20 WIB
+**Branch:** `static-recomp` · **Diperbarui:** 2 Desember 2026, 16:10 WIB
 **Tracker langsung:** https://claude.ai/artifact/4EqGu3ZHDj6jnCnHCxg4oo
 **Rencana:** [static-recomp-plan.md](static-recomp-plan.md) · **Sensus:** [static-recomp-census.md](static-recomp-census.md) · **Jembatan:** [recomp-bridge.md](recomp-bridge.md)
 
@@ -10,15 +10,15 @@ adalah turunan kode game: dibuat dari eboot milik pemain sendiri, tidak masuk re
 
 ## Ringkasan
 
-**Progres keseluruhan: ~46%** (persentase berbobot: tiap target punya bobot sesuai perkiraan beratnya, total 100).
+**Progres keseluruhan: ~50%** (persentase berbobot: tiap target punya bobot sesuai perkiraan beratnya, total 100).
 
 | Fase | Bobot | Progres | Isi |
 |---|---:|---:|---|
 | R0 — sensus, kontrak, lifter | 20 | ~97% | sensus ✓, kontrak ✓, lifter v5 selesai (sisa: x87 di modul tertaut) |
-| R1 — uji diferensial | 10 | 80% | daun v5 dan set panas v5 0 gagal; seluruh program (all5) sedang diuji |
+| R1 — uji diferensial | 10 | 85% | seluruh program (all5): 33.803 lolos, 18 gagal (17 x87 setelah escape), 99,9% |
 | R2 — jembatan runtime | 10 | 100% | jalan di HP |
 | R2 — uji HP pertama | 10 | 90% | uji asap lulus, 0 SIGBUS, A/B battle 3 ronde selesai (lihat di bawah) |
-| R3 — pohon panggilan sampai seluruh program | 35 | 0% | modul penuh all5 sedang di-build |
+| R3 — pohon panggilan sampai seluruh program | 35 | 10% | modul seluruh program all5x (51.063 fungsi) siap diuji di HP |
 | R4 — terjemahan di HP tester | 15 | 0% | belum mulai |
 
 ## Angka utama
@@ -88,6 +88,20 @@ Kesimpulan:
 | Terjemahan sebagian: 200–270 ribu perpindahan native ↔ FEX per detik di battle | thread utama 40–42% vs 27–30% di FEX, fps sama | **berjalan**: modul seluruh program |
 | Rute bench berhenti di menu ネットバサラ屋 (poster 139–164 draw dikira popup) | satu arm A/B gagal | **selesai**: setelah touchpad, langkah berikutnya selalu pindah |
 
+## Modul seluruh program (2 Desember 2026, sore)
+
+- **all5:** 51.319 fungsi (eboot + libc.prx + modul tertaut), 110 MB arm64, kompilasi 31 menit di rn4qsla,
+  0 warning. Di HP berhenti saat boot: kode native masuk ke fungsi `long double` libc (`0x154f8e0`, x87) yang
+  belum diterjemahkan.
+- **all5x:** sama, tetapi 256 fungsi dengan instruksi yang belum diterjemahkan dijalankan FEX (total 284 di
+  FEX: 4 di-patch loader, 24 di-patch file patch, 256 tadi). Siap diuji di HP.
+- **all6 (sedang dikerjakan LIFT):** x87 dengan float 80-bit tiruan yang persis (140 fungsi), `lock xchg`,
+  SSE lama, `cmpxchg16b`, `vhaddpd`, `vpermilpd`, `shld/shrd` 16-bit; fungsi yang hanya punya `ud2/hlt` tetap
+  native. Kontrak naik ke **ABI 2** (state x87 di `B4SRecompCtx`).
+- **Jembatan (BRIDGE):** escape tidak lagi menghentikan game tetapi dilanjutkan di FEX sampai fungsinya
+  kembali; salinan state x87 saat perpindahan; varian fungsi yang di-patch (dipilih dari hash byte-nya);
+  ongkos perpindahan diukur dan dipangkas.
+
 ## Berikutnya
 
 1. Modul seluruh program (all5, ~48 ribu fungsi) di-build di rn4qsla (LIFT), uji diferensial all5 (TEST).
@@ -112,3 +126,6 @@ Kesimpulan:
 | `f442131` | Sensus kode eboot dan rencana rekompilasi |
 | `71da2ff` | Kontrak kode hasil rekompilasi (`b4s_recomp.h`) |
 | `8c2695a` | Lifter, uji diferensial dan jembatan runtime (checkpoint) |
+| `52eeddf` | Jembatan v2 (libc HP, nama export, modul sadar patch) |
+| `36fdbcf` | A/B battle dan perbaikan rute bench |
+| `1e8909b` | Kontrak ABI 2: state x87 |
