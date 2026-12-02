@@ -325,6 +325,11 @@ public final class PkgFileSystem implements PkgFs {
         return notes;
     }
 
+    /** The decoding parameters of this package for the native reader's index ({@link PkgIndex}). */
+    PkgIndex.Layer indexLayer() {
+        return new PkgIndex.Layer(fileSize, pfsOff, pfscOff, imageSize, bs, encrypted, dataKey, tweakKey, map);
+    }
+
     /** Size of the decompressed inner PFS image. */
     public long imageSize() {
         return imageSize;

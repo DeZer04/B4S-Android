@@ -13,6 +13,7 @@
 // (b4s_guest_call), on the calling guest thread or on host threads attached to the runtime.
 // The title screen's background is a movie: without frames from here the game shows nothing.
 #include <media/NdkMediaCodec.h>
+#include <media/NdkMediaDataSource.h>
 #include <media/NdkMediaExtractor.h>
 #include <media/NdkMediaFormat.h>
 #include <fcntl.h>
@@ -39,6 +40,7 @@
 #include <vector>
 
 #include "b4s_cpu.h"
+#include "pkgfs.h"
 #include "common/alignment.h"
 #include "common/types.h"
 #include "core/libraries/avplayer/avplayer.h"
@@ -221,6 +223,7 @@ public:
     std::condition_variable cv;
     int fd = -1;
     AMediaExtractor* extractor = nullptr;
+    AMediaDataSource* source = nullptr; // B4S: a movie read from the game's .pkg files (b4s/pkgfs.c)
     std::vector<Track> tracks;
     u64 duration_ms = 0;
 
@@ -265,6 +268,9 @@ public:
     ~Player() {
         if (extractor) {
             AMediaExtractor_delete(extractor);
+        }
+        if (source) {
+            AMediaDataSource_delete(source);
         }
         if (fd >= 0) {
             close(fd);
@@ -910,6 +916,19 @@ s32 PS4_SYSV_ABI PostInit(AvPlayerHandle handle, AvPlayerPostInitData* data) {
     return 0;
 }
 
+// B4S, 2026-12-02: a movie in the game's .pkg files, decoded on demand (MediaExtractor's custom source).
+ssize_t PkgReadAt(void* node, off64_t offset, void* buffer, size_t size) {
+    if (size == 0) {
+        return 0;
+    }
+    const int64_t n = b4s_pkgfs_read(static_cast<const B4sPkgNode*>(node), buffer, size, u64(offset));
+    return n > 0 ? ssize_t(n) : -1; // -1: an error or the end
+}
+ssize_t PkgSize(void* node) {
+    return ssize_t(b4s_pkgfs_size(static_cast<const B4sPkgNode*>(node)));
+}
+void PkgClose(void*) {}
+
 s32 PS4_SYSV_ABI AddSource(AvPlayerHandle handle, const char* filename) {
     const auto p = Find(handle);
     if (!p || !filename) {
@@ -921,16 +940,34 @@ s32 PS4_SYSV_ABI AddSource(AvPlayerHandle handle, const char* filename) {
         return -1;
     }
     p->path = filename;
-    p->fd = open(host, O_RDONLY | O_CLOEXEC);
     struct stat st{};
-    if (p->fd < 0 || fstat(p->fd, &st) != 0) {
-        std::printf("[AvPlayer] cannot open %s (%s)\n", filename, host);
-        return -1;
-    }
-    p->extractor = AMediaExtractor_new();
-    if (AMediaExtractor_setDataSourceFd(p->extractor, p->fd, 0, st.st_size) != AMEDIA_OK) {
-        std::printf("[AvPlayer] %s: not a playable movie\n", filename);
-        return -1;
+    // B4S: from the packages, unless the file is on the host (BB_MODS_DIR's re-encoded movies, a game folder).
+    const B4sPkgNode* packaged = b4s_pkgfs_lookup_guest(filename);
+    if (packaged && !b4s_pkgfs_is_dir(packaged) && (stat(host, &st) != 0 || !S_ISREG(st.st_mode))) {
+        p->source = AMediaDataSource_new();
+        if (!p->source) {
+            return -1;
+        }
+        AMediaDataSource_setUserdata(p->source, const_cast<B4sPkgNode*>(packaged));
+        AMediaDataSource_setReadAt(p->source, PkgReadAt);
+        AMediaDataSource_setGetSize(p->source, PkgSize);
+        AMediaDataSource_setClose(p->source, PkgClose);
+        p->extractor = AMediaExtractor_new();
+        if (AMediaExtractor_setDataSourceCustom(p->extractor, p->source) != AMEDIA_OK) {
+            std::printf("[AvPlayer] %s: not a playable movie (read from the package)\n", filename);
+            return -1;
+        }
+    } else {
+        p->fd = open(host, O_RDONLY | O_CLOEXEC);
+        if (p->fd < 0 || fstat(p->fd, &st) != 0) {
+            std::printf("[AvPlayer] cannot open %s (%s)\n", filename, host);
+            return -1;
+        }
+        p->extractor = AMediaExtractor_new();
+        if (AMediaExtractor_setDataSourceFd(p->extractor, p->fd, 0, st.st_size) != AMEDIA_OK) {
+            std::printf("[AvPlayer] %s: not a playable movie\n", filename);
+            return -1;
+        }
     }
     const size_t count = AMediaExtractor_getTrackCount(p->extractor);
     for (size_t i = 0; i < count; ++i) {

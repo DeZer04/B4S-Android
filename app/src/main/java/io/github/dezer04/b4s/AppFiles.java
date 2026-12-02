@@ -23,9 +23,15 @@ import java.util.Map;
  *
  * Layout on the phone (the same folders the adb tests use, tools/phone/push_game.sh):
  * <pre>
- *   /sdcard/B4S/CUSA01159/         the game (eboot.bin, sce_module, sce_sys, ...; v1.02 merged)
- *   /sdcard/B4S/boot/              from the PC (tools/bbprobe, build/out): boot-linked.bin,
- *                                  import_names.txt, content-nodlc.bin, patches-*.bin
+ *   /sdcard/B4S/CUSA01159/         the game folder (eboot.bin, sce_module, sce_sys, ...; v1.02 merged): pushed
+ *                                  by the adb tests, or unpacked from the player's .pkg files (Ekstrak)
+ *   (the player's .pkg files)      anywhere, chosen with the system file picker (GameSource); read in place
+ *                                  through the index in the app's files: files/pkg/game.idx, files/pkg/app0
+ *                                  (sce_sys/param.sfo, the icon, the menu movie target: --app0)
+ *   /sdcard/B4S/boot/              boot-linked.bin (made by the launcher from the player's eboot.bin) and the
+ *                                  APK's bundled import_names.txt, content-nodlc.bin, patches-*.bin;
+ *                                  content-dlc.bin when add-ons are installed
+ *   /sdcard/B4S/dlc/<content id>/  add-ons unpacked from the player's DLC .pkg files
  *   /sdcard/B4S/user/              saves, the renderer's caches (created by the game)
  *   /sdcard/B4S/logs/game.log      the last run's log (game-prev.log the one before)
  *   /sdcard/B4S/driver/*.so        optional: another Turnip build instead of the bundled one
@@ -47,8 +53,8 @@ final class AppFiles {
     // the choices except the experimental one. Same indexes as before (the saved choice keeps its meaning).
     // B4S, 2026-12-02: with 512 shadows the ground of a flooded story stage (Hanbei's dialogue) renders near
     // black; "540p" renders it (user's A/B). Labelled until the cause is found.
-    static final String[] PATCH_NAMES = {"540p + 512 shadows (fastest; black ground in some stages)", "540p + 1024 shadows",
-            "540p + scene views (experiment: enemy names misplaced)", "540p", "720p", "480p", "None (1080p)"};
+    static final String[] PATCH_NAMES = {"540p + bayangan 512 (tercepat; tanah hitam di beberapa stage)", "540p + bayangan 1024",
+            "540p + scene views (eksperimen: nama musuh bergeser)", "540p", "720p", "480p", "Tanpa patch (1080p)"};
     static final String[] PATCH_FILES = {"patches-540p-shadow512.bin", "patches-540p-shadow1024.bin",
             "patches-540p-views.bin", "patches-540p.bin", "patches-720p.bin", "patches-480p.bin", ""};
 
@@ -57,15 +63,17 @@ final class AppFiles {
      * -1 = the game's own render size, the surface in the game's 16:9 shape (the GPU does no scaling at
      * all: the fast present path, b4s vk_presenter.cpp). New choices go at the end: the index is saved.
      */
-    static final String[] DISPLAY_NAMES = {"720p", "540p", "1080p", "Screen's own", "Game's own (fastest)"};
+    static final String[] DISPLAY_NAMES = {"720p", "540p", "1080p", "Resolusi layar HP", "Sama dengan game (tercepat)"};
     static final int[] DISPLAY_LINES = {720, 540, 1080, 0, -1};
     static final int DISPLAY_GAME = 4;
 
     /** The frame rate: the game's own choice per screen, or its 30 fps mode everywhere, paced. */
-    static final String[] FPS_NAMES = {"Game's own (menus 60, battle 30)", "30 fps everywhere (steady, cooler)"};
+    static final String[] FPS_NAMES = {"Bawaan game (menu 60, battle 30)", "Kunci 30 FPS di semua layar (stabil, lebih dingin)"};
 
     static final String DRIVER_BUNDLED = "bundled";
     static final String DRIVER_SYSTEM = "system";
+    /** The bundled Turnip on an Adreno GPU, the phone's own driver on any other (DeviceInfo's GPU name). */
+    static final String DRIVER_AUTO = "auto";
 
     private AppFiles() {
     }
@@ -102,6 +110,43 @@ final class AppFiles {
         return new File(dataDir(), "driver");
     }
 
+    static File dlcDir() {
+        return new File(dataDir(), "dlc");
+    }
+
+    /** The content profile with the installed add-ons (GamePreparer.writeDlcProfile). */
+    static File dlcProfile() {
+        return new File(bootDir(), "content-dlc.bin");
+    }
+
+    /** Read mode: the native reader's index and the small files next to it (app-private: the index holds keys). */
+    static File pkgDir(Context c) {
+        return new File(c.getFilesDir(), "pkg");
+    }
+
+    static File pkgIndex(Context c) {
+        return new File(pkgDir(c), "game.idx");
+    }
+
+    static File smallDir(Context c) {
+        return new File(pkgDir(c), "app0");
+    }
+
+    /** The game's icon for the start screen (copied when the game is prepared). */
+    static File iconFile(Context c) {
+        return new File(pkgDir(c), "icon0.png");
+    }
+
+    /**
+     * The game folder the loader gets as --app0: the small files next to the index when the game is read from
+     * its .pkg files, else the game folder (unpacked, or pushed by the adb tests).
+     */
+    static File app0Dir(Context c) {
+        final GameSource s = GameSource.load(c);
+        return s.kind() == GameSource.Kind.PACKAGES && s.mode == io.github.dezer04.b4s.pkg.GamePreparer.MODE_READ
+                ? smallDir(c) : gameDir();
+    }
+
     static boolean hasFileAccess() {
         return Environment.isExternalStorageManager();
     }
@@ -133,6 +178,11 @@ final class AppFiles {
         return prefs(c).getBoolean("thermal_gov", false);
     }
 
+    /** Mode aman: no recompiled code (B4S_RECOMP=none): every function runs under FEX. Slower; for phones it crashes on. */
+    static boolean safeMode(Context c) {
+        return prefs(c).getBoolean("safe_mode", false);
+    }
+
     /** The game's render size {width, height} with the chosen resolution patch (1920x1080 without one). */
     static int[] gameRenderSize(Context c) {
         final String name = PATCH_FILES[patchChoice(c)];
@@ -156,7 +206,7 @@ final class AppFiles {
         final int[] size = gameRenderSize(c);
         if (size[1] >= 1080) return null;
         final byte[] d = new byte[16];
-        try (RandomAccessFile f = new RandomAccessFile(new File(gameDir(), MENU_TARGET), "r")) {
+        try (RandomAccessFile f = new RandomAccessFile(new File(app0Dir(c), MENU_TARGET), "r")) {
             f.readFully(d);
         } catch (IOException e) {
             Log.w(TAG, "menu target: " + e);
@@ -198,7 +248,15 @@ final class AppFiles {
     }
 
     static String driverChoice(Context c) {
-        return prefs(c).getString("driver", DRIVER_BUNDLED);
+        return prefs(c).getString("driver", DRIVER_AUTO);
+    }
+
+    /** The driver actually used: "auto" resolved by the GPU's name (an unknown name counts as Adreno). */
+    static String effectiveDriver(Context c) {
+        final String choice = driverChoice(c);
+        if (!DRIVER_AUTO.equals(choice)) return choice;
+        final String gpu = prefs(c).getString("gpu_name", "");
+        return gpu.isEmpty() || DeviceInfo.isAdreno(gpu) ? DRIVER_BUNDLED : DRIVER_SYSTEM;
     }
 
     private static int clamp(int v, int n) {
@@ -214,8 +272,14 @@ final class AppFiles {
         return missing;
     }
 
-    /** The content profile: no DLC declared (the release's content.bin lists 56 the player lacks). */
+    /**
+     * The content profile: the installed add-ons (content-dlc.bin, made with them) or none declared
+     * (content-nodlc.bin; the release's content.bin lists 56 the player lacks).
+     */
     static File contentProfile() {
+        final File dlc = dlcProfile();
+        final String[] installed = dlcDir().list();
+        if (dlc.isFile() && installed != null && installed.length > 0) return dlc;
         final File nodlc = new File(bootDir(), "content-nodlc.bin");
         return nodlc.isFile() ? nodlc : null;
     }
@@ -293,7 +357,7 @@ final class AppFiles {
      * from there): the bundled Turnip, or a .so from /sdcard/B4S/driver by name. Null: the phone's own.
      */
     static File stageDriver(Context c) throws IOException {
-        final String choice = driverChoice(c);
+        final String choice = effectiveDriver(c);
         if (DRIVER_SYSTEM.equals(choice)) return null;
         final File dir = new File(c.getFilesDir(), "gpu_driver");
         if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("cannot create " + dir);

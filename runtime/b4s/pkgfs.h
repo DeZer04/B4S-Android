@@ -1,0 +1,52 @@
+/* B4S-Android (GPL-2.0-or-later): the game's files read straight from the player's .pkg files.
+ *
+ * The launcher (app/.../pkg/PkgIndex.java) parses the packages once and writes an index: each package's
+ * keys and PFSC block table, and the merged game folder (the base game with its update laid over it).
+ * This reader decodes files from it on demand: AES-XTS (ARMv8 crypto, or a portable fallback) and zlib,
+ * a block at a time, with a small cache of decoded blocks. pcport/runtime_file.c serves /app0 from it
+ * and AvPlayer reads movies through it. See docs/research/launcher-pkg.md. */
+#ifndef B4S_PKGFS_H
+#define B4S_PKGFS_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct B4sPkgNode B4sPkgNode;
+
+/* Opens the index (B4S_PKG_INDEX) and the packages: `sources` lists one per index layer, comma-separated,
+ * each a file descriptor number (the app's, from the system file picker) or a path. Checks each package's
+ * size and the index's sample files (CRC-32). 0, or -1 with the reason printed. */
+int b4s_pkgfs_init(const char *index_path, const char *sources);
+/* Both from the environment (B4S_PKG_INDEX, B4S_PKG_FDS); 0 when unset, -1 when set and failing. */
+int b4s_pkgfs_init_from_env(void);
+int b4s_pkgfs_active(void);
+
+/* A path inside the game folder ("nativePS4/rom/a.arc", '/' separated, case ignored), or NULL. */
+const B4sPkgNode *b4s_pkgfs_lookup(const char *path);
+/* A guest path: "/app0/...", "/hostapp/..." or relative (the game folder); NULL for other mounts. */
+const B4sPkgNode *b4s_pkgfs_lookup_guest(const char *guest);
+
+int b4s_pkgfs_is_dir(const B4sPkgNode *node);
+uint64_t b4s_pkgfs_size(const B4sPkgNode *node);
+uint64_t b4s_pkgfs_mtime(const B4sPkgNode *node);
+uint32_t b4s_pkgfs_inode(const B4sPkgNode *node);
+/* A folder's entries, in name order; NULL at the end (and for files). */
+const B4sPkgNode *b4s_pkgfs_first_child(const B4sPkgNode *dir);
+const B4sPkgNode *b4s_pkgfs_next_sibling(const B4sPkgNode *node);
+/* The entry's own name (not NUL-terminated: `length`). */
+const char *b4s_pkgfs_name(const B4sPkgNode *node, size_t *length);
+
+/* Up to `size` bytes at `offset`: the bytes read (0 at the end), or -errno. Thread-safe. */
+int64_t b4s_pkgfs_read(const B4sPkgNode *node, void *buffer, uint64_t size, uint64_t offset);
+
+/* For the log: bytes and blocks decoded so far. */
+void b4s_pkgfs_report(void);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

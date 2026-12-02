@@ -3,9 +3,9 @@ plugins {
 }
 
 // B4S-Android: Sengoku Basara 4 Sumeragi (PS4, CUSA01159 v1.02) on the phone: the game's own x86-64
-// code under FEXCore, the PC port's HLE runtime and its shadPS4-based Vulkan renderer, in one native
-// library (libmain.so) that SDL's activity runs. No game code or data is in the APK: the player's
-// copy is read from /sdcard/B4S (see LauncherActivity).
+// code recompiled ahead of time to arm64 (librecomp.so, tools/recomp; FEXCore runs what it leaves out),
+// the PC port's HLE runtime and its shadPS4-based Vulkan renderer (libmain.so, which SDL's activity runs).
+// No game data is in the APK: the player's own .pkg files are read in place or unpacked (LauncherActivity).
 
 android {
     namespace 'io.github.dezer04.b4s'
@@ -66,7 +66,8 @@ android {
             // Staged by tools/app/build_apk.ps1 -Mode stage from the native build (build/app-android):
             // libmain.so and libadrenotools' hooks, and the bundled Turnip driver.
             jniLibs.srcDirs = ['../build/app-native/jniLibs']
-            assets.srcDirs = ['../build/app-native/assets', 'src/main/assets']
+            // generated/b4s-notice: NOTICE.md for the launcher's About tab (copyNotice below).
+            assets.srcDirs = ['../build/app-native/assets', 'src/main/assets', layout.buildDirectory.dir('generated/b4s-notice').get().asFile]
         }
     }
 
@@ -77,4 +78,13 @@ android {
             useLegacyPackaging true
         }
     }
+}
+
+// The credits and licenses (the repository's NOTICE.md) inside the APK, shown by the launcher's About tab.
+tasks.register('copyNotice', Copy) {
+    from rootProject.file('NOTICE.md')
+    into layout.buildDirectory.dir('generated/b4s-notice')
+}
+tasks.named('preBuild') {
+    dependsOn 'copyNotice'
 }

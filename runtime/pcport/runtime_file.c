@@ -16,6 +16,9 @@
 #include <pthread.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#ifdef B4S_ANDROID
+#include "pkgfs.h"
+#endif
 #ifdef _WIN32
 #include <windows.h>
 /* 64-bit sizes and times; directories are never opened as CRT descriptors. */
@@ -53,7 +56,11 @@ _Static_assert(sizeof(GuestStat)==120,"FreeBSD stat layout");
 typedef struct { char *names; size_t count, *offsets; unsigned char *types; } Listing;
 /* commit: a save file opened for writing is written to a temporary copy (temp), which replaces
  * the file (commit) in one rename when closed: a crash or a kill mid-save leaves the old file. */
-typedef struct { int used, host, dirty, save_logged; Listing *dir; size_t position; char path[512]; char *commit, *temp; } File;
+typedef struct { int used, host, dirty, save_logged; Listing *dir; size_t position; char path[512]; char *commit, *temp;
+#ifdef B4S_ANDROID
+    const B4sPkgNode *pk; uint64_t pk_pos; /* B4S: a file or folder of the game's .pkg files (b4s/pkgfs.c) */
+#endif
+} File;
 typedef struct { char guest[64]; char host[512]; } Mount;
 static File files[MAX_FILES];
 static Mount mounts[MAX_MOUNTS];
@@ -323,6 +330,56 @@ static File *get(int fd) {
     if (fd<3 || fd>=MAX_FILES || !files[fd].used) return NULL;
     return &files[fd];
 }
+#ifdef B4S_ANDROID
+/* B4S, 2026-12-02: the game played straight from its .pkg files (b4s/pkgfs.c, B4S_PKG_INDEX from the
+ * launcher). /app0 and /hostapp paths come from the packages; a BB_MODS_DIR file still replaces one, and
+ * a path the packages lack falls back to the host folder (--app0: the launcher's copy of sce_sys). */
+static int mod_file(const char *guest) {
+    static const char *mods;
+    static int mods_read;
+    if (!mods_read) { mods=getenv("BB_MODS_DIR"); mods_read=1; }
+    if (!mods || !*mods) return 0;
+    const char *rel=guest[0]!='/' ? guest : !strncmp(guest,"/app0/",6) ? guest+5 : !strncmp(guest,"/hostapp/",9) ? guest+8 : NULL;
+    if (!rel) return 0;
+    char trial[1024]; HostStat st;
+    return (size_t)snprintf(trial,sizeof(trial),"%s/%s",mods,rel[0]=='/' ? rel+1 : rel)<sizeof(trial) &&
+           !host_stat(trial,&st) && S_ISREG(st.st_mode);
+}
+static const B4sPkgNode *pkg_node(const char *guest) {
+    if (!b4s_pkgfs_active() || !guest || !*guest) return NULL;
+    const B4sPkgNode *n=b4s_pkgfs_lookup_guest(guest);
+    return n && !mod_file(guest) ? n : NULL;
+}
+static void pkg_stat(const B4sPkgNode *n,GuestStat *g) {
+    memset(g,0,sizeof(*g));
+    const int dir=b4s_pkgfs_is_dir(n);
+    g->ino=b4s_pkgfs_inode(n); g->nlink=1;
+    g->mode=(uint16_t)(dir ? 0040555 : 0100444);
+    g->size=dir ? 0x10000 : (int64_t)b4s_pkgfs_size(n);
+    g->blocks=(g->size+511)/512; g->blksize=0x10000;
+    g->atime=g->mtime=g->ctime=g->birthtime=(GuestTimespec){(int64_t)b4s_pkgfs_mtime(n),0};
+}
+static Listing *pkg_listing(const B4sPkgNode *dir) {
+    Listing *l=calloc(1,sizeof(*l));
+    size_t count=2, bytes=5;
+    for (const B4sPkgNode *c=b4s_pkgfs_first_child(dir); c; c=b4s_pkgfs_next_sibling(c)) {
+        size_t n; b4s_pkgfs_name(c,&n); ++count; bytes+=n+1;
+    }
+    if (l) { l->names=malloc(bytes); l->offsets=malloc(count*sizeof(size_t)); l->types=malloc(count); }
+    if (!l || !l->names || !l->offsets || !l->types) { fputs("Out of memory listing directory\n",stderr); exit(1); }
+    size_t at=0;
+    for (int dot=0; dot<2; ++dot) {
+        l->offsets[l->count]=at; l->types[l->count++]=4;
+        memcpy(l->names+at,dot ? ".." : ".",(size_t)dot+2); at+=(size_t)dot+2;
+    }
+    for (const B4sPkgNode *c=b4s_pkgfs_first_child(dir); c; c=b4s_pkgfs_next_sibling(c)) {
+        size_t n; const char *name=b4s_pkgfs_name(c,&n);
+        l->offsets[l->count]=at; l->types[l->count++]=b4s_pkgfs_is_dir(c) ? 4 : 8;
+        memcpy(l->names+at,name,n); l->names[at+n]=0; at+=n+1;
+    }
+    return l;
+}
+#endif
 /* BB_AUDIO_TRACE=1: sound file opens and failed reads (missing game sounds). */
 static int audio_trace(void) { static int v=-1; if (v<0) { const char *e=getenv("BB_AUDIO_TRACE"); v=e && e[0]=='1'; } return v; }
 /* BB_SAVE_TRACE=1: every operation on save files (/savedataN). */
@@ -424,6 +481,23 @@ static int64_t do_open(const char *guest,int flags,int mode) {
     char path[1024];
     int e=translate(guest,path,sizeof(path));
     if (e) return -e;
+#ifdef B4S_ANDROID
+    const B4sPkgNode *pk=pkg_node(guest);
+    if (pk) {
+        if ((flags&0x20000) && !b4s_pkgfs_is_dir(pk)) return -ENOTDIR;
+        Listing *listing=b4s_pkgfs_is_dir(pk) ? pkg_listing(pk) : NULL;
+        pthread_mutex_lock(&lock);
+        int fd=-1;
+        for (int i=3;i<MAX_FILES;++i) if (!files[i].used) { fd=i; break; }
+        if (fd<0) { pthread_mutex_unlock(&lock); free_listing(listing); return -EMFILE; }
+        files[fd]=(File){.used=1,.host=-1,.dir=listing,.pk=pk};
+        snprintf(files[fd].path,sizeof(files[fd].path),"%s",guest);
+        ++opens;
+        pthread_mutex_unlock(&lock);
+        if (audio_trace() && strstr(guest,"sound/")) printf("Audio trace: open(%s) -> fd %d, %llu bytes (package)\n",guest,fd,(unsigned long long)b4s_pkgfs_size(pk));
+        return fd;
+    }
+#endif
     char *commit=NULL, *temp=NULL, current[1024];
     snprintf(current,sizeof(current),"%s",path);
     if (save_path(guest)) current_copy(current,sizeof(current),0);
@@ -590,7 +664,25 @@ static ssize_t read_retrying(int h,void *buffer,uint64_t size,int64_t offset,int
     }
     return n;
 }
+#ifdef B4S_ANDROID
+/* A read of a package file: offset -1 reads at the descriptor's position and moves it. */
+static int64_t pkg_read(File *f,void *buffer,uint64_t size,int64_t offset) {
+    if (b4s_pkgfs_is_dir(f->pk)) return -EISDIR;
+    const uint64_t at=offset<0 ? f->pk_pos : (uint64_t)offset;
+    runtime_memory_note_write((uintptr_t)buffer,size);
+    touch_for_write(buffer,size);
+    const int64_t n=b4s_pkgfs_read(f->pk,buffer,size,at);
+    if (n<0) { if (audio_trace()) printf("Audio trace: package read(%s, %llu @%llu) failed, errno %d\n",f->path,(unsigned long long)size,(unsigned long long)at,(int)-n); return n; }
+    if (n>0) runtime_memory_note_write((uintptr_t)buffer,(uint64_t)n);
+    if (offset<0) f->pk_pos=at+(uint64_t)n;
+    __atomic_add_fetch(&reads,1,__ATOMIC_RELAXED); __atomic_add_fetch(&bytes_read,(uint64_t)n,__ATOMIC_RELAXED);
+    return n;
+}
+#endif
 static int64_t do_read(int fd,void *buffer,uint64_t size) {
+#ifdef B4S_ANDROID
+    { File *pf=get(fd); if (pf && pf->pk) return pkg_read(pf,buffer,size,-1); }
+#endif
     int h=host_fd(fd);
     if (h<0) return -EBADF;
     runtime_memory_note_write((uintptr_t)buffer,size);
@@ -611,6 +703,9 @@ static int64_t do_read(int fd,void *buffer,uint64_t size) {
     return n;
 }
 static int64_t do_pread(int fd,void *buffer,uint64_t size,int64_t offset) {
+#ifdef B4S_ANDROID
+    { File *pf=get(fd); if (pf && pf->pk) return offset<0 ? -EINVAL : pkg_read(pf,buffer,size,offset); }
+#endif
     int h=host_fd(fd);
     if (h<0) return -EBADF;
     runtime_memory_note_write((uintptr_t)buffer,size);
@@ -673,6 +768,14 @@ static int64_t do_lseek(int fd,int64_t offset,int whence) {
         if (whence==0 && offset>=0) { f->position=(size_t)offset; return offset; }
         return -EINVAL;
     }
+#ifdef B4S_ANDROID
+    if (f->pk) {
+        const int64_t base=whence==0 ? 0 : whence==1 ? (int64_t)f->pk_pos : (int64_t)b4s_pkgfs_size(f->pk);
+        if ((offset>0 && base>INT64_MAX-offset) || base+offset<0) return -EINVAL;
+        f->pk_pos=(uint64_t)(base+offset);
+        return base+offset;
+    }
+#endif
     int64_t r=host_lseek(f->host,offset,whence);
     if (f && save_path(f->path)) {
         fprintf(stderr, "[FileIO] do_lseek(fd=%d, '%s', offset=%lld, whence=%d) -> %lld\n", fd, f->path, (long long)offset, whence, (long long)r);
@@ -682,6 +785,9 @@ static int64_t do_lseek(int fd,int64_t offset,int whence) {
 }
 static int64_t do_fstat(int fd,GuestStat *out) {
     if (save_trace()) { File *t=get(fd); if (t && save_path(t->path)) printf("Save trace: fstat(fd %d)\n",fd); }
+#ifdef B4S_ANDROID
+    { File *pf=get(fd); if (pf && pf->pk) { if (!out) return -EFAULT; pkg_stat(pf->pk,out); return 0; } }
+#endif
     int h=host_fd(fd);
     HostStat s;
 #ifdef _WIN32
@@ -714,6 +820,9 @@ static int64_t do_stat(const char *guest,GuestStat *out) {
     char path[1024]; HostStat s;
     int e=translate(guest,path,sizeof(path));
     if (e) return -e;
+#ifdef B4S_ANDROID
+    { const B4sPkgNode *pk=pkg_node(guest); if (pk) { if (!out) return -EFAULT; pkg_stat(pk,out); return 0; } }
+#endif
     if (save_path(guest)) current_copy(path,sizeof(path),0);
     if (!out) return -EFAULT;
     int r=host_stat(path,&s) ? -errno : 0;
@@ -815,6 +924,9 @@ static int64_t do_access(const char *guest,int mode) {
     char path[1024];
     int e=translate(guest,path,sizeof(path));
     if (e) return -e;
+#ifdef B4S_ANDROID
+    if (pkg_node(guest)) return (mode&2) ? -EROFS : 0;
+#endif
     if (save_path(guest)) current_copy(path,sizeof(path),0);
 #ifdef _WIN32
     return access(path,mode&6) ? -errno : 0; /* X_OK is invalid for the CRT */
@@ -894,5 +1006,8 @@ int runtime_file_translate(const char *guest,char *out,size_t size) { return tra
 void runtime_file_report(void) {
     printf("Runtime: files opened=%zu, reads=%zu (%llu bytes), writes=%zu, not found=%zu\n",
            opens,reads,(unsigned long long)bytes_read,writes,missing);
+#ifdef B4S_ANDROID
+    b4s_pkgfs_report();
+#endif
 }
 

@@ -12,9 +12,9 @@ import java.io.File;
 import java.io.FileNotFoundException;
 
 /**
- * Hands a copy of the game's log to the share sheet (content://io.github.dezer04.b4s.logs/<name>): the
- * launcher copies /sdcard/B4S/logs/game.log with a device header into the cache's share/ folder, and
- * the receiving app (a chat, mail) reads it through this provider with a one-off read grant.
+ * Hands the log zip to the share sheet (content://io.github.dezer04.b4s.logs/<name>): "Kirim log"
+ * (LogShare) packs the game's logs, device.txt and the last crash report into the cache's share/ folder,
+ * and the receiving app (a chat, mail) reads it through this provider with a one-off read grant.
  */
 public final class LogProvider extends ContentProvider {
     static final String AUTHORITY = "io.github.dezer04.b4s.logs";
@@ -43,7 +43,8 @@ public final class LogProvider extends ContentProvider {
 
     @Override
     public String getType(Uri uri) {
-        return "text/plain";
+        final String name = uri.getLastPathSegment();
+        return name != null && name.endsWith(".zip") ? "application/zip" : "text/plain";
     }
 
     @Override

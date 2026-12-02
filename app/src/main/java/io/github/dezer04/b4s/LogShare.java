@@ -1,0 +1,144 @@
+package io.github.dezer04.b4s;
+
+import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
+import android.widget.Toast;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
+
+/**
+ * "Kirim log": one zip for a bug report, through the share sheet (chat, mail, Drive): device.txt (the phone,
+ * the app version and every setting), the last two game logs, prepare.log, the last crash's report and
+ * tombstone, env.txt. LogProvider hands the zip out with a one-off read grant.
+ */
+final class LogShare {
+    /** Larger logs keep their last part. */
+    private static final long MAX_FILE = 12L << 20;
+
+    private LogShare() {}
+
+    static void share(Activity a) {
+        Toast.makeText(a, "Menyiapkan log…", Toast.LENGTH_SHORT).show();
+        final Handler main = new Handler(Looper.getMainLooper());
+        new Thread(() -> {
+            File zip = null;
+            String failure = null;
+            try {
+                zip = makeZip(a);
+            } catch (IOException | RuntimeException e) {
+                failure = String.valueOf(e);
+            }
+            final File done = zip;
+            final String error = failure;
+            main.post(() -> {
+                if (a.isFinishing()) return;
+                if (done == null) {
+                    new Sheet(a, "Kirim log", "Log tidak bisa dikemas: " + error).action("OK", null, true, false, null).show();
+                    return;
+                }
+                final Uri uri = Uri.parse("content://" + LogProvider.AUTHORITY + "/" + done.getName());
+                final Intent send = new Intent(Intent.ACTION_SEND);
+                send.setType("application/zip");
+                send.putExtra(Intent.EXTRA_STREAM, uri);
+                send.putExtra(Intent.EXTRA_SUBJECT, "B4S-Android " + BuildConfig.VERSION_NAME + " log");
+                send.putExtra(Intent.EXTRA_TEXT, "B4S-Android " + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + "), "
+                        + android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL + ". Ceritakan apa yang terjadi:");
+                send.setClipData(ClipData.newRawUri(done.getName(), uri));
+                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                try {
+                    a.startActivity(Intent.createChooser(send, "Kirim log B4S"));
+                } catch (RuntimeException e) {
+                    Toast.makeText(a, "Tidak ada aplikasi untuk berbagi file.", Toast.LENGTH_LONG).show();
+                }
+            });
+        }, "b4s:logshare").start();
+    }
+
+    static File makeZip(Context c) throws IOException {
+        final File dir = LogProvider.shareDir(c);
+        if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("cannot create " + dir);
+        final File[] old = dir.listFiles();
+        if (old != null) for (File f : old) //noinspection ResultOfMethodCallIgnored
+            f.delete();
+        final String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date());
+        final File zip = new File(dir, "b4s-log-" + BuildConfig.VERSION_NAME + "-" + stamp + ".zip");
+        try (ZipOutputStream out = new ZipOutputStream(new FileOutputStream(zip))) {
+            put(out, "device.txt", DeviceInfo.report(c).getBytes(StandardCharsets.UTF_8));
+            final File crash = CrashReport.dir(c);
+            for (String n : new String[] {"last_crash.txt", "last_crash_trace.txt", "last_crash_tombstone.pb"}) {
+                add(out, new File(crash, n), n);
+            }
+            if (AppFiles.hasFileAccess()) {
+                final File logs = AppFiles.logDir();
+                for (String n : new String[] {"game.log", "game-prev.log", "prepare.log", "ngs2-prev.log"}) add(out, new File(logs, n), n);
+                add(out, AppFiles.envFile(), "env.txt");
+            } else {
+                put(out, "note.txt", "No \"All files access\": the game logs in /sdcard/B4S/logs could not be read.\n"
+                        .getBytes(StandardCharsets.UTF_8));
+            }
+        }
+        return zip;
+    }
+
+    private static void add(ZipOutputStream out, File f, String name) throws IOException {
+        if (!f.isFile()) return;
+        out.putNextEntry(new ZipEntry(name));
+        try (InputStream in = new FileInputStream(f)) {
+            final long skip = Math.max(0, f.length() - MAX_FILE);
+            if (skip > 0) {
+                out.write(("[first " + skip + " bytes left out]\n").getBytes(StandardCharsets.UTF_8));
+                long left = skip;
+                while (left > 0) {
+                    final long k = in.skip(left);
+                    if (k <= 0) break;
+                    left -= k;
+                }
+            }
+            final byte[] buf = new byte[1 << 16];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        }
+        out.closeEntry();
+    }
+
+    private static void put(ZipOutputStream out, String name, byte[] data) throws IOException {
+        out.putNextEntry(new ZipEntry(name));
+        out.write(data);
+        out.closeEntry();
+    }
+
+    /** device.txt to the clipboard. */
+    static void copyDeviceInfo(Activity a) {
+        new Thread(() -> {
+            final String text = DeviceInfo.report(a);
+            a.runOnUiThread(() -> {
+                final ClipboardManager clip = a.getSystemService(ClipboardManager.class);
+                if (clip != null) clip.setPrimaryClip(ClipData.newPlainText("B4S device info", text));
+                Toast.makeText(a, "Info perangkat disalin.", Toast.LENGTH_SHORT).show();
+            });
+        }, "b4s:deviceinfo").start();
+    }
+
+    /** An error with its message, "Kirim Log" and OK. */
+    static Sheet errorSheet(Activity a, String title, String message, String detail) {
+        final Sheet s = new Sheet(a, title, message);
+        if (detail != null && !detail.isEmpty()) s.note(detail);
+        return s.action("OK", null, true, false, null).action("Kirim Log", null, false, false, () -> share(a));
+    }
+}

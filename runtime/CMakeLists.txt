@@ -53,10 +53,15 @@ target_link_libraries(fexcore INTERFACE
 add_library(b4s_core STATIC
   b4s/cpu_fex.cpp b4s/host_call.S b4s/compat_posix.c b4s/log_android.c b4s/thread_placement.c
   b4s/perf_android.c b4s/label_wait.c
-  b4s/recomp_bridge.cpp b4s/recomp_bridge.S) # static recompilation: B4S_RECOMP (docs/research/recomp-bridge.md)
+  b4s/recomp_bridge.cpp b4s/recomp_bridge.S # static recompilation: B4S_RECOMP (docs/research/recomp-bridge.md)
+  b4s/ndraw_stats.cpp # B4S_NDRAW_STATS (docs/research/ndraw-native-feasibility.md, Phase 1)
+  b4s/pkgfs.c) # the game read straight from its .pkg files: B4S_PKG_INDEX (docs/research/launcher-pkg.md)
 target_include_directories(b4s_core PUBLIC b4s pcport)
 target_include_directories(b4s_core PRIVATE recomp/include)
-target_link_libraries(b4s_core PUBLIC fexcore)
+target_link_libraries(b4s_core PUBLIC fexcore z)
+# The bridge calls b4s_ndraw_init through a weak reference (its tests leave ndraw_stats.cpp out), which alone
+# does not pull the object out of the archive.
+target_link_options(b4s_core INTERFACE "LINKER:--undefined=b4s_ndraw_init")
 
 # The PC port's runtime sources (probe.c, the x86 loader, is replaced by b4s/loader.c).
 file(GLOB B4S_PCPORT CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/pcport/*.c)

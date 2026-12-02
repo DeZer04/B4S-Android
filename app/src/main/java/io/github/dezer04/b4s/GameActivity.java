@@ -27,7 +27,9 @@ import java.util.Map;
  *
  * Before SDL starts the native side, this sets its environment (b4s/app_android.c,
  * b4s/vk_driver.c, the renderer's BB_* switches) and builds the loader's command line from the
- * files in /sdcard/B4S (AppFiles). It runs in its own process (":game"), which ends with the game.
+ * files in /sdcard/B4S (AppFiles). A game read straight from the player's .pkg files gets the
+ * reader's index and the packages' file descriptors (B4S_PKG_INDEX, B4S_PKG_FDS: b4s/pkgfs.c). It runs
+ * in its own process (":game"), which ends with the game.
  */
 public final class GameActivity extends SDLActivity implements TouchControlsView.Listener {
     private static final String TAG = "B4S";
@@ -51,7 +53,7 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         final List<String> a = new ArrayList<>();
         a.add(new File(AppFiles.bootDir(), "boot-linked.bin").getPath());
         a.add("--app0");
-        a.add(AppFiles.gameDir().getPath());
+        a.add(AppFiles.app0Dir(this).getPath());
         a.add("--user");
         a.add(AppFiles.userDir().getPath());
         a.add("--import-names");
@@ -60,6 +62,10 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         if (content != null) {
             a.add("--content-profile");
             a.add(content.getPath());
+            if (content.equals(AppFiles.dlcProfile())) {
+                a.add("--dlc-dir"); // the add-ons unpacked from the player's DLC packages
+                a.add(AppFiles.dlcDir().getPath());
+            }
         }
         final File patches = AppFiles.patchFile(this);
         if (patches != null) {
@@ -107,8 +113,11 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         // The recompiled game code (tools/recomp/build_module.sh), when the APK carries it as librecomp.so:
         // the game's functions run natively, under FEX only what the module leaves out. env.txt can point
         // B4S_RECOMP at another module or turn it off (B4S_RECOMP=none).
+        // Mode aman (the launcher's Settings): none, every function under FEX, for a phone the module crashes on.
         final File recomp = new File(getApplicationInfo().nativeLibraryDir, "librecomp.so");
-        if (recomp.isFile()) setenv("B4S_RECOMP", recomp.getPath());
+        if (AppFiles.safeMode(this)) setenv("B4S_RECOMP", "none");
+        else if (recomp.isFile()) setenv("B4S_RECOMP", recomp.getPath());
+        openPackages();
         // The GPU driver: the bundled Turnip (or the player's) through libadrenotools, whose hooks are
         // in nativeLibraryDir; without one, the phone's own driver (Vulkan 1.3 or newer is needed).
         try {
@@ -125,7 +134,10 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         // system Vulkan loader directly, not the driver's copy), no RCAS sharpening (4 ms on an Adreno 710).
         setenv("BB_UPSCALER", "none");
         setenv("BB_RCAS", "0");
-        if (AppFiles.gpuStats(this)) setenv("B4S_GPU_STATS", "1");
+        if (AppFiles.gpuStats(this)) {
+            setenv("B4S_GPU_STATS", "1");  // the GPU side's per-second line
+            setenv("BB_FRAME_STATS", "1"); // the frame stall diagnostics
+        }
         // The menus' background movie target at the game's resolution (AppFiles.prepareMenuTargetMod).
         if (AppFiles.menuTarget(this)) {
             final File mods = AppFiles.prepareMenuTargetMod(this);
@@ -142,6 +154,32 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
             Log.i(TAG, "env.txt: " + e.getKey() + "=" + e.getValue());
             setenv(e.getKey(), e.getValue());
         }
+    }
+
+    /**
+     * The game read straight from its .pkg files (GameSource read mode): the index the launcher made and the
+     * packages opened through their picker grants, as descriptors this process keeps for the native reader
+     * (base first, then the update: the index's order). The launcher checked them before starting; when one
+     * cannot be opened the native side says so in the log and stops.
+     */
+    private void openPackages() {
+        final GameSource source = GameSource.load(this);
+        if (source.kind() != GameSource.Kind.PACKAGES || source.mode != io.github.dezer04.b4s.pkg.GamePreparer.MODE_READ) return;
+        final StringBuilder fds = new StringBuilder();
+        for (GameSource.Pkg p : new GameSource.Pkg[] {source.base(), source.update()}) {
+            if (p == null) continue;
+            try {
+                final android.os.ParcelFileDescriptor pfd = p.open(this);
+                if (fds.length() > 0) fds.append(',');
+                fds.append(pfd.detachFd());
+            } catch (java.io.IOException e) {
+                Log.e(TAG, "cannot open " + p.name, e);
+                Toast.makeText(this, "Tidak bisa membuka " + p.name + ": " + e.getMessage(), Toast.LENGTH_LONG).show();
+            }
+        }
+        setenv("B4S_PKG_INDEX", AppFiles.pkgIndex(this).getPath());
+        setenv("B4S_PKG_FDS", fds.toString());
+        Log.i(TAG, "game from its packages: index " + AppFiles.pkgIndex(this) + ", descriptors " + fds);
     }
 
     /**
@@ -300,20 +338,24 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
     private void confirmLeave() {
         if (leaving) return;
         new AlertDialog.Builder(this)
-                .setTitle("Leave the game?")
-                .setMessage("Progress since the last save is lost.")
-                .setPositiveButton("Leave", (d, w) -> {
+                .setTitle("Keluar dari game?")
+                .setMessage("Progres sejak save terakhir akan hilang.")
+                .setPositiveButton("Keluar", (d, w) -> {
                     leaving = true;
                     finish();
                 })
-                .setNegativeButton("Keep playing", null)
+                .setNegativeButton("Lanjut main", null)
                 .show();
     }
 
     @Override
     protected void onDestroy() {
         super.onDestroy();
-        // The runtime starts once per process; the next game start gets a fresh one.
-        if (isFinishing()) Process.killProcess(Process.myPid());
+        // The runtime starts once per process; the next game start gets a fresh one. Noted first, so the
+        // launcher does not take this kill for a crash (CrashReport).
+        if (isFinishing()) {
+            CrashReport.leavingOnPurpose(this, Process.myPid());
+            Process.killProcess(Process.myPid());
+        }
     }
 }

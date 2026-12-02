@@ -16,7 +16,7 @@ taken from another tree, its source commit.
 | **SpartanPort** (formerly `gow3_pc`), the PC runtime krixsan's port descends from | Felipe Prado | GPL-2.0-or-later | through krixsan's tree (loader, runtime, CPU checks) |
 | **bloodborne_pc for Windows**, the fork SpartanPort comes from | Supermedo (Mohammed Albarghouthi) | GPL-2.0-or-later | through SpartanPort |
 | **bloodborne_pc**, the original native port | deadinside28 | GPL-2.0-or-later | through bloodborne_pc for Windows |
-| **shadPS4** video core: PS4 GPU commands and shader translation to Vulkan; header layouts used as a reference | shadPS4 team | GPL-2.0-or-later | `runtime/gpu/shadps4/` |
+| **shadPS4** video core: PS4 GPU commands and shader translation to Vulkan; header layouts used as a reference; its .pkg reader (`pkg.cpp`, `pfs.h`, `crypto.cpp`) as the reference for the launcher's | shadPS4 team | GPL-2.0-or-later | `runtime/gpu/shadps4/`; `app/.../pkg/`, `runtime/b4s/pkgfs.c` (written after it) |
 | Video-core rendering fixes (blend, depth/stencil, image aliasing) in the SpartanPort lineage | cuesta4 | GPL-2.0-or-later | through krixsan's video core |
 | **Basara 4 PC** (razzconnect/basara4-native-pc, commit `2101b12`) | Razz | GPL-2.0-or-later | see below |
 | 60 FPS unlock idea for this game (PS-Game-Patch) | illusion | see its repository | the adb test loader's `--unlock-fps` (off on phones) |

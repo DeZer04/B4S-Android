@@ -16,6 +16,7 @@ import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.PrintWriter;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.MessageDigest;
@@ -70,6 +71,25 @@ public final class PkgTest {
             case "bench":
                 bench(new File(r[0]), r[1], r.length > 2 ? Integer.parseInt(r[2]) : 2000);
                 break;
+            case "synthetic":
+                io.github.dezer04.b4s.pkg.IndexCheck.synthetic(new File(r[0]), r.length > 1 ? Long.parseLong(r[1]) : 1);
+                System.exit(io.github.dezer04.b4s.pkg.IndexCheck.checkSynthetic(new File(r[0])) ? 0 : 1);
+                break;
+            case "check":
+                for (String f : r) {
+                    try (FileChannel ch = new java.io.RandomAccessFile(f, "r").getChannel()) {
+                        final io.github.dezer04.b4s.pkg.GamePreparer.Checked c = io.github.dezer04.b4s.pkg.GamePreparer.check(ch, new File(f).getName());
+                        System.out.println(c.name + ": role " + c.role + (c.problem != null ? ", problem [" + c.kind + "] " + c.problem : ", fits")
+                                + (c.info != null ? " | " + c.info : ""));
+                    }
+                }
+                break;
+            case "prepare":
+                System.exit(prepare(new File(r[0]), r[1], java.util.Arrays.copyOfRange(r, 2, r.length)) ? 0 : 1);
+                break;
+            case "index":
+                System.exit(index(new File(r[0]), java.util.Arrays.copyOfRange(r, 1, r.length)) ? 0 : 1);
+                break;
             case "selftest":
                 System.exit(io.github.dezer04.b4s.pkg.XtsCheck.run() ? 0 : 1);
                 break;
@@ -94,7 +114,131 @@ public final class PkgTest {
                 "  install <root> <base.pkg> [update.pkg] [threads]      PkgInstaller.install into <root>/<TITLE_ID>",
                 "  bench <pkg> <path-in-pkg> [randomReads]                sequential + random 64 KiB reads of one file",
                 "  cpubench <pkg> [passes]                 decode speed with the package in the OS cache",
-                "  selftest                               batched AES-XTS vs a one-unit-at-a-time reference, and its speed"));
+                "  selftest                               batched AES-XTS vs a one-unit-at-a-time reference, and its speed",
+                "  synthetic <dir> [seed]                 made-up packages + index for pkgfs_test.c (no game data), checked in Java",
+                "  index <out.idx> <base.pkg> [update.pkg]  the native reader's index (PkgIndex); its Java reader vs PkgFileSystem",
+                "  check <pkg>...                         GamePreparer.check: what each file is, the player's message",
+                "  prepare <outDir> read|extract <base.pkg> <update.pkg> [dlc.pkg...]   GamePreparer.prepare (the launcher's step)"));
+    }
+
+    /**
+     * PkgIndex for real packages, then IndexCheck.Reader (pkgfs.c's decoding in Java, from the index alone)
+     * against PkgFileSystem: every file of the update, the index's check files, and a sample of the base.
+     */
+    static boolean index(File out, String[] pkgs) throws Exception {
+        final List<PkgFileSystem> layers = new ArrayList<>();
+        final List<File> files = new ArrayList<>();
+        for (String p : pkgs) {
+            layers.add(PkgFileSystem.open(new File(p)));
+            files.add(new File(p));
+        }
+        final PkgFs game = layers.size() == 1 ? layers.get(0) : new OverlayFs(layers.get(0), layers.get(1), false);
+        long t0 = System.nanoTime();
+        final io.github.dezer04.b4s.pkg.PkgIndex.Summary s = io.github.dezer04.b4s.pkg.PkgIndex.write(game, layers, out);
+        System.out.printf("index: %s (%.0f ms)%n", s, (System.nanoTime() - t0) / 1e6);
+        boolean ok = true;
+        long bytes = 0;
+        int compared = 0;
+        t0 = System.nanoTime();
+        try (io.github.dezer04.b4s.pkg.IndexCheck.Reader rd = new io.github.dezer04.b4s.pkg.IndexCheck.Reader(out, files)) {
+            final Random rnd = new Random(1);
+            final java.util.Set<Integer> checked = new java.util.HashSet<>();
+            for (long[] c : rd.checks) checked.add((int) c[0]);
+            for (int i = 0; i < rd.nodeCount(); i++) {
+                if (!rd.isFile(i)) continue;
+                final PkgNode n = game.stat(rd.paths.get(i));
+                final boolean fromUpdate = layers.size() > 1 && n != null && ((OverlayFs) game).upper().stat(rd.paths.get(i)) == n;
+                if (!(fromUpdate || checked.contains(i) || rnd.nextInt(25) == 0 || rd.size(i) < 4096 && rnd.nextInt(4) == 0)) continue;
+                if (n == null || n.size() != rd.size(i)) {
+                    System.out.println("MISMATCH (size or missing): " + rd.paths.get(i));
+                    ok = false;
+                    continue;
+                }
+                final byte[] a = new byte[1 << 20], b = new byte[1 << 20];
+                for (long at = 0; at < n.size(); ) {
+                    final int k = (int) Math.min(a.length, n.size() - at);
+                    game.read(n, at, a, 0, k);
+                    rd.read(i, at, b, 0, k);
+                    if (!java.util.Arrays.equals(a, 0, k, b, 0, k)) {
+                        System.out.println("MISMATCH (data at " + at + "): " + rd.paths.get(i));
+                        ok = false;
+                        break;
+                    }
+                    at += k;
+                }
+                // an odd piece through a partial block
+                if (n.size() > 70000) {
+                    final long at = 1 + rnd.nextInt((int) Math.min(Integer.MAX_VALUE, n.size() - 70000));
+                    game.read(n, at, a, 0, 69999);
+                    rd.read(i, at, b, 0, 69999);
+                    if (!java.util.Arrays.equals(a, 0, 69999, b, 0, 69999)) {
+                        System.out.println("MISMATCH (piece at " + at + "): " + rd.paths.get(i));
+                        ok = false;
+                    }
+                }
+                bytes += n.size();
+                compared++;
+            }
+            for (long[] c : rd.checks) {
+                final long crc = rd.crc((int) c[0]);
+                System.out.printf("check %s: crc %08x %s%n", rd.paths.get((int) c[0]), crc, crc == c[1] ? "ok" : "MISMATCH " + Long.toHexString(c[1]));
+                ok &= crc == c[1];
+            }
+        } finally {
+            game.close();
+            if (layers.size() > 1) for (PkgFileSystem l : layers) l.close();
+        }
+        System.out.printf("%s: %d files compared, %.1f MB (%.0f ms)%n", ok ? "INDEX OK" : "INDEX FAILED", compared, bytes / 1e6,
+                (System.nanoTime() - t0) / 1e6);
+        return ok;
+    }
+
+    /** GamePreparer.prepare as the launcher runs it, into outDir/{boot,small,game,dlc,tmp} (game data: not in the repo). */
+    static boolean prepare(File out, String mode, String[] pkgs) throws Exception {
+        final io.github.dezer04.b4s.pkg.GamePreparer.Paths p = new io.github.dezer04.b4s.pkg.GamePreparer.Paths();
+        p.bootDir = new File(out, "boot");
+        p.indexFile = new File(out, "game.idx");
+        p.smallDir = new File(out, "small");
+        p.gameDir = new File(out, "game");
+        p.dlcDir = new File(out, "dlc");
+        p.tempDir = new File(out, "tmp");
+        p.noDlcProfile = new File("F:/basara_work/B4S-Android/app/src/main/assets/boot/content-nodlc.bin");
+        p.dlcProfile = new File(p.bootDir, "content-dlc.bin");
+        final List<FileChannel> open = new ArrayList<>();
+        final List<io.github.dezer04.b4s.pkg.GamePreparer.Input> in = new ArrayList<>();
+        for (String f : pkgs) {
+            final FileChannel ch = new java.io.RandomAccessFile(f, "r").getChannel();
+            open.add(ch);
+            in.add(new io.github.dezer04.b4s.pkg.GamePreparer.Input(ch, new File(f).getName()));
+        }
+        final long t0 = System.nanoTime();
+        try {
+            final io.github.dezer04.b4s.pkg.GamePreparer.Result res = io.github.dezer04.b4s.pkg.GamePreparer.prepare(in.get(0), in.get(1),
+                    in.subList(2, in.size()), mode.equals("extract") ? io.github.dezer04.b4s.pkg.GamePreparer.MODE_EXTRACT
+                            : io.github.dezer04.b4s.pkg.GamePreparer.MODE_READ, p,
+                    new io.github.dezer04.b4s.pkg.GamePreparer.Listener() {
+                        String last = "";
+
+                        @Override
+                        public void step(String step, int percent) {
+                            if (!step.equals(last)) System.out.println("  [" + percent + "%] " + step);
+                            last = step;
+                        }
+
+                        @Override
+                        public void log(String line) {
+                            System.out.println("  log: " + line);
+                        }
+                    }, null);
+            System.out.printf("PREPARED: boot %s, %s, %d ms (%.0f ms with the JVM's warm-up)%n", res.bootSha256, res.index, res.millis,
+                    (System.nanoTime() - t0) / 1e6);
+            return true;
+        } catch (io.github.dezer04.b4s.pkg.GamePreparer.Problem e) {
+            System.out.println("PROBLEM [" + e.kind + "] " + e.getMessage() + (e.detail != null ? "\n  detail: " + e.detail : ""));
+            return false;
+        } finally {
+            for (FileChannel ch : open) ch.close();
+        }
     }
 
     static PkgFs openFs(String base, String update) throws IOException {

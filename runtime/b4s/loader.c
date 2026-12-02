@@ -14,6 +14,7 @@
 #define _GNU_SOURCE
 #endif
 #include "b4s_cpu.h"
+#include "pkgfs.h"
 #include "gpu/bbgpu.h"
 #include "runtime.h"
 
@@ -475,6 +476,10 @@ int main(int argc, char **argv) {
     if (dlc_dir && runtime_content_configure_dlc_dir(dlc_dir) != 0)
         fprintf(stderr, "DLC: warning, failed to configure DLC directory '%s'\n", dlc_dir);
     runtime_file_configure(app0, user_dir);
+    /* B4S, 2026-12-02: the game straight from its .pkg files (b4s/pkgfs.c; B4S_PKG_INDEX, B4S_PKG_FDS from the
+     * launcher): /app0 is read from the packages, app0 above is the launcher's small copy of sce_sys. */
+    if (b4s_pkgfs_init_from_env())
+        fail("cannot read the game from its .pkg files (the pkgfs lines above say why; prepare the game again in the launcher)");
     char sfo[4096], id[16] = "";
     snprintf(sfo, sizeof sfo, "%s/sce_sys/param.sfo", app0);
     if (sfo_value(sfo, "INSTALL_DIR_SAVEDATA", id, sizeof id, NULL) || sfo_value(sfo, "TITLE_ID", id, sizeof id, NULL))

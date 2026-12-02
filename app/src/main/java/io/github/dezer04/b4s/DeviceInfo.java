@@ -1,0 +1,161 @@
+package io.github.dezer04.b4s;
+
+import android.app.ActivityManager;
+import android.content.Context;
+import android.content.pm.FeatureInfo;
+import android.content.pm.PackageManager;
+import android.opengl.EGL14;
+import android.opengl.EGLConfig;
+import android.opengl.EGLContext;
+import android.opengl.EGLDisplay;
+import android.opengl.EGLSurface;
+import android.opengl.GLES20;
+import android.os.Build;
+import android.util.Log;
+
+import java.io.File;
+import java.util.Locale;
+import java.util.Map;
+import java.util.TreeMap;
+
+/**
+ * What this phone is, for testers' reports (device.txt in "Kirim log") and for the checks before the
+ * game: the GPU's name (GLES, queried once and kept in the settings), the system Vulkan version, RAM, chip.
+ */
+final class DeviceInfo {
+    private static final String TAG = "B4S/app";
+
+    private DeviceInfo() {}
+
+    /** The GPU's name ("Adreno (TM) 710"), from a throwaway GLES context; "" when it can't be read. */
+    static String queryGpuName() {
+        EGLDisplay display = EGL14.EGL_NO_DISPLAY;
+        EGLContext ctx = EGL14.EGL_NO_CONTEXT;
+        EGLSurface surface = EGL14.EGL_NO_SURFACE;
+        try {
+            display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
+            final int[] version = new int[2];
+            if (!EGL14.eglInitialize(display, version, 0, version, 1)) return "";
+            final int[] attribs = {EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT, EGL14.EGL_SURFACE_TYPE,
+                    EGL14.EGL_PBUFFER_BIT, EGL14.EGL_NONE};
+            final EGLConfig[] configs = new EGLConfig[1];
+            final int[] count = new int[1];
+            if (!EGL14.eglChooseConfig(display, attribs, 0, configs, 0, 1, count, 0) || count[0] == 0) return "";
+            ctx = EGL14.eglCreateContext(display, configs[0], EGL14.EGL_NO_CONTEXT,
+                    new int[] {EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE}, 0);
+            surface = EGL14.eglCreatePbufferSurface(display, configs[0], new int[] {EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE}, 0);
+            if (!EGL14.eglMakeCurrent(display, surface, surface, ctx)) return "";
+            final String name = GLES20.glGetString(GLES20.GL_RENDERER);
+            return name != null ? name : "";
+        } catch (RuntimeException e) {
+            Log.w(TAG, "GPU name query failed", e);
+            return "";
+        } finally {
+            if (display != EGL14.EGL_NO_DISPLAY) {
+                EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
+                if (surface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, surface);
+                if (ctx != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(display, ctx);
+                EGL14.eglTerminate(display);
+            }
+        }
+    }
+
+    /** The cached GPU name; queried (off the main thread, please) and kept when missing. */
+    static String gpuName(Context c) {
+        String name = AppFiles.prefs(c).getString("gpu_name", null);
+        if (name == null) {
+            name = queryGpuName();
+            AppFiles.prefs(c).edit().putString("gpu_name", name).apply();
+        }
+        return name;
+    }
+
+    static boolean isAdreno(String gpu) {
+        return gpu != null && gpu.toLowerCase(Locale.ROOT).contains("adreno");
+    }
+
+    /** The Adreno model number (710), or 0. */
+    static int adrenoModel(String gpu) {
+        if (!isAdreno(gpu)) return 0;
+        final java.util.regex.Matcher m = java.util.regex.Pattern.compile("(\\d{3,4})").matcher(gpu);
+        return m.find() ? Integer.parseInt(m.group(1)) : 0;
+    }
+
+    /** The phone's own Vulkan version {major, minor}, {0, 0} without Vulkan. */
+    static int[] systemVulkan(Context c) {
+        int best = 0;
+        for (FeatureInfo f : c.getPackageManager().getSystemAvailableFeatures()) {
+            if (PackageManager.FEATURE_VULKAN_HARDWARE_VERSION.equals(f.name)) best = Math.max(best, f.version);
+        }
+        return new int[] {best >>> 22, (best >>> 12) & 0x3ff};
+    }
+
+    static long ramMb(Context c) {
+        final ActivityManager am = c.getSystemService(ActivityManager.class);
+        if (am == null) return 0;
+        final ActivityManager.MemoryInfo info = new ActivityManager.MemoryInfo();
+        am.getMemoryInfo(info);
+        return info.totalMem >> 20;
+    }
+
+    /**
+     * Why the game probably can't run on this GPU, for a notice before Play (null: nothing known against it).
+     * The renderer needs Vulkan 1.3 with features the bundled Turnip gives Adreno 6xx/7xx; other GPUs need
+     * the phone's own driver to have them.
+     */
+    static String gpuProblem(Context c, String gpu) {
+        final int[] vk = systemVulkan(c);
+        if (isAdreno(gpu)) {
+            final int model = adrenoModel(gpu);
+            if (model > 0 && model < 600) {
+                return gpu + " terlalu lama: game butuh Adreno 6xx/7xx (lewat driver Turnip bawaan).";
+            }
+            return null; // the bundled Turnip gives Vulkan 1.3+
+        }
+        if (vk[0] == 0) return "HP ini tidak punya Vulkan. Game butuh Vulkan 1.3.";
+        if (vk[0] == 1 && vk[1] < 3) {
+            return "Vulkan di HP ini versi " + vk[0] + "." + vk[1] + "; game butuh Vulkan 1.3. Kemungkinan besar game tidak jalan.";
+        }
+        return "GPU " + (gpu.isEmpty() ? "HP ini" : gpu) + " belum pernah diuji. Port ini dibuat dan diuji di GPU Adreno "
+                + "(Snapdragon); di Mali, PowerVR atau Xclipse game bisa gagal tampil.";
+    }
+
+    /** device.txt: the phone, the app and every launcher setting, one per line. */
+    static String report(Context c) {
+        final StringBuilder s = new StringBuilder();
+        String version = BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")";
+        s.append("app: B4S-Android ").append(version).append(", ").append(BuildConfig.BUILD_TYPE).append('\n');
+        s.append("device: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append(" (").append(Build.DEVICE)
+                .append(")\n");
+        s.append("soc: ").append(Build.VERSION.SDK_INT >= 31 ? Build.SOC_MANUFACTURER + " " + Build.SOC_MODEL : Build.HARDWARE)
+                .append(", ").append(Runtime.getRuntime().availableProcessors()).append(" cores\n");
+        s.append("android: ").append(Build.VERSION.RELEASE).append(" (API ").append(Build.VERSION.SDK_INT).append("), ")
+                .append(Build.DISPLAY).append('\n');
+        s.append("abi: ").append(String.join(",", Build.SUPPORTED_ABIS)).append('\n');
+        s.append("ram: ").append(ramMb(c)).append(" MB\n");
+        final String gpu = AppFiles.prefs(c).getString("gpu_name", "?");
+        final int[] vk = systemVulkan(c);
+        s.append("gpu: ").append(gpu).append(", system vulkan ").append(vk[0]).append('.').append(vk[1]).append('\n');
+        s.append("gpu driver: ").append(AppFiles.driverChoice(c)).append(" -> ").append(AppFiles.effectiveDriver(c))
+                .append(" (bundled ").append(AppFiles.bundledDriverName(c)).append(")\n");
+        final File recomp = new File(c.getApplicationInfo().nativeLibraryDir, "librecomp.so");
+        s.append("native code: ").append(AppFiles.safeMode(c) ? "OFF (Mode aman: FEX only)" : "on")
+                .append(", librecomp.so ").append(recomp.isFile() ? recomp.length() + " bytes" : "missing").append('\n');
+        s.append("game source: ").append(GameSource.load(c).describeForLog(c)).append('\n');
+        if (AppFiles.hasFileAccess()) {
+            s.append("free space: /sdcard ").append(String.format(Locale.ROOT, "%.1f GB",
+                    AppFiles.dataDir().getUsableSpace() / 1e9)).append('\n');
+            s.append("env.txt: ").append(AppFiles.readEnvFile()).append('\n');
+        }
+        s.append("settings:");
+        final Map<String, ?> all = new TreeMap<>(AppFiles.prefs(c).getAll());
+        for (Map.Entry<String, ?> e : all.entrySet()) {
+            if (e.getKey().startsWith("source_")) continue; // the picked files' addresses (in game source above)
+            s.append(' ').append(e.getKey()).append('=').append(e.getValue());
+        }
+        s.append('\n');
+        s.append("written: ").append(new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT).format(new java.util.Date()))
+                .append('\n');
+        return s.toString();
+    }
+}

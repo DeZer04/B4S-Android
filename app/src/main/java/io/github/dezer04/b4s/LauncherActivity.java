@@ -1,24 +1,34 @@
 package io.github.dezer04.b4s;
 
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.res.ColorStateList;
+import android.content.res.Configuration;
+import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.ParcelFileDescriptor;
+import android.provider.DocumentsContract;
+import android.provider.OpenableColumns;
 import android.provider.Settings;
-import android.text.TextUtils;
-import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.AdapterView;
-import android.widget.ArrayAdapter;
-import android.widget.Button;
+import android.view.WindowManager;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
-import android.widget.Spinner;
-import android.widget.Switch;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -26,88 +36,58 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.nio.charset.StandardCharsets;
+import java.io.PrintWriter;
+import java.nio.channels.FileChannel;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import io.github.dezer04.b4s.boot.BootException;
 import io.github.dezer04.b4s.boot.BootFiles;
 import io.github.dezer04.b4s.boot.BootLinker;
 import io.github.dezer04.b4s.boot.BootStatus;
+import io.github.dezer04.b4s.pkg.GamePreparer;
 
 /**
- * The start screen: whether everything the game needs is in place (file access, the game folder,
- * the boot files, the GPU driver), the few settings that matter on a phone, Start, and the end of
- * the last run's log (the game runs in its own process; a crash shows up here). The boot files are
- * made here from the player's own game (boot/BootLinker: boot-linked.bin) plus our small files from
- * the APK's assets (BootFiles.installBundled); "Share log" sends game.log for bug reports.
+ * The start screen, for testers without a PC: the game (its icon and title from the player's own files), its
+ * state and Play, and three tabs: Game (choose the .pkg files, read them in place or unpack them once,
+ * prepare), Pengaturan (settings, "Kirim log", Mode aman, env.txt) and Tentang (version, credits, licenses).
+ * Laid out like the sibling port's launcher (U3Wii-Android). Everything the game needs is made here from the
+ * player's files (GamePreparer, BootLinker); nothing needs a PC.
+ *
+ * Scripted phone tests (tools/phone/app_test.sh, app_bench.sh) push a game folder and start the game with
+ * `am start ... --ez autostart true` (GameActivity is not exported): that still works, with no taps.
  */
 public final class LauncherActivity extends Activity {
-    private static final int ACCENT = 0xFFDC2626, TEXT = 0xFFF5F5F5, DIM = 0xFF9CA3AF, OK = 0xFF4ADE80, BAD = 0xFFF87171;
+    private static final int REQUEST_PKGS = 1;
+    private static final int TAB_GAME = 0, TAB_SETTINGS = 1, TAB_ABOUT = 2;
+    /** Not owned by anyone yet; the About tab says so. */
+    static final String SOURCE_URL = "";
 
-    private LinearLayout status;
-    private TextView log;
-    private Button start;
-    private volatile boolean working; // boot files being made (a worker thread)
-    private volatile String workText; // its progress, shown in the status list
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private FrameLayout root;
+    private LinearLayout card, tabs, tabBar, tabBody;
+    private ImageView icon;
+    private TextView status;
+    private LinearLayout primary;
+    private int tab = TAB_GAME;
+    private boolean landscapeLayout;
+    /** A preparation or a file check runs: no Play, no second one. */
+    private boolean busy;
+    private boolean waitingAccess;
+    private GamePage gamePage;
+    private SettingsPage settingsPage;
+    private AboutPage aboutPage;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        final ScrollView scroll = new ScrollView(this);
-        final LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        final int pad = dp(20);
-        root.setPadding(pad, pad, pad, pad);
-        scroll.addView(root);
-        setContentView(scroll);
-
-        final TextView title = text("Sengoku Basara 4 Sumeragi", 24, TEXT);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        root.addView(title);
-        root.addView(text("B4S-Android " + BuildConfig.VERSION_NAME + "  ·  PS4 " + AppFiles.TITLE_ID
-                + " v1.02 under FEXCore, Vulkan through Turnip", 13, DIM));
-
-        root.addView(header("Status"));
-        status = new LinearLayout(this);
-        status.setOrientation(LinearLayout.VERTICAL);
-        root.addView(status);
-
-        start = new Button(this);
-        start.setText("Start");
-        start.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
-        start.setOnClickListener(v -> startActivity(new Intent(this, GameActivity.class)));
-        final LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(56));
-        lp.topMargin = dp(12);
-        root.addView(start, lp);
-
-        root.addView(header("Settings"));
-        root.addView(choice("Game resolution (patch in boot/)", AppFiles.PATCH_NAMES, "patch", AppFiles.patchChoice(this)));
-        root.addView(choice("Display resolution", AppFiles.DISPLAY_NAMES, "display", AppFiles.displayChoice(this)));
-        root.addView(choice("Frame rate", AppFiles.FPS_NAMES, "fps", AppFiles.fpsChoice(this)));
-        root.addView(toggle("Menu background movie at the game's resolution (faster menus)", "menu_target",
-                AppFiles.menuTarget(this)));
-        root.addView(toggle("Thermal governor: cap the frame rate as the phone heats up", "thermal_gov",
-                AppFiles.thermalGovernor(this)));
-        root.addView(driverChoice());
-        root.addView(toggle("On-screen controls (hidden while a gamepad is used)", "touch", AppFiles.touchControls(this)));
-        root.addView(toggle("Confirm with × on screen (swaps ○ and ×)", "swap_confirm", AppFiles.swapConfirm(this)));
-        root.addView(toggle("GPU stats in the log (B4S_GPU_STATS)", "gpu_stats", AppFiles.gpuStats(this)));
-
-        root.addView(header("Last run"));
-        root.addView(text("Log: " + AppFiles.gameLog().getPath() + " (game-prev.log: the run before). "
-                + "Extra environment: " + AppFiles.envFile().getPath() + " (KEY=VALUE lines).", 12, DIM));
-        final Button share = new Button(this);
-        share.setText("Share log (for bug reports)");
-        share.setOnClickListener(v -> shareLog());
-        root.addView(share);
-        log = text("", 11, DIM);
-        log.setTypeface(Typeface.MONOSPACE);
-        log.setTextIsSelectable(true);
-        root.addView(log);
+        setContentView(page());
+        // The GPU's name, for the driver choice and the notices (a GLES context: off the main thread, once).
+        new Thread(() -> DeviceInfo.gpuName(this), "b4s:gpu-name").start();
     }
 
     @Override
@@ -121,87 +101,659 @@ public final class LauncherActivity extends Activity {
         super.onResume();
         refreshBundled();
         refresh();
-        // Scripted phone tests (tools/phone/app_test.sh): `am start ... --ez autostart true` starts the
-        // game at once when everything is in place (GameActivity is not exported to the shell).
+        if (waitingAccess && AppFiles.hasFileAccess()) waitingAccess = false;
+        // tools/phone/app_test.sh: start at once when everything is in place.
         if (getIntent().getBooleanExtra("autostart", false)) {
             getIntent().removeExtra("autostart");
-            if (start.isEnabled()) startActivity(new Intent(this, GameActivity.class));
+            if (state() == State.READY) {
+                launch();
+                return;
+            }
+        }
+        final String crash = CrashReport.checkLastGameExit(this);
+        if (crash != null) crashNotice(crash);
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration config) {
+        super.onConfigurationChanged(config);
+        final boolean landscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE;
+        if (root != null && landscape != landscapeLayout) arrange(landscape);
+    }
+
+    // --- the state of things -------------------------------------------------------------------------
+
+    enum State { NO_ACCESS, NO_GAME, NEEDS_PREPARE, READY }
+
+    State state() {
+        if (!AppFiles.hasFileAccess()) return State.NO_ACCESS;
+        final GameSource s = GameSource.load(this);
+        switch (s.kind()) {
+            case PACKAGES:
+                if (s.base() == null || s.update() == null) return State.NO_GAME;
+                return s.prepared(this) && BootFiles.status(AppFiles.gameDir(), AppFiles.bootDir()).missingBundled.isEmpty()
+                        ? State.READY : State.NEEDS_PREPARE;
+            case FOLDER:
+                return BootFiles.status(AppFiles.gameDir(), AppFiles.bootDir()).ready() ? State.READY : State.NEEDS_PREPARE;
+            default:
+                return State.NO_GAME;
         }
     }
 
-    private void refresh() {
-        if (status == null || start == null || log == null) return; // a spinner's first callback during onCreate
-        status.removeAllViews();
-        boolean ready = true;
-        final boolean access = AppFiles.hasFileAccess();
-        if (access) {
-            status.addView(line(true, "All files access", "granted"));
+    /** The start screen, the tabs and the button again (after any change). */
+    void refresh() {
+        if (status == null) return;
+        final State st = state();
+        final GameSource s = GameSource.load(this);
+        String line;
+        String button;
+        switch (st) {
+            case NO_ACCESS:
+                line = "Izinkan akses file dulu: log, save dan file boot disimpan di folder B4S.";
+                button = "Izinkan Akses File";
+                break;
+            case NO_GAME:
+                line = s.base() == null ? "Pilih file .pkg game milikmu: game dasar CUSA01159 dan update 01.02."
+                        : "Update 01.02 belum dipilih. Update ini wajib.";
+                button = "Pilih File Game";
+                break;
+            case NEEDS_PREPARE:
+                line = s.kind() == GameSource.Kind.FOLDER ? "Game dari folder CUSA01159: boot-linked.bin perlu dibuat."
+                        : "File game sudah dipilih. Siapkan sekali sebelum main (beberapa detik).";
+                button = "Siapkan Game";
+                break;
+            default:
+                line = "Siap dimainkan" + (s.kind() == GameSource.Kind.FOLDER ? " (folder CUSA01159)"
+                        : s.mode == GamePreparer.MODE_READ ? " (dibaca langsung dari .pkg)" : " (hasil ekstrak)")
+                        + (AppFiles.safeMode(this) ? " · Mode aman" : "");
+                button = "Main";
+        }
+        if (busy) line = "Sedang bekerja…";
+        status.setText(line);
+        status.setTextColor(st == State.READY && !busy ? Ui.SUCCESS : Ui.SECONDARY);
+        Ui.label(primary).setText(button);
+        primary.setAlpha(busy ? 0.4f : 1f);
+        showIcon();
+        if (gamePage != null) gamePage.refresh();
+        if (settingsPage != null && tab == TAB_SETTINGS) settingsPage.refresh();
+    }
+
+    private void onPrimary() {
+        if (busy) return;
+        switch (state()) {
+            case NO_ACCESS:
+                requireAccess();
+                break;
+            case NO_GAME:
+                pickPackages();
+                break;
+            case NEEDS_PREPARE:
+                prepare(false);
+                break;
+            default:
+                play();
+        }
+    }
+
+    // --- the page -------------------------------------------------------------------------------------
+
+    private View page() {
+        card = Ui.card(this);
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setPadding(dp(22), dp(20), dp(22), dp(18));
+        card.setElevation(dp(8));
+        icon = new ImageView(this);
+        icon.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        icon.setClipToOutline(true);
+        icon.setBackground(Ui.box(this, Ui.RAISED, Ui.BORDER, Ui.RADIUS_CARD));
+        card.addView(icon, new LinearLayout.LayoutParams(dp(112), dp(112)));
+        final TextView title = Ui.text(this, "Sengoku Basara 4 Sumeragi", 22, Ui.TEXT);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setGravity(Gravity.CENTER);
+        card.addView(title, Ui.matchWidth(dp(12)));
+        final TextView sub = Ui.text(this, "戦国BASARA4 皇  ·  PS4 " + AppFiles.TITLE_ID + "  ·  update 01.02", 12.5f, Ui.MUTED);
+        sub.setGravity(Gravity.CENTER);
+        card.addView(sub, Ui.matchWidth(dp(2)));
+        final TextView author = Ui.text(this, "Port Android oleh DeZer04", 13, Ui.ACCENT);
+        author.setTypeface(Typeface.DEFAULT_BOLD);
+        author.setGravity(Gravity.CENTER);
+        author.setOnClickListener(v -> showTab(TAB_ABOUT));
+        card.addView(author, Ui.matchWidth(dp(6)));
+        final TextView version = Ui.text(this, "B4S-Android v" + BuildConfig.VERSION_NAME + " (build " + BuildConfig.VERSION_CODE + ")",
+                12, Ui.MUTED);
+        version.setGravity(Gravity.CENTER);
+        card.addView(version, Ui.matchWidth(dp(2)));
+        primary = Ui.button(this, "Main", Ui.PRIMARY, v -> onPrimary());
+        card.addView(primary, Ui.matchWidth(dp(16)));
+        status = Ui.text(this, "", 13, Ui.SECONDARY);
+        status.setGravity(Gravity.CENTER);
+        card.addView(status, Ui.matchWidth(dp(10)));
+        final TextView log = Ui.text(this, "Ada masalah? Kirim Log", 12.5f, Ui.MUTED);
+        log.setGravity(Gravity.CENTER);
+        log.setPadding(0, dp(8), 0, dp(2));
+        log.setOnClickListener(v -> LogShare.share(this));
+        card.addView(log, Ui.matchWidth(0));
+
+        gamePage = new GamePage(this);
+        settingsPage = new SettingsPage(this);
+        aboutPage = new AboutPage(this);
+        tabs = new LinearLayout(this);
+        tabs.setOrientation(LinearLayout.VERTICAL);
+        tabBar = new LinearLayout(this);
+        tabs.addView(tabBar, Ui.matchWidth(0));
+        tabBody = new LinearLayout(this);
+        tabBody.setOrientation(LinearLayout.VERTICAL);
+        tabs.addView(tabBody, Ui.matchWidth(dp(10)));
+        showTab(tab);
+
+        root = new FrameLayout(this);
+        root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[] {0xFF2A1114, Ui.BG, Ui.BG}));
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            final android.graphics.Insets bars = insets.getInsets(android.view.WindowInsets.Type.systemBars()
+                    | android.view.WindowInsets.Type.displayCutout());
+            v.setPadding(bars.left + dp(16), bars.top + dp(16), bars.right + dp(16), bars.bottom + dp(16));
+            return insets;
+        });
+        arrange(getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE);
+        return root;
+    }
+
+    /** Portrait: one column (the card, the tabs under it). Landscape: the card on the left, the tabs beside it. */
+    private void arrange(boolean landscape) {
+        landscapeLayout = landscape;
+        for (View v : new View[] {card, tabs}) {
+            if (v.getParent() instanceof ViewGroup) ((ViewGroup) v.getParent()).removeView(v);
+        }
+        root.removeAllViews();
+        final int width = getResources().getDisplayMetrics().widthPixels;
+        if (!landscape) {
+            final ScrollView scroll = scrolling();
+            final LinearLayout column = new LinearLayout(this);
+            column.setOrientation(LinearLayout.VERTICAL);
+            column.setGravity(Gravity.CENTER_HORIZONTAL);
+            scroll.addView(column, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            final int w = Math.min(dp(460), width - dp(32));
+            column.addView(card, new LinearLayout.LayoutParams(w, ViewGroup.LayoutParams.WRAP_CONTENT));
+            final LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(w, ViewGroup.LayoutParams.WRAP_CONTENT);
+            p.topMargin = dp(14);
+            column.addView(tabs, p);
+            root.addView(scroll);
+            return;
+        }
+        final LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_HORIZONTAL);
+        final ScrollView left = scrolling();
+        final LinearLayout leftColumn = new LinearLayout(this);
+        leftColumn.setOrientation(LinearLayout.VERTICAL);
+        leftColumn.setGravity(Gravity.CENTER);
+        left.addView(leftColumn, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        leftColumn.addView(card, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        final int leftWidth = Math.min(dp(380), Math.round(width * 0.40f));
+        row.addView(left, new LinearLayout.LayoutParams(leftWidth, ViewGroup.LayoutParams.MATCH_PARENT));
+        final ScrollView right = scrolling();
+        right.addView(tabs, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        final LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(Math.min(dp(560), width - leftWidth - dp(64)),
+                ViewGroup.LayoutParams.MATCH_PARENT);
+        rp.leftMargin = dp(20);
+        row.addView(right, rp);
+        root.addView(row, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+    }
+
+    private ScrollView scrolling() {
+        final ScrollView s = new ScrollView(this);
+        s.setFillViewport(true);
+        s.setClipToPadding(false);
+        s.setVerticalScrollBarEnabled(false);
+        return s;
+    }
+
+    void showTab(int which) {
+        tab = which;
+        tabBar.removeAllViews();
+        tabBar.addView(Ui.segments(this, new String[] {"Game", "Pengaturan", "Tentang"}, which, this::showTab),
+                Ui.matchWidth(0));
+        final View page = which == TAB_GAME ? gamePage.view() : which == TAB_SETTINGS ? settingsPage.view() : aboutPage.view();
+        if (which == TAB_SETTINGS) settingsPage.refresh();
+        tabBody.removeAllViews();
+        if (page.getParent() instanceof ViewGroup) ((ViewGroup) page.getParent()).removeView(page);
+        tabBody.addView(page, Ui.matchWidth(0));
+    }
+
+    /** The game's own icon once it is known (from its files), else the app's. */
+    private void showIcon() {
+        final File f = AppFiles.iconFile(this);
+        Bitmap b = null;
+        if (f.isFile()) {
+            final BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inSampleSize = 2;
+            b = BitmapFactory.decodeFile(f.getPath(), o);
+        }
+        if (b != null) {
+            icon.setImageBitmap(b);
+            icon.setImageTintList(null);
         } else {
-            ready = false;
-            status.addView(line(false, "All files access", "needed to read the game from " + AppFiles.dataDir()));
-            final Button grant = new Button(this);
-            grant.setText("Grant all files access");
-            grant.setOnClickListener(v -> {
+            icon.setImageResource(R.drawable.ic_launcher_foreground);
+            icon.setImageTintList(ColorStateList.valueOf(Ui.ACCENT));
+        }
+    }
+
+    // --- file access ------------------------------------------------------------------------------------
+
+    private void requireAccess() {
+        new Sheet(this, "Izinkan akses file", "Game menulis log, save dan file boot ke folder B4S di memori HP ("
+                + AppFiles.dataDir() + "). Tanpa izin ini game tidak bisa jalan.")
+                .step("1", "Buka Pengaturan", "Nyalakan \"Izinkan akses untuk mengelola semua file\" untuk B4S Sumeragi.")
+                .step("2", "Kembali ke sini", "Lanjutkan dari layar ini.")
+                .action("Buka Pengaturan", null, true, false, () -> {
+                    waitingAccess = true;
+                    try {
+                        startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                Uri.parse("package:" + getPackageName())));
+                    } catch (ActivityNotFoundException e) {
+                        startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+                    }
+                })
+                .action("Nanti", null, false, false, null)
+                .show();
+    }
+
+    // --- choosing the packages ------------------------------------------------------------------------
+
+    /** The system file picker, several files at once, opening on Download. */
+    void pickPackages() {
+        if (busy) return;
+        if (!AppFiles.hasFileAccess()) {
+            requireAccess();
+            return;
+        }
+        final Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        i.putExtra(DocumentsContract.EXTRA_INITIAL_URI,
+                DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Download"));
+        i.putExtra("android.content.extra.SHOW_ADVANCED", true);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        try {
+            startActivityForResult(i, REQUEST_PKGS);
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, "HP ini tidak punya pemilih file.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQUEST_PKGS || resultCode != RESULT_OK || data == null) return;
+        final List<Uri> uris = new ArrayList<>();
+        if (data.getClipData() != null) {
+            for (int k = 0; k < data.getClipData().getItemCount(); k++) uris.add(data.getClipData().getItemAt(k).getUri());
+        } else if (data.getData() != null) {
+            uris.add(data.getData());
+        }
+        if (!uris.isEmpty()) checkPicked(uris);
+    }
+
+    /** Each picked file: its grant kept, its header read (title, version, fake-signed), its place taken. */
+    private void checkPicked(List<Uri> uris) {
+        busy = true;
+        refresh();
+        final ProgressBar bar = progressBar();
+        bar.setIndeterminate(true);
+        final Sheet wait = new Sheet(this, "Memeriksa file", "Membaca header " + uris.size() + " file…").view(bar).cancelable(false);
+        wait.show();
+        new Thread(() -> {
+            final List<String[]> lines = new ArrayList<>(); // {name, text, ok}
+            final GameSource source = GameSource.load(this);
+            for (Uri u : uris) {
+                String name = u.getLastPathSegment();
+                long size = -1;
+                try (Cursor c = getContentResolver().query(u, new String[] {OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE}, null, null, null)) {
+                    if (c != null && c.moveToFirst()) {
+                        name = c.getString(0);
+                        if (!c.isNull(1)) size = c.getLong(1);
+                    }
+                } catch (RuntimeException ignored) {
+                    // the name stays the address's last part
+                }
+                GamePreparer.Checked checked;
+                try (FileInputStream in = stream(getContentResolver().openFileDescriptor(u, "r"))) {
+                    final FileChannel ch = in.getChannel();
+                    if (size < 0) size = ch.size();
+                    checked = ch.size() > 0 ? GamePreparer.check(ch, name) : null;
+                    if (checked == null) throw new IOException("bukan file biasa (simpan file-nya di memori HP dulu)");
+                } catch (IOException | RuntimeException e) {
+                    lines.add(new String[] {name, "Tidak bisa dibaca: " + e.getMessage(), "0"});
+                    continue;
+                }
+                if (checked.problem != null) {
+                    lines.add(new String[] {name, checked.problem, "0"});
+                    continue;
+                }
                 try {
-                    startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                            Uri.parse("package:" + getPackageName())));
-                } catch (Exception e) {
-                    startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+                    getContentResolver().takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                } catch (SecurityException e) {
+                    lines.add(new String[] {name, "Lokasi file ini tidak bisa diingat. Pindahkan ke memori HP (misalnya Download) lalu pilih lagi.", "0"});
+                    continue;
+                }
+                final String title = checked.info.title != null ? checked.info.title : "";
+                source.put(new GameSource.Pkg(u.toString(), name, checked.role, checked.info.titleId,
+                        checked.info.appVersion != null ? checked.info.appVersion : "?", checked.info.contentId, title, size));
+                final String what = GamePreparer.ROLE_BASE.equals(checked.role) ? "game dasar"
+                        : GamePreparer.ROLE_UPDATE.equals(checked.role) ? "update" : "DLC";
+                lines.add(new String[] {name, what + " " + checked.info.titleId + " v" + checked.info.appVersion + " · "
+                        + GameSource.gb(size), "1"});
+                if (GamePreparer.ROLE_BASE.equals(checked.role)) saveIcon(u);
+            }
+            source.save(this);
+            main.post(() -> {
+                wait.dismiss();
+                busy = false;
+                refresh();
+                showPickResult(lines, source);
+            });
+        }, "b4s:check").start();
+    }
+
+    /** The base game's icon0.png from its PKG entries, for the start screen (a few hundred KB). */
+    private void saveIcon(Uri u) {
+        try (FileInputStream in = stream(getContentResolver().openFileDescriptor(u, "r"));
+             io.github.dezer04.b4s.pkg.PkgFileSystem fs = io.github.dezer04.b4s.pkg.PkgFileSystem.open(in.getChannel(), "base", 4)) {
+            final io.github.dezer04.b4s.pkg.PkgNode n = fs.stat("sce_sys/icon0.png");
+            if (n == null) return;
+            final File out = AppFiles.iconFile(this);
+            if (!out.getParentFile().isDirectory() && !out.getParentFile().mkdirs()) return;
+            try (InputStream s = fs.openStream(n); OutputStream o = new FileOutputStream(out)) {
+                final byte[] buf = new byte[1 << 16];
+                int k;
+                while ((k = s.read(buf)) > 0) o.write(buf, 0, k);
+            }
+        } catch (IOException | RuntimeException e) {
+            android.util.Log.w("B4S/app", "icon: " + e);
+        }
+    }
+
+    private void showPickResult(List<String[]> lines, GameSource source) {
+        final boolean complete = source.base() != null && source.update() != null;
+        final Sheet s = new Sheet(this, "File dipilih", null);
+        for (String[] l : lines) {
+            if ("1".equals(l[2])) s.step("✓", l[0], l[1]);
+            else s.warning(l[0], l[1]);
+        }
+        if (source.base() == null) s.paragraph("Masih perlu: game dasar (base game) CUSA01159.");
+        if (source.update() == null) s.paragraph("Masih perlu: update 01.02 (wajib).");
+        if (complete) {
+            s.action("Siapkan Sekarang", null, true, false, () -> prepare(false));
+            s.action("Nanti", null, false, false, null);
+        } else {
+            s.action("Pilih File Lagi", null, true, false, this::pickPackages);
+            s.action("Tutup", null, false, false, null);
+        }
+        s.show();
+        showTab(TAB_GAME);
+    }
+
+    /** Forgets every chosen package (their grants too); what was prepared stays until the next preparation. */
+    void clearPackages() {
+        final GameSource s = GameSource.load(this);
+        for (GameSource.Pkg p : s.pkgs) {
+            try {
+                getContentResolver().releasePersistableUriPermission(Uri.parse(p.uri), Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (RuntimeException ignored) {
+                // already gone
+            }
+        }
+        s.pkgs.clear();
+        s.save(this);
+        GameSource.clearPrepared(this);
+        refresh();
+    }
+
+    // --- preparing ----------------------------------------------------------------------------------------
+
+    /**
+     * The step before the first start: for packages, how to load them (read in place, or unpack once with
+     * the space shown first) unless `again` keeps the chosen way, then GamePreparer; for a game folder,
+     * boot-linked.bin from it.
+     */
+    void prepare(boolean again) {
+        if (busy) return;
+        if (!AppFiles.hasFileAccess()) {
+            requireAccess();
+            return;
+        }
+        final GameSource source = GameSource.load(this);
+        if (source.kind() == GameSource.Kind.FOLDER) {
+            run("Menyiapkan game", null);
+            return;
+        }
+        if (source.base() == null || source.update() == null) {
+            pickPackages();
+            return;
+        }
+        if (again) {
+            run("Menyiapkan game", source);
+            return;
+        }
+        busy = true;
+        refresh();
+        new Thread(() -> {
+            long need = -1;
+            String error = null;
+            try (FileInputStream bi = stream(source.base().open(this)); FileInputStream ui = stream(source.update().open(this))) {
+                need = GamePreparer.gameBytes(new GamePreparer.Input(bi.getChannel(), source.base().name),
+                        new GamePreparer.Input(ui.getChannel(), source.update().name));
+            } catch (IOException e) {
+                error = e.getMessage();
+            }
+            final long bytes = need;
+            final String problem = error;
+            main.post(() -> {
+                busy = false;
+                refresh();
+                if (problem != null) {
+                    LogShare.errorSheet(this, "File game tidak bisa dibuka", problem, null).show();
+                    return;
+                }
+                chooseMode(source, bytes);
+            });
+        }, "b4s:size").start();
+    }
+
+    private void chooseMode(GameSource source, long bytes) {
+        final long free = AppFiles.dataDir().getUsableSpace();
+        final boolean fits = bytes + (512L << 20) < free;
+        new Sheet(this, "Cara memuat game", "Keduanya memainkan game yang sama; save tetap aman.")
+                .action("Baca langsung dari .pkg (disarankan)", "Tidak perlu ruang tambahan. File .pkg harus tetap di "
+                        + "tempatnya. Siap dalam beberapa detik.", true, false, () -> {
+                    source.mode = GamePreparer.MODE_READ;
+                    source.save(this);
+                    run("Menyiapkan game", source);
+                })
+                .action("Ekstrak sekali ke memori HP", "Butuh " + GameSource.gb(bytes) + ", tersedia " + GameSource.gb(free)
+                        + (fits ? ". Lama (puluhan menit); setelahnya file .pkg boleh dipindah." : ". Ruang tidak cukup."),
+                        false, false, () -> {
+                    if (!fits) {
+                        new Sheet(this, "Ruang tidak cukup", "Ekstrak butuh " + GameSource.gb(bytes + (512L << 20)) + ", tersedia "
+                                + GameSource.gb(free) + ". Kosongkan ruang, atau pilih Baca langsung dari .pkg.")
+                                .action("OK", null, true, false, null).show();
+                        return;
+                    }
+                    source.mode = GamePreparer.MODE_EXTRACT;
+                    source.save(this);
+                    run("Mengekstrak game", source);
+                })
+                .action("Batal", null, false, false, null)
+                .show();
+    }
+
+    /** Runs a preparation (packages: GamePreparer; null: boot-linked.bin from the game folder) with its progress. */
+    private void run(String title, GameSource source) {
+        busy = true;
+        refresh();
+        final ProgressBar bar = progressBar();
+        final TextView label = Ui.text(this, "Mulai…", 13.5f, Ui.SECONDARY);
+        final LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.addView(bar, Ui.matchWidth(0));
+        box.addView(label, Ui.matchWidth(dp(6)));
+        final AtomicBoolean cancel = new AtomicBoolean();
+        final Sheet sheet = new Sheet(this, title, "Biarkan aplikasi terbuka sampai selesai.").view(box).cancelable(false);
+        sheet.actionStay("Batal", true, b -> {
+            cancel.set(true);
+            b.setText("Menghentikan…");
+            label.setText("Menghentikan… (bagian yang sudah selesai disimpan)");
+        });
+        sheet.show();
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        new Thread(() -> {
+            String failure = null, detail = null;
+            boolean cancelled = false;
+            try (PrintWriter log = prepareLog()) {
+                log.println("B4S-Android " + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ") prepare, "
+                        + new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT).format(new Date()));
+                log.println("device: " + android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL + ", API " + android.os.Build.VERSION.SDK_INT);
+                final GamePreparer.Listener listener = new GamePreparer.Listener() {
+                    @Override
+                    public void step(String step, int percent) {
+                        main.post(() -> {
+                            if (cancel.get()) return;
+                            bar.setIndeterminate(false);
+                            bar.setProgress(percent * 10);
+                            label.setText(step);
+                        });
+                    }
+
+                    @Override
+                    public void log(String line) {
+                        log.println(line);
+                        log.flush();
+                    }
+                };
+                try {
+                    listener.step("Memasang file boot bawaan aplikasi", 1);
+                    log.println("bundled boot files written: " + BootFiles.installBundled(this, AppFiles.bootDir()));
+                    if (source == null) {
+                        prepareFolder(listener);
+                    } else {
+                        log.println("source: " + source.describeForLog(this));
+                        preparePackages(source, listener, cancel);
+                        source.markPrepared(this);
+                    }
+                    log.println("done");
+                } catch (GamePreparer.Problem e) {
+                    cancelled = e.kind == GamePreparer.Problem.Kind.CANCELLED;
+                    failure = e.getMessage();
+                    detail = e.detail;
+                    log.println("problem " + e.kind + ": " + e.getMessage() + (e.detail != null ? " / " + e.detail : ""));
+                } catch (IOException | RuntimeException | OutOfMemoryError e) {
+                    failure = "Gagal: " + e.getMessage();
+                    detail = String.valueOf(e);
+                    e.printStackTrace(log);
+                }
+            }
+            final String error = failure, why = detail;
+            final boolean stopped = cancelled;
+            main.post(() -> {
+                busy = false;
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                sheet.dismiss();
+                refresh();
+                if (stopped) {
+                    Toast.makeText(this, "Dihentikan. Siapkan lagi untuk melanjutkan.", Toast.LENGTH_LONG).show();
+                } else if (error != null) {
+                    LogShare.errorSheet(this, "Game belum bisa disiapkan", error, why).show();
+                } else {
+                    Toast.makeText(this, "Game siap dimainkan.", Toast.LENGTH_LONG).show();
                 }
             });
-            status.addView(grant);
-        }
-        if (access) {
-            final String[] sfo = AppFiles.readParamSfo();
-            if (sfo == null) {
-                ready = false;
-                status.addView(line(false, "Game", "no " + new File(AppFiles.gameDir(), "sce_sys/param.sfo")));
-            } else {
-                final boolean right = AppFiles.TITLE_ID.equals(sfo[0]);
-                final boolean v102 = "01.02".equals(sfo[1]);
-                if (!right) ready = false;
-                status.addView(line(right && v102, "Game", sfo[0] + " version " + sfo[1]
-                        + (right ? (v102 ? "" : " (expected 01.02: merge the v1.02 update)") : " (expected " + AppFiles.TITLE_ID + ")")));
-            }
-            final BootStatus boot = BootFiles.status(AppFiles.gameDir(), AppFiles.bootDir());
-            if (working) {
-                ready = false;
-                status.addView(line(false, "Boot files", workText != null ? workText : "being made..."));
-            } else if (boot.ready()) {
-                status.addView(line(true, "Boot files", "ready in " + AppFiles.bootDir().getPath()));
-            } else {
-                ready = false;
-                status.addView(line(false, "Boot files", boot.describe()));
-                if (boot.canGenerate()) {
-                    final Button prepare = new Button(this);
-                    prepare.setText("Prepare boot files from the game");
-                    prepare.setOnClickListener(v -> prepareBoot());
-                    status.addView(prepare);
-                }
-            }
-            status.addView(line(AppFiles.contentProfile() != null, "Content profile",
-                    AppFiles.contentProfile() != null ? "content-nodlc.bin (no DLC)" : "none (boot/content-nodlc.bin)"));
-            final File patch = AppFiles.patchFile(this);
-            final String want = AppFiles.PATCH_FILES[AppFiles.patchChoice(this)];
-            status.addView(line(want.isEmpty() || patch != null, "Resolution patch",
-                    want.isEmpty() ? "none (the game's 1080p)" : patch != null ? want : "boot/" + want + " missing: the game runs at 1080p"));
-        }
-        final String driver = AppFiles.driverChoice(this);
-        final String bundled = AppFiles.bundledDriverName(this);
-        if (AppFiles.DRIVER_SYSTEM.equals(driver)) {
-            status.addView(line(false, "GPU driver", "the phone's own (most need Turnip: Vulkan 1.3 is required)"));
-        } else if (AppFiles.DRIVER_BUNDLED.equals(driver)) {
-            status.addView(line(bundled != null, "GPU driver", bundled != null ? "bundled Turnip (" + bundled + ")" : "no driver in this APK"));
-        } else {
-            final boolean there = new File(AppFiles.customDriverDir(), driver).isFile();
-            status.addView(line(there, "GPU driver", (there ? "" : "missing: ") + new File(AppFiles.customDriverDir(), driver)));
-        }
-        start.setEnabled(ready);
-        final String tail = access ? AppFiles.logTail(14) : null;
-        log.setText(tail != null ? tail : "(no log yet)");
+        }, "b4s:prepare").start();
     }
 
-    /** Our small boot files (assets/boot) to /sdcard/B4S/boot: once per installed APK version. */
+    /** /sdcard/B4S/logs/prepare.log for "Kirim log" (a PrintWriter that drops lines when it can't write). */
+    private PrintWriter prepareLog() {
+        try {
+            final File d = AppFiles.logDir();
+            if (!d.isDirectory() && !d.mkdirs()) throw new IOException("no " + d);
+            return new PrintWriter(new FileOutputStream(new File(d, "prepare.log")), true);
+        } catch (IOException e) {
+            return new PrintWriter(new OutputStream() {
+                @Override
+                public void write(int b) {
+                }
+            });
+        }
+    }
+
+    private void preparePackages(GameSource source, GamePreparer.Listener listener, AtomicBoolean cancel) throws IOException {
+        final List<FileInputStream> streams = new ArrayList<>();
+        try {
+            final GamePreparer.Input base = input(source.base(), streams);
+            final GamePreparer.Input update = input(source.update(), streams);
+            final List<GamePreparer.Input> dlc = new ArrayList<>();
+            for (GameSource.Pkg p : source.dlc()) dlc.add(input(p, streams));
+            final GamePreparer.Paths paths = new GamePreparer.Paths();
+            paths.bootDir = AppFiles.bootDir();
+            paths.indexFile = AppFiles.pkgIndex(this);
+            paths.smallDir = AppFiles.smallDir(this);
+            paths.gameDir = AppFiles.gameDir();
+            paths.dlcDir = AppFiles.dlcDir();
+            paths.noDlcProfile = new File(AppFiles.bootDir(), "content-nodlc.bin");
+            paths.dlcProfile = AppFiles.dlcProfile();
+            paths.tempDir = new File(getCacheDir(), "prepare");
+            if (!AppFiles.pkgDir(this).isDirectory() && !AppFiles.pkgDir(this).mkdirs()) throw new IOException("no " + AppFiles.pkgDir(this));
+            GameSource.clearPrepared(this);
+            GamePreparer.prepare(base, update, dlc, source.mode, paths, listener, cancel);
+            final File icon = new File(source.mode == GamePreparer.MODE_READ ? paths.smallDir : paths.gameDir, "sce_sys/icon0.png");
+            if (icon.isFile()) copy(icon, AppFiles.iconFile(this));
+        } finally {
+            for (FileInputStream s : streams) closeQuietly(s);
+        }
+    }
+
+    /**
+     * A picked file as a stream (and its channel, for positional reads) that owns the descriptor: closing it
+     * closes the ParcelFileDescriptor once (closing both would close the fd twice, which fdsan reports).
+     */
+    static FileInputStream stream(ParcelFileDescriptor pfd) throws IOException {
+        if (pfd == null) throw new IOException("tidak bisa dibuka");
+        return new ParcelFileDescriptor.AutoCloseInputStream(pfd);
+    }
+
+    private GamePreparer.Input input(GameSource.Pkg p, List<FileInputStream> streams) throws IOException {
+        final FileInputStream in = stream(p.open(this));
+        streams.add(in);
+        if (in.getChannel().size() != p.size && p.size > 0) {
+            throw new GamePreparer.Problem(GamePreparer.Problem.Kind.CORRUPT, p.name + " berubah ukuran sejak dipilih. Pilih file-nya lagi.",
+                    null);
+        }
+        return new GamePreparer.Input(in.getChannel(), p.name);
+    }
+
+    /** The adb tests' game folder: boot-linked.bin from it (BootLinker), checked against the tested file. */
+    private void prepareFolder(GamePreparer.Listener listener) throws IOException {
+        final BootStatus st = BootFiles.status(AppFiles.gameDir(), AppFiles.bootDir());
+        if (!st.canGenerate()) {
+            throw new GamePreparer.Problem(GamePreparer.Problem.Kind.CORRUPT, "Folder game " + AppFiles.gameDir()
+                    + " tidak lengkap: " + String.join("; ", st.gameProblems), null);
+        }
+        try {
+            final BootLinker.Result r = BootFiles.generate(AppFiles.gameDir(), AppFiles.bootDir(),
+                    (step, percent) -> listener.step("Membuat boot-linked.bin", percent));
+            listener.log("boot-linked.bin: " + r.sha256 + (r.verified ? " (the tested v1.02 file)" : " NOT verified: " + r.notes));
+            if (!r.verified) {
+                throw new GamePreparer.Problem(GamePreparer.Problem.Kind.BOOT_MISMATCH, "boot-linked.bin dari folder game tidak sama "
+                        + "dengan file versi 01.02 yang sudah diuji. Pastikan folder berisi game 01.02 yang tidak dimodifikasi.",
+                        String.join("; ", r.notes));
+            }
+            final File icon = new File(AppFiles.gameDir(), "sce_sys/icon0.png");
+            if (icon.isFile()) copy(icon, AppFiles.iconFile(this));
+        } catch (BootException e) {
+            throw new GamePreparer.Problem(GamePreparer.Problem.Kind.CORRUPT, "boot-linked.bin tidak bisa dibuat: " + e.getMessage(), null);
+        }
+    }
+
+    /** Our small boot files from the APK's assets, once per installed APK (BootFiles.installBundled). */
     private void refreshBundled() {
         if (!AppFiles.hasFileAccess()) return;
         long stamp;
@@ -227,177 +779,103 @@ public final class LauncherActivity extends Activity {
         }, "b4s:bundled").start();
     }
 
-    /** boot-linked.bin from /sdcard/B4S/CUSA01159 (a few seconds), on a worker thread. */
-    private void prepareBoot() {
-        if (working) return;
-        working = true;
-        workText = "starting...";
+    // --- playing --------------------------------------------------------------------------------------------
+
+    /** Play: the packages still there, the GPU notice (once per GPU), then the game. */
+    private void play() {
+        final GameSource s = GameSource.load(this);
+        busy = true;
         refresh();
         new Thread(() -> {
-            String result;
-            try {
-                BootFiles.installBundled(this, AppFiles.bootDir());
-                final BootLinker.Result r = BootFiles.generate(AppFiles.gameDir(), AppFiles.bootDir(), (step, percent) -> {
-                    workText = step + " (" + percent + "%)";
-                    runOnUiThread(this::refresh);
-                });
-                result = r.verified ? null : "made, but it is not the tested v1.02 file: " + TextUtils.join("; ", r.notes);
-            } catch (BootException e) {
-                result = e.getMessage();
-            } catch (IOException | RuntimeException e) {
-                result = "failed: " + e;
+            String missing = null;
+            if (s.kind() == GameSource.Kind.PACKAGES && s.mode == GamePreparer.MODE_READ) {
+                for (GameSource.Pkg p : new GameSource.Pkg[] {s.base(), s.update()}) {
+                    try (ParcelFileDescriptor pfd = p.open(this)) {
+                        if (pfd.getStatSize() != p.size) missing = p.name + " berubah ukuran sejak disiapkan.";
+                    } catch (IOException e) {
+                        missing = p.name + ": " + e.getMessage();
+                    }
+                    if (missing != null) break;
+                }
             }
-            final String problem = result;
-            runOnUiThread(() -> {
-                working = false;
-                workText = null;
+            final String gpu = DeviceInfo.gpuName(this);
+            final String problem = missing;
+            main.post(() -> {
+                busy = false;
                 refresh();
                 if (problem != null) {
-                    new android.app.AlertDialog.Builder(this).setTitle("Boot files").setMessage(problem)
-                            .setPositiveButton(android.R.string.ok, null).show();
+                    new Sheet(this, "File .pkg tidak ditemukan", problem + " Pilih file-nya lagi di tab Game, lalu siapkan ulang.")
+                            .action("Pilih File", null, true, false, this::pickPackages)
+                            .action("Tutup", null, false, false, null).show();
+                    return;
                 }
+                final String gpuProblem = DeviceInfo.gpuProblem(this, gpu);
+                final android.content.SharedPreferences prefs = AppFiles.prefs(this);
+                if (gpuProblem != null && !gpu.equals(prefs.getString("gpu_warned", null))) {
+                    prefs.edit().putString("gpu_warned", gpu).apply();
+                    new Sheet(this, "GPU ini mungkin tidak didukung", gpuProblem)
+                            .action("Tetap Main", null, true, false, this::launch)
+                            .action("Batal", null, false, false, null).show();
+                    return;
+                }
+                launch();
             });
-        }, "b4s:boot").start();
+        }, "b4s:play").start();
     }
 
-    /** game.log (and the run before) with a device header, to a chat or mail through the share sheet. */
-    private void shareLog() {
-        final File dir = LogProvider.shareDir(this);
-        dir.mkdirs();
-        final File[] old = dir.listFiles();
-        if (old != null) for (File f : old) f.delete();
-        final String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
-        final File out = new File(dir, "b4s-log-" + stamp + ".txt");
-        try (OutputStream o = new FileOutputStream(out)) {
-            final String header = "B4S-Android " + BuildConfig.VERSION_NAME + "\n"
-                    + "Device: " + android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL + " (" + android.os.Build.HARDWARE
-                    + ", " + (android.os.Build.VERSION.SDK_INT >= 31 ? android.os.Build.SOC_MODEL : "?") + "), Android " + android.os.Build.VERSION.RELEASE
-                    + " (API " + android.os.Build.VERSION.SDK_INT + ")\n"
-                    + "GPU driver: " + AppFiles.driverChoice(this) + ", resolution patch: "
-                    + AppFiles.PATCH_FILES[AppFiles.patchChoice(this)] + "\n\n";
-            o.write(header.getBytes(StandardCharsets.UTF_8));
-            for (File f : new File[] {AppFiles.gameLog(), new File(AppFiles.gameLog().getParentFile(), "game-prev.log")}) {
-                if (!f.isFile()) continue;
-                o.write(("===== " + f.getName() + " (" + f.length() + " bytes)\n").getBytes(StandardCharsets.UTF_8));
-                try (InputStream in = new FileInputStream(f)) {
-                    final byte[] buf = new byte[1 << 16];
-                    for (int n; (n = in.read(buf)) > 0; ) o.write(buf, 0, n);
-                }
-                o.write('\n');
-            }
-        } catch (IOException e) {
-            new android.app.AlertDialog.Builder(this).setTitle("Share log").setMessage("could not copy the log: " + e)
-                    .setPositiveButton(android.R.string.ok, null).show();
-            return;
-        }
-        final Uri uri = Uri.parse("content://" + LogProvider.AUTHORITY + "/" + out.getName());
-        final Intent send = new Intent(Intent.ACTION_SEND);
-        send.setType("text/plain");
-        send.putExtra(Intent.EXTRA_STREAM, uri);
-        send.putExtra(Intent.EXTRA_SUBJECT, "B4S-Android log " + stamp);
-        send.setClipData(android.content.ClipData.newRawUri(out.getName(), uri));
-        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        startActivity(Intent.createChooser(send, "Share the game log"));
+    private void launch() {
+        startActivity(new Intent(this, GameActivity.class));
     }
 
-    private View line(boolean ok, String what, String detail) {
-        final TextView t = text((ok ? "✓  " : "✗  ") + what + ": " + detail, 14, ok ? OK : BAD);
-        t.setPadding(0, dp(3), 0, dp(3));
-        return t;
-    }
-
-    private TextView text(String s, int sp, int color) {
-        final TextView t = new TextView(this);
-        t.setText(s);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
-        t.setTextColor(color);
-        return t;
-    }
-
-    private TextView header(String s) {
-        final TextView t = text(s, 16, ACCENT);
-        t.setTypeface(Typeface.DEFAULT_BOLD);
-        t.setPadding(0, dp(18), 0, dp(6));
-        return t;
-    }
-
-    private View choice(String label, String[] names, String key, int selected) {
-        final LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        final TextView t = text(label, 14, TEXT);
-        row.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        final Spinner spinner = new Spinner(this);
-        final ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, names);
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        spinner.setAdapter(adapter);
-        spinner.setSelection(selected);
-        spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override
-            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                AppFiles.prefs(LauncherActivity.this).edit().putInt(key, position).apply();
+    private void crashNotice(String what) {
+        final Sheet s = new Sheet(this, "Game tertutup tiba-tiba", what);
+        final String tail = AppFiles.hasFileAccess() ? AppFiles.logTail(6) : null;
+        if (tail != null) s.note(tail);
+        s.paragraph("Kirim log ke pengembang supaya bisa diperbaiki.");
+        s.action("Kirim Log", null, true, false, () -> LogShare.share(this));
+        if (!AppFiles.safeMode(this) && what.contains("crash")) {
+            s.action("Coba Mode Aman", "Main tanpa kode native (lebih lambat). Bisa dimatikan lagi di Pengaturan.", false, false, () -> {
+                AppFiles.prefs(this).edit().putBoolean("safe_mode", true).apply();
                 refresh();
-            }
-
-            @Override
-            public void onNothingSelected(AdapterView<?> parent) {
-            }
-        });
-        row.addView(spinner);
-        return row;
-    }
-
-    private View driverChoice() {
-        final List<String> values = new ArrayList<>();
-        final List<String> names = new ArrayList<>();
-        values.add(AppFiles.DRIVER_BUNDLED);
-        names.add("Bundled Turnip");
-        if (AppFiles.hasFileAccess()) {
-            for (File f : AppFiles.customDrivers()) {
-                values.add(f.getName());
-                names.add("driver/" + f.getName());
-            }
+            });
         }
-        values.add(AppFiles.DRIVER_SYSTEM);
-        names.add("Phone's own");
-        final String current = AppFiles.driverChoice(this);
-        final int at = Math.max(0, values.indexOf(current));
-        final LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.addView(text("GPU driver", 14, TEXT), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        final Spinner spinner = new Spinner(this);
-        final ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, names);
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        spinner.setAdapter(adapter);
-        spinner.setSelection(at);
-        spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override
-            public void onItemSelected(AdapterView<?> parent, View view, int position, long id) {
-                AppFiles.prefs(LauncherActivity.this).edit().putString("driver", values.get(position)).apply();
-                refresh();
-            }
-
-            @Override
-            public void onNothingSelected(AdapterView<?> parent) {
-            }
-        });
-        row.addView(spinner);
-        return row;
+        s.action("Tutup", null, false, false, null).show();
     }
 
-    private View toggle(String label, String key, boolean on) {
-        final Switch s = new Switch(this);
-        s.setText(label);
-        s.setTextColor(TEXT);
-        s.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
-        s.setChecked(on);
-        s.setPadding(0, dp(6), 0, dp(6));
-        s.setOnCheckedChangeListener((b, checked) -> AppFiles.prefs(this).edit().putBoolean(key, checked).apply());
-        return s;
+    // --- pieces ---------------------------------------------------------------------------------------------
+
+    ProgressBar progressBar() {
+        final ProgressBar bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setProgressTintList(ColorStateList.valueOf(Ui.ACCENT));
+        bar.setProgressBackgroundTintList(ColorStateList.valueOf(Ui.RAISED));
+        bar.setIndeterminateTintList(ColorStateList.valueOf(Ui.ACCENT));
+        bar.setMax(1000);
+        return bar;
     }
 
-    private int dp(int v) {
-        return Math.round(v * getResources().getDisplayMetrics().density);
+    boolean busy() {
+        return busy;
+    }
+
+    static void copy(File from, File to) throws IOException {
+        final File dir = to.getParentFile();
+        if (dir != null && !dir.isDirectory() && !dir.mkdirs()) throw new IOException("cannot create " + dir);
+        try (InputStream in = new FileInputStream(from); OutputStream o = new FileOutputStream(to)) {
+            final byte[] buf = new byte[1 << 16];
+            int n;
+            while ((n = in.read(buf)) > 0) o.write(buf, 0, n);
+        }
+    }
+
+    private static void closeQuietly(java.io.Closeable c) {
+        try {
+            if (c != null) c.close();
+        } catch (IOException ignored) {
+            // read-only
+        }
+    }
+
+    int dp(int v) {
+        return Ui.dp(this, v);
     }
 }

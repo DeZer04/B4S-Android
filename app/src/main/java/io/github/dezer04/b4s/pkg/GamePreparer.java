@@ -1,0 +1,454 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+package io.github.dezer04.b4s.pkg;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import io.github.dezer04.b4s.boot.BootException;
+import io.github.dezer04.b4s.boot.BootLinker;
+
+/**
+ * The launcher's "Siapkan game" step, without Android (tools/app/pkgtest runs it on the PC): the player's
+ * .pkg files are checked (title CUSA01159, the 01.02 update, fake-signed), boot-linked.bin is made from the
+ * game's eboot.bin and checked against the tested file, and the game is made playable in one of two ways:
+ * <ul>
+ * <li>{@link #MODE_READ}: straight from the packages. The index for the native reader (PkgIndex,
+ *     runtime/b4s/pkgfs.c) and a few small files (sce_sys/param.sfo, icon0.png, the menu movie target)
+ *     are written; nothing else is copied.</li>
+ * <li>{@link #MODE_EXTRACT}: the merged game folder unpacked once (~30 GB) to the game folder.</li>
+ * </ul>
+ * Add-ons (DLC) are unpacked either way, with a content profile that declares them. Messages for the player
+ * are in Indonesian ({@link Problem#getMessage()}); the log lines ({@link Listener#log}) are English.
+ * See docs/research/launcher-pkg.md.
+ */
+public final class GamePreparer {
+    public static final String TITLE_ID = BootLinker.TITLE_ID;
+    public static final String APP_VER = BootLinker.APP_VER;
+    public static final int MODE_READ = 0, MODE_EXTRACT = 1;
+    /** Raised when what a preparation writes changes: a game prepared by an older app is prepared again. */
+    public static final int VERSION = 1;
+    public static final String ROLE_BASE = "base", ROLE_UPDATE = "update", ROLE_DLC = "dlc";
+    /** The menus' movie render target (AppFiles.prepareMenuTargetMod patches a copy of it). */
+    public static final String MENU_TARGET = "nativePS4/movie/RenderTargetTexture_ps4.rtex";
+    /** sce_sys files the read mode copies next to the index (the loader reads param.sfo, the launcher the icon). */
+    static final String[] SMALL_FILES = {"sce_sys/param.sfo", "sce_sys/icon0.png", "sce_sys/pic1.png", MENU_TARGET};
+
+    private GamePreparer() {}
+
+    /** One chosen package: an open channel (positional reads; the caller closes it) and its display name. */
+    public static final class Input {
+        public final FileChannel channel;
+        public final String name;
+
+        public Input(FileChannel channel, String name) {
+            this.channel = channel;
+            this.name = name;
+        }
+    }
+
+    /** Where everything goes. */
+    public static final class Paths {
+        /** /sdcard/B4S/boot: boot-linked.bin (and the bundled files, installed by the caller). */
+        public File bootDir;
+        /** Read mode: the index and the folder of small files (--app0). */
+        public File indexFile, smallDir;
+        /** Extract mode: the game folder (/sdcard/B4S/CUSA01159). */
+        public File gameDir;
+        /** Add-ons: <dlcDir>/<content id>/; the profile that declares them (made from the bundled content-nodlc.bin). */
+        public File dlcDir, noDlcProfile, dlcProfile;
+        /** Scratch space (read mode: eboot.bin and the modules for BootLinker, ~26 MB, deleted after). */
+        public File tempDir;
+    }
+
+    /** Progress, on the preparing thread. */
+    public interface Listener {
+        /** @param step for the player (Indonesian); @param percent 0..100 */
+        void step(String step, int percent);
+
+        /** A line for prepare.log (English). */
+        void log(String line);
+    }
+
+    /** Why the game cannot be prepared; the message is for the player (Indonesian). */
+    public static final class Problem extends IOException {
+        private static final long serialVersionUID = 1L;
+
+        public enum Kind { NOT_PKG, RETAIL, CORRUPT, WRONG_GAME, WRONG_TYPE, WRONG_VERSION, MISSING, BOOT_MISMATCH, DISK_FULL, CANCELLED, IO }
+
+        public final Kind kind;
+        /** For the log: the technical cause (English), or null. */
+        public final String detail;
+
+        public Problem(Kind kind, String message, String detail) {
+            super(message);
+            this.kind = kind;
+            this.detail = detail;
+        }
+    }
+
+    /** What a chosen file is, and whether it fits (a mismatch is not an exception: {@link #problem}). */
+    public static final class Checked {
+        public final String name;
+        /** Null when the header could not be read. */
+        public final PkgInfo info;
+        /** {@link #ROLE_BASE}, {@link #ROLE_UPDATE}, {@link #ROLE_DLC}, or null. */
+        public final String role;
+        /** For the player (Indonesian); null: it fits. */
+        public final String problem;
+        public final Problem.Kind kind;
+
+        Checked(String name, PkgInfo info, String role, String problem, Problem.Kind kind) {
+            this.name = name;
+            this.info = info;
+            this.role = role;
+            this.problem = problem;
+            this.kind = kind;
+        }
+    }
+
+    /** Reads a package's header (a few KB, the fPKG keys included) and says what it is. */
+    public static Checked check(FileChannel ch, String name) {
+        final PkgInfo info;
+        try {
+            info = PkgReader.open(ch, name);
+        } catch (IOException e) {
+            final Problem p = problem(e, null);
+            return new Checked(name, null, null, p.getMessage(), p.kind);
+        }
+        final String title = info.title != null ? info.title : "";
+        if (!TITLE_ID.equals(info.titleId)) {
+            return new Checked(name, info, null, "Ini game lain: " + info.titleId + (title.isEmpty() ? "" : " (" + title + ")")
+                    + ". Yang dibutuhkan Sengoku Basara 4 Sumeragi versi Jepang, " + TITLE_ID + ".", Problem.Kind.WRONG_GAME);
+        }
+        if (info.isAddon()) return new Checked(name, info, ROLE_DLC, null, null);
+        if (info.isPatch()) {
+            if (!APP_VER.equals(info.appVersion)) {
+                return new Checked(name, info, null, "Ini update versi " + info.appVersion + ". Yang dibutuhkan update "
+                        + APP_VER + ": kode native dan patch game dibuat untuk versi " + APP_VER + ".", Problem.Kind.WRONG_VERSION);
+            }
+            return new Checked(name, info, ROLE_UPDATE, null, null);
+        }
+        if (info.category != null && !info.category.startsWith("gd")) {
+            return new Checked(name, info, null, "Jenis paket tidak dikenal (kategori " + info.category + ").", Problem.Kind.WRONG_TYPE);
+        }
+        return new Checked(name, info, ROLE_BASE, null, null);
+    }
+
+    /** What a preparation did, for the log and the launcher. */
+    public static final class Result {
+        public String bootSha256;
+        public PkgIndex.Summary index;
+        public long extractedBytes;
+        public final List<String> dlcLabels = new ArrayList<>();
+        public long millis;
+    }
+
+    /** Bytes the game folder needs unpacked (base and update merged), for the space shown before extracting. */
+    public static long gameBytes(Input base, Input update) throws Problem {
+        try (PkgFileSystem b = open(base); PkgFileSystem u = open(update)) {
+            long total = 0;
+            for (PkgNode n : new OverlayFs(b, u, false).allFiles()) total += n.size;
+            return total;
+        } catch (IOException e) {
+            throw problem(e, null);
+        }
+    }
+
+    /**
+     * Prepares the game (see the class comment). Runs for seconds (read mode) to many minutes (extract mode);
+     * call it off the main thread. Cancelling stops between steps and inside the unpacking (unpacked files are
+     * kept: the next run carries on).
+     */
+    public static Result prepare(Input base, Input update, List<Input> dlc, int mode, Paths p, Listener l,
+                                 AtomicBoolean cancel) throws Problem {
+        final long t0 = System.nanoTime();
+        final Result r = new Result();
+        final AtomicBoolean stop = cancel != null ? cancel : new AtomicBoolean();
+        if (base == null) throw new Problem(Problem.Kind.MISSING, "File game dasar (base game, " + TITLE_ID + ") belum dipilih.", null);
+        if (update == null) {
+            throw new Problem(Problem.Kind.MISSING, "File update " + APP_VER + " belum dipilih. Update ini wajib: kode native "
+                    + "dan patch game dibuat untuk versi " + APP_VER + ".", null);
+        }
+        l.step("Memeriksa file .pkg", 0);
+        PkgFileSystem b = null, u = null;
+        try {
+            b = open(base);
+            u = open(update);
+            expect(b.info(), ROLE_BASE, base.name);
+            expect(u.info(), ROLE_UPDATE, update.name);
+            l.log("base: " + b.info());
+            l.log("update: " + u.info());
+            for (String n : u.notes()) l.log("update layout: " + n);
+            final OverlayFs game = new OverlayFs(b, u, false);
+            cancelled(stop);
+
+            final File linked = new File(p.bootDir, BootLinker.OUTPUT_NAME);
+            mkdirs(p.bootDir);
+            final BootLinker.Result boot;
+            if (mode == MODE_EXTRACT) {
+                long need = 0;
+                for (PkgNode n : game.allFiles()) {
+                    final File have = new File(p.gameDir, n.path);
+                    need += Math.max(0, n.size - (have.isFile() ? have.length() : 0));
+                }
+                mkdirs(p.gameDir);
+                final long free = p.gameDir.getUsableSpace();
+                l.log(String.format(Locale.ROOT, "extract: %.2f GB to write, %.2f GB free in %s", need / 1e9, free / 1e9, p.gameDir));
+                if (need + (512L << 20) > free) throw diskFull(need + (512L << 20), free);
+                final PkgExtractor.Options o = new PkgExtractor.Options();
+                o.resume = true;
+                r.extractedBytes = PkgExtractor.extract(game, p.gameDir, (done, total, file) ->
+                        l.step(String.format(Locale.ROOT, "Mengekstrak game: %.1f dari %.1f GB", done / 1e9, total / 1e9),
+                                5 + (int) (80 * done / Math.max(1, total))), stop, o);
+                l.step("Membuat boot-linked.bin", 86);
+                boot = BootLinker.build(p.gameDir, linked, bootProgress(l, 86, 8));
+            } else {
+                final File src = new File(p.tempDir, "boot-input");
+                deleteTree(src);
+                for (String f : new String[] {"eboot.bin", "sce_module/libc.prx", "sce_module/libSceFios2.prx", "sce_sys/param.sfo"}) {
+                    copyOut(game, f, new File(src, f), true);
+                }
+                l.step("Membuat boot-linked.bin", 10);
+                try {
+                    boot = BootLinker.build(src, linked, bootProgress(l, 10, 40));
+                } finally {
+                    deleteTree(src);
+                }
+            }
+            r.bootSha256 = boot.sha256;
+            l.log("boot-linked.bin: " + boot.size + " bytes, sha256 " + boot.sha256 + (boot.verified ? " (the tested v1.02 file)" : "")
+                    + ", " + boot.timings);
+            if (!boot.verified) {
+                for (String n : boot.notes) l.log("boot: " + n);
+                throw new Problem(Problem.Kind.BOOT_MISMATCH, "boot-linked.bin yang dibuat dari game ini tidak sama dengan file "
+                        + "versi " + APP_VER + " yang sudah diuji (SHA-256 " + boot.sha256.substring(0, 16) + "…). Biasanya eboot.bin "
+                        + "di update-nya sudah diubah (mod) atau rusak. Pakai update " + APP_VER + " yang asli (fPKG).",
+                        String.join("; ", boot.notes));
+            }
+            cancelled(stop);
+
+            if (mode == MODE_READ) {
+                l.step("Membuat indeks file game", 55);
+                final List<PkgFileSystem> layers = Arrays.asList(b, u);
+                r.index = PkgIndex.write(game, layers, p.indexFile);
+                l.log("index: " + r.index);
+                deleteTree(p.smallDir);
+                for (String f : SMALL_FILES) copyOut(game, f, new File(p.smallDir, f), false);
+            }
+            cancelled(stop);
+
+            // Add-ons: unpacked whatever the mode (small next to the game), declared in a content profile.
+            mkdirs(p.dlcDir);
+            for (int i = 0; dlc != null && i < dlc.size(); i++) {
+                final Input d = dlc.get(i);
+                l.step("Menyiapkan DLC " + (i + 1) + " dari " + dlc.size(), 70 + 20 * i / dlc.size());
+                try (PkgFileSystem fs = open(d)) {
+                    expect(fs.info(), ROLE_DLC, d.name);
+                    final String id = fs.info().contentId;
+                    final File out = new File(p.dlcDir, id);
+                    final PkgExtractor.Options o = new PkgExtractor.Options();
+                    o.resume = true;
+                    final long bytes = PkgExtractor.extract(fs, out, null, stop, o);
+                    r.dlcLabels.add(id.length() >= 36 ? id.substring(20, 36) : id);
+                    l.log("dlc: " + fs.info() + " -> " + out + " (" + bytes + " bytes)");
+                }
+            }
+            writeDlcProfile(p, r.dlcLabels, l);
+
+            // Hook: a shader prewarm step goes here (docs/research/launcher-pkg.md, "Later: shader prewarm").
+            // TODO: build the pipeline cache from a seed list before the first start; nothing is done yet.
+            l.step("Selesai", 100);
+            r.millis = (System.nanoTime() - t0) / 1000000;
+            l.log("prepared in " + r.millis + " ms");
+            return r;
+        } catch (BootException e) {
+            l.log("boot: " + e.kind + ": " + e.getMessage());
+            throw bootProblem(e);
+        } catch (IOException e) {
+            l.log("failed: " + e);
+            throw problem(e, null);
+        } finally {
+            closeQuietly(b);
+            closeQuietly(u);
+        }
+    }
+
+    private static PkgFileSystem open(Input in) throws IOException {
+        return PkgFileSystem.open(in.channel, in.name, 64);
+    }
+
+    private static void expect(PkgInfo info, String role, String name) throws Problem {
+        final Checked c = checkInfo(info, name);
+        if (c.problem != null) throw new Problem(c.kind, name + ": " + c.problem, null);
+        if (!role.equals(c.role)) {
+            final String what = ROLE_BASE.equals(role) ? "game dasar (base game)" : ROLE_UPDATE.equals(role) ? "update " + APP_VER : "DLC";
+            throw new Problem(Problem.Kind.WRONG_TYPE, name + " bukan " + what + ".", null);
+        }
+    }
+
+    private static Checked checkInfo(PkgInfo info, String name) {
+        if (!TITLE_ID.equals(info.titleId)) {
+            return new Checked(name, info, null, "ini game lain (" + info.titleId + ").", Problem.Kind.WRONG_GAME);
+        }
+        if (info.isAddon()) return new Checked(name, info, ROLE_DLC, null, null);
+        if (info.isPatch()) {
+            return APP_VER.equals(info.appVersion) ? new Checked(name, info, ROLE_UPDATE, null, null)
+                    : new Checked(name, info, null, "update versi " + info.appVersion + ", yang dibutuhkan " + APP_VER + ".",
+                    Problem.Kind.WRONG_VERSION);
+        }
+        return new Checked(name, info, ROLE_BASE, null, null);
+    }
+
+    private static BootLinker.Progress bootProgress(Listener l, int from, int span) {
+        return (step, percent) -> l.step("Membuat boot-linked.bin", from + span * percent / 100);
+    }
+
+    /** A file of the merged game to disk (folders made); optional ones may be missing. */
+    private static void copyOut(PkgFs game, String path, File out, boolean required) throws IOException {
+        final PkgNode n = game.stat(path);
+        if (n == null || n.isDirectory()) {
+            if (required) throw new Problem(Problem.Kind.CORRUPT, path + " tidak ada di dalam game. File .pkg-nya tidak lengkap.", null);
+            return;
+        }
+        mkdirs(out.getParentFile());
+        try (InputStream in = game.openStream(n); OutputStream o = new FileOutputStream(out)) {
+            final byte[] buf = new byte[1 << 20];
+            int k;
+            while ((k = in.read(buf)) > 0) o.write(buf, 0, k);
+        }
+    }
+
+    /**
+     * The content profile with the add-ons (BBCONT02: the bundled content-nodlc.bin's six values, the count
+     * in the last, then 20 bytes per add-on: its 16-character label, 4 zero bytes; runtime/b4s/loader.c).
+     * Without add-ons the old profile is removed (the game uses content-nodlc.bin).
+     */
+    static void writeDlcProfile(Paths p, List<String> labels, Listener l) throws IOException {
+        if (labels.isEmpty()) {
+            if (p.dlcProfile.exists() && !p.dlcProfile.delete()) throw new Problem(Problem.Kind.IO, "Tidak bisa menghapus " + p.dlcProfile, null);
+            return;
+        }
+        final byte[] head = Files.readAllBytes(p.noDlcProfile.toPath());
+        if (head.length < 32 || !new String(head, 0, 8, StandardCharsets.US_ASCII).equals("BBCONT02")) {
+            throw new Problem(Problem.Kind.IO, "content-nodlc.bin tidak valid.", null);
+        }
+        final byte[] out = Arrays.copyOf(head, 32 + 20 * labels.size());
+        final int n = labels.size();
+        out[28] = (byte) n;
+        out[29] = (byte) (n >>> 8);
+        out[30] = 0;
+        out[31] = 0;
+        for (int i = 0; i < n; i++) {
+            final byte[] label = labels.get(i).getBytes(StandardCharsets.US_ASCII);
+            System.arraycopy(label, 0, out, 32 + 20 * i, Math.min(16, label.length));
+        }
+        try (OutputStream o = new FileOutputStream(p.dlcProfile)) {
+            o.write(out);
+        }
+        l.log("content profile: " + n + " add-on(s) " + labels + " -> " + p.dlcProfile);
+    }
+
+    private static Problem diskFull(long need, long free) {
+        return new Problem(Problem.Kind.DISK_FULL, String.format(Locale.ROOT, "Ruang penyimpanan tidak cukup: butuh %.1f GB, "
+                + "tersedia %.1f GB. Kosongkan ruang, atau pakai mode Baca langsung dari .pkg (tidak perlu ruang tambahan).",
+                need / 1e9, free / 1e9), null);
+    }
+
+    /** A package error as a message for the player. */
+    public static Problem problem(IOException e, String name) {
+        if (e instanceof Problem) return (Problem) e;
+        final String who = name != null ? name + ": " : "";
+        if (e instanceof PkgException) {
+            final PkgException pe = (PkgException) e;
+            switch (pe.kind) {
+                case NOT_PKG:
+                    return new Problem(Problem.Kind.NOT_PKG, who + (String.valueOf(e.getMessage()).contains("PS3")
+                            ? "ini .pkg PS3/PS Vita, bukan PS4." : "bukan file .pkg PS4."), e.getMessage());
+                case NOT_FAKE:
+                    return new Problem(Problem.Kind.RETAIL, who + "PKG ini terenkripsi (PKG retail/asli PSN), jadi tidak bisa "
+                            + "dibaca. Pakai PKG fake-signed (fPKG) dari game milikmu sendiri.", e.getMessage());
+                case CORRUPT:
+                    return new Problem(Problem.Kind.CORRUPT, who + "file rusak atau belum selesai diunduh/disalin. Salin ulang "
+                            + "file .pkg-nya.", e.getMessage());
+                case DISK_FULL:
+                    return new Problem(Problem.Kind.DISK_FULL, who + "ruang penyimpanan penuh.", e.getMessage());
+                case CANCELLED:
+                    return new Problem(Problem.Kind.CANCELLED, "Dibatalkan.", null);
+                case UNSUPPORTED:
+                    return new Problem(Problem.Kind.CORRUPT, who + "isi .pkg ini tidak dikenali (" + e.getMessage() + ").", e.getMessage());
+                default:
+                    break;
+            }
+        }
+        return new Problem(Problem.Kind.IO, who + "gagal membaca atau menulis file: " + e.getMessage(), String.valueOf(e));
+    }
+
+    private static Problem bootProblem(BootException e) {
+        switch (e.kind) {
+            case OUT_OF_MEMORY:
+                return new Problem(Problem.Kind.IO, "Memori tidak cukup untuk membuat boot-linked.bin (butuh ~80 MB). Tutup "
+                        + "aplikasi lain lalu coba lagi.", e.getMessage());
+            case ENCRYPTED:
+                return new Problem(Problem.Kind.RETAIL, "eboot.bin di dalam .pkg masih terenkripsi. Pakai fPKG dari dump yang "
+                        + "sudah didekripsi.", e.getMessage());
+            case WRONG_VERSION:
+                return new Problem(Problem.Kind.WRONG_VERSION, "Versi game bukan " + APP_VER + ". Pilih update " + APP_VER + ".",
+                        e.getMessage());
+            case WRONG_GAME:
+                return new Problem(Problem.Kind.WRONG_GAME, "Ini bukan " + TITLE_ID + ".", e.getMessage());
+            case MISSING_FILE:
+                return new Problem(Problem.Kind.CORRUPT, "File game tidak lengkap: " + e.getMessage(), e.getMessage());
+            case IO:
+                return new Problem(Problem.Kind.IO, "Gagal menulis boot-linked.bin: " + e.getMessage(), e.getMessage());
+            default:
+                return new Problem(Problem.Kind.CORRUPT, "File game tidak seperti yang diharapkan: " + e.getMessage(), e.getMessage());
+        }
+    }
+
+    private static void cancelled(AtomicBoolean stop) throws Problem {
+        if (stop.get()) throw new Problem(Problem.Kind.CANCELLED, "Dibatalkan.", null);
+    }
+
+    private static void mkdirs(File d) throws Problem {
+        if (d != null && !d.isDirectory() && !d.mkdirs() && !d.isDirectory()) {
+            throw new Problem(Problem.Kind.IO, "Tidak bisa membuat folder " + d + ".", null);
+        }
+    }
+
+    /** Deletes a folder and everything in it (no-op when missing). */
+    public static void deleteTree(File f) {
+        if (f == null || !f.exists()) return;
+        final File[] kids = f.isDirectory() ? f.listFiles() : null;
+        if (kids != null) for (File k : kids) deleteTree(k);
+        //noinspection ResultOfMethodCallIgnored
+        f.delete();
+    }
+
+    private static void closeQuietly(PkgFileSystem fs) {
+        if (fs == null) return;
+        try {
+            fs.close();
+        } catch (IOException ignored) {
+            // read-only
+        }
+    }
+
+    /** The package roles in a list of checked files: the first base, the first update, every add-on. */
+    public static List<Checked> usable(List<Checked> all) {
+        final List<Checked> out = new ArrayList<>();
+        for (Checked c : all) if (c.problem == null && c.role != null) out.add(c);
+        return Collections.unmodifiableList(out);
+    }
+}
