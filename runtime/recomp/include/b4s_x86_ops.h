@@ -1710,4 +1710,60 @@ B4S_X87FN void b4s_x87_fldenv(B4SX87 *x, uint64_t ea)
         if (((env[2] >> (2 * p)) & 3) != 3) x->ftw |= (uint8_t)(1u << p);
 }
 
+/* Segment selectors (mov r/m, sreg) and fxsave as this runtime's FEX produces them, so the generated code
+ * writes what FEX would (libc getcontext 0x1593cd0 saves both; its escapes made FEX record the escape's
+ * return marker as the context's rip, ABI 3). FEX (third_party/FEX, OpcodeDispatcher) reads the thread's
+ * cs_idx/ss_idx/ds_idx/es_idx, which b4s/cpu_fex.cpp sets to cs = DEFAULT_USER_CS << 3 = 0x30 and leaves 0,
+ * and gives 0 for fs/gs in 64-bit mode. B4S_FXSAVE_HOST=1 (the x86 difftest host, through the out dir's
+ * cflags.txt) gives a Linux x86-64 process's values instead (cs 0x33, ss 0x2b). */
+#if defined(B4S_FXSAVE_HOST) && B4S_FXSAVE_HOST
+#define B4S_SEL_CS 0x33
+#define B4S_SEL_SS 0x2b
+#else
+#define B4S_SEL_CS 0x30
+#define B4S_SEL_SS 0
+#endif
+#define B4S_SEL_DS 0
+#define B4S_SEL_ES 0
+#define B4S_SEL_FS 0
+#define B4S_SEL_GS 0
+
+/* fxsave / fxsave64 (OpDispatchBuilder::FXSaveOp): FCW, FSW (with TOP and C0..C3), the abridged FTW,
+ * FIP (FEX's x87 FIP, which it records only with JITFeatures ENABLEX87FIP: 0; 4 bytes without REX.W, 8
+ * with), ST0..ST7 in logical order in 16-byte slots (bytes 10..15 zero: FEX stores its zero-extended
+ * 128-bit register), MXCSR & 0xFFC0 and MXCSR_MASK 0xFFC0 (FEX keeps FZ, RC, the masks and DAZ),
+ * XMM0..XMM15. FEX leaves byte 5, FOP, FCS, FDP, FDS and bytes 416..511 as they were. B4S_FXSAVE_HOST: as
+ * an x86 CPU writes it with FOP/FIP/FDP clear (after FNINIT, no x87 instruction since): bytes 5..23 zero,
+ * MXCSR as is, MXCSR_MASK 0xFFFF. */
+/* not B4S_X87FN: no cold (optsize) for code that copies B4SVec (see B4S_COLD_MODE) */
+static __attribute__((unused, noinline)) void b4s_fxsave(const B4SX87 *x, uint32_t mxcsr, const B4SVec *xmm,
+                                                          uint64_t ea, int rexw)
+{
+    uint8_t head[32];
+    memset(head, 0, sizeof(head));
+    memcpy(head + 0, &x->fcw, 2);
+    memcpy(head + 2, &x->fsw, 2);
+    head[4] = x->ftw;
+#if defined(B4S_FXSAVE_HOST) && B4S_FXSAVE_HOST
+    (void)rexw;
+    uint32_t mx[2] = {mxcsr, 0xffffu};
+    memcpy(head + 24, mx, 8);
+    B4S_STU(ea, head, 32);
+#else
+    const uint64_t fip = 0;
+    B4S_STU(ea, head, 5);                 /* FCW, FSW, FTW */
+    B4S_STU(ea + 8, fip, rexw ? 8 : 4);   /* FIP */
+    uint32_t mx[2] = {mxcsr & 0xffc0u, 0xffc0u};
+    B4S_STU(ea + 24, mx, 8);
+#endif
+    const int top = (x->fsw >> 11) & 7;
+    for (int i = 0; i < 8; i++) {
+        uint8_t slot[16];
+        memset(slot, 0, sizeof(slot));
+        memcpy(slot, x->r[(top + i) & 7], 10);
+        B4S_STU(ea + 32 + 16 * (uint64_t)i, slot, 16);
+    }
+    for (int i = 0; i < 16; i++) B4S_STU(ea + 160 + 16 * (uint64_t)i, xmm[i].u8, 16);
+}
+
 #endif

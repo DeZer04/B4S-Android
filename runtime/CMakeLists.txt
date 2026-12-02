@@ -55,6 +55,7 @@ add_library(b4s_core STATIC
   b4s/perf_android.c b4s/label_wait.c
   b4s/recomp_bridge.cpp b4s/recomp_bridge.S # static recompilation: B4S_RECOMP (docs/research/recomp-bridge.md)
   b4s/ndraw_stats.cpp # B4S_NDRAW_STATS (docs/research/ndraw-native-feasibility.md, Phase 1)
+  b4s/diag_22690.cpp # B4S_DIAG_22690: near-miss telemetry for the all7d crash (LIFT, 2026-12-03)
   b4s/pkgfs.c # the game read straight from its .pkg files: B4S_PKG_INDEX (docs/research/launcher-pkg.md)
   b4s/gpu_stall.c) # "GPU macet": waits for the GPU over 3 s, noted for the launcher
 target_include_directories(b4s_core PUBLIC b4s pcport)
@@ -62,7 +63,7 @@ target_include_directories(b4s_core PRIVATE recomp/include)
 target_link_libraries(b4s_core PUBLIC fexcore z)
 # The bridge calls b4s_ndraw_init through a weak reference (its tests leave ndraw_stats.cpp out), which alone
 # does not pull the object out of the archive.
-target_link_options(b4s_core INTERFACE "LINKER:--undefined=b4s_ndraw_init")
+target_link_options(b4s_core INTERFACE "LINKER:--undefined=b4s_ndraw_init" "LINKER:--undefined=b4s_diag_init")
 
 # The PC port's runtime sources (probe.c, the x86 loader, is replaced by b4s/loader.c).
 file(GLOB B4S_PCPORT CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/pcport/*.c)
@@ -122,7 +123,9 @@ if(B4S_APP)
   add_subdirectory(${SDL3_SOURCE} ${CMAKE_BINARY_DIR}/SDL3 EXCLUDE_FROM_ALL)
   add_subdirectory(${ADRENOTOOLS_SOURCE} ${CMAKE_BINARY_DIR}/adrenotools EXCLUDE_FROM_ALL)
 
-  add_library(b4s_main SHARED b4s/app_android.c b4s/loader.c b4s/vk_driver.c $<TARGET_OBJECTS:pcport>)
+  add_library(b4s_main SHARED b4s/app_android.c b4s/loader.c b4s/vk_driver.c
+    b4s/shader_prepare.c # the launcher's shader preparation (JNI ShaderPrepare.nativePrepare)
+    $<TARGET_OBJECTS:pcport>)
   set_target_properties(b4s_main PROPERTIES OUTPUT_NAME main)
   target_include_directories(b4s_main PRIVATE pcport b4s ${SDL3_INCLUDE} ${B4S_ROOT}/third_party/deps/Vulkan-Headers/include)
   target_compile_definitions(b4s_main PRIVATE _GNU_SOURCE B4S_ANDROID=1 B4S_APP=1 B4S_ADRENOTOOLS=1)

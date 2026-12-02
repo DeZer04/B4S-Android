@@ -96,6 +96,8 @@ int b4s_recomp_bridge_wrap(uint64_t image_offset, void (*wrapper)(struct B4SReco
 /* b4s/ndraw_stats.cpp: B4S_NDRAW_STATS / B4S_NDRAW_DUMP (docs/research/ndraw-native-feasibility.md, Phase 1);
  * b4s_recomp_bridge_init calls it once at its end, module loaded or not (weak: the bridge tests leave it out). */
 void b4s_ndraw_init(void) __attribute__((weak));
+/* b4s/diag_22690.cpp: B4S_DIAG_22690 near-miss telemetry, after b4s_ndraw_init (weak, as that one). */
+void b4s_diag_init(void) __attribute__((weak));
 
 /* Implemented in cpu_fex.cpp (kept out of b4s_cpu.h, which every runtime file includes): HLE imports
  * called from recompiled native code instead of through the stub's syscall.

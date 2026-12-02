@@ -106,6 +106,20 @@ def align_check(L, i, op, nbytes):
             f'c->rip = {img(i.a)}; b4s_recomp_escape(c, {img(i.a)}); return; }} ']
 
 
+@handler('fxsave', 'fxsave64')
+def h_fxsave(L, i):
+    """fxsave m512 (b4s_x86_ops.h b4s_fxsave: the image FEX writes on this runtime). #GP on a misaligned
+    address: the runtime raises it."""
+    m = i.ops[0]
+    if m.t != 'm':
+        raise Unsupported('fxsave operand')
+    L.info['writes_mem'] = True
+    xs = ', '.join(L.xr(k) for k in range(16))
+    L.emit(*align_check(L, i, m, 16),
+           f'{{ const B4SVec b4s_xs_[16] = {{{xs}}}; '
+           f'b4s_fxsave(B4S_X87_STATE(c), c->mxcsr, b4s_xs_, {L.ea(m)}, {1 if i.m == "fxsave64" else 0}); }}')
+
+
 @handler('vmovaps', 'vmovups', 'vmovapd', 'vmovupd', 'vmovdqa', 'vmovdqu', 'vmovntps', 'vmovntdq',
          'vmovntpd', 'vlddqu', 'vmovntdqa')
 def h_vmov(L, i):

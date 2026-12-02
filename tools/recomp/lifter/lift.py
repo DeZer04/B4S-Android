@@ -58,13 +58,21 @@ def _init(eboot, image, emitted, starts, exit_flags, model=None, hot=frozenset()
 
 def _summary_batch(funcs):
     """Phase 1 of --exit-flags auto: per function (flags read from its entry state, [(call target or -1,
-    flags read after the call)], tail-jump targets, indirect tail jumps)."""
-    dec, ctx = _G['dec'], _G['ctx']
+    flags read after the call)], tail-jump targets, indirect tail jumps). funcs: (start, end), or for a
+    patched variant (start, end, patched bytes, meta): summarized from its own bytes under the original's
+    start, so the model takes the union of both (the bridge may run either)."""
+    dec, ctx, read = _G['dec'], _G['ctx'], _G['read']
     ctx.summary = True
     out = []
-    for s, e in funcs:
+    for item in funcs:
+        s, e = item[0], item[1]
         try:
-            f = dec.function(s, e)
+            fdec = dec
+            ctx.runtime_imm = {}
+            if len(item) > 2:
+                fdec = decode.Decoder(_overlay_reader(read, s, item[2]))
+                ctx.runtime_imm = (item[3] or {}).get('runtime_imm', {})
+            f = fdec.function(s, e)
             L = emit.FuncLifter(f, ctx)
             L.build()
             entry, calls = L.summary()
@@ -112,12 +120,18 @@ def flag_model(summaries, resolve=lambda t: t, data_ptrs=frozenset()):
     addr_taken = set(data_ptrs)
     for x in summaries:
         addr_taken.update(x[7])
-    pushf_only = {x[0] for x in summaries if x[8]}
-    passes = {x[0]: [(resolve(t) if t >= 0 else t, m) for t, m in x[9]] for x in summaries if x[9]}
+    # a variant summarizes under its original's start: everything below merges by start (union)
+    pushf_only = {x[0] for x in summaries if x[8]} - {x[0] for x in summaries if x[1] and not x[8]}
+    passes = collections.defaultdict(list)
+    for x in summaries:
+        passes[x[0]] += [(resolve(t) if t >= 0 else t, m) for t, m in x[9]]
     # calls through import stubs: the module function behind the stub
     summaries = [(s, er, [(resolve(t) if t >= 0 else t, p) for t, p in calls], [resolve(t) for t in tj], nind)
                  for s, er, calls, tj, nind, *_ in summaries]
-    entry_reads = {s: er for s, er, _, _, _ in summaries if er}
+    entry_reads = {}
+    for s, er, _, _, _ in summaries:
+        if er:
+            entry_reads[s] = entry_reads.get(s, 0) | er
     ret_need = collections.defaultdict(int)
     ind_post = 0
     for s, _, calls, _, _ in summaries:
@@ -129,7 +143,9 @@ def flag_model(summaries, resolve=lambda t: t, data_ptrs=frozenset()):
     if ind_post:   # an indirect call site reads flags after the call: every function may be the callee
         for s, *_ in summaries:
             ret_need[s] |= ind_post
-    tails = {s: tj for s, _, _, tj, _ in summaries if tj}
+    tails = collections.defaultdict(list)
+    for s, _, _, tj, _ in summaries:
+        tails[s] += tj
     ind_tail_need = 0
     changed = True
     while changed:
@@ -484,7 +500,9 @@ def main():
         tm = time.time()
         with mp.Pool(jobs, _init, (a.eboot, a.image, emitted, starts, False)) as pool:
             summaries = []
-            for res in pool.imap_unordered(_summary_batch, [g for g in groups]):
+            work = [g for g in groups]
+            work += [[(s, e, vbytes, meta)] for (s, _), (e, vbytes, _, meta) in sorted(variants.items())]
+            for res in pool.imap_unordered(_summary_batch, work):
                 summaries.extend(res)
         resolve, data_ptrs = lambda t: t, frozenset()
         if a.image:

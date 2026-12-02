@@ -21,7 +21,8 @@ python3 -I tools/recomp/lifter/lift.py --eboot eboot.bin [--image boot-linked.bi
                               materialized only at the calls/returns/tail jumps where someone reads them
                               (whole program: import stubs followed to the module function, entry reads
                               propagated through calls/tail jumps that get the entry flags unchanged,
-                              returns through tail jumps; indirect calls take the union over functions
+                              returns through tail jumps; patched variants summarized too and merged with
+                              their original; indirect calls take the union over functions
                               whose address is taken, i.e. in relocations/bindings or a rip-relative
                               lea, without pushf-only readers). Exits to unknown code (unresolved
                               indirect jmp, non-local rsp switch) do not count as readers in this model
@@ -42,6 +43,7 @@ python3 -I tools/recomp/lifter/lift.py --eboot eboot.bin [--image boot-linked.bi
                               the bytes up to that immediate only (b4s_recomp_variants size) and loads the
                               immediate from the image (b4s_ldu64), so the call reaches the stub through
                               b4s_recomp_call, which the bridge runs as an HLE call
+    --no-label-variants       leave the B4S_LABEL_SLEEP waits out of --loader-variants (A/B: as before all7c)
     --emitted-scope selected|all   all: direct calls use g_<target> for every eboot function (link the full set)
 python3 -I tools/recomp/lifter/hotset.py --eboot eboot.bin --manifest build/recomp/all/manifest.jsonl \
     --image boot-linked.bin --seeds fexcalls.txt --out hot.txt jitprof-<pid>.txt
@@ -151,8 +153,14 @@ b4s_x86_ops.h is exact 80-bit: precision and rounding control, denormals, tinine
 IE/DE/ZE/OE/UE/PE, stack faults with tags, the x87 NaN rules. Checked bit for bit against the real x87
 (i7-10870H): 0 mismatches in 1,000,000 random cases per operation, results + status word.
 
+Native since all7f: `fxsave`/`fxsave64` (`b4s_fxsave`) and `mov r/m, sreg` with the values this runtime's FEX
+produces (cs 0x30, ss 0, MXCSR & 0xFFC0, MXCSR_MASK 0xFFC0, FIP 0, FOP/FDP untouched; `-DB4S_FXSAVE_HOST=1`, set
+through the out dir's cflags.txt for the x86 difftest, gives a Linux process's values instead). libc getcontext
+0x1593cd0 has no escape left, so it records its real return address (under the ABI 3 escape it recorded the
+runtime's return marker).
+
 Escapes left: traps (ud2, hlt, int: fatal anyway), MMX, system instructions (in/out/cli/sti/iret/retf),
-segment registers, fxsave/fxrstor, x87 transcendentals (fsin/fcos/fptan/fpatan/f2xm1/fyl2x...), the other
+loads of segment registers, fxrstor, x87 transcendentals (fsin/fcos/fptan/fpatan/f2xm1/fyl2x...), the other
 x87 constants (fldpi...), fbld/fbstp, fsave/frstor, enter, xlatb, rcl/rcr, AVX2 forms.
 
 ## Patched variants (`--patches`)

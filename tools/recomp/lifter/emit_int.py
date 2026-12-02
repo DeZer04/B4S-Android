@@ -28,8 +28,12 @@ def gpr_op(op):
     return op.t == 'r' and op.reg[0] == 'g'
 
 
+SEGMENT_SELECTORS = {'cs': 'B4S_SEL_CS', 'ss': 'B4S_SEL_SS', 'ds': 'B4S_SEL_DS', 'es': 'B4S_SEL_ES',
+                     'fs': 'B4S_SEL_FS', 'gs': 'B4S_SEL_GS'}
+
+
 def check_int_ops(i):
-    for o in i.ops:
+    for o in (i if isinstance(i, list) else i.ops):
         if o.t == 'r' and o.reg[0] != 'g':
             raise Unsupported(f'register {o.reg[1]}')
         if o.t == '?':
@@ -49,8 +53,17 @@ def ptr(T, ea):
 # -- moves ------------------------------------------------------------------------------------------------
 @handler('mov', 'movabs')
 def h_mov(L, i):
-    check_int_ops(i)
     d, s = i.ops
+    if s.t == 'r' and s.reg[0] is None and s.reg[1] in SEGMENT_SELECTORS:
+        # mov r/m, sreg: the selector the runtime's FEX thread holds (b4s_x86_ops.h B4S_SEL_*)
+        if d.t == 'm':
+            L.info['writes_mem'] = True
+            L.emit(f'b4s_stu16({L.ea(d)}, {SEGMENT_SELECTORS[s.reg[1]]});')
+            return
+        check_int_ops(i.ops[:1])
+        L.emit(L.wr(d, f'(uint64_t){SEGMENT_SELECTORS[s.reg[1]]}', d.size * 8))
+        return
+    check_int_ops(i)
     w = d.size * 8
     L.emit(L.wr(d, L.rd(s, w)))
     if d.t == 'r' and d.reg[1] == RSP and w == 64:

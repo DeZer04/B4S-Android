@@ -212,6 +212,54 @@ player's device, or on the player's own PC. It never goes into git or the APK.
 - The SRT walker buffer (one per process, written by translation and by cache loads) now takes a lock (flatten_extended_userdata_pass.cpp), so parallel translation cannot interleave walker code.
 - A start that crashes during parallel translation leaves `recipe.attempt = "<id> parallel"`. The next start then translates one shader at a time, so the serial attempt marker can name the bad shader.
 
+### Implemented: `runtime/b4s/shader_prepare.c` (libmain)
+
+**C API.** `b4s_shader_prepare(game_root, cache_dir, out_dir, flags, summary, size)` (shader_prepare.h).
+
+| Output file | Content |
+|---|---|
+| `recipe.zip` | the cache's `*.meta` + `*.key`, stored; kept when the cache has none or nothing newer |
+| `recipe.programs` | the programs the cache has SPIR-V for (`<pgm>_<perm>_v9.spv` names) |
+| `gcn_shaders.bin` | BBGCN002 of those programs (or all, flag 1) |
+| `gcn_shaders.stamp` | archives' names and sizes plus the program list; nothing is rebuilt while it matches (flag 2 forces) |
+
+- Reads `nativePS4/sa/PS4/*.arc` through pkgfs when it is active, else from `game_root`.
+- 4 threads share one dedup table.
+
+**JNI** (exported from libmain, checked with llvm-nm):
+
+```java
+package io.github.dezer04.b4s;
+final class ShaderPrepare {   // to be added by the main session; no UI
+    /** One-line summary, "error: ..." on failure. Seconds of work: call it off the UI thread. */
+    static native String nativePrepare(String gameRoot, String pkgIndex, String pkgSources,
+                                       String cacheDir, String outDir, int flags);
+}
+```
+
+**How to call it:**
+- **Arguments:**
+  - `gameRoot`: the extracted game folder (`/sdcard/B4S/CUSA01159`), or `""` for a .pkg install.
+  - `pkgIndex` / `pkgSources`: the values GameActivity puts into `B4S_PKG_INDEX` / `B4S_PKG_FDS`, with fds valid in the calling process, or `""`.
+  - `cacheDir`: `files/gpu/cache/CUSA01159`, or `files/gpu-system/...` for the system driver.
+  - `outDir`: `files/shaders`.
+  - `flags`: 0.
+- **Where:** in the game process, in GameActivity before the loader starts (libmain is already loaded there), on a background thread. Calling from the launcher's own process instead means `System.loadLibrary("main")` there; check first that libmain's load-time constructors are harmless in that process.
+- **Afterwards:** when both files exist, set `BB_SHADER_RECIPE=files/shaders/recipe.zip` and `BB_GCN_SHADERS=files/shaders/gcn_shaders.bin`. Set `BB_WARMUP_THREADS=4` once measured.
+- **Before a GPU driver switch:** call it once with the old driver's `cacheDir`, so the recipe keeps what that driver knew.
+
+**Tests (rn4qsla; host build `-DB4S_NO_PKGFS -DB4S_SHADER_PREPARE_MAIN` with a CLI `main`; the game's 100 archives):**
+- **All mode:** 64,899 programs, 179.2 MB.
+  - Byte-identical to `spk_pack.py`'s pack.
+  - 2.8 s on 4 threads (9.4 s on 1), 430 MB peak.
+- **Second run:** "pack current" via the stamp.
+- **Simulated player cache** (the PC recipe's 2,655 `.meta` + 487 `.key`, plus a `.spv` name per translated permutation):
+  - `recipe.zip`: 3,142 files, 23 MB stored.
+  - `recipe.programs`: 2,503 programs.
+  - Subset pack: 4.8 MB in 2.5 s.
+  - `b4s-shaderc` on the helper's own `recipe.zip` + pack translates 2,578 ok. The 77 without SPIR-V are "missing", as expected.
+- **Phone estimate:** ~7 s from the folder; more through pkgfs (AES-XTS + zlib of the archives).
+
 ## Interface with DRAW (nDraw native front end)
 - **Agreed key:** code hash (the OrbShdr hash) + stage + InputLayout elements + IRO; no guest pointers.
 - The translator already gives everything except the slot-addressed layout: the per-permutation resource lists (`Info::buffers/images/samplers` with their sharp locations), the user-data mask, and the vertex attributes from the fetch data.

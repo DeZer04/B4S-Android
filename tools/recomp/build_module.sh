@@ -17,6 +17,7 @@
 #            (OpcodeDispatcher IsNonTSOReg: base rsp = no TSO); 1: acquire/release. Default 0 when the
 #            headers keep rbp-based frame locals apart (B4S_LDF/B4S_STF, lifter v4+), else 1 (lifter v3 put
 #            them into B4S_LDS too, and a frame variable another thread writes needs acquire loads).
+#   RELR     android: 1 (default) packs the relative relocations as DT_RELR (API 30+), 0 keeps .rela.dyn
 #   MARCH    android -march (default armv8.2-a like the runtime; armv8.2-a+rcpc makes the TSO loads LDAPR,
 #            cheaper than LDAR and what FEX uses where the cores have RCpc, as the X6's A78/A55 do)
 #   RECOMP_INC    the contract headers (b4s_recomp.h, the lifter's b4s_x86_ops.h; default runtime/recomp/include)
@@ -88,6 +89,9 @@ android)
   CC=("$BIN/clang" --target=aarch64-linux-android30)
   ARCH=(-march="${MARCH:-armv8.2-a}")
   LINK=(-fuse-ld=lld -Wl,-z,max-page-size=16384)
+  # RELR=1 (default): the ~51k R_AARCH64_RELATIVE relocations of b4s_recomp_table & co. packed as DT_RELR
+  # (bionic loads it from API 30, the module's target), 1.2 MB less in the module; RELR=0 keeps .rela.dyn.
+  [ "${RELR:-1}" = 1 ] && LINK+=(-Wl,--pack-dyn-relocs=relr)
   STRIP=$BIN/llvm-strip
   NM=$BIN/llvm-nm
   ;;
