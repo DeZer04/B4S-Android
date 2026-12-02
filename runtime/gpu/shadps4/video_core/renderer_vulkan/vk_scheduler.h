@@ -29,6 +29,7 @@
 #include "video_core/renderer_vulkan/vk_breadcrumbs.h"
 #include "video_core/renderer_vulkan/vk_resource_pool.h"
 #include "video_core/renderer_vulkan/vk_semaphore.h"
+#include "video_core/renderer_vulkan/vk_rec.h"
 #include "video_core/renderer_vulkan/vk_tbr.h"
 
 namespace tracy {
@@ -746,7 +747,7 @@ private:
 struct SubmitStats {
     std::atomic<u64> submits{0}, copy_wait_ns{0}, lock_ns{0}, submit_ns{0}, max_submit_ns{0};
     std::atomic<u64> other_submits{0}, other_lock_ns{0}, other_submit_ns{0};
-    std::atomic<u64> present_ns{0}, max_present_ns{0};
+    std::atomic<u64> present_ns{0}, max_present_ns{0}, present_wait_ns{0};
     std::atomic<u64> recorder_commands_ns{0}, recorder_ordered_ns{0}, recorder_idle_ns{0};
     std::atomic<u64> early{0}, early_draws{0};
 };
@@ -1013,8 +1014,16 @@ public:
     /// WaitHostCopies() covers it.
     template <typename Func>
     void RecordHostCopy(Func&& copy) {
-        RecordOrdered([copy = std::forward<Func>(copy), this, seq = ++host_copies_issued] {
+        RecordOrdered<false>([copy = std::forward<Func>(copy), this, seq = ++host_copies_issued] {
             copy();
+            // B4S BB_REC_NOTIFY: in the recording thread's ordered loop the completion is published
+            // with a release store and checked against wake_at once for the chunk (AnnounceCopies):
+            // a seq_cst store and load here drained every copy's write-combined staging stores.
+            if (copies_in_batch.load(std::memory_order_relaxed)) {
+                host_copies_done.store(seq, std::memory_order_release);
+                copies_unannounced.store(seq, std::memory_order_relaxed);
+                return;
+            }
             host_copies_done.store(seq, std::memory_order_seq_cst);
             // WaitHostCopies sleeps on it until its target: waking it for every copy (thousands a
             // frame) cost it a clock read and a futex round trip each (19 % of the GPU thread).
@@ -1047,13 +1056,24 @@ public:
 
     /// Whether BeginRendering(state) would start a new render pass.
     [[nodiscard]] bool WillBeginRendering(const RenderState& state) const {
-        return !(is_rendering && (render_state == state || ContinuesPass(state)));
+        return !(is_rendering && (render_state == state || ContinuesPass(state) ||
+                                  ClearsInsidePass(state)));
+    }
+
+    /// B4S (BB_TBR_CLEARATT): BeginRendering(state) would clear inside the open pass.
+    [[nodiscard]] bool ClearsInsidePass(const RenderState& state) const {
+        if (!is_rendering || !Tbr::ClearAttachments() || !HasClears(state) ||
+            WithoutClears(render_state) != WithoutClears(state)) {
+            return false;
+        }
+        InPassClears clears;
+        return BuildInPassClears(state, clears);
     }
 
     /// B4S (BB_TBR_MERGE): the open pass, begun with a clear, goes on for `state`: the same
     /// attachments without a clear (the clear is done; a new begin would store and load them).
     [[nodiscard]] bool ContinuesPass(const RenderState& state) const {
-        return is_rendering && Tbr::MergeClears() && !HasClears(state) &&
+        return is_rendering && (Tbr::MergeClears() || cleared_inside) && !HasClears(state) &&
                WithoutClears(render_state) == WithoutClears(state);
     }
 
@@ -1066,7 +1086,7 @@ public:
     /// B4S (BB_FRAME_STATS): where the GPU waits for work (SubmitStats, above the class).
     static inline SubmitStats submit_stats;
     /// Prints the "Submit:" line when 5 s have passed (the game's submitting thread).
-    static void ReportSubmitStats();
+    void ReportSubmitStats();
 
     /// Returns the current command buffer tick.
     [[nodiscard]] u64 CurrentTick() const noexcept {
@@ -1184,7 +1204,9 @@ private:
     /// all segments: the guest sees its fences no earlier than in 0.2. Fences signalled ahead of
     /// the queued recording coincided with frequent guest heap corruption (guest offset
     /// 0x263b8e7: 3 of 4 soak runs instead of none).
-    template <typename Func>
+    /// `Announce` (BB_REC_NOTIFY): the task first runs AnnounceCopies, so a GPU command thread waiting
+    /// for the copies before it is woken before a slower task (a submission); host copies pass false.
+    template <bool Announce = true, typename Func>
     void RecordOrdered(Func&& func) {
         ProducerScope producer{*this, "RecordOrdered"};
         if (OrderedInline()) {
@@ -1196,7 +1218,18 @@ private:
             func();
             return;
         }
-        auto command = [func = std::forward<Func>(func)](vk::CommandBuffer) mutable { func(); };
+        if (Announce && Rec::BatchNotify()) {
+            PushOrdered([this, func = std::forward<Func>(func)](vk::CommandBuffer) mutable {
+                AnnounceCopies();
+                func();
+            });
+            return;
+        }
+        PushOrdered([func = std::forward<Func>(func)](vk::CommandBuffer) mutable { func(); });
+    }
+
+    template <typename Command>
+    void PushOrdered(Command&& command) {
         if (!OrderedChunk().Push(std::move(command))) {
             auto full = AcquireChunk();
             ordered_chunk.swap(full);
@@ -1264,6 +1297,16 @@ private:
     /// B4S (BB_TBR_STATS): why the open pass is ending (EndRendering(reason)), why the last one
     /// ended and where; the counters of the game's scheduler (the presenter's is not counted).
     Tbr::PassEnd pass_end_reason = Tbr::PassEnd::Other;
+    /// BB_TBR_CLEARATT: the open pass's clear state came from a clear recorded inside it (the next
+    /// plain draws continue the pass, as BB_TBR_MERGE does after a clear that began it).
+    bool cleared_inside = false;
+    /// Records the clears of `new_state` inside the open pass when every cleared aspect is writable
+    /// there; false: the caller ends the pass and begins it again with the clears as load ops.
+    bool ClearInsidePass(const RenderState& new_state);
+    using InPassClears = boost::container::static_vector<vk::ClearAttachment, 9>;
+    /// The clears of `new_state` as clear attachments; false when a cleared aspect's layout is not
+    /// writable (or nothing is cleared).
+    static bool BuildInPassClears(const RenderState& new_state, InPassClears& clears);
     Tbr::PassEnd last_end_reason = Tbr::PassEnd::Other;
     void* last_end_caller = nullptr;
     struct TbrStats;
@@ -1302,6 +1345,23 @@ private:
     u64 host_copies_issued = 0;
     std::atomic<u64> host_copies_done{0};
     std::atomic<u64> host_copies_wake_at{~0ull}; ///< the lowest target of the WaitHostCopies sleepers
+    /// B4S BB_REC_NOTIFY: the recording thread runs ordered chunks (copies publish with a release
+    /// store), and the last copy whose wake check is still to be made (AnnounceCopies).
+    std::atomic<bool> copies_in_batch{false};
+    std::atomic<u64> copies_unannounced{0};
+    void AnnounceCopies() {
+        const u64 seq = copies_unannounced.load(std::memory_order_relaxed);
+        if (seq == 0) {
+            return;
+        }
+        copies_unannounced.store(0, std::memory_order_relaxed);
+        // Pairs with the waiter's seq_cst store of wake_at and seq_cst load of done (C++20 fence
+        // rules): either this load sees its target or its load sees the copies' done stores.
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        if (seq >= host_copies_wake_at.load(std::memory_order_relaxed)) {
+            host_copies_done.notify_all();
+        }
+    }
     std::mutex host_copy_wait_mutex;              ///< sleepers joining and leaving (sets wake_at)
     u32 host_copy_waiters = 0;
     /// Host copy sources by 64 KiB granule in a direct-mapped table: a slot is pending while its

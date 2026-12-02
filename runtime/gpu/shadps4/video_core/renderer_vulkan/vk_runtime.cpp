@@ -113,6 +113,7 @@ void Runtime::TickFrame() {
 
 void Runtime::CopyBuffer(const VideoCore::Buffer* src, const VideoCore::Buffer* dst,
                          std::span<const vk::BufferCopy> copies) {
+    Tbr::NotePassUpload(scheduler.IsRendering());
     scheduler.EndRendering(Tbr::PassEnd::BufferCopy);
 
     // engine: many regions (HLE copy shaders) are tracked as one bounding range per buffer:
@@ -163,6 +164,7 @@ void Runtime::CopyBuffer(const VideoCore::Buffer* src, const VideoCore::Buffer* 
 }
 
 void Runtime::FillBuffer(const VideoCore::Buffer* dst, u64 offset, u64 size, u32 value) {
+    Tbr::NotePassUpload(scheduler.IsRendering());
     scheduler.EndRendering(Tbr::PassEnd::BufferWrite);
 
     if (IsBufferAccessed(dst, offset, size, true)) {
@@ -182,6 +184,7 @@ void Runtime::CopyFromGuestChunk(vk::Buffer src, const VideoCore::Buffer* dst,
     if (copies.empty()) {
         return;
     }
+    Tbr::NotePassUpload(scheduler.IsRendering());
     scheduler.EndRendering(Tbr::PassEnd::BufferCopy);
     bool needs_flush = false;
     for (const auto& copy : copies) {
@@ -204,6 +207,7 @@ void Runtime::UpdateBuffer(const VideoCore::Buffer* dst, u64 offset, std::span<c
     if (data.empty()) {
         return;
     }
+    Tbr::NotePassUpload(scheduler.IsRendering());
     scheduler.EndRendering(Tbr::PassEnd::BufferWrite);
     if (IsBufferAccessed(dst, offset, data.size(), true)) {
         FlushBarriers();
@@ -221,6 +225,7 @@ void Runtime::UpdateBuffer(const VideoCore::Buffer* dst, u64 offset, std::span<c
 }
 
 void Runtime::InlineData(VideoCore::Buffer* dst, u64 offset, u32 value) {
+    Tbr::NotePassUpload(scheduler.IsRendering());
     scheduler.EndRendering(Tbr::PassEnd::BufferWrite);
 
     if (IsBufferAccessed(dst, offset, sizeof(value), true)) {

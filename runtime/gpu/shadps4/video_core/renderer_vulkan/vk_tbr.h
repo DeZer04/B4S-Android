@@ -9,10 +9,22 @@
 //   BB_TBR_BARRIER=1  no image barrier between reads in one layout once the reads are visible (a
 //                     read-only depth attachment that is also sampled: one barrier, not one per draw).
 //   BB_TBR_STATS=1    every 5 s: render passes per frame, why passes were begun again, load/store ops,
-//                     barriers (diagnostics only).
+//                     barriers, which bindings' uploads ended passes (diagnostics only).
+//   BB_TBR_HOIST=1    a draw's vertex stream whose guest memory the CPU has written (the game's per-frame
+//                     vertex buffers) is bound from only the bytes its vertex indices can reach: copied
+//                     into the stream ring when small (a host copy: no vkCmdCopyBuffer, no barrier, so
+//                     the render pass goes on), otherwise synchronized for that part alone. A V# of the
+//                     dynamic vertex buffer reaches to its end, and every draw uploaded that whole rest.
+//   BB_TBR_DEPTHRW=1  a draw that does not write depth keeps the writable depth view and layout when it does
+//                     not sample the depth image (its writes are off in the dynamic state): toggling depth
+//                     writes no longer changes the view and layout, so it no longer begins a new pass.
+//   BB_TBR_CLEARATT=1 a clear of the open pass's attachments is vkCmdClearAttachments inside the pass
+//                     instead of ending it and beginning it again with LOAD_OP_CLEAR; the draws after it
+//                     continue the pass.
 
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -55,6 +67,40 @@ inline bool Stats() {
     return on;
 }
 
+inline bool DepthWritable() {
+    static const bool on = Detail::Flag(
+        "BB_TBR_DEPTHRW", "depth attachments keep the writable view and layout unless sampled");
+    return on;
+}
+
+inline bool ClearAttachments() {
+    static const bool on = Detail::Flag(
+        "BB_TBR_CLEARATT", "clears of the open pass's attachments are recorded inside the pass");
+    return on;
+}
+
+inline bool Hoist() {
+    static const bool on = Detail::Flag(
+        "BB_TBR_HOIST", "CPU-written vertex streams bound from the bytes the draw reads (no "
+                        "upload inside the render pass)");
+    return on;
+}
+
+/// What the buffer being obtained is for (BB_TBR_STATS: which uploads end render passes). Set by
+/// the GPU command thread around its ObtainBuffer calls.
+enum class Upload : u8 { Other, Vertex, Index, Shader, Indirect, Count };
+inline constexpr const char* UploadNames[] = {"other", "vertex", "index", "shader buffers",
+                                              "indirect args"};
+inline std::atomic<u8> upload_origin{0};
+struct UploadScope {
+    explicit UploadScope(Upload what) {
+        upload_origin.store(u8(what), std::memory_order_relaxed);
+    }
+    ~UploadScope() {
+        upload_origin.store(0, std::memory_order_relaxed);
+    }
+};
+
 /// Why a render pass ended (BB_TBR_STATS): the reason of the end before a pass that begins again
 /// with the same attachments says what split it.
 enum class PassEnd : u8 {
@@ -88,10 +134,27 @@ inline std::atomic<u64> elided_barriers{0};   ///< image barriers BB_TBR_BARRIER
 inline std::atomic<u64> widened_barriers{0};  ///< barriers it widened to earlier reads
 inline std::atomic<u64> feedback_draws{0};    ///< draws sampling their own color attachment
 inline std::atomic<u64> image_clears{0};      ///< Runtime::ClearImage (could be a load op)
+/// Buffer copies/updates recorded while a render pass was open (they end it), by Upload kind.
+inline std::array<std::atomic<u64>, u32(Upload::Count)> pass_uploads{};
+/// BB_TBR_HOIST: vertex streams bound from their reachable bytes: copied into the stream ring, or
+/// synchronized in the arena for that part alone; and the bytes the old path would have synced.
+inline std::atomic<u64> streams_ring{0}, streams_arena{0}, streams_skipped_bytes{0};
+/// New passes on the same images as the open one, without a clear (a depth-write or stencil toggle
+/// changes the depth view and layout); clears recorded inside the pass (BB_TBR_CLEARATT).
+inline std::atomic<u64> image_flips{0}, clears_in_pass{0};
 
 inline void Count(std::atomic<u64>& counter, u64 n = 1) {
     if (Stats()) {
         counter.fetch_add(n, std::memory_order_relaxed);
+    }
+}
+
+/// A buffer copy or update about to end the open render pass (`rendering`), by upload kind.
+inline void NotePassUpload(bool rendering) {
+    if (rendering && Stats()) {
+        const u8 origin = upload_origin.load(std::memory_order_relaxed);
+        pass_uploads[origin < u32(Upload::Count) ? origin : 0].fetch_add(1,
+                                                                        std::memory_order_relaxed);
     }
 }
 

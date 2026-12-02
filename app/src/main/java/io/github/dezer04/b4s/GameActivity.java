@@ -115,6 +115,12 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         setenv("BB_GPU_USER_DIR", gpuDir.getPath());
         // The last run's GPU stall note (b4s/gpu_stall.c), read by the launcher when that run ended.
         if (new File(getFilesDir(), "gpu_stall.txt").delete()) Log.i(TAG, "old GPU stall note removed");
+        // B4S, 2026-12-02: the run after one that stalled the GPU records breadcrumbs (vk_breadcrumbs.cpp;
+        // env.txt still decides, it comes last).
+        if (new File(CrashReport.dir(this), CrashReport.BREADCRUMBS_NEXT_RUN).delete()) {
+            setenv("BB_BREADCRUMBS", "1");
+            Log.i(TAG, "GPU breadcrumbs on for this run (the last one stalled the GPU)");
+        }
         // The recompiled game code (tools/recomp/build_module.sh), when the APK carries it as librecomp.so:
         // the game's functions run natively, under FEX only what the module leaves out. env.txt can point
         // B4S_RECOMP at another module or turn it off (B4S_RECOMP=none).

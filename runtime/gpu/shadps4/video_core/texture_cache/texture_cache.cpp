@@ -1195,7 +1195,9 @@ void TextureCache::RefreshImage(Image& image) {
         return;
     }
 
-    scheduler.EndRendering();
+    // B4S (BB_TBR_STATS): the "other" end at libmain+0xb67088 in the 2026-12-02 Osaka run was most
+    // likely this one (inferred: once a frame, like the one CPU-written texture uploaded a frame).
+    scheduler.EndRendering(Vulkan::Tbr::PassEnd::ImageUpload);
 
     const auto [in_buffer, in_offset] =
         buffer_cache.ObtainBufferForImage(image.info.guest_address, image.info.guest_size);

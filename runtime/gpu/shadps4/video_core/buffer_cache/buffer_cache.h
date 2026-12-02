@@ -76,6 +76,8 @@ public:
     /// Read-only bindings up to this size are copied into a stream buffer (bbport: public for
     /// the draw pipeline's constant ring).
     static constexpr u64 STREAM_THRESHOLD = 128_KB;
+    /// B4S (BB_TBR_HOIST): how far ObtainReadPart may skip the stream ring ahead after a wrap.
+    static constexpr u64 STREAM_PAD_MAX = 16_MB;
 
     explicit BufferCache(const Vulkan::Instance& instance, Vulkan::Scheduler& scheduler,
                          Vulkan::Runtime& runtime, AmdGpu::Liverpool* liverpool,
@@ -126,6 +128,15 @@ public:
     [[nodiscard]] std::pair<const Buffer*, u64> ObtainBuffer(VAddr device_addr, u32 size,
                                                              bool is_written,
                                                              bool is_texel_buffer = false);
+
+    /// B4S (BB_TBR_HOIST): a read-only binding at `base` of which only [lo, hi) is read (a vertex
+    /// stream: the bytes its vertex indices can reach). Bound where `base` would be: the returned
+    /// offset is that of `base`, the bytes before `lo` are not set. The part is copied into the
+    /// stream ring by a host copy (no transfer command, no barrier: the render pass goes on) when
+    /// the CPU has modified it, it is small and the GPU has not written it; otherwise it is
+    /// synchronized in the arena for that part alone. nullopt: the caller takes ObtainBuffer.
+    [[nodiscard]] std::optional<std::pair<const Buffer*, u64>> ObtainReadPart(VAddr base, u64 lo,
+                                                                            u64 hi, bool& in_ring);
 
     /// Attempts to obtain a buffer without modifying the cache contents.
     [[nodiscard]] std::pair<const Buffer*, u64> ObtainBufferForImage(VAddr device_addr, u32 size);

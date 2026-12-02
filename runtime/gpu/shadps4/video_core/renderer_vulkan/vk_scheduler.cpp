@@ -225,6 +225,16 @@ void Scheduler::BeginRendering(const RenderState& new_state) {
         }
         return;
     }
+    // B4S (BB_TBR_CLEARATT): a clear of the open pass's attachments (same views, layouts and size)
+    // goes inside the pass; render_state takes the clear state, as after a pass begun with it.
+    if (is_rendering && Tbr::ClearAttachments() && HasClears(new_state) &&
+        WithoutClears(render_state) == WithoutClears(new_state) && ClearInsidePass(new_state)) {
+        render_state = new_state;
+        cleared_inside = true;
+        Tbr::Count(Tbr::clears_in_pass);
+        return;
+    }
+    cleared_inside = false;
     // engine: a cut of the command stream (MaybeSplit) closed this render pass; it continues
     // in the next command buffer without clearing its attachments again.
     const bool resume = resume_rendering && !is_rendering && render_state == new_state;
@@ -356,10 +366,84 @@ void Scheduler::EndRendering() {
         TbrNoteEnd(pass_end_reason, __builtin_return_address(0));
     }
     pass_end_reason = Tbr::PassEnd::Other;
+    cleared_inside = false;
     CarrySuspend(true);
     is_rendering = false;
     Record([](vk::CommandBuffer cmdbuf) { cmdbuf.endRendering(); });
     CarryResume(false);
+}
+
+bool Scheduler::BuildInPassClears(const RenderState& new_state, InPassClears& clears) {
+    using L = vk::ImageLayout;
+    const auto color_writable = [](L layout) {
+        return layout == L::eColorAttachmentOptimal || layout == L::eGeneral ||
+               layout == L::eAttachmentFeedbackLoopOptimalEXT;
+    };
+    const auto depth_writable = [](L layout) {
+        return layout == L::eDepthStencilAttachmentOptimal || layout == L::eDepthAttachmentOptimal ||
+               layout == L::eDepthAttachmentStencilReadOnlyOptimal || layout == L::eGeneral;
+    };
+    const auto stencil_writable = [](L layout) {
+        return layout == L::eDepthStencilAttachmentOptimal ||
+               layout == L::eDepthReadOnlyStencilAttachmentOptimal ||
+               layout == L::eStencilAttachmentOptimal || layout == L::eGeneral;
+    };
+    clears.clear();
+    for (u32 i = 0; i < new_state.num_color_attachments && i < new_state.color_attachments.size();
+         ++i) {
+        const auto& cb = new_state.color_attachments[i];
+        if (!cb.is_clear || !cb.image_view) {
+            continue;
+        }
+        if (!color_writable(cb.image_layout)) {
+            return false;
+        }
+        clears.push_back({
+            .aspectMask = vk::ImageAspectFlagBits::eColor,
+            .colorAttachment = i,
+            .clearValue = vk::ClearValue{.color = vk::ClearColorValue{.uint32 = cb.clear_value}},
+        });
+    }
+    const auto& db = new_state.depth_stencil_attachment;
+    vk::ImageAspectFlags depth_aspects{};
+    if (db.has_depth && db.depth_clear) {
+        if (!depth_writable(db.image_layout)) {
+            return false;
+        }
+        depth_aspects |= vk::ImageAspectFlagBits::eDepth;
+    }
+    if (db.has_stencil && db.stencil_clear) {
+        if (!stencil_writable(db.image_layout)) {
+            return false;
+        }
+        depth_aspects |= vk::ImageAspectFlagBits::eStencil;
+    }
+    if (depth_aspects) {
+        clears.push_back({
+            .aspectMask = depth_aspects,
+            .clearValue = vk::ClearValue{.depthStencil = vk::ClearDepthStencilValue{
+                                             .depth = std::bit_cast<float>(db.clear_value[0]),
+                                             .stencil = db.clear_value[1]}},
+        });
+    }
+    return !clears.empty();
+}
+
+bool Scheduler::ClearInsidePass(const RenderState& new_state) {
+    InPassClears clears;
+    if (!BuildInPassClears(new_state, clears)) {
+        return false;
+    }
+    // The whole render area and every layer, as the load op would clear it.
+    const vk::ClearRect rect = {
+        .rect = {.offset = {0, 0}, .extent = {new_state.width, new_state.height}},
+        .baseArrayLayer = 0,
+        .layerCount = new_state.num_layers,
+    };
+    Record([clears, rect](vk::CommandBuffer cmdbuf) {
+        cmdbuf.clearAttachments(u32(clears.size()), clears.data(), 1, &rect);
+    });
+    return true;
 }
 
 void Scheduler::TbrNoteBegin(Tbr::PassEnd after, bool resume, u32 clears, u32 stores_skipped) {
@@ -418,6 +502,26 @@ void Scheduler::TbrNoteBegin(Tbr::PassEnd after, bool resume, u32 clears, u32 st
                 per_frame(outside[0] - s.outside[0]), per_frame(outside[1] - s.outside[1]),
                 per_frame(outside[2] - s.outside[2]), per_frame(outside[3] - s.outside[3]),
                 per_frame(outside[4] - s.outside[4]), per_frame(outside[5] - s.outside[5]));
+    // Which bindings' uploads ended passes, and BB_TBR_HOIST's vertex parts.
+    {
+        std::string uploads;
+        for (u32 i = 0; i < Tbr::pass_uploads.size(); ++i) {
+            char part[64];
+            std::snprintf(part, sizeof(part), "%s%s %.1f", i ? ", " : "", Tbr::UploadNames[i],
+                          per_frame(Tbr::pass_uploads[i].exchange(0, std::memory_order_relaxed)));
+            uploads += part;
+        }
+        std::printf("TBR: buffer uploads inside a pass per frame: %s; vertex streams bound from "
+                    "their part (BB_TBR_HOIST): %.1f copied into the ring, %.1f synced in the "
+                    "arena, %.2f MB/frame left unsynced; new passes on the open pass's images "
+                    "without a clear %.1f (BB_TBR_DEPTHRW); clears inside passes %.1f "
+                    "(BB_TBR_CLEARATT)\n",
+                    uploads.c_str(), per_frame(Tbr::streams_ring.exchange(0)),
+                    per_frame(Tbr::streams_arena.exchange(0)),
+                    per_frame(Tbr::streams_skipped_bytes.exchange(0)) / 1e6,
+                    per_frame(Tbr::image_flips.exchange(0)),
+                    per_frame(Tbr::clears_in_pass.exchange(0)));
+    }
     // The sizes with the most passes begun again (the shadow maps, the 960x540 passes).
     std::vector<std::pair<u64, u32>> sizes;
     for (const auto& [size, counts] : s.by_size) {
@@ -1075,8 +1179,20 @@ void Scheduler::RecorderThread(std::stop_token stoken, u32 index) {
                                                     std::memory_order_relaxed);
         }
         if (!ordered.empty()) {
+            // B4S BB_REC_NOTIFY: copies in these chunks publish with a release store; the wake
+            // check runs after each chunk (and before any other ordered task: RecordOrdered).
+            const bool batch_notify = Rec::BatchNotify();
+            if (batch_notify) {
+                copies_in_batch.store(true, std::memory_order_relaxed);
+            }
             for (auto& task : ordered) {
                 task->Execute({});
+                if (batch_notify) {
+                    AnnounceCopies();
+                }
+            }
+            if (batch_notify) {
+                copies_in_batch.store(false, std::memory_order_relaxed);
             }
             if (stats) {
                 submit_stats.recorder_ordered_ns.fetch_add(ns_since(busy_since),
@@ -1440,6 +1556,7 @@ void Scheduler::SubmitAsync(SubmitInfo& info) {
 void Scheduler::ReportSubmitStats() {
     static auto since = std::chrono::steady_clock::now();
     static u32 frame = BbStats::frame_number.load(std::memory_order_relaxed);
+    static u64 copies_seen = host_copies_issued;
     const auto now = std::chrono::steady_clock::now();
     if (now - since < std::chrono::seconds(5)) {
         return;
@@ -1459,17 +1576,25 @@ void Scheduler::ReportSubmitStats() {
     const double other = per_frame(s.other_submits);
     const double other_lock = ms(s.other_lock_ns), other_submit = ms(s.other_submit_ns);
     const double present = ms(s.present_ns);
+    const double present_wait = ms(s.present_wait_ns);
     const double max_present = double(s.max_present_ns.exchange(0)) / 1e6;
     const double commands = ms(s.recorder_commands_ns), ordered = ms(s.recorder_ordered_ns),
                  idle = ms(s.recorder_idle_ns);
-    std::printf("Submit: %.1f/frame (BB_EARLY_SUBMIT %.1f, after %.0f draws each); per frame: copies "
-                "waited %.2f ms, queue lock %.2f ms, vkQueueSubmit %.2f ms (max %.2f); presenter: "
-                "%.1f submissions, lock %.2f ms, vkQueueSubmit %.2f ms, present %.2f ms (max "
-                "%.2f); recording thread: commands %.1f ms, ordered tasks %.1f ms (copies, "
-                "signals, submissions), waiting for work %.1f ms\n",
+    const double copies = double(host_copies_issued - copies_seen) / frames;
+    copies_seen = host_copies_issued;
+    const double inputs = per_frame(Rec::vertex_inputs);
+    const double inputs_skipped = per_frame(Rec::vertex_inputs_skipped);
+    std::printf("Submit: %.1f/frame (BB_EARLY_SUBMIT %.1f, after %.0f draws each); per frame: "
+                "copies waited %.2f ms, queue lock %.2f ms, vkQueueSubmit %.2f ms (max %.2f); "
+                "presenter: %.1f submissions, lock %.2f ms, vkQueueSubmit %.2f ms, waited for the "
+                "frame %.2f ms (BB_PRESENT_UNLOCKED), present %.2f ms (max %.2f); recording "
+                "thread: commands %.1f ms, ordered tasks %.1f ms (submissions %.1f ms, the rest "
+                "%.0f guest copies and the signals), waiting for work %.1f ms; vertex inputs "
+                "recorded %.0f, skipped %.0f (BB_REC_DEDUP)\n",
                 submits, early, early > 0 ? early_draws / early : 0.0, copy_wait, lock, submit,
-                max_submit, other, other_lock, other_submit, present, max_present, commands,
-                ordered, idle);
+                max_submit, other, other_lock, other_submit, present_wait, present, max_present,
+                commands, ordered, copy_wait + lock + submit, copies, idle, inputs,
+                inputs_skipped);
     std::fflush(stdout);
 }
 

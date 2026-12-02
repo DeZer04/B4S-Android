@@ -1151,13 +1151,46 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     // Present to swapchain.
     const u64 latency_id = !is_reusing_frame && is_game_frame ? frame->latency_id : 0;
     LowLatency::WatchGpu(latency_id, frame->ready_semaphore, frame->ready_tick);
+    // B4S (BB_PRESENT_UNLOCKED=1): vkQueuePresentKHR took 13 ms in menus and 30-50 ms in battle on
+    // the Poco X6 (Turnip) under Scheduler::submit_mutex, which the game's submissions need too
+    // (the recording thread waited 8-41 ms a frame for it: 2026-12-02 man2). With a queue of its
+    // own (the graphics family has two or more) the present takes only its own lock. Otherwise
+    // the frame's GPU work is waited for here first (present_done, the blit after the frame),
+    // outside the lock: the present then has nothing left to wait for on the GPU (inferred: it
+    // waited for the frame inside the driver), and the lock is held for the call alone.
+    static const bool unlocked = [] {
+        const char* env = std::getenv("BB_PRESENT_UNLOCKED");
+        return env && env[0] == '1';
+    }();
+    const bool own_queue = unlocked && instance.HasSeparatePresentQueue();
+    if (unlocked && !own_queue) {
+        const auto wait_start = std::chrono::steady_clock::now();
+        (void)instance.GetDevice().waitForFences(frame->present_done, VK_TRUE,
+                                                 std::numeric_limits<u64>::max());
+        if (BbStats::enabled) {
+            Scheduler::submit_stats.present_wait_ns.fetch_add(
+                u64((std::chrono::steady_clock::now() - wait_start).count()),
+                std::memory_order_relaxed);
+        }
+    }
     {
-        std::scoped_lock submit_lock{Scheduler::submit_mutex};
+        static std::mutex present_queue_mutex; // the present queue of its own
+        std::unique_lock submit_lock{Scheduler::submit_mutex, std::defer_lock};
+        std::unique_lock queue_lock{present_queue_mutex, std::defer_lock};
+        if (own_queue) {
+            queue_lock.lock();
+        } else {
+            submit_lock.lock();
+        }
         LowLatency::PresentStart(latency_id);
         // B4S (BB_FRAME_STATS): time in vkQueuePresentKHR, under the lock the game's submissions
         // need too ("Submit:" line).
         const auto present_start = std::chrono::steady_clock::now();
         if (!swapchain.Present(latency_id) && window.GetWidth() != 0 && window.GetHeight() != 0) {
+            // Recreate waits for the device to go idle: every queue, the graphics one included.
+            if (!submit_lock.owns_lock()) {
+                submit_lock.lock();
+            }
             swapchain.Recreate(window.GetWidth(), window.GetHeight());
         }
         if (BbStats::enabled) {

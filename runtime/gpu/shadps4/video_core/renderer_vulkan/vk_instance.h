@@ -90,6 +90,11 @@ public:
         return graphics_queue;
     }
 
+    /// B4S (BB_PRESENT_UNLOCKED): presents go to a queue of their own (no Scheduler::submit_mutex).
+    bool HasSeparatePresentQueue() const {
+        return separate_present_queue;
+    }
+
     vk::Queue GetPresentQueue() const {
         return present_queue;
     }
@@ -609,6 +614,7 @@ private:
     std::string vendor_name;
     VmaAllocator allocator{};
     vk::Queue present_queue;
+    bool separate_present_queue = false;
     vk::Queue graphics_queue;
     vk::Queue readback_queue;
     bool guest_memory_export{};

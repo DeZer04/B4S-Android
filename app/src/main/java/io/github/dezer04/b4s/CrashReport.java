@@ -28,6 +28,9 @@ final class CrashReport {
 
     private CrashReport() {}
 
+    /** A marker: the next game run turns GPU breadcrumbs on (BB_BREADCRUMBS=1, GameActivity). */
+    static final String BREADCRUMBS_NEXT_RUN = "breadcrumbs_next_run";
+
     static File dir(Context c) {
         final File d = new File(c.getFilesDir(), "crash");
         if (!d.isDirectory() && !d.mkdirs()) Log.w(TAG, "cannot create " + d);
@@ -183,6 +186,9 @@ final class CrashReport {
                 r.stallSeconds = Double.parseDouble(v.getOrDefault("seconds", "0"));
                 r.stallCount = Integer.parseInt(v.getOrDefault("count", "1"));
                 AppFiles.writeText(new File(dir(c), "last_gpu_stall.txt"), text);
+                // B4S, 2026-12-02: the next run records GPU breadcrumbs (GameActivity), which say which
+                // draw a hang stopped at; they cost every draw, so they are on only then (when off).
+                AppFiles.writeText(new File(dir(c), BREADCRUMBS_NEXT_RUN), "stall\n");
             }
         } catch (NumberFormatException | IOException e) {
             Log.w(TAG, "GPU stall note: " + e);

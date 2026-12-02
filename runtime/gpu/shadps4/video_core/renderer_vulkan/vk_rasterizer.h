@@ -606,6 +606,11 @@ private:
         std::array<vk::DeviceSize, MaxVertexBufferCount> bind_cache_offsets{};
         std::array<vk::DeviceSize, MaxVertexBufferCount> bind_cache_sizes{};
         std::array<vk::DeviceSize, MaxVertexBufferCount> bind_cache_strides{};
+        // B4S BB_REC_DEDUP: the vertex input recorded last (vkCmdSetVertexInputEXT), valid in
+        // the command-buffer generation it was recorded into.
+        u64 input_cache_epoch = ~0ULL;
+        VertexInputs<vk::VertexInputAttributeDescription2EXT> input_cache_attributes;
+        VertexInputs<vk::VertexInputBindingDescription2EXT> input_cache_bindings;
     } vertex_binds;
     struct IndexBind {
         vk::Buffer handle;
@@ -626,6 +631,19 @@ private:
         bool pending;
         bool resolved;
     } draw_inputs{};
+    /// B4S BB_TBR_HOIST: the direct draw whose vertex streams ResolveVertexBuffers may bind from the
+    /// bytes its vertex indices reach (not indirect draws: their counts are on the GPU).
+    struct VertexPartDraw {
+        bool valid;
+        bool is_indexed;
+        u32 index_offset;
+    } vertex_part_draw{};
+    /// B4S BB_TBR_STATS: the images (index + 1) of the pass begun last (image_flips).
+    std::array<u32, AmdGpu::NUM_COLOR_BUFFERS + 1> last_pass_images{};
+    /// The vertex indices a direct draw can fetch, [first, last] (indexed: its index values, read
+    /// now; nullopt when unknown: too many, unmapped, or only restarts).
+    std::optional<std::pair<u64, u64>> DrawVertexRange(const GraphicsPipeline* pipeline,
+                                                       bool is_indexed, u32 index_offset) const;
     // engine: textures of a draw bound on the helper thread while this thread binds buffers.
     static bool BindHelperWanted();
     BindHelper bind_helper{BindHelperWanted()};

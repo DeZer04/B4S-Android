@@ -411,3 +411,36 @@ Plan of runs:
 3. **A simpleperf run** (`--call-graph dwarf`, GpuComm). Check that `tlsdesc_resolver_dynamic`,
    `__aarch64_*`, `optional<FetchShaderData>` and `AccessBuffer`-from-`DrawRecord` are gone from the top
    of the profile.
+
+## The Vulkan recording thread's cost (2026-12-02 night, agent GPU; built, not run)
+
+**Profile (`build/perf-app-20261202-gpuprof.data`, bb:VkRecorder, user samples):**
+- Turnip 35 %, libmain 40 %, libc 24 %.
+- Within libmain:
+  - `__cxx_atomic_notify_all` → +1113e94: 31.5 %. That is the per-copy notify which the main session
+    has since fixed; it now notifies only when a waiter is due.
+  - `RunGuestCopy` → `memcpy`: 22 %, and `runtime_memory_region`: ~1 %.
+- With the notify gone, the rest is about half driver calls and two fifths guest copies.
+
+**Changes, each behind its own variable (`renderer_vulkan/vk_rec.h`):**
+- **`BB_REC_NOTIFY=1`:**
+  - Today every recorder copy does a seq_cst store of `host_copies_done` and then a seq_cst load of
+    `host_copies_wake_at`: an STLR followed by an LDAR. That drains the copy's write-combined
+    staging stores (the same stall as the old ldarb guard).
+  - Inside the ordered loop the copy now publishes with a release store. The wake check (seq_cst
+    fence, then `wake_at`) runs after each ordered chunk and before every other ordered task.
+  - The waiter is unchanged; DRAW reviewed the C++20 fence argument.
+  - Combine it with the existing `B4S_FAST_COPY=1` (relaxed mapping generation), so that no acquire
+    is left per copy.
+- **`BB_REC_DEDUP=1`:**
+  - `vkCmdSetVertexInputEXT` is not recorded again when the input is unchanged in the same command
+    buffer (DynamicState epoch).
+  - Graphics pipeline binds are keyed on the epoch too, with one cache for direct and indirect draws.
+    Before, each draw lambda had its own thread_local, and a pass bound in between (scene resample)
+    was not seen.
+- **The "Submit:" line (`BB_FRAME_STATS=1`)** now adds:
+  - the recording thread's commands / ordered tasks (submissions apart) / idle ms per frame;
+  - guest copies per frame;
+  - vertex inputs recorded and skipped.
+
+**Left alone:** push constants and push descriptors (DRAW's nDraw M2).

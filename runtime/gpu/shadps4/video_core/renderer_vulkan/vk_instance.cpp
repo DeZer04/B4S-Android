@@ -460,10 +460,22 @@ bool Instance::CreateDevice(bool presentation) {
         return false;
     }
 
-    static constexpr std::array queue_priorities = {1.0f};
+    // B4S (BB_PRESENT_UNLOCKED=1): a second queue of the graphics family presents, so a present
+    // that blocks no longer holds the queue the game's submissions go to (Scheduler::submit_mutex,
+    // vk_presenter.cpp). Only where the family has two or more queues (Qualcomm's driver: 3).
+    const u32 family_queues = family_properties[queue_family_index].queueCount;
+    {
+        const char* env = std::getenv("BB_PRESENT_UNLOCKED");
+        separate_present_queue = env && env[0] == '1' && family_queues >= 2;
+        std::printf("GPU: graphics queue family %u has %u queue%s; presents %s\n",
+                    queue_family_index, family_queues, family_queues == 1 ? "" : "s",
+                    separate_present_queue ? "on a queue of their own (BB_PRESENT_UNLOCKED)"
+                                           : "on the graphics queue");
+    }
+    static constexpr std::array queue_priorities = {1.0f, 1.0f};
     const vk::DeviceQueueCreateInfo queue_info = {
         .queueFamilyIndex = queue_family_index,
-        .queueCount = static_cast<u32>(queue_priorities.size()),
+        .queueCount = separate_present_queue ? 2u : 1u,
         .pQueuePriorities = queue_priorities.data(),
     };
     // engine: a queue of a compute and transfer family without graphics, for reading back GPU
@@ -760,7 +772,7 @@ bool Instance::CreateDevice(bool presentation) {
     }
 
     graphics_queue = device->getQueue(queue_family_index, 0);
-    present_queue = device->getQueue(queue_family_index, 0);
+    present_queue = device->getQueue(queue_family_index, separate_present_queue ? 1 : 0);
     if (readback_family_index != NoFamily) {
         readback_queue = device->getQueue(readback_family_index, 0);
         LOG_INFO(Render_Vulkan, "Readback queue: family {}", readback_family_index);

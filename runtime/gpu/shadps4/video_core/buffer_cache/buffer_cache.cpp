@@ -7,6 +7,7 @@
 #include <unordered_map>
 #include <algorithm>
 #include <bit>
+#include <limits>
 #include <cstdlib>
 #include <magic_enum/magic_enum.hpp>
 #include "bbport_copy.h"
@@ -650,11 +651,13 @@ void BufferCache::SmallGuestCopy(const BbCopy::Item& item) {
     // locked source note and the recording thread's copy. Copies above BB_DECODE_COPIES_MAX
     // (staging of texture/buffer uploads) go to the copy threads instead: labels and the
     // submission wait for those (BbCopy::WaitAsync), not for the recording thread.
-    // B4S BB_EARLY_LABEL=1 (gpu/shim/bbport_frame_memory.h): a source outside the game's memory that rotates
-    // every third frame is snapshotted here as well, so a frame's label never waits for it.
+    // B4S BB_EARLY_LABEL=1 (gpu/shim/bbport_frame_memory.h): a source outside the slot of the frame being
+    // decoded in the game's memory that rotates every third frame is snapshotted here as well, so a frame's
+    // label never waits for it.
+    const auto cls = BbFrameMemory::Classifying() ? BbFrameMemory::Classify(item.source, item.size, true)
+                                                  : BbFrameMemory::Fixed;
     if (BbPm4::DecodeCopies() ||
-        (BbFrameMemory::GetMode() == BbFrameMemory::Mode::Early &&
-         BbFrameMemory::Classify(item.source, item.size) == BbFrameMemory::Fixed)) {
+        (BbFrameMemory::GetMode() == BbFrameMemory::Mode::Early && cls == BbFrameMemory::Fixed)) {
         if (item.size <= BbPm4::DecodeCopiesMax()) {
             if (BbStats::enabled) { // the cost on this thread (Frame stats: "decode-time snapshots")
                 const u64 start = BbFrameMemory::Ticks();
@@ -678,7 +681,15 @@ void BufferCache::SmallGuestCopy(const BbCopy::Item& item) {
         // BB_VK_RECORD_THREAD=0 (issue #39).
         item.run(item);
     } else if (!BbToggle::Disabled(BbToggle::PoolSmallCopies)) {
-        scheduler.RecordHostCopy([item] { item.run(item); });
+        if (cls != BbFrameMemory::Fixed && BbFrameMemory::Checking()) { // BB_EARLY_LABEL_CHECK
+            const auto check = BbFrameMemory::CheckDefer(item.source, item.size);
+            scheduler.RecordHostCopy([item, check] {
+                BbFrameMemory::CheckRun(check, item.source, item.size);
+                item.run(item);
+            });
+        } else {
+            scheduler.RecordHostCopy([item] { item.run(item); });
+        }
     } else {
         BbCopy::QueueCopy(item);
         scheduler.NoteHostCopySource(item.source, item.size, true);
@@ -1137,6 +1148,61 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
     }
     TraceBinding(device_addr, size, is_written, is_written ? 1 : 4);
     return {arena, arena->Offset(device_addr)};
+}
+
+std::optional<std::pair<const Buffer*, u64>> BufferCache::ObtainReadPart(VAddr base, u64 lo, u64 hi,
+                                                                          bool& in_ring) {
+    in_ring = false;
+    if (hi <= lo || hi - lo > std::numeric_limits<u32>::max() || GuestInPlace()) {
+        return std::nullopt;
+    }
+    const VAddr addr = base + lo;
+    const u64 size = hi - lo;
+    // CPU-written (the game's per-frame vertex buffers): a host copy of the part into the ring, as
+    // ObtainBuffer's stream path does for small buffers; the copy lands where `base` would be with
+    // the guest address's alignment, at a non-negative offset.
+    if (size <= STREAM_THRESHOLD && !stream_buffer.mapped_data.empty() &&
+        !BbToggle::Disabled(BbToggle::DeferredStreamCopies) && !IsRegionGpuModified(addr, size) &&
+        IsRegionCpuModified(addr, size)) {
+        constexpr u64 Align = 64;
+        auto reserved = stream_buffer.Reserve(size + Align, Align);
+        // Just after the ring wrapped the reservation can lie below `lo` (the binding would start
+        // before the buffer): the ring is advanced past `lo` once (that much of it left unused
+        // until it comes round again; `lo` is a few MB at most in a 128 MB ring), then reserved
+        // again.
+        if (reserved && *reserved < lo && lo - *reserved <= STREAM_PAD_MAX) {
+            if (stream_buffer.Reserve(lo - *reserved, 1)) {
+                reserved = stream_buffer.Reserve(size + Align, Align);
+            }
+        }
+        if (reserved) {
+            const u64 dest = *reserved + ((addr - *reserved) & (Align - 1));
+            if (dest >= lo) {
+                SmallGuestCopy({
+                    .run = &RunGuestCopy,
+                    .context = this,
+                    .source = addr,
+                    .destination = reinterpret_cast<u64>(stream_buffer.mapped_data.data() + dest),
+                    .size = size,
+                    .extra = reinterpret_cast<u64>(static_cast<Buffer*>(&stream_buffer)),
+                });
+                TraceBinding(addr, size, false, 3);
+                in_ring = true;
+                return std::pair<const Buffer*, u64>{&stream_buffer, dest - lo};
+            }
+        }
+    }
+    // Otherwise the arena, synchronized for the part alone (nothing to upload when it is clean).
+    const u64 first_block = addr >> block_shift;
+    const u64 last_block = (addr + size - 1) >> block_shift;
+    const auto* arena = GetArena(first_block, last_block);
+    if (!arena || base < arena->cpu_addr) {
+        return std::nullopt;
+    }
+    EnsureResident(arena, first_block, last_block);
+    SynchronizeMemory(arena, addr, static_cast<u32>(size), false, false);
+    TraceBinding(addr, size, false, 4);
+    return std::pair<const Buffer*, u64>{arena, arena->Offset(base)};
 }
 
 std::optional<std::pair<const Buffer*, u64>> BufferCache::CommandWriteTarget(VAddr device_addr,

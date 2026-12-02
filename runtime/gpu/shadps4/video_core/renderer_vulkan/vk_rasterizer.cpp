@@ -41,6 +41,7 @@
 #include "bbport_settings.h"
 #include "video_core/renderer_vulkan/vk_runtime.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
+#include <vulkan/vulkan_format_traits.hpp>
 #include "video_core/renderer_vulkan/vk_shader_hle.h"
 #include "video_core/texture_cache/image_view.h"
 #include "video_core/texture_cache/texture_cache.h"
@@ -729,6 +730,22 @@ void Rasterizer::PrepareRenderState(const GraphicsPipeline* pipeline) {
 // optional<const FetchShaderData>; bound to optional<FetchShaderData> it was converted, so every
 // draw copied the attribute vector (malloc, memcpy, free: ~2 % of the GPU command thread).
 // BB_PM4_FASTPATH=0 makes that copy again (DrawRecord).
+// B4S (BB_REC_DEDUP): the graphics pipeline bound last by this recording thread, for direct and
+// indirect draws alike (each draw closure had a cache of its own, so the two kinds did not see each
+// other's binds), and valid only in the DynamicState epoch it was bound in (a new command buffer, or
+// a pass recorded in between with a pipeline of its own: scene resampling, blits).
+static void BindGraphicsPipeline(vk::CommandBuffer cmdbuf, vk::Pipeline handle, u64 epoch) {
+    static thread_local vk::Pipeline bound_pipe = VK_NULL_HANDLE;
+    static thread_local vk::CommandBuffer bound_cmdbuf = VK_NULL_HANDLE;
+    static thread_local u64 bound_epoch = 0;
+    if (bound_cmdbuf != cmdbuf || bound_pipe != handle || bound_epoch != epoch) {
+        cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, handle);
+        bound_pipe = handle;
+        bound_cmdbuf = cmdbuf;
+        bound_epoch = epoch;
+    }
+}
+
 template <typename FetchShader>
 static std::pair<u32, u32> GetDrawOffsets(const AmdGpu::Regs& regs, const Shader::Info& info,
                                           const FetchShader& fetch_shader) {
@@ -1664,11 +1681,13 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     // engine: vertex and index buffers are resolved while the helper binds textures (their
     // commands are recorded after BeginRendering, as before).
     draw_inputs = {pipeline, draw_prepared, index_offset, is_indexed, true, false};
+    vertex_part_draw = {true, is_indexed, index_offset}; // B4S BB_TBR_HOIST
     const bool bound = BindResources(pipeline);
     bind_prepared = nullptr; // indirect draws and dispatches bind without prepared sharps
     const bool inputs_resolved = draw_inputs.resolved;
     draw_inputs.pending = false;
     if (!bound) {
+        vertex_part_draw.valid = false;
         return;
     }
     const auto state = BeginRendering(pipeline);
@@ -1679,6 +1698,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
             ResolveIndexBuffer(index_offset);
         }
     }
+    vertex_part_draw.valid = false;
     EmitVertexBuffers();
     if (is_indexed) {
         EmitIndexBuffer();
@@ -1793,6 +1813,19 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
             db_desc.first, regs.num_indices <= 6 && regs.num_instances.NumInstances() <= 1);
     }
     UpdateDynamicState(pipeline, is_indexed);
+    // B4S (BB_TBR_STATS): a new pass on the images of the open one without a clear (a depth-write
+    // or stencil toggle: another depth view and layout; BB_TBR_DEPTHRW keeps them).
+    if (Tbr::Stats() && scheduler.WillBeginRendering(state)) {
+        std::array<u32, AmdGpu::NUM_COLOR_BUFFERS + 1> images{};
+        for (u32 cb = 0; cb < state.num_color_attachments && cb < AmdGpu::NUM_COLOR_BUFFERS; ++cb) {
+            images[cb] = cb_descs[cb].first ? cb_descs[cb].first.index + 1 : 0;
+        }
+        images.back() = db_desc.first ? db_desc.first.index + 1 : 0;
+        if (scheduler.IsRendering() && images == last_pass_images && !HasClears(state)) {
+            Tbr::Count(Tbr::image_flips);
+        }
+        last_pass_images = images;
+    }
     MarkPass(pipeline, state);
     scheduler.BeginRendering(state);
 
@@ -1818,13 +1851,18 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     };
     const u32 checkpoint = Checkpoints::Note("draw vs/ps/indices", vs_info.pgm_hash,
                                              ps_info ? ps_info->pgm_hash : 0, num_indices);
+    const u64 bind_epoch = Rec::Dedup() ? scheduler.GetDynamicState().Epoch() + 1 : 0;
     scheduler.RecordCrumb(crumb, [=](vk::CommandBuffer cmdbuf) {
-        static thread_local vk::Pipeline bound_pipe = VK_NULL_HANDLE;
-        static thread_local vk::CommandBuffer bound_cmdbuf = VK_NULL_HANDLE;
-        if (bound_cmdbuf != cmdbuf || bound_pipe != handle) {
-            cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, handle);
-            bound_pipe = handle;
-            bound_cmdbuf = cmdbuf;
+        if (bind_epoch) {
+            BindGraphicsPipeline(cmdbuf, handle, bind_epoch); // B4S BB_REC_DEDUP
+        } else {
+            static thread_local vk::Pipeline bound_pipe = VK_NULL_HANDLE;
+            static thread_local vk::CommandBuffer bound_cmdbuf = VK_NULL_HANDLE;
+            if (bound_cmdbuf != cmdbuf || bound_pipe != handle) {
+                cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, handle);
+                bound_pipe = handle;
+                bound_cmdbuf = cmdbuf;
+            }
         }
         Checkpoints::Start(cmdbuf, checkpoint);
         if (is_indexed) {
@@ -1917,6 +1955,7 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
         BindIndexBuffer();
     }
 
+    Tbr::UploadScope upload_scope{Tbr::Upload::Indirect}; // BB_TBR_STATS
     const auto [buffer, base] =
         buffer_cache.ObtainBuffer(indirect.args, stride * max_count, false);
     needs_barrier |= runtime.IsBufferAccessed(buffer, base, stride * max_count);
@@ -1970,13 +2009,18 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
     const u32 checkpoint = Checkpoints::Note("draw indirect vs/ps/count",
                                              vs_crumb ? vs_crumb->pgm_hash : 0,
                                              ps_crumb ? ps_crumb->pgm_hash : 0, max_count);
+    const u64 bind_epoch = Rec::Dedup() ? scheduler.GetDynamicState().Epoch() + 1 : 0;
     scheduler.RecordCrumb(crumb, [=](vk::CommandBuffer cmdbuf) {
-        static thread_local vk::Pipeline bound_pipe = VK_NULL_HANDLE;
-        static thread_local vk::CommandBuffer bound_cmdbuf = VK_NULL_HANDLE;
-        if (bound_cmdbuf != cmdbuf || bound_pipe != handle) {
-            cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, handle);
-            bound_pipe = handle;
-            bound_cmdbuf = cmdbuf;
+        if (bind_epoch) {
+            BindGraphicsPipeline(cmdbuf, handle, bind_epoch); // B4S BB_REC_DEDUP
+        } else {
+            static thread_local vk::Pipeline bound_pipe = VK_NULL_HANDLE;
+            static thread_local vk::CommandBuffer bound_cmdbuf = VK_NULL_HANDLE;
+            if (bound_cmdbuf != cmdbuf || bound_pipe != handle) {
+                cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, handle);
+                bound_pipe = handle;
+                bound_cmdbuf = cmdbuf;
+            }
         }
         Checkpoints::Start(cmdbuf, checkpoint);
         if (is_indexed) {
@@ -2532,7 +2576,34 @@ void Rasterizer::EmitVertexBuffers() {
     auto& v = vertex_binds;
     const bool dynamic_input = instance.IsVertexInputDynamicState();
     const u32 num_buffers = v.num_buffers;
-    if (dynamic_input) {
+    // B4S (BB_REC_DEDUP): the vertex input is not recorded again when it equals the one recorded
+    // last in this command buffer (the DynamicState epoch changes with every new command buffer
+    // and after any pass that binds a pipeline of its own; vkCmdSetVertexInputEXT is the
+    // recording thread's and the driver's work for every draw).
+    const bool dedup_input = dynamic_input && Rec::Dedup() && !UseDrawPipe();
+    bool same_input = false;
+    if (dedup_input && v.input_cache_epoch == scheduler.GetDynamicState().Epoch() &&
+        v.input_cache_bindings.size() == v.bindings.size() &&
+        v.input_cache_attributes.size() == v.attributes.size()) {
+        same_input = true;
+        for (size_t i = 0; same_input && i < v.bindings.size(); ++i) {
+            const auto& a = v.bindings[i];
+            const auto& b = v.input_cache_bindings[i];
+            same_input = a.binding == b.binding && a.stride == b.stride &&
+                         a.inputRate == b.inputRate && a.divisor == b.divisor;
+        }
+        for (size_t i = 0; same_input && i < v.attributes.size(); ++i) {
+            const auto& a = v.attributes[i];
+            const auto& b = v.input_cache_attributes[i];
+            same_input = a.location == b.location && a.binding == b.binding &&
+                         a.format == b.format && a.offset == b.offset;
+        }
+    }
+    if (dynamic_input && BbStats::enabled) {
+        (same_input ? Rec::vertex_inputs_skipped : Rec::vertex_inputs)
+            .fetch_add(1, std::memory_order_relaxed);
+    }
+    if (dynamic_input && !same_input) {
         scheduler.ReserveRecordData(v.bindings.size() * sizeof(v.bindings[0]) +
                                     v.attributes.size() * sizeof(v.attributes[0]) + 64);
         scheduler.Record([bindings = scheduler.RecordData(std::span<const vk::VertexInputBindingDescription2EXT>{v.bindings.data(), v.bindings.size()}),
@@ -2541,6 +2612,11 @@ void Rasterizer::EmitVertexBuffers() {
                              vk::CommandBuffer cmdbuf) {
             cmdbuf.setVertexInputEXT(bindings, attributes);
         });
+        if (dedup_input) {
+            v.input_cache_epoch = scheduler.GetDynamicState().Epoch();
+            v.input_cache_bindings = v.bindings;
+            v.input_cache_attributes = v.attributes;
+        }
     }
     if (num_buffers == 0) {
         return;
@@ -2596,6 +2672,63 @@ void Rasterizer::EmitVertexBuffers() {
         v.bind_cache_sizes[i] = v.host_sizes[i];
         v.bind_cache_strides[i] = v.host_strides[i];
     }
+}
+
+std::optional<std::pair<u64, u64>> Rasterizer::DrawVertexRange(const GraphicsPipeline* pipeline,
+                                                               bool is_indexed,
+                                                               u32 index_offset) const {
+    // B4S BB_TBR_HOIST: the vertex indices the draw recorded in DrawRecord fetches. Non-indexed:
+    // [first vertex, + count). Indexed: each index plus the vertex offset (drawIndexed's
+    // vertexOffset), restart values (all ones, as Vulkan restarts) left out. Index lists of up to
+    // 64k entries are read here, on this thread (sprites and effects: a few dozen).
+    const auto& regs = Regs();
+    const u32 count = regs.num_indices;
+    if (count == 0) {
+        return std::nullopt;
+    }
+    const auto& vs = pipeline->GetStage(Shader::SwStage::Vertex);
+    const s64 vertex_offset =
+        s64(s32(GetDrawOffsets(regs, vs, pipeline->GetFetchShader()).first));
+    if (!is_indexed) {
+        const u64 first = u64(u32(vertex_offset));
+        return std::pair<u64, u64>{first, first + count - 1};
+    }
+    constexpr u32 MaxIndices = 64 * 1024;
+    if (count > MaxIndices) {
+        return std::nullopt;
+    }
+    const bool is_index16 = regs.index_buffer_type.index_type == AmdGpu::IndexType::Index16;
+    const u32 index_size = is_index16 ? 2u : 4u;
+    const VAddr address = regs.index_base_address.Address<VAddr>() + u64(index_offset) * index_size;
+    const u64 bytes = u64(count) * index_size;
+    if (!address || !memory->IsValidGpuMapping(address, 0) ||
+        memory->ClampRangeSize(address, bytes) != bytes) {
+        return std::nullopt;
+    }
+    const bool restart = (regs.enable_primitive_restart & 1) != 0;
+    u32 lowest = ~0u, highest = 0;
+    bool any = false;
+    const auto scan = [&](const auto* indices, u32 restart_value) {
+        for (u32 i = 0; i < count; ++i) {
+            const u32 index = indices[i];
+            if (restart && index == restart_value) {
+                continue;
+            }
+            lowest = std::min(lowest, index);
+            highest = std::max(highest, index);
+            any = true;
+        }
+    };
+    if (is_index16) {
+        scan(reinterpret_cast<const u16*>(address), 0xFFFFu);
+    } else {
+        scan(reinterpret_cast<const u32*>(address), 0xFFFFFFFFu);
+    }
+    const s64 first = s64(lowest) + vertex_offset;
+    if (!any || first < 0) {
+        return std::nullopt;
+    }
+    return std::pair<u64, u64>{u64(first), u64(s64(highest) + vertex_offset)};
 }
 
 void Rasterizer::ResolveVertexBuffers(const GraphicsPipeline* pipeline,
@@ -2692,16 +2825,98 @@ void Rasterizer::ResolveVertexBuffers(const GraphicsPipeline* pipeline,
         }
     };
 
+    // B4S (BB_TBR_HOIST): vertex streams of a direct draw bound from the bytes its vertex indices
+    // reach. The game's per-frame vertex buffers are CPU-written; their V# runs from the draw's
+    // vertices to the end of the buffer, and syncing that whole rest uploaded (a vkCmdCopyBuffer
+    // that ends the render pass, then a barrier) for every draw: ~173 pass splits a frame at
+    // 960x540 (Poco X6, Osaka). The part is copied into the stream ring by a host copy instead, or
+    // synchronized in the arena alone (BufferCache::ObtainReadPart). Larger V#s only: smaller ones
+    // take the stream path whole already.
+    struct PartBinding {
+        const VideoCore::Buffer* buffer;
+        u64 offset;
+        u64 size; ///< from the V# base to the end of the part
+    };
+    std::array<PartBinding, MaxVertexBufferCount> parts{};
+    bool any_part = false;
+    if (vertex_part_draw.valid && Tbr::Hoist() && guest_buffers.size() <= parts.size()) {
+        // The elements a binding can fetch: by vertex index (DrawVertexRange), or per instance
+        // (firstInstance + instance / divisor; divisor 0: firstInstance alone).
+        const auto vertices = DrawVertexRange(pipeline, vertex_part_draw.is_indexed,
+                                              vertex_part_draw.index_offset);
+        const u64 first_instance = GetDrawOffsets(regs, pipeline->GetStage(Shader::SwStage::Vertex),
+                                                  pipeline->GetFetchShader())
+                                       .second;
+        const u64 num_instances = std::max<u32>(regs.num_instances.NumInstances(), 1);
+        {
+            Tbr::UploadScope scope{Tbr::Upload::Vertex};
+            for (u32 i = 0; i < guest_buffers.size() && i < bindings.size(); ++i) {
+                const auto& vb = guest_buffers[i];
+                const u64 size = vb.GetSize();
+                if (vb.base_address == 0 || size <= VideoCore::BufferCache::STREAM_THRESHOLD) {
+                    continue;
+                }
+                u64 first = 0, last = 0;
+                if (bindings[i].inputRate == vk::VertexInputRate::eVertex) {
+                    if (!vertices) {
+                        continue;
+                    }
+                    first = vertices->first;
+                    last = vertices->second;
+                } else {
+                    const u32 divisor = bindings[i].divisor;
+                    first = first_instance;
+                    last = first_instance + (divisor ? (num_instances - 1) / divisor : 0);
+                }
+                // One attribute per binding at offset 0 (GetVertexInputs), its format's size.
+                const u64 element =
+                    std::max<u64>(16, i < attributes.size() ? vk::blockSize(attributes[i].format)
+                                                            : 16);
+                const u64 stride = vb.GetStride();
+                const u64 lo = first * stride;
+                const u64 hi = std::min<u64>(size, last * stride + element);
+                if (hi <= lo || memory->ClampRangeSize(vb.base_address + lo, hi - lo) != hi - lo) {
+                    continue;
+                }
+                bool in_ring = false;
+                const auto part = buffer_cache.ObtainReadPart(vb.base_address, lo, hi, in_ring);
+                if (!part || !part->first) {
+                    continue;
+                }
+                parts[i] = {part->first, part->second, hi};
+                any_part = true;
+                needs_barrier |= !StreamUntracked(part->first, false) &&
+                                 runtime.IsBufferAccessed(part->first, part->second + lo, hi - lo);
+                Tbr::Count(in_ring ? Tbr::streams_ring : Tbr::streams_arena);
+                Tbr::Count(Tbr::streams_skipped_bytes, size - (hi - lo));
+            }
+        }
+    }
+
     // Build list of ranges covering the requested buffers
     VertexInputs<BufferRange> ranges{};
     VertexInputs<BufferRange> ranges_merged{};
+    // With parts, the prepared merged ranges only some other stream needs are not obtained.
+    std::array<bool, MaxVertexBufferCount> range_needed{};
     if (ready) {
         for (u32 i = 0; i < ready->num_ranges; ++i) {
             ranges_merged.emplace_back(ready->ranges[i].base, ready->ranges[i].end);
         }
+        if (any_part) {
+            for (u32 i = 0, with_memory = 0; i < guest_buffers.size(); ++i) {
+                const auto& buffer = guest_buffers[i];
+                if (buffer.base_address != 0 && buffer.GetSize() > 0) {
+                    const u32 index = ready->range_index[with_memory++];
+                    if (!parts[i].buffer && index < range_needed.size()) {
+                        range_needed[index] = true;
+                    }
+                }
+            }
+        }
     } else {
-        for (const auto& buffer : guest_buffers) {
-            if (buffer.base_address != 0 && buffer.GetSize() > 0) {
+        for (u32 i = 0; i < guest_buffers.size(); ++i) {
+            const auto& buffer = guest_buffers[i];
+            if (buffer.base_address != 0 && buffer.GetSize() > 0 && !parts[i].buffer) {
                 ranges.emplace_back(buffer.base_address, buffer.base_address + buffer.GetSize());
             }
         }
@@ -2724,7 +2939,12 @@ void Rasterizer::ResolveVertexBuffers(const GraphicsPipeline* pipeline,
     }
 
     // Map buffers for merged ranges
-    for (auto& range : ranges_merged) {
+    for (u32 r = 0; r < ranges_merged.size(); ++r) {
+        auto& range = ranges_merged[r];
+        if (ready && any_part && (r >= range_needed.size() || !range_needed[r])) {
+            continue; // every stream in it is bound from its part
+        }
+        Tbr::UploadScope scope{Tbr::Upload::Vertex};
         const u64 size = memory->ClampRangeSize(range.base_address, range.GetSize());
         std::tie(range.buffer, range.offset) =
             buffer_cache.ObtainBuffer(range.base_address, size, false);
@@ -2740,7 +2960,19 @@ void Rasterizer::ResolveVertexBuffers(const GraphicsPipeline* pipeline,
     auto& host_sizes = v.host_sizes;
     auto& host_strides = v.host_strides;
     u32 stream_with_memory = 0;
-    for (const auto& buffer : guest_buffers) {
+    for (u32 i = 0; i < guest_buffers.size(); ++i) {
+        const auto& buffer = guest_buffers[i];
+        if (parts[i].buffer) {
+            // BB_TBR_HOIST: bound from its part (the offset is where the V# base lands).
+            if (ready) {
+                ++stream_with_memory;
+            }
+            host_buffers.emplace_back(parts[i].buffer->Handle());
+            host_offsets.push_back(parts[i].offset);
+            host_sizes.push_back(parts[i].size);
+            host_strides.push_back(buffer.GetStride());
+            continue;
+        }
         if (buffer.base_address != 0 && buffer.GetSize() > 0) {
             const auto host_buffer_info =
                 ready ? ranges_merged.begin() + ready->range_index[stream_with_memory++]
@@ -2812,6 +3044,7 @@ void Rasterizer::ResolveIndexBuffer(u32 index_offset) {
 
     // Bind index buffer.
     const u32 index_buffer_size = regs.num_indices * index_size;
+    Tbr::UploadScope upload_scope{Tbr::Upload::Index}; // BB_TBR_STATS
     const auto [buffer, offset] =
         buffer_cache.ObtainBuffer(index_address, index_buffer_size, false);
     if (!buffer) {
@@ -3172,6 +3405,7 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                     LOG_ERROR(Render, "Clamped size from {} to {} for stage {:#x}",
                               vsharp.GetSize(), size, stage.pgm_hash);
                 }
+                Tbr::UploadScope upload_scope{Tbr::Upload::Shader}; // BB_TBR_STATS
                 const auto [buffer, offset] = buffer_cache.ObtainBuffer(
                     vsharp.base_address, size, desc.is_written, desc.is_formatted);
                 // B4S (BB_PM4_FASTPATH): the residency lookups are the trace's arguments only.
@@ -4021,7 +4255,18 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
     if (auto image_id = db_desc.first; image_id) {
         auto& desc = db_desc.second;
         const auto htile_address = regs.depth_htile_data_base.GetAddress();
-        const auto& image_view = texture_cache.FindDepthTarget(image_id, desc);
+        // B4S (BB_TBR_DEPTHRW): a draw without depth writes keeps the writable view and layout
+        // unless it samples the depth image (then the read-only layout is required): its writes are
+        // off in the dynamic state, and the pass no longer changes with each depth-write toggle.
+        const bool keep_writable = Tbr::DepthWritable() && !reduced && !desc.view_info.is_storage &&
+                                   !texture_cache.GetImage(image_id).binding.is_bound;
+        std::optional<VideoCore::TextureCache::ImageDesc> writable_desc;
+        if (keep_writable) {
+            writable_desc.emplace(desc);
+            writable_desc->view_info.is_storage = true;
+        }
+        const auto& image_view =
+            texture_cache.FindDepthTarget(image_id, keep_writable ? *writable_desc : desc);
         auto& image = texture_cache.GetImage(image_id);
 
         const auto slice = image_view.info.range.base.layer;
@@ -4036,7 +4281,7 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
         // Stencil writes can be enabled while depth writes are off.
         const bool stencil_write =
             has_stencil && regs.depth_control.stencil_enable && !desc.view_info.is_storage;
-        const auto new_layout = desc.view_info.is_storage
+        const auto new_layout = desc.view_info.is_storage || keep_writable
                                     ? has_stencil ? vk::ImageLayout::eDepthStencilAttachmentOptimal
                                                   : vk::ImageLayout::eDepthAttachmentOptimal
                                 : stencil_write

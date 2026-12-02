@@ -89,25 +89,33 @@ for _ in $(seq 10); do focused && break; sleep 2; done
 focused || fail "the app is not in front"
 sleep 10
 press_until touchpad 110 3 40           # main menu, ~116 draws
-# 自由合戦: one step right from the first entry, but at a low menu frame rate a press can land twice; a
-# screenshot of the selected entry (tools/phone/menu_check.py) decides, one step at a time round the list.
-# Landing on ネットバサラ屋 the first time opens an info page (~170 draws, the main menu has ~105-127) that
-# takes every input until 了解 (the touchpad): close it and go on round the list. The menu with
-# ネットバサラ屋 selected shows a poster and has 139-164 draws too, so after a touchpad press the next step
-# always moves on (20261202-ab2-top20 pressed the touchpad there until the steps ran out).
-sleep 8
-last= picked=0
-for step in $(seq 16); do
+# 自由合戦: each look classifies a screenshot (tools/phone/menu_check.py: the selected entry, read from the
+# menu's columns against build/phone-ref/menu-slots.npz, or the ネットバサラ屋 info page), then one press
+# toward it (not over ネットバサラ屋 when avoidable), and a look again: a press that lands twice or not at
+# all is seen. The info page is closed (the touchpad: its 了解) only when the screenshot shows it, never
+# from draw counts (with ネットバサラ屋 selected the menu shows a poster and has as many draws as the
+# page, and a stale GPU stats line misled the old loop for minutes: 20261202-r3c-a). MENU_TIMEOUT (150 s)
+# bounds the step; the last screenshot stays as menu.png, the failure's as fail.png.
+[ -f "$B/build/phone-ref/menu-slots.npz" ] ||
+  fail "no main menu references: python -I tools/phone/menu_check.py build (from build/phone-ref/menu-labels.txt)"
+sleep 6
+menu_until=$((SECONDS + ${MENU_TIMEOUT:-150}))
+state= picked=0
+while [ $SECONDS -lt $menu_until ]; do
   focused || fail "the app is not in front"
-  if [ "$last" != touchpad ] && gpu_line | awk '{exit !($5 >= 150)}'; then
-    pad touchpad; sleep 4; last=touchpad
-    continue
-  fi
+  alive || fail "the game ended"
   $A exec-out screencap -p > "$OUT/menu.png"
-  python -I "$B/tools/phone/menu_check.py" "$OUT/menu.png" > /dev/null && { picked=1; break; }
-  pad right 0.25; sleep 3; last=right
+  state=$(python -I "$B/tools/phone/menu_check.py" classify "$OUT/menu.png" 2>&1)
+  echo "menu: $state"
+  case "$state" in
+    *next=none*) picked=1; break ;;
+    *next=right*) pad right 0.25; sleep 2.5 ;;
+    *next=left*) pad left 0.25; sleep 2.5 ;;
+    *next=touchpad*) pad touchpad; sleep 3 ;;
+    *) sleep 2 ;; # uncertain (the menu turning, a submenu) or another screen: look again
+  esac
 done
-[ "$picked" = 1 ] || fail "自由合戦 not selected after 16 steps"
+[ "$picked" = 1 ] || fail "main menu: 自由合戦 not selected in ${MENU_TIMEOUT:-150} s (last: $state)"
 press_until circle 180 3 25             # character select
 sleep 8; pad circle; sleep 6            # first character: difficulty
 pad circle; sleep 12                    # 普通: stage select, or tips pages first (~450 draws)

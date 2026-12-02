@@ -56,9 +56,18 @@ struct ArgsNote {
 };
 std::array<ArgsNote, ArgSlots> args_notes{};
 
+// B4S, 2026-12-02: whether GPU breadcrumbs are on without BB_BREADCRUMBS (0: off, 1: on). They
+// cost every draw, dispatch and upscaler pass two vkCmdWriteBufferMarkerAMD (bottom of pipe) on
+// the recording thread and a note on the GPU command thread: in battle ~2 x 1,400-2,400 marker
+// writes a frame (2026-12-02 man2: 7.2 M noted), and on a tiler each is an event write replayed per
+// bin. They only matter after a GPU hang (they say which draw never finished). The app sets
+// BB_BREADCRUMBS=1 for the run after one that left a GPU stall note (GameActivity).
+constexpr bool DefaultOn = true;
+
 void Init(const Instance& instance) {
     const char* env = std::getenv("BB_BREADCRUMBS");
-    if (env && env[0] == '0') {
+    if (env && env[0] ? env[0] == '0' : !DefaultOn) {
+        std::printf("GPU breadcrumbs: off (BB_BREADCRUMBS=1 turns them on)\n");
         return;
     }
     if (!instance.IsBufferMarkerSupported()) {

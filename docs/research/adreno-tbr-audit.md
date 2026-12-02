@@ -280,3 +280,107 @@ Visual checks:
 - **Timeline events** `QueueSubmitBegin/End`, `RecorderIdleBegin/End`, `EarlySubmit`.
 - **`tools/phone/timeline_report.py`** for `BB_TIMELINE` files. It gives the GPU starved time per frame
   and what the threads did meanwhile.
+
+## Buffer-copy pass splits (2026-12-02 night, agent GPU; built, not run)
+
+**Measured (main, `build/phone-logs/20261202-man1`, Osaka, `BB_TBR_STATS=1`):**
+- 281 passes/frame: 101 new attachments, 180 begun again.
+- Of the 180 begun again, 173 were split by a buffer copy, all at 960x540.
+
+**Cause (from code reading, inferred; the new stats line confirms it):**
+- nDraw's V# for the per-frame vertex buffer runs from the draw's vertices to the end of that buffer
+  (VB size − stream offset).
+- The game writes those pages every frame, so they become hot pages: always CPU-modified,
+  re-uploaded on every sync.
+- Each sprite draw therefore synced the whole rest of the buffer through the arena: a staging copy
+  plus `vkCmdCopyBuffer`, which ends the pass, then a barrier.
+
+**`BB_TBR_HOIST=1`** (`Rasterizer::ResolveVertexBuffers`, `BufferCache::ObtainReadPart`):
+- **Scope:** vertex-rate streams of direct draws whose V# is over 128 KiB.
+- **Which bytes:** only those the draw's vertex indices can reach.
+  - Indexed: the index list (≤ 64k entries) is scanned on the GPU command thread, plus vertexOffset,
+    leaving out restart values.
+  - Non-indexed: first vertex plus count.
+  - Every vertex fetch here is a single attribute at offset 0, at most 16 bytes (GetVertexInputs).
+- **Small, CPU-modified, not GPU-written:** a host copy into the stream ring, through `SmallGuestCopy`
+  (DRAW's classification and ordering unchanged; DRAW agreed). No transfer command and no barrier,
+  so the pass goes on.
+  - The ring offset puts the V# base where it would be, at a non-negative offset with the guest
+    alignment.
+- **Otherwise:** the arena, synchronized for the part alone. Clean static meshes upload nothing.
+- **Ordering:**
+  - the destination is fresh ring space;
+  - the copy is a deferred host copy, done before the submission and before the command buffer's
+    label (DRAW: the game rewrites the slot right after it).
+- **Not covered:** indirect draws (GPU counts) and instance-rate streams keep the old path.
+
+**`BB_TBR_DEPTHRW=1`:** a draw without depth writes that does not sample the depth image keeps the
+writable depth view and layout. Its writes stay off in the dynamic state, so depth-write toggles stop
+beginning new passes.
+
+**`BB_TBR_CLEARATT=1`:** a clear of the open pass's attachments (same views, layouts and size) is
+`vkCmdClearAttachments` over the whole area inside the pass. That covers the 2.6/frame "clear in
+pass"; the draws after it continue the pass.
+
+**More `TBR:` statistics:**
+- buffer uploads inside a pass per frame, by binding (vertex, index, shader buffers, indirect, other);
+- vertex parts copied to the ring or synced in the arena, and MB/frame no longer synced;
+- new passes on the open pass's images (same images, another view or layout);
+- clears inside passes.
+
+**The "other" end at libmain+0xb67088:**
+- In the 21:38 build, the call sites of `Scheduler::EndRendering()` around that address belong to
+  texture_cache.cpp. The call in `TextureCache::RefreshImage` (upload of a CPU-written texture) sits
+  0x3fa0 higher, which matches the code added between the two builds.
+- Its rate, once a frame, matches the 0.8 MB/frame image upload.
+- So, inferred: RefreshImage. It is now labelled "image upload".
+
+## Present stall, breadcrumbs, HOIST fixes (2026-12-03 night, agent GPU; built, not run)
+
+**`BB_PRESENT_UNLOCKED=1`** (vk_instance.cpp, vk_presenter.cpp):
+- **The stall:** `vkQueuePresentKHR` ran under `Scheduler::submit_mutex` (one queue for graphics and
+  present). In man2 it took 13 ms per frame in menus and 30–50 ms in battle, while the recording
+  thread waited 8–41 ms per frame on that lock.
+- **Separate queue:** when the graphics family has two or more queues, presents go to queue 1 under
+  a lock of their own. The new line `GPU: graphics queue family N has M queues` reports the count.
+  - Qualcomm's driver on the X6 reports 3 (docs/devices/poco-x6-vkjson.json).
+  - Turnip probably reports 1 (not verified).
+- **Shared queue:** the presenter first waits for `present_done` (the blit after the frame, so the
+  frame's GPU work too), outside the lock, and then presents under the lock.
+  - Inferred: the driver's present waited for the frame on the CPU. If that holds, the call becomes
+    short and the lock is held only for it.
+- **What to read in the "Submit:" line:**
+  - "waited for the frame" (presenter thread, outside the lock);
+  - "present" (inside the lock);
+  - "queue lock" on the recording thread, which should drop to about 0.
+- **Untouched:** pacing (`PacedPresentTime`) does not sleep; it only sets `desiredPresentTime`.
+  Swapchain recreation still takes `submit_mutex` (device idle).
+
+**Breadcrumbs** (vk_breadcrumbs.cpp):
+- One switch, `DefaultOn`, still true. `BB_BREADCRUMBS=0/1` overrides it.
+- Cost: two `vkCmdWriteBufferMarkerAMD` (bottom of pipe) per draw, dispatch and upscaler pass on the
+  recording thread, plus a note per draw on the GPU command thread. About 2 × 1,400–2,400 per frame
+  in battle; man2 noted 7.2 M markers. On Turnip each is an event write in the draw stream, replayed
+  per bin in GMEM mode.
+- The app (CrashReport / GameActivity) now turns them on for the run after one that left a GPU stall
+  note.
+- Proposal: `DefaultOn = false`, so normal play goes without them and hangs still get them on the
+  next run.
+
+**BB_TBR_HOIST fixes** (agy §2.B):
+- **Ring wrap:** a reservation below `lo` (just after the stream ring wrapped) advanced the ring past
+  `lo` once (at most 16 MB, rare) and reserved again. It no longer falls back to the splitting path.
+  - Rebasing vertexOffset instead was not done: it would change `gl_VertexIndex` for shaders that
+    read the vertex ID.
+- **Instance-rate streams:** now bound from their part too: elements firstInstance … firstInstance +
+  (instances − 1)/divisor, or firstInstance alone for divisor 0.
+- **Element size:** taken from the attribute's format, at least 16 bytes (a 32-byte format is
+  covered).
+
+**Menu route** (tools/phone/menu_check.py, app_bench.sh):
+- The menu step classifies each screenshot, then presses one step toward 自由合戦 and looks again.
+- It recognises the six entries from their five small columns (ring order), and the ネットバサラ屋
+  info page from its light panel.
+- Leave-one-out on the 52 saved screenshots: 52 right. 126 perturbed copies (shifts, brightness, a
+  light ray): all right.
+- References are in build/phone-ref (game imagery, not in git).

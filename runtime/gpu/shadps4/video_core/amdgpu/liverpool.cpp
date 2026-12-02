@@ -523,6 +523,11 @@ void RunEventWriteEop(Vulkan::Rasterizer& rasterizer, const u8* data) {
         u64 skipped = 0;
         const int kind = rasterizer.WaitHostCopiesForLabel(frame_label, skipped);
         BbFrameMemory::NoteLabel(static_cast<BbFrameMemory::Label>(kind), skipped, frame_label);
+        if (eop.data_sel.Value() != DataSelect::None) { // the frame number: the slots the next frame may defer
+            BbFrameMemory::NoteFrameLabel(reinterpret_cast<u64>(eop.Address<u8>()),
+                                          eop.data_sel.Value() == DataSelect::Data32Low ? eop.DataDWord()
+                                                                                        : eop.DataQWord());
+        }
         rasterizer.WaitDeferredSignals();
         SignalEop(eop, seq);
     } else {
@@ -1295,7 +1300,19 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                 }
                 case BbNdraw::MarkerMagic: // B4S B4S_NDRAW_NATIVE: a chunk of the game's executor
                     if (BbNdraw::Active()) {
-                        BbNdraw::OnMarker(nop->data_block, nop->header.count.Value() + 1);
+                        const auto* run = BbNdraw::OnMarker(nop->data_block, nop->header.count.Value() + 1);
+                        // B4S_NDRAW_NATIVE=1, a run the guest wrote no PM4 for: the PM4 its objects imply, applied
+                        // through the same register path as the stream's own packets (registers, the checksum the
+                        // draw-preparation workers check: theirs no longer match after it, so later prepared
+                        // draws fall back to the normal path), each draw then drawn as DrawIndexAuto is.
+                        for (std::size_t at = 0; run && rasterizer && at < run->size();) {
+                            const auto* packet = reinterpret_cast<const PM4Header*>(run->data() + at);
+                            ApplyGraphicsRegisterPacket(regs, packet, gfx_reg_checksum, &pipe_dirty);
+                            if (packet->type3.opcode == PM4ItOpcode::DrawIndexAuto) {
+                                rasterizer->Draw(false, 0, nullptr);
+                            }
+                            at += packet->type3.NumWords() + 1;
+                        }
                     }
                     break;
                 default:
