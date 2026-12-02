@@ -69,7 +69,16 @@ not (the header also sets it by pragma).
   tail calls).
 - **Escapes**: an unsupported instruction, undecodable bytes, a misaligned aligned-vector access or a
   divide error ends the C function with `b4s_recomp_escape(c, rip)` after writing back registers and flags
-  (FEX continues and raises the fault exactly like the hardware). The function still compiles.
+  (FEX continues and raises the fault exactly like the hardware). The function still compiles. Contract
+  ABI 3: a function with escapes captures its entry rsp first (`const uint64_t b4s_entry_rsp = c->gpr[4];`)
+  and stores it in `c->escape_rsp` right before each `b4s_recomp_escape`, so the runtime runs only the
+  rest of that function under FEX (its return address is at [escape_rsp]); other paths pay nothing.
+- **Non-local stack switches** (longjmp, unwinder resume, context switches): an instruction that loads rsp
+  from memory (`mov rsp, [m]`, `pop rsp`) or from a register that is not derived from this function's own
+  stack (mov/lea/add/sub/and chains from rsp or the rbp frame: alloca is local), when some path from it
+  reaches `ret`, an indirect jmp or a tail jump before rsp is written again, escapes right after the
+  switch (manifest `nonlocal_rsp`). In the game only libc's longjmp (0x156fd00) does this; no eboot code
+  reaches it statically.
 - **Memory**: GPR loads/stores go through `B4S_LDX/B4S_STX` (b4s_x86_ops.h): the contract's `B4S_LD/B4S_ST`
   (acquire/release under TSO) when the address is naturally aligned, else a plain unaligned access with an
   acquire fence after / release fence before (arm64 LDAR/STLR fault on misaligned addresses without LSE2).
@@ -96,10 +105,41 @@ indefinite" on NaN/overflow), cvtss2sd/sd2ss, cvtdq2ps/(t)ps2dq/pd2ps/(t)pd2dq/p
 (and/andn/or/xor ps/pd, vpand/vpandn/vpor/vpxor), shuffles (shufps/pd, unpck*, punpck*, pshufd/hw/lw,
 permilps imm, blendps/pd, blendv*, pblendw, pshufb, palignr), integer lanes (padd/psub/pcmpeq/pcmpgt bwdq,
 pmulld/pmullw/pmuludq, phaddd/w, pmin/pmax, pavg), shifts (psll/psrl/psra by imm or xmm, pslldq/psrldq),
-pmovsx/zx, movmskps/pd, pmovmskb, vzeroupper/vzeroall, vstmxcsr.
+pmovsx/zx, movmskps/pd, pmovmskb, vzeroupper/vzeroall, vstmxcsr, vhaddpd, vpermilpd.
 
-Escapes (never in the game's real code paths so far): x87, MMX, legacy-encoded SSE, system instructions
-(in/out/cli/sti/hlt/int/iret/retf), segment registers, enter, xlatb, rcl/rcr, ldmxcsr, AVX2 forms.
+Legacy (non-VEX) SSE: mapped onto the VEX handlers (`op dst, src` = `vop dst, dst, src`), keeping bytes 16..31
+of the destination; packed m128 operands must be 16-byte aligned (escape otherwise). ldmxcsr/vldmxcsr
+(only round-to-nearest without FTZ/DAZ; anything else, or reserved bits, escapes), stmxcsr. Also: lock xchg,
+cmpxchg16b (inline `lock cmpxchg16b` on x86, `caspal` on arm64 with LSE), shld/shrd r16.
+
+x87 (`emit_x87.py`, decoded by opcode/ModRM bytes): fld/fst/fstp m32/m64/m80/st(i), fild/fist/fistp/fisttp
+m16/m32/m64, add/sub/subr/mul/div/divr (st(i) forms, m32/m64/m16int/m32int, the popping forms),
+fcom/fucom/fcomp/fcompp/fucompp/ficom, fcomi/fucomi(p), ftst, fcmovcc, fxch, fchs, fabs, fsqrt, fscale,
+fprem, fprem1, frndint, fxtract, fld1, fldz, fincstp/fdecstp, ffree, fnstsw (ax/m16), fnstcw, fldcw,
+fnstenv, fldenv, fnclex, fninit, fwait. The state is `c->x87` (contract ABI 2); the soft float in
+b4s_x86_ops.h is exact 80-bit: precision and rounding control, denormals, tininess after rounding, C1,
+IE/DE/ZE/OE/UE/PE, stack faults with tags, the x87 NaN rules. Checked bit for bit against the real x87
+(i7-10870H): 0 mismatches in 1,000,000 random cases per operation, results + status word.
+
+Escapes left: traps (ud2, hlt, int: fatal anyway), MMX, system instructions (in/out/cli/sti/iret/retf),
+segment registers, fxsave/fxrstor, x87 transcendentals (fsin/fcos/fptan/fpatan/f2xm1/fyl2x...), the other
+x87 constants (fldpi...), fbld/fbstp, fsave/frstor, enter, xlatb, rcl/rcr, AVX2 forms.
+
+## Patched variants (`--patches`)
+
+`lift.py --patches <BBPATCH2/G3PATCH2 files>` also lifts every function a patch file changes, from the
+patched bytes, as `g_<off>_p<fnv1a>` (identical bytes from several files: one variant, all files in the
+label), exported in `b4s_recomp_variants[] = {image_offset, size, fnv1a, fn, label}` (sorted, `{0}`-ended,
+type behind `B4S_RECOMP_VARIANT_DEFINED`). size is the FDE length (as for the original's `b4s_recomp_src`
+entry). The runtime keeps, per offset, the first of original and variants whose hash matches the loaded
+image. Calls and tail jumps to an offset with variants always go through `b4s_recomp_call` (also inside the
+variants), never directly to one version.
+
+`--loader-variants` adds the runtime loader's own fixed-byte patches (runtime/b4s/loader.c): the frame-rate
+setter 0x56060 for every B4S_DELTA_LIMIT 3..16 (the float written over the 2.0 of `mov dword [rax+0x68],
+2.0`; 4 is the default) with and without B4S_FPS30=1 (the jne/jp after `vucomiss xmm0, 30.0` as nops), 29
+variants, and the 60 fps limiter bypass of --unlock-fps in 0xdabe40. The GPU label waits (0xdbec30,
+0xdbed20) are not fixed bytes (an HLE stub address) and stay under FEX.
 
 ## Exactness notes
 
@@ -107,8 +147,11 @@ Escapes (never in the game's real code paths so far): x87, MMX, legacy-encoded S
   a NaN (quieted), else the second, else the negative default NaN 0xFFC00000. Plain C would let the
   compiler swap the operands of `x*y` and ARM makes a positive default NaN. `-DB4S_X86_NAN=0` turns this
   off for speed. min/max are `x < y ? x : y` (x86 returns the second operand on NaN or equal zeros).
-- MXCSR: the v1.02 eboot never runs ldmxcsr/vldmxcsr, so rounding is round-to-nearest and there is no
-  FTZ/DAZ (the census and the lifter check). Rounding conversions use rint.
+- MXCSR: the eboot never runs ldmxcsr/vldmxcsr (only libc.prx's fenv functions do), so rounding is
+  round-to-nearest and there is no FTZ/DAZ; an ldmxcsr that would change that escapes. Rounding
+  conversions use rint.
+- rep movs/stos: a count whose byte size wraps or a range that wraps the address space is done element by
+  element, so it faults where the CPU does.
 - Aligned vector moves on a misaligned address escape (`B4S_ALIGNED`, define to 1 to drop the check).
 - Flags the SDM calls undefined follow what the Intel test host (i7-10870H) does, measured on random
   inputs (compiled code never reads them, but the differential tests compare them):

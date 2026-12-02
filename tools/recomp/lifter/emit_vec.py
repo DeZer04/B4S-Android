@@ -5,7 +5,7 @@ writes the whole register: a 128-bit result clears bytes 16..31 (the helpers in 
 vectors whose unused lanes are zero). Legacy (non-VEX) SSE encodings, which would keep bytes 16..31,
 do not occur in the game outside of jump-table data and are escapes.
 """
-from emit import Unsupported, handler, img, lit
+from emit import HANDLERS, Unsupported, handler, img, lit
 from flags import STATUS, UTYPE
 
 BIT = lambda k: 1 << k  # noqa: E731
@@ -444,7 +444,7 @@ def h_vcvtps2pd(L, i):
 
 # -- packed float ---------------------------------------------------------------------------------------
 PACKED = {'vaddps', 'vsubps', 'vmulps', 'vdivps', 'vminps', 'vmaxps', 'vaddpd', 'vsubpd', 'vmulpd', 'vdivpd',
-          'vminpd', 'vmaxpd', 'vhaddps'}
+          'vminpd', 'vmaxpd', 'vhaddps', 'vhaddpd'}
 
 
 @handler(*PACKED)
@@ -519,6 +519,15 @@ def h_vpunpck(L, i):
 def h_vpshufd(L, i):
     d, s, k = i.ops
     L.emit(f'{L.xw(vreg(d)[0])} = b4s_{i.m[1:]}({vsrc(L, s, 16)}, {imm(k):#x});')
+
+
+@handler('vpermilpd')
+def h_vpermilpd(L, i):
+    if len(i.ops) != 3 or i.ops[2].t != 'i':
+        raise Unsupported('vpermilpd variable')
+    d, s, k = i.ops
+    idx, n = vreg(d)
+    L.emit(f'{L.xw(idx)} = b4s_permilpd({vsrc(L, s, n * 4)}, {imm(k):#x}, {n // 2});')
 
 
 @handler('vpermilps')
@@ -645,3 +654,80 @@ def h_vstmxcsr(L, i):
     d = i.ops[0]
     L.emit(f'B4S_STX(uint32_t, {L.ea(d)}, c->mxcsr);')
     L.info['writes_mem'] = True
+
+
+# -- legacy (non-VEX) SSE ---------------------------------------------------------------------------------
+# Same operation as the VEX form, but bytes 16..31 of the destination register are kept, a 2-operand
+# "op dst, src" is "vop dst, dst, src", and memory operands of packed operations must be 16-byte aligned.
+LEG3 = set("""addss subss mulss divss minss maxss sqrtss addsd subsd mulsd divsd minsd maxsd sqrtsd
+    addps subps mulps divps minps maxps addpd subpd mulpd divpd minpd maxpd haddps haddpd
+    andps andnps orps xorps andpd andnpd orpd xorpd unpcklps unpckhps unpcklpd unpckhpd shufps shufpd
+    movhlps movlhps cvtsi2ss cvtsi2sd cvtss2sd cvtsd2ss roundss roundsd insertps blendps blendpd
+    pand pandn por pxor paddb paddw paddd paddq psubb psubw psubd psubq pmulld pmullw pmuludq
+    pcmpeqb pcmpeqw pcmpeqd pcmpeqq pcmpgtb pcmpgtw pcmpgtd pcmpgtq pmaxub pminub pmaxsw pminsw pmaxud pminud
+    pmaxsd pminsd pavgb pavgw psllw pslld psllq psrlw psrld psrlq psraw psrad pslldq psrldq pshufb palignr
+    punpcklbw punpcklwd punpckldq punpcklqdq punpckhbw punpckhwd punpckhdq punpckhqdq pinsrb pinsrw pinsrd pinsrq""".split())
+LEG3 |= {f'cmp{p}{s}' for p in CMP_PRED for s in ('ss', 'sd', 'ps', 'pd')}
+LEG2 = set("""movaps movups movapd movupd movdqa movdqu lddqu movntps movntdq movntpd movd movq
+    ucomiss comiss ucomisd comisd cvttss2si cvtss2si cvttsd2si cvtsd2si cvtdq2ps cvttps2dq cvtps2dq cvtps2pd
+    cvtpd2ps cvtdq2pd cvttpd2dq cvtpd2dq sqrtps sqrtpd roundps roundpd pshufd pshufhw pshuflw movshdup movsldup
+    movddup pextrb pextrw pextrd pextrq extractps movmskps movmskpd pmovmskb movss movsd movlps movhps movlpd movhpd
+    pmovsxbd pmovsxdq pmovzxbd pmovzxdq pmovsxwd pmovzxwd""".split())
+UNALIGNED_OK = {'movups', 'movupd', 'movdqu', 'lddqu'}
+
+
+def h_legacy(L, i):
+    import copy
+    m = i.m
+    ops = list(i.ops)
+    if not ops:
+        raise Unsupported(m)
+    d = ops[0]
+    if m in ('movss', 'movsd') and len(ops) == 2 and ops[0].t == 'r' and ops[1].t == 'r':
+        new = [ops[0], ops[0], ops[1]]   # reg-reg: merge lane 0
+    elif m in ('movlps', 'movhps', 'movlpd', 'movhpd') and ops[0].t == 'r':
+        new = [ops[0], ops[0], ops[1]]   # loads merge
+    elif m in LEG3:
+        new = [ops[0], ops[0]] + ops[1:]
+    else:
+        new = ops
+    fn = HANDLERS.get('v' + m)
+    if fn is None:
+        raise Unsupported(m)
+    for o in ops:
+        if o.t == 'r' and o.reg[0] not in ('x', 'g'):
+            raise Unsupported(f'{m} (MMX)')
+    packed = not (m.endswith(('ss', 'sd')) and m not in ('movapd', 'movupd')) and m not in (
+        'movd', 'movq', 'movlps', 'movhps', 'movlpd', 'movhpd', 'insertps', 'extractps', 'movddup')
+    chk = []
+    for o in ops:
+        if o.t == 'm' and o.size == 16 and packed and m not in UNALIGNED_OK and not m.startswith(('pinsr', 'pextr', 'pmov')):
+            chk = [f'if (!B4S_ALIGNED({L.ea(o)}, 16)) {{ ', *L.exit_seq(True),
+                   f'c->rip = {img(i.a)}; b4s_recomp_escape(c, {img(i.a)}); return; }} ']
+    keep = d.t == 'r' and d.reg[0] == 'x'
+    i2 = copy.copy(i)
+    i2.m = 'v' + m
+    i2.ops = new
+    if keep:
+        idx = d.reg[1]
+        L.emit(*chk, f'{{ B4SVec keep_ = {L.xr(idx)}; ')
+        fn(L, i2)
+        L.emit(f' {L.xw(idx)}.u64[2] = keep_.u64[2]; x{idx}.u64[3] = keep_.u64[3]; }}')
+    else:
+        L.emit(*chk)
+        fn(L, i2)
+
+
+def _legacy_or(prev):
+    """movsd/cmpsd are also string instructions: keep the existing handler when no xmm register is involved."""
+    def h(L, i):
+        if any(o.t == 'r' and o.reg[0] in ('x', 'y') for o in i.ops):
+            return h_legacy(L, i)
+        return prev(L, i)
+    return h
+
+
+for _m in LEG2 | LEG3:
+    if ('v' + _m) in HANDLERS:
+        _prev = HANDLERS.get(_m)
+        handler(_m)(_legacy_or(_prev) if _prev else h_legacy)

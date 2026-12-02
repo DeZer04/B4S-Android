@@ -118,7 +118,8 @@ class Context:
 
 
 class FuncLifter:
-    def __init__(self, fn, ctx):
+    def __init__(self, fn, ctx, name=None):
+        self.name = name or f'g_{fn.start:x}'
         self.f = fn
         self.ctx = ctx
         self.recs = []
@@ -128,9 +129,10 @@ class FuncLifter:
                          rip_refs=0, calls_direct=[], calls_indirect=0, calls_import=0, tail_jumps=[],
                          jmp_indirect=0, switches=len(fn.switch), bad=len(fn.bad), insns=len(fn.insns),
                          falloff=len(fn.falloff), mem_rmw_lock=0, noreturn_calls=len(fn.noret),
-                         import_targets=[])
+                         import_targets=[], nonlocal_rsp=0)
         self.exitmask = STATUS if ctx.exit_flags else 0
         self.rbp_frame = _rbp_frame(fn)
+        self.stack_regs = _stack_regs(fn, self.rbp_frame)
         self.tmp = 0
 
     # -- emission helpers ------------------------------------------------------------------------------
@@ -310,6 +312,46 @@ class FuncLifter:
         else:
             self.emit(f'c->rip = {img(target)}; b4s_recomp_call(c, {img(target)}); return;')
 
+    def rsp_switch(self, i, src):
+        """rsp gets a value that does not come from this function's own stack (memory, or a register that is
+        not rsp/rbp-derived here): a non-local jump (longjmp, unwinder resume, context switch). The C function
+        cannot return to an arbitrary frame, so it escapes right after the switch (contract: a return to
+        anywhere but the caller goes through b4s_recomp_escape)."""
+        if src is not None and src.t == 'r' and src.reg[0] == 'g' and src.reg[1] in self.stack_regs:
+            return
+        if not self._reaches_exit(i.end):
+            return   # rsp is set again (restored) before any ret / indirect jmp / tail jump: a local switch
+        from emit_int import BIT
+        self.info['nonlocal_rsp'] += 1
+        self.emit(' ', *self.exit_seq(True, BIT(RSP)), f'c->rip = {img(i.end)}; b4s_recomp_escape(c, {img(i.end)}); return;')
+        self.r.term = True
+
+    def _reaches_exit(self, a):
+        """Some path from address a reaches ret, an indirect jmp that is not a resolved switch, a tail jump or
+        the end of the function before an instruction writes rsp again."""
+        f = self.f
+        seen = set()
+        work = [a]
+        while work:
+            x = work.pop()
+            if x in seen:
+                continue
+            seen.add(x)
+            j = f.insns.get(x)
+            if j is None:
+                if x in f.falloff:
+                    return True
+                continue
+            if j.m == 'leave' or (j.ops and j.ops[0].t == 'r' and j.ops[0].reg[0] == 'g' and j.ops[0].reg[1] == RSP
+                                  and j.m not in ('push', 'cmp', 'test', 'bt')):
+                continue   # rsp replaced again on this path
+            if j.kind == 'ret' or (j.kind == 'jmpi' and j.a not in f.switch):
+                return True
+            if j.kind in ('jmp', 'jcc') and j.target is not None and not self.in_func(j.target):
+                return True
+            work.extend(f.successors(j))
+        return False
+
     def goto(self, target):
         """Branch to an in-function address."""
         rec = self.by_addr.get(target)
@@ -377,6 +419,8 @@ class FuncLifter:
                 self.info['calls_import'], self.info['jmp_indirect'])
         try:
             fn = HANDLERS.get(i.m)
+            if fn is None and emit_x87.opcode(i) is not None:
+                fn = emit_x87.handle
             if fn is None:
                 raise Unsupported(i.m)
             if i.rep and i.m not in REP_OK:
@@ -604,7 +648,7 @@ class FuncLifter:
             if r.needtemps:
                 ty = 'double' if r.pkind == 'fcmp' else 'uint64_t'
                 temps.append((ty, [f'f{r.idx}{nm}' for nm in NICE[r.pkind]]))
-        lines = [f'void g_{f.start:x}(B4SRecompCtx *c)', '{']
+        lines = [f'void {self.name}(B4SRecompCtx *c)', '{']
         g = [GN[k] for k in range(16) if used >> k & 1]
         if g:
             lines.append('    uint64_t ' + ', '.join(g) + ';')
@@ -652,7 +696,13 @@ class FuncLifter:
                     else:  # cannot happen: fall-through targets always get a node
                         lines.append(f'    b4s_recomp_escape(c, {img(r.falls)}); return;')
         lines.append('}')
-        return '\n'.join(lines) + '\n'
+        text = '\n'.join(lines) + '\n'
+        if 'b4s_recomp_escape(c, ' in text:
+            # contract ABI 3: every escape tells the runtime the function's entry rsp (its return address is
+            # at [escape_rsp]), so FEX finishes just this function; captured before anything changes rsp
+            text = text.replace('{\n', '{\n    const uint64_t b4s_entry_rsp = c->gpr[4];\n', 1)
+            text = text.replace('b4s_recomp_escape(c, ', 'c->escape_rsp = b4s_entry_rsp; b4s_recomp_escape(c, ')
+        return text
 
     def _parts(self, r):
         out = []
@@ -672,6 +722,41 @@ def _copy_op(op):
     for k in Op.__slots__:
         setattr(o, k, getattr(op, k))
     return o
+
+
+def _stack_regs(f, rbp_frame):
+    """GPRs that only ever hold values derived from this function's own rsp (mov r, rsp / lea r, [rsp+x],
+    also through rbp in a frame-pointer function): restoring rsp from them is a local stack adjustment."""
+    derived = {RSP} | ({RBP} if rbp_frame else set())
+    defs = {}
+    for i in f.insns.values():
+        if i.ops and i.ops[0].t == 'r' and i.ops[0].reg[0] == 'g' and i.m not in ('cmp', 'test', 'push', 'bt') \
+                and i.ops[0].reg[1] not in (RSP,):
+            defs.setdefault(i.ops[0].reg[1], []).append(i)
+    changed = True
+    cand = set(defs)
+    while changed:
+        changed = False
+        for r in list(cand):
+            ok = True
+            for i in defs[r]:
+                src = i.ops[1] if len(i.ops) > 1 else None
+                if i.m == 'mov' and src is not None and src.t == 'r' and src.reg[0] == 'g' and src.reg[2] == 64 \
+                        and src.reg[1] in derived | cand:
+                    continue
+                if i.m == 'lea' and src is not None and src.t == 'm' and src.base and src.base[0] == 'g' \
+                        and src.base[1] in derived | cand:
+                    continue
+                if i.m in ('add', 'sub', 'and') and i.ops[0].reg[2] == 64:
+                    continue   # r = r op x: still derived from the stack (alloca: size, alignment)
+                if r == RBP and i.m == 'pop':
+                    continue
+                ok = False
+                break
+            if not ok:
+                cand.discard(r)
+                changed = True
+    return frozenset(derived | cand)
 
 
 def _rbp_frame(f):
@@ -744,3 +829,4 @@ def handler(*names, rep=False, lock=False):
 
 import emit_int  # noqa: E402,F401  (registers integer/control-flow handlers)
 import emit_vec  # noqa: E402,F401  (registers vector handlers)
+import emit_x87  # noqa: E402  (x87, decoded by opcode bytes)

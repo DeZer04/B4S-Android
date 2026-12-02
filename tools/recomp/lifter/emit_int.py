@@ -1,5 +1,5 @@
 """Integer, control-flow, string and flag instruction handlers (registered into emit.HANDLERS)."""
-from emit import (RAX, RCX, RDX, RSI, RDI, RSP, RBP, GN, SyncInPH, Unsupported, handler, img, lit)
+from emit import (RAX, RBX, RCX, RDX, RSI, RDI, RSP, RBP, GN, SyncInPH, Unsupported, handler, img, lit)
 from flags import AF, CF, OF, PF, SF, STATUS, STYPE, UTYPE, ZF, mask, trunc
 import decode
 
@@ -53,6 +53,8 @@ def h_mov(L, i):
     d, s = i.ops
     w = d.size * 8
     L.emit(L.wr(d, L.rd(s, w)))
+    if d.t == 'r' and d.reg[1] == RSP and w == 64:
+        L.rsp_switch(i, s)
 
 
 @handler('movzx')
@@ -76,9 +78,11 @@ def h_lea(L, i):
     d, s = i.ops
     w = d.size * 8
     L.emit(L.wr(d, trunc(w, L.ea(s))))
+    if d.t == 'r' and d.reg[1] == RSP and (s.base is None or s.base[0] != 'g' or s.base[1] not in L.stack_regs):
+        L.rsp_switch(i, None)
 
 
-@handler('xchg')
+@handler('xchg', lock=True)   # xchg with memory is atomic with or without the (redundant) lock prefix
 def h_xchg(L, i):
     check_int_ops(i)
     d, s = i.ops
@@ -113,10 +117,9 @@ def h_pop(L, i):
     if n not in (2, 8):
         raise Unsupported('pop size')
     use(L, RSP, True, True, True)
-    if d.t == 'm':
-        L.emit(f'{{ uint64_t v = B4S_LDS({UTYPE[n * 8]}, rsp); rsp += {n}; {L.wr(d, "v")} }}')
-    else:
-        L.emit(f'{{ uint64_t v = B4S_LDS({UTYPE[n * 8]}, rsp); rsp += {n}; {L.wr(d, "v")} }}')
+    L.emit(f'{{ uint64_t v = B4S_LDS({UTYPE[n * 8]}, rsp); rsp += {n}; {L.wr(d, "v")} }}')
+    if d.t == 'r' and d.reg[1] == RSP:
+        L.rsp_switch(i, None)   # pop rsp
 
 
 @handler('leave')
@@ -458,8 +461,10 @@ def h_shld(L, i):
     check_int_ops(i)
     d, s = i.ops[0], i.ops[1]
     w = d.size * 8
+    if w == 16:
+        return _shld16(L, i, d, s)
     if w not in (32, 64):
-        raise Unsupported(f'{i.m} 16-bit')
+        raise Unsupported(f'{i.m} {w}-bit')
     cm = w - 1
     k, cexpr = count_of(L, i, cm)
     decl, ea = L.mem_ea(d)
@@ -487,6 +492,64 @@ def h_shld(L, i):
         L.emit(head + f'if (n) {{ uint64_t r = {r}; ' + st + ' ',
                L.produce('direct', w, temps, defs=0, maybe=STATUS), ' }' +
                (f' else {{ {L.wr(d, "a", w, ea)} }}' if d.t == 'r' and w == 32 else '') + ' }')
+
+
+def _shld16(L, i, d, s):
+    """16-bit shld/shrd: count masked to 5 bits; counts above 16 shift op1:op2:op1 (what the Intel test host
+    does, the "P6" behaviour); OF as for count 1."""
+    k, cexpr = count_of(L, i, 31)
+    decl, ea = L.mem_ea(d)
+    a = L.rd(d, 16, ea)
+    b = L.rd(s, 16)
+    if k == 0:
+        return
+    fn = 'b4s_shld16' if i.m == 'shld' else 'b4s_shrd16'
+    of = '(((a >> 15) ^ (a >> 14)) & 1)' if i.m == 'shld' else '(((a >> 15) ^ b) & 1)'
+    temps = {'cf': 'cfv', 'of': of, 'zf': '(r == 0)', 'sf': '((r >> 15) & 1)', 'pf': 'b4s_pf(r)'}
+    head = f'{{ {decl}uint64_t a = {a}, b = {b}, n = {cexpr}; '
+    body = f'unsigned cfv; uint64_t r = {fn}(a, b, (unsigned)n, &cfv); '
+    if k is not None:
+        L.emit(head + body + L.wr(d, 'r', 16, ea) + ' ', L.produce('direct', 16, temps), ' }')
+    else:
+        st = L.wr(d, 'r', 16, ea)
+        cond_write(L, d)
+        L.emit(head + f'if (n) {{ {body}{st} ', L.produce('direct', 16, temps, defs=0, maybe=STATUS), ' } }')
+
+
+@handler('cmpxchg16b', 'cmpxchg8b', lock=True)
+def h_cmpxchg16b(L, i):
+    if i.m != 'cmpxchg16b' or not i.ops or i.ops[0].t != 'm':
+        raise Unsupported(i.m)
+    m = i.ops[0]
+    L.info['writes_mem'] = True
+    L.info['mem_rmw_lock'] += 1
+    lo, hi = L.gr(RAX), L.gr(RDX)
+    nlo, nhi = L.gr(RBX), L.gr(RCX)
+    wa = L.gw(RAX, 64, 'olo')
+    wd = L.gw(RDX, 64, 'ohi')
+    cond_write(L, _rax_op(64))
+    o = decode.Op()
+    o.t, o.reg, o.size = 'r', ('g', RDX, 64, False), 8
+    cond_write(L, o)
+    L.emit(f'{{ uint64_t ea = {L.ea(m)}; if (!B4S_ALIGNED(ea, 16)) {{ ', *L.exit_seq(True),
+           f'c->rip = {img(i.a)}; b4s_recomp_escape(c, {img(i.a)}); return; }} '
+           f'uint64_t olo = {lo}, ohi = {hi}; int eq = b4s_cas128(ea, &olo, &ohi, {nlo}, {nhi}); '
+           f'if (!eq) {{ {wa} {wd} }} ', L.produce('direct', 64, {'zf': '(eq != 0)'}, defs=ZF), ' }')
+
+
+@handler('ldmxcsr', 'vldmxcsr')
+def h_ldmxcsr(L, i):
+    ea = L.ea(i.ops[0])
+    # only round-to-nearest without FTZ/DAZ is modelled: anything else continues in the runtime (FEX), as
+    # does a value with reserved bits 16..31 set (#GP on the CPU)
+    L.emit(f'{{ uint32_t v = b4s_ldu32({ea}); if (((v >> 13) & 3) || (v & 0xffff8040u)) {{ ', *L.exit_seq(True),
+           f'c->rip = {img(i.a)}; b4s_recomp_escape(c, {img(i.a)}); return; }} c->mxcsr = v; }}')
+
+
+@handler('stmxcsr')
+def h_stmxcsr(L, i):
+    L.info['writes_mem'] = True
+    L.emit(f'b4s_stu32({L.ea(i.ops[0])}, c->mxcsr);')
 
 
 # -- bit operations ----------------------------------------------------------------------------------------
