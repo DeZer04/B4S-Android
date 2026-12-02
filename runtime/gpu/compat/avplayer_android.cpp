@@ -1,0 +1,1345 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// B4S-Android: libSceAvPlayer on the phone's decoders (NDK MediaExtractor + MediaCodec: hardware
+// H.264, AAC). It replaces the PC port's FFmpeg player (shadps4/core/libraries/avplayer) and keeps
+// its output contract:
+//   - streams in file order; video sizes aligned to 16, stream aspect = width / height
+//   - video frames: NV12 in texture memory from the game's allocate_texture (0x100 aligned,
+//     pitch aligned to 64, rows past the picture repeat its last row), timestamps in ms from the
+//     first frame, in order as decoded (B4S: the game paces them; see VideoOnClock)
+//   - audio: S16 interleaved in buffers from the game's allocate (32 KiB each); the runtime's movie
+//     audio (runtime_audio_play_movie_pcm16) gets every chunk on the playback clock (B4S_MOVIE_SOUND)
+//   - events StateReady (after AddSource), StatePlay (Start), StateStop (end or Stop)
+// The game's allocators and event callback are guest code: they run through FEX
+// (b4s_guest_call), on the calling guest thread or on host threads attached to the runtime.
+// The title screen's background is a movie: without frames from here the game shows nothing.
+#include <media/NdkMediaCodec.h>
+#include <media/NdkMediaExtractor.h>
+#include <media/NdkMediaFormat.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include "b4s_cpu.h"
+#include "common/alignment.h"
+#include "common/types.h"
+#include "core/libraries/avplayer/avplayer.h"
+#ifndef B4S_AVPLAYER_STANDALONE
+#include "core/libraries/libs.h"
+#include "core/memory.h"
+#endif
+
+extern "C" {
+void runtime_thread_attach_host(const char* name);
+int runtime_file_translate(const char* guest, char* out, size_t size);
+void runtime_audio_play_movie_pcm16(const void* pcm16, uint32_t size_bytes, uint32_t channels,
+                                    uint32_t sample_rate);
+void runtime_audio_stop_movie(void);
+}
+
+namespace Libraries::AvPlayer {
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+constexpr u32 kAudioBufferSize = 8 * sizeof(s32) * 1024; // the PC player's size
+constexpr u64 kAudioLeadMs = 200; // audio goes out this far ahead of the clock
+constexpr s32 kColorFormatFlexibleYuv420 = 0x7F420888;
+constexpr s32 kColorFormatYuv420Planar = 19;
+constexpr s32 kPcmEncoding16Bit = 2;
+constexpr s32 kPcmEncodingFloat = 4;
+
+bool Trace() {
+    static const bool trace = [] {
+        const char* env = std::getenv("BB_AVPLAYER_TRACE");
+        return !(env && env[0] == '0');
+    }();
+    return trace;
+}
+
+// B4S, 2026-12-01: decoded pictures and sound wait in host memory before they go to the game's
+// buffers. The game gives 8 video frames (267 ms of a 29.97 fps movie): with MediaCodec drained
+// only into those, a slow stretch (a 400 KB key frame from /sdcard, op_01's meteor flash) left the
+// picture late with nothing queued behind it. B4S_AVPLAYER_AHEAD=<frames> (default 16, ~3 MB each)
+// is how far the decoder may run ahead on top of the game's frames.
+u32 HostVideoFrames() {
+    static const u32 frames = [] {
+        const char* env = std::getenv("B4S_AVPLAYER_AHEAD");
+        return env ? u32(std::clamp(std::atoi(env), 2, 64)) : 16u;
+    }();
+    return frames;
+}
+constexpr size_t kHostAudioChunks = 192; // ~4 s of AAC frames; full: the oldest goes (never waits)
+
+// B4S, 2026-12-01: who plays the movie's sound (B4S_MOVIE_SOUND):
+//   clock (default): the decoder thread hands each decoded chunk to the runtime's movie audio when
+//     the playback clock reaches it. op_01's sound thread (uMovie soundDecodeThread) takes 84 chunks
+//     (1.8 s) and then waits on its own voice, which the legacy Ngs2 mixer never drains; with the
+//     sound played on the game's pulls it stopped there, and the decoder, which waited for the game
+//     to take sound, froze the picture right after the meteor.
+//   pull: on the game's GetAudioData (the PC port's way).
+//   off: not by the runtime. The default with Razz's Ngs2 graph (B4S_NGS2, default graph): it drains
+//     the game's movie voice, so the game keeps pulling (47 chunks a second) and plays the sound itself.
+enum class MovieSound { Clock, Pull, Off };
+MovieSound MovieSoundMode() {
+    static const MovieSound mode = [] {
+        const char* env = std::getenv("B4S_MOVIE_SOUND");
+        if (env && !std::strcmp(env, "pull")) {
+            return MovieSound::Pull;
+        }
+        if (env && !std::strcmp(env, "off")) {
+            return MovieSound::Off;
+        }
+        if (env && !std::strcmp(env, "clock")) {
+            return MovieSound::Clock;
+        }
+        const char* ngs2 = std::getenv("B4S_NGS2");
+        return ngs2 && !std::strcmp(ngs2, "legacy") ? MovieSound::Clock : MovieSound::Off;
+    }();
+    return mode;
+}
+constexpr u64 kSoundLateMs = 100; // a chunk this far behind the clock is skipped, not played late
+// B4S: a picture goes out up to half a frame early, and the one before it is skipped only once the
+// next is more than a frame late. Skipping as soon as the next was due dropped 13 of 30 frames a
+// second: the game's 30 fps polls sit right on the movie's 29.97 fps frame times and jitter.
+constexpr u64 kVideoEarlyMs = 16;
+constexpr u64 kSkipLateMs = 34;
+
+// B4S, 2026-12-01: pictures go out in order, one per call, as soon as they are decoded (no clock
+// gate, no skipping); B4S_AVPLAYER_VIDEO=clock for the gate and skipping above. The game paces the
+// movie itself (uMovie, v1.02): it keeps a 20-slot ring of copied frames (0xb3d830), prefills 17
+// of them and pauses the player (0xb3d6b0), starts its own clock at play (0xb3c660: Resume, base =
+// now), fetches one frame per update while the ring has room (0xb3b160) and, per draw (0xb3c800),
+// moves on to the first frame not older than its clock once the shown one is 33 ms late. A frame we
+// skipped left the ring with 66 ms between frames, so it freed a slot every other frame, the game
+// polled ~16 times a second, and every poll found the next frame late again: half rate for good.
+bool VideoOnClock() {
+    static const bool clock = [] {
+        const char* env = std::getenv("B4S_AVPLAYER_VIDEO");
+        return env && !std::strcmp(env, "clock");
+    }();
+    return clock;
+}
+
+// B4S: BB_AVPLAYER_STATS=1: once a second while a movie plays, the decoder's and the delivery's
+// numbers (frames, the slowest step of each kind, queue depths, late or dropped frames and how far
+// picture and sound are from the playback clock).
+bool StatsOn() {
+    static const bool on = [] {
+        const char* env = std::getenv("BB_AVPLAYER_STATS");
+        return env && env[0] == '1';
+    }();
+    return on;
+}
+struct Stats {
+    std::atomic<u32> decoded{0}, delivered{0}, dropped{0}, late{0}, audio_chunks{0}, audio_delivered{0};
+    std::atomic<u32> sound_played{0}, sound_skipped{0}, audio_overflow{0};
+    std::atomic<u32> polls{0}, poll_bursts{0}, polls_early{0}, polls_empty{0};
+    std::atomic<u64> last_poll_ns{0}, poll_gap_max_ns{0};
+    std::atomic<s32> poll_tid{0};
+    u64 poll_cpu_ticks = 0; // ReportStats only
+    std::atomic<u32> input_full_video{0}, input_full_audio{0};
+    std::atomic<u64> copy_ns{0}, copy_max_ns{0}, read_max_ns{0}, out_gap_max_ns{0}, late_max_ms{0};
+    std::atomic<s64> video_drift_ms{0}, audio_lead_ms{0};
+    std::atomic<u32> host_max{0}, guest_ready_min{~0u};
+    static void Max(std::atomic<u64>& a, u64 v) {
+        for (u64 cur = a.load(std::memory_order_relaxed); v > cur && !a.compare_exchange_weak(cur, v);) {
+        }
+    }
+};
+u64 NowNs() {
+    return u64(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count());
+}
+
+template <typename... Args>
+u64 GuestCall(const void* fn, Args... args) {
+    u64 a[6] = {u64(args)...};
+    return b4s_guest_call(reinterpret_cast<u64>(fn), a[0], a[1], a[2], a[3], a[4], a[5]);
+}
+
+// MediaImage2 (frameworks/native/include/media/hardware/VideoAPI.h): the "image-data" of a
+// flexible YUV output format.
+struct MediaImage2 {
+    u32 type, num_planes, width, height, bit_depth, bit_depth_allocated;
+    struct {
+        u32 offset;
+        s32 col_inc, row_inc;
+        u32 horiz_subsampling, vert_subsampling;
+    } plane[4];
+};
+
+struct YuvLayout {
+    u32 y_offset = 0, u_offset = 0, v_offset = 0;
+    s32 y_row = 0, uv_row = 0, uv_col = 2;
+    u32 crop_left = 0, crop_top = 0, width = 0, height = 0;
+};
+
+struct Track {
+    s32 index;
+    std::string mime;
+    AvPlayerStreamInfo info{};
+    bool enabled = false;
+};
+
+struct VideoFrame {
+    u8* data;
+    u64 timestamp;
+};
+
+struct AudioChunk {
+    u8* data;
+    u32 size;
+    u64 timestamp;
+};
+
+class Player : public std::enable_shared_from_this<Player> {
+public:
+    AvPlayerInitData init{};
+    std::string path;
+    u32 max_video_buffers = 2;
+
+    std::mutex mutex;
+    std::condition_variable cv;
+    int fd = -1;
+    AMediaExtractor* extractor = nullptr;
+    std::vector<Track> tracks;
+    u64 duration_ms = 0;
+
+    std::atomic<bool> active{false}, closed{false}, started{false}, paused{false},
+        looping{false}, stop{false};
+    AvPlayerAvSyncMode sync_mode = AvPlayerAvSyncMode::Default;
+
+    // Video: sizes of the stream (picture) and of the guest frames.
+    u32 picture_width = 0, picture_height = 0, frame_width = 0, frame_height = 0, pitch = 0;
+    std::vector<u8*> video_all, video_free;
+    std::deque<VideoFrame> video_ready;
+    std::optional<u8*> video_current;
+
+    std::vector<u8*> audio_all, audio_free;
+    std::deque<AudioChunk> audio_ready;
+    std::optional<u8*> audio_current;
+    u32 audio_channels = 2, audio_rate = 48000;
+
+    // B4S: decoded but not yet in a game buffer (HostVideoFrames, kHostAudioChunks). Touched by the
+    // decoder thread only, apart from the sizes read for the stats.
+    struct HostFrame {
+        u32 index;
+        u64 timestamp;
+    };
+    struct HostAudio {
+        std::vector<u8> pcm;
+        u64 timestamp;
+    };
+    std::vector<std::vector<u8>> host_video;
+    std::vector<u32> host_video_free;
+    std::deque<HostFrame> host_video_ready;
+    std::deque<HostAudio> host_audio;
+    std::deque<HostAudio> host_sound; // MovieSound::Clock: decoded, not yet played (decoder thread only)
+    Stats stats;
+    u64 stats_window_ns = 0, last_video_out_ns = 0;
+
+    Clock::time_point start_time{};
+    Clock::time_point pause_start{};
+    Clock::duration paused_for{};
+    std::thread decoder;
+
+    ~Player() {
+        if (extractor) {
+            AMediaExtractor_delete(extractor);
+        }
+        if (fd >= 0) {
+            close(fd);
+        }
+    }
+
+    const Track* VideoTrack() const {
+        for (const auto& t : tracks) {
+            if (t.enabled && t.info.type == AvPlayerStreamType::Video) {
+                return &t;
+            }
+        }
+        return nullptr;
+    }
+    const Track* AudioTrack() const {
+        for (const auto& t : tracks) {
+            if (t.enabled && t.info.type == AvPlayerStreamType::Audio) {
+                return &t;
+            }
+        }
+        return nullptr;
+    }
+
+    // Playback clock in ms (0 before Start, the duration once over).
+    u64 CurrentTime() {
+        if (!started) {
+            return 0;
+        }
+        if (!active) {
+            return duration_ms;
+        }
+        const auto now = paused ? pause_start : Clock::now();
+        const auto ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(now - start_time - paused_for)
+                .count();
+        return ms > 0 ? u64(ms) : 0;
+    }
+
+    void Emit(AvPlayerEvents event) {
+        if (closed || !init.event_replacement.event_callback) {
+            return;
+        }
+        GuestCall(reinterpret_cast<const void*>(init.event_replacement.event_callback),
+                  init.event_replacement.object_ptr, u32(event), 0, 0);
+        if (Trace()) {
+            std::printf("[AvPlayer] %s: event 0x%x\n", path.c_str(), u32(event));
+        }
+    }
+
+    // `body` on a host thread that may call guest code.
+    template <typename F>
+    void OnHostThread(const char* name, F body) {
+        std::thread([self = shared_from_this(), name, body] {
+            runtime_thread_attach_host(name);
+            body(*self);
+            b4s_cpu_thread_exit();
+        }).detach();
+    }
+
+    void DecodeThread();
+    // B4S: host queues into the game's free buffers (the decoder thread). A picture that is already
+    // due behind another due picture is skipped here (no copy).
+    void PromoteVideo();
+    void PromoteAudio();
+    void PlaySound();
+    void ReportStats(bool force);
+};
+
+void Player::PromoteVideo() {
+    for (;;) {
+        u8* frame;
+        HostFrame hf;
+        {
+            std::scoped_lock lock{mutex};
+            if (host_video_ready.empty() || video_free.empty()) {
+                return;
+            }
+            const u64 now = CurrentTime();
+            while (VideoOnClock() && sync_mode == AvPlayerAvSyncMode::Default && host_video_ready.size() >= 2 &&
+                   host_video_ready[1].timestamp + kSkipLateMs <= now) {
+                host_video_free.push_back(host_video_ready.front().index);
+                host_video_ready.pop_front();
+                stats.dropped.fetch_add(1, std::memory_order_relaxed);
+            }
+            hf = host_video_ready.front();
+            host_video_ready.pop_front();
+            frame = video_free.back();
+            video_free.pop_back();
+        }
+        const u64 t0 = NowNs();
+        const size_t size = size_t(pitch) * frame_height * 3 / 2;
+        std::memcpy(frame, host_video[hf.index].data(), size);
+#ifndef B4S_AVPLAYER_STANDALONE // the fake GPU (b4s_headless) caches nothing
+        Core::Memory::Instance()->InvalidateMemory(reinterpret_cast<VAddr>(frame), size);
+#endif
+        const u64 took = NowNs() - t0;
+        stats.copy_ns.fetch_add(took, std::memory_order_relaxed);
+        Stats::Max(stats.copy_max_ns, took);
+        std::scoped_lock lock{mutex};
+        host_video_free.push_back(hf.index);
+        video_ready.push_back({frame, hf.timestamp});
+    }
+}
+
+void Player::PromoteAudio() {
+    for (;;) {
+        u8* buffer;
+        HostAudio chunk;
+        {
+            std::scoped_lock lock{mutex};
+            if (host_audio.empty() || audio_free.empty()) {
+                return;
+            }
+            chunk = std::move(host_audio.front());
+            host_audio.pop_front();
+            buffer = audio_free.back();
+            audio_free.pop_back();
+        }
+        std::memcpy(buffer, chunk.pcm.data(), chunk.pcm.size());
+        std::scoped_lock lock{mutex};
+        audio_ready.push_back({buffer, u32(chunk.pcm.size()), chunk.timestamp});
+    }
+}
+
+// MovieSound::Clock: the chunks the clock has reached (up to kAudioLeadMs ahead) to the movie audio.
+// The runtime's ring plays them back to back, so a late chunk would delay all the sound after it.
+void Player::PlaySound() {
+    const u64 now = CurrentTime();
+    while (!host_sound.empty() && host_sound.front().timestamp <= now + kAudioLeadMs) {
+        const HostAudio& chunk = host_sound.front();
+        if (chunk.timestamp + kSoundLateMs < now) {
+            stats.sound_skipped.fetch_add(1, std::memory_order_relaxed);
+        } else {
+            runtime_audio_play_movie_pcm16(chunk.pcm.data(), u32(chunk.pcm.size()), 2, audio_rate);
+            stats.sound_played.fetch_add(1, std::memory_order_relaxed);
+        }
+        host_sound.pop_front();
+    }
+}
+
+// B4S: the thread that polls for pictures: its name, nice, the CPU it last ran on and its CPU time
+// over the stats window (op_01: 16 polls a second with a ~235 ms gap each second, at a steady 30 fps).
+void PrintPollThread(Stats& stats) {
+    const s32 tid = stats.poll_tid.load(std::memory_order_relaxed);
+    char path[64], line[1024];
+    std::snprintf(path, sizeof path, "/proc/self/task/%d/stat", tid);
+    FILE* f = tid ? std::fopen(path, "r") : nullptr;
+    if (!f) {
+        return;
+    }
+    const size_t n = std::fread(line, 1, sizeof line - 1, f);
+    std::fclose(f);
+    line[n] = 0;
+    char* open = std::strchr(line, '(');
+    char* close = std::strrchr(line, ')');
+    if (!open || !close || close < open || !close[1] || !close[2]) {
+        return;
+    }
+    *close = 0;
+    const char state = close[2];
+    long long field[40] = {}; // proc(5) numbering: 3 is the state, 14/15 utime/stime, 19 nice, 39 the CPU
+    char* save = nullptr;
+    int i = 3;
+    for (char* tok = strtok_r(close + 2, " ", &save); tok && i < 40; tok = strtok_r(nullptr, " ", &save), ++i) {
+        field[i] = std::atoll(tok);
+    }
+    const u64 ticks = u64(field[14] + field[15]);
+    const u64 used = stats.poll_cpu_ticks ? ticks - stats.poll_cpu_ticks : 0;
+    stats.poll_cpu_ticks = ticks;
+    std::printf("[AvPlayer] polled by '%s' (tid %d, state %c, nice %lld, last on cpu %lld, %llu ms CPU in the window)\n",
+                open + 1, tid, state, field[19], field[39],
+                static_cast<unsigned long long>(used * 1000 / u64(sysconf(_SC_CLK_TCK))));
+}
+
+void Player::ReportStats(bool force) {
+    if (!StatsOn()) {
+        return;
+    }
+    const u64 now = NowNs();
+    if (!stats_window_ns) {
+        stats_window_ns = now;
+        return;
+    }
+    if (!force && now - stats_window_ns < 1'000'000'000ull) {
+        return;
+    }
+    stats_window_ns = now;
+    size_t host_v, guest_v, host_a, guest_a;
+    {
+        std::scoped_lock lock{mutex};
+        host_v = host_video_ready.size();
+        guest_v = video_ready.size();
+        host_a = host_audio.size();
+        guest_a = audio_ready.size();
+    }
+    const u32 decoded = stats.decoded.exchange(0);
+    const u64 copy_ns = stats.copy_ns.exchange(0);
+    const u32 guest_min = stats.guest_ready_min.exchange(~0u);
+    std::printf("[AvPlayer] stats %s t=%llu ms: video decoded %u (slowest gap %.1f ms, read max %.1f ms, "
+                "copy %.2f/%.2f ms avg/max), delivered %u, dropped %u, late %u (max %llu ms), queued host %zu "
+                "(max %u) game %zu (min %u), drift %lld ms; polls %u (under 8 ms apart %u, max gap %.1f ms, "
+                "early %u, empty %u); audio chunks %u, delivered %u, queued host %zu "
+                "game %zu, lead %lld ms, overflow %u; sound played %u, skipped %u; codec input full: "
+                "video %u, audio %u\n",
+                path.c_str(), static_cast<unsigned long long>(CurrentTime()), decoded,
+                stats.out_gap_max_ns.exchange(0) / 1e6, stats.read_max_ns.exchange(0) / 1e6,
+                decoded ? copy_ns / 1e6 / decoded : 0.0, stats.copy_max_ns.exchange(0) / 1e6,
+                stats.delivered.exchange(0), stats.dropped.exchange(0), stats.late.exchange(0),
+                static_cast<unsigned long long>(stats.late_max_ms.exchange(0)), host_v,
+                stats.host_max.exchange(0), guest_v, guest_min == ~0u ? 0u : guest_min,
+                static_cast<long long>(stats.video_drift_ms.load()), stats.polls.exchange(0),
+                stats.poll_bursts.exchange(0), stats.poll_gap_max_ns.exchange(0) / 1e6, stats.polls_early.exchange(0),
+                stats.polls_empty.exchange(0), stats.audio_chunks.exchange(0),
+                stats.audio_delivered.exchange(0), host_a, guest_a,
+                static_cast<long long>(stats.audio_lead_ms.load()), stats.audio_overflow.exchange(0),
+                stats.sound_played.exchange(0), stats.sound_skipped.exchange(0), stats.input_full_video.exchange(0),
+                stats.input_full_audio.exchange(0));
+    PrintPollThread(stats);
+    std::fflush(stdout);
+}
+
+std::mutex g_mutex;
+std::unordered_map<AvPlayerHandle, std::shared_ptr<Player>> g_players;
+
+std::shared_ptr<Player> Find(AvPlayerHandle handle) {
+    std::scoped_lock lock{g_mutex};
+    const auto it = g_players.find(handle);
+    return it == g_players.end() ? nullptr : it->second;
+}
+
+s32 FormatInt(AMediaFormat* format, const char* key, s32 fallback) {
+    s32 value;
+    return AMediaFormat_getInt32(format, key, &value) ? value : fallback;
+}
+
+YuvLayout ReadYuvLayout(AMediaFormat* format, u32 width, u32 height) {
+    YuvLayout l{};
+    l.width = width;
+    l.height = height;
+    s32 left, top, right, bottom;
+    if (AMediaFormat_getRect(format, AMEDIAFORMAT_KEY_DISPLAY_CROP, &left, &top, &right,
+                             &bottom)) {
+        l.crop_left = u32(left);
+        l.crop_top = u32(top);
+        l.width = u32(right - left + 1);
+        l.height = u32(bottom - top + 1);
+    }
+    void* data = nullptr;
+    size_t size = 0;
+    if (AMediaFormat_getBuffer(format, "image-data", &data, &size) && size >= sizeof(MediaImage2)) {
+        const auto* image = static_cast<const MediaImage2*>(data);
+        if (image->type == 1 && image->num_planes >= 3) { // MEDIA_IMAGE_TYPE_YUV
+            l.y_offset = image->plane[0].offset;
+            l.y_row = image->plane[0].row_inc;
+            l.u_offset = image->plane[1].offset;
+            l.v_offset = image->plane[2].offset;
+            l.uv_row = image->plane[1].row_inc;
+            l.uv_col = image->plane[1].col_inc;
+            return l;
+        }
+    }
+    const s32 stride = FormatInt(format, AMEDIAFORMAT_KEY_STRIDE, s32(width));
+    const s32 slice = FormatInt(format, "slice-height", s32(height));
+    l.y_row = stride;
+    l.u_offset = u32(stride * slice);
+    if (FormatInt(format, AMEDIAFORMAT_KEY_COLOR_FORMAT, 0) == kColorFormatYuv420Planar) {
+        l.uv_row = stride / 2;
+        l.uv_col = 1;
+        l.v_offset = l.u_offset + u32(stride / 2 * slice / 2);
+    } else { // semi-planar (NV12)
+        l.uv_row = stride;
+        l.uv_col = 2;
+        l.v_offset = l.u_offset + 1;
+    }
+    return l;
+}
+
+// One decoded picture into a guest NV12 frame (the PC player's CopyNV12Data layout).
+void CopyToNv12(u8* dst, u32 pitch, u32 frame_height, const u8* src, const YuvLayout& l) {
+    const u32 w = l.width, h = l.height;
+    u8* const luma = dst;
+    u8* const chroma = dst + pitch * frame_height;
+    const u8* y_src = src + l.y_offset + l.crop_top * l.y_row + l.crop_left;
+    for (u32 y = 0; y < h; ++y) {
+        std::memcpy(luma + y * pitch, y_src + y * l.y_row, w);
+    }
+    const u32 cx = l.crop_left / 2, cy = l.crop_top / 2;
+    const u8* u_src = src + l.u_offset + cy * l.uv_row + cx * l.uv_col;
+    const u8* v_src = src + l.v_offset + cy * l.uv_row + cx * l.uv_col;
+    const bool nv12 = l.uv_col == 2 && l.v_offset == l.u_offset + 1;
+    for (u32 y = 0; y < h / 2; ++y) {
+        u8* row = chroma + y * pitch;
+        if (nv12) {
+            std::memcpy(row, u_src + y * l.uv_row, w);
+            continue;
+        }
+        const u8* ur = u_src + y * l.uv_row;
+        const u8* vr = v_src + y * l.uv_row;
+        for (u32 x = 0; x < w / 2; ++x) {
+            row[2 * x] = ur[x * l.uv_col];
+            row[2 * x + 1] = vr[x * l.uv_col];
+        }
+    }
+    for (u32 y = h; y < frame_height; ++y) {
+        std::memcpy(luma + y * pitch, luma + (h - 1) * pitch, w);
+    }
+    for (u32 y = h / 2; y < frame_height / 2; ++y) {
+        std::memcpy(chroma + y * pitch, chroma + (h / 2 - 1) * pitch, w);
+    }
+}
+
+AMediaCodec* OpenDecoder(AMediaExtractor* extractor, const Track& track, bool video) {
+    AMediaFormat* format = AMediaExtractor_getTrackFormat(extractor, size_t(track.index));
+    AMediaCodec* codec = AMediaCodec_createDecoderByType(track.mime.c_str());
+    if (!codec) {
+        std::printf("[AvPlayer] no decoder for %s\n", track.mime.c_str());
+        AMediaFormat_delete(format);
+        return nullptr;
+    }
+    if (video) {
+        AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_COLOR_FORMAT, kColorFormatFlexibleYuv420);
+    } else {
+        AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_PCM_ENCODING, kPcmEncoding16Bit);
+    }
+    const media_status_t rc = AMediaCodec_configure(codec, format, nullptr, nullptr, 0);
+    AMediaFormat_delete(format);
+    if (rc != AMEDIA_OK || AMediaCodec_start(codec) != AMEDIA_OK) {
+        std::printf("[AvPlayer] cannot start the %s decoder (%d)\n", track.mime.c_str(), rc);
+        AMediaCodec_delete(codec);
+        return nullptr;
+    }
+    return codec;
+}
+
+void Player::DecodeThread() {
+    pthread_setname_np(pthread_self(), "AvDecoder");
+    runtime_thread_attach_host("AvDecoder");
+    // B4S: ahead of the game's ordinary threads (B4S_AVPLAYER_NICE, default -4; 0 leaves it).
+    static const int nice_value = [] {
+        const char* env = std::getenv("B4S_AVPLAYER_NICE");
+        return env ? std::clamp(std::atoi(env), -10, 10) : -4;
+    }();
+    if (nice_value) {
+        setpriority(PRIO_PROCESS, 0, nice_value);
+    }
+    Emit(AvPlayerEvents::StatePlay);
+
+    const Track* vtrack = VideoTrack();
+    const Track* atrack = AudioTrack();
+    AMediaCodec* vcodec = vtrack ? OpenDecoder(extractor, *vtrack, true) : nullptr;
+    AMediaCodec* acodec = atrack ? OpenDecoder(extractor, *atrack, false) : nullptr;
+    for (const auto& t : tracks) {
+        if ((&t == vtrack && vcodec) || (&t == atrack && acodec)) {
+            AMediaExtractor_selectTrack(extractor, size_t(t.index));
+        }
+    }
+
+    YuvLayout layout{};
+    if (vcodec) {
+        layout.width = picture_width;
+        layout.height = picture_height;
+        layout.y_row = s32(picture_width);
+        layout.uv_row = s32(picture_width);
+        layout.u_offset = picture_width * picture_height;
+        layout.v_offset = layout.u_offset + 1;
+    }
+    s32 pcm_encoding = kPcmEncoding16Bit;
+    bool input_eos = false, video_eos = !vcodec, audio_eos = !acodec;
+    bool video_eos_queued = !vcodec, audio_eos_queued = !acodec; // end of input sent to the decoder
+    s64 first_video_us = -1, first_audio_us = -1;
+    u64 loop_offset_ms = 0, last_ts_ms = 0;
+    std::vector<s16> pcm;
+
+    while (!stop) {
+        if (paused) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            continue;
+        }
+        bool progress = false;
+
+        // Demux: the next sample into its decoder; at the end, end of input to each decoder (as
+        // soon as it has an input buffer free).
+        if (input_eos) {
+            for (auto [codec, queued] : {std::pair{vcodec, &video_eos_queued},
+                                         std::pair{acodec, &audio_eos_queued}}) {
+                if (codec && !*queued) {
+                    if (const ssize_t in = AMediaCodec_dequeueInputBuffer(codec, 0); in >= 0) {
+                        AMediaCodec_queueInputBuffer(codec, size_t(in), 0, 0, 0,
+                                                     AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM);
+                        *queued = true;
+                        progress = true;
+                    }
+                }
+            }
+        } else {
+            const s32 track = AMediaExtractor_getSampleTrackIndex(extractor);
+            if (track < 0) {
+                input_eos = true;
+                progress = true;
+            } else {
+                AMediaCodec* codec = vtrack && track == vtrack->index   ? vcodec
+                                     : atrack && track == atrack->index ? acodec
+                                                                        : nullptr;
+                if (!codec) {
+                    AMediaExtractor_advance(extractor);
+                    progress = true;
+                } else if (const ssize_t in = AMediaCodec_dequeueInputBuffer(codec, 0); in >= 0) {
+                    size_t capacity = 0;
+                    u8* buffer = AMediaCodec_getInputBuffer(codec, size_t(in), &capacity);
+                    const u64 t0 = StatsOn() ? NowNs() : 0;
+                    const ssize_t n = AMediaExtractor_readSampleData(extractor, buffer, capacity);
+                    if (t0) {
+                        Stats::Max(stats.read_max_ns, NowNs() - t0); // the movie file is on /sdcard (FUSE)
+                    }
+                    AMediaCodec_queueInputBuffer(codec, size_t(in), 0, size_t(std::max<ssize_t>(n, 0)),
+                                                 u64(AMediaExtractor_getSampleTime(extractor)), 0);
+                    AMediaExtractor_advance(extractor);
+                    progress = true;
+                } else {
+                    (codec == vcodec ? stats.input_full_video : stats.input_full_audio)
+                        .fetch_add(1, std::memory_order_relaxed);
+                }
+            }
+        }
+
+        // Video: a decoded picture into a free host frame (B4S: then into the game's frames,
+        // PromoteVideo; the decoder no longer waits for the game to hand a frame back).
+        if (vcodec && !video_eos) {
+            if (host_video.empty()) {
+                const size_t size = size_t(pitch) * frame_height * 3 / 2;
+                host_video.resize(HostVideoFrames());
+                for (u32 i = 0; i < host_video.size(); ++i) {
+                    host_video[i].resize(size);
+                    host_video_free.push_back(i);
+                }
+            }
+            bool have_free;
+            {
+                std::scoped_lock lock{mutex};
+                have_free = !host_video_free.empty();
+            }
+            AMediaCodecBufferInfo info;
+            const ssize_t out = have_free ? AMediaCodec_dequeueOutputBuffer(vcodec, &info, 0)
+                                          : AMEDIACODEC_INFO_TRY_AGAIN_LATER;
+            if (out >= 0) {
+                if (info.size > 0) {
+                    size_t size = 0;
+                    const u8* data = AMediaCodec_getOutputBuffer(vcodec, size_t(out), &size);
+                    if (first_video_us < 0) {
+                        first_video_us = info.presentationTimeUs;
+                    }
+                    const u64 ts =
+                        loop_offset_ms + u64(std::max<s64>(info.presentationTimeUs - first_video_us, 0)) / 1000;
+                    u32 index;
+                    {
+                        std::scoped_lock lock{mutex};
+                        index = host_video_free.back();
+                        host_video_free.pop_back();
+                    }
+                    const u64 t0 = NowNs();
+                    CopyToNv12(host_video[index].data(), pitch, frame_height, data + info.offset, layout);
+                    const u64 t1 = NowNs();
+                    stats.copy_ns.fetch_add(t1 - t0, std::memory_order_relaxed);
+                    Stats::Max(stats.copy_max_ns, t1 - t0);
+                    if (last_video_out_ns) {
+                        Stats::Max(stats.out_gap_max_ns, t1 - last_video_out_ns);
+                    }
+                    last_video_out_ns = t1;
+                    stats.decoded.fetch_add(1, std::memory_order_relaxed);
+                    {
+                        std::scoped_lock lock{mutex};
+                        host_video_ready.push_back({index, ts});
+                        const u32 depth = u32(host_video_ready.size());
+                        if (depth > stats.host_max.load(std::memory_order_relaxed)) {
+                            stats.host_max.store(depth, std::memory_order_relaxed);
+                        }
+                    }
+                    last_ts_ms = std::max(last_ts_ms, ts);
+                }
+                AMediaCodec_releaseOutputBuffer(vcodec, size_t(out), false);
+                video_eos = (info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) != 0;
+                progress = true;
+            } else if (out == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED) {
+                AMediaFormat* format = AMediaCodec_getOutputFormat(vcodec);
+                layout = ReadYuvLayout(format, picture_width, picture_height);
+                if (Trace()) {
+                    std::printf("[AvPlayer] %s: video %ux%u, planes Y+%u U+%u V+%u, rows %d/%d, "
+                                "chroma step %d\n",
+                                path.c_str(), layout.width, layout.height, layout.y_offset,
+                                layout.u_offset, layout.v_offset, layout.y_row, layout.uv_row,
+                                layout.uv_col);
+                }
+                AMediaFormat_delete(format);
+                progress = true;
+            }
+        }
+
+        // Audio: decoded PCM (S16 interleaved) into the host queue (B4S: then into the game's free
+        // buffers, PromoteAudio). B4S: never waits for the game to take sound (a full queue drops its
+        // oldest chunk): the demuxer feeds both decoders, so a stalled sound queue froze the picture.
+        if (acodec && !audio_eos) {
+            AMediaCodecBufferInfo info;
+            const ssize_t out = AMediaCodec_dequeueOutputBuffer(acodec, &info, 0);
+            if (out >= 0) {
+                if (info.size > 0) {
+                    size_t size = 0;
+                    const u8* data = AMediaCodec_getOutputBuffer(acodec, size_t(out), &size) + info.offset;
+                    if (first_audio_us < 0) {
+                        first_audio_us = info.presentationTimeUs;
+                    }
+                    const u64 ts =
+                        loop_offset_ms + u64(std::max<s64>(info.presentationTimeUs - first_audio_us, 0)) / 1000;
+                    // To S16 stereo (mono doubled, extra channels dropped).
+                    const u32 in_channels = std::max<u32>(audio_channels, 1);
+                    const size_t sample_bytes = pcm_encoding == kPcmEncodingFloat ? 4 : 2;
+                    const size_t frames = size_t(info.size) / (sample_bytes * in_channels);
+                    pcm.resize(frames * 2);
+                    for (size_t f = 0; f < frames; ++f) {
+                        for (u32 c = 0; c < 2; ++c) {
+                            const u32 from = std::min(c, in_channels - 1);
+                            const size_t at = f * in_channels + from;
+                            s16 v;
+                            if (sample_bytes == 4) {
+                                float x;
+                                std::memcpy(&x, data + at * 4, 4);
+                                v = s16(std::clamp(x, -1.0f, 1.0f) * 32767.0f);
+                            } else {
+                                std::memcpy(&v, data + at * 2, 2);
+                            }
+                            pcm[f * 2 + c] = v;
+                        }
+                    }
+                    // In buffer-sized chunks.
+                    size_t done = 0;
+                    const size_t total = pcm.size() * sizeof(s16);
+                    while (done < total) {
+                        const u32 n = u32(std::min<size_t>(total - done, kAudioBufferSize));
+                        const u8* from = reinterpret_cast<const u8*>(pcm.data()) + done;
+                        HostAudio chunk{std::vector<u8>(from, from + n), ts + (done / 4) * 1000 / audio_rate};
+                        if (MovieSoundMode() == MovieSound::Clock) {
+                            host_sound.push_back(chunk);
+                        }
+                        std::scoped_lock lock{mutex};
+                        if (host_audio.size() >= kHostAudioChunks) {
+                            host_audio.pop_front();
+                            stats.audio_overflow.fetch_add(1, std::memory_order_relaxed);
+                        }
+                        host_audio.push_back(std::move(chunk));
+                        done += n;
+                    }
+                    stats.audio_chunks.fetch_add(1, std::memory_order_relaxed);
+                    last_ts_ms = std::max(last_ts_ms, ts);
+                }
+                AMediaCodec_releaseOutputBuffer(acodec, size_t(out), false);
+                audio_eos = (info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) != 0;
+                progress = true;
+            } else if (out == AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED) {
+                AMediaFormat* format = AMediaCodec_getOutputFormat(acodec);
+                audio_channels = u32(FormatInt(format, AMEDIAFORMAT_KEY_CHANNEL_COUNT, 2));
+                audio_rate = u32(FormatInt(format, AMEDIAFORMAT_KEY_SAMPLE_RATE, 48000));
+                pcm_encoding = FormatInt(format, AMEDIAFORMAT_KEY_PCM_ENCODING, kPcmEncoding16Bit);
+                if (Trace() || audio_rate != 48000) {
+                    std::printf("[AvPlayer] %s: audio %u ch, %u Hz, encoding %d\n", path.c_str(),
+                                audio_channels, audio_rate, pcm_encoding);
+                }
+                AMediaFormat_delete(format);
+                progress = true;
+            }
+        }
+
+        // B4S: the host queues into the game's buffers that came back; the sound that is due.
+        PromoteVideo();
+        PromoteAudio();
+        PlaySound();
+        ReportStats(false);
+
+        if (input_eos && video_eos && audio_eos) {
+            if (looping) {
+                AMediaExtractor_seekTo(extractor, 0, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
+                for (AMediaCodec* codec : {vcodec, acodec}) {
+                    if (codec) {
+                        AMediaCodec_flush(codec);
+                    }
+                }
+                input_eos = false;
+                video_eos = video_eos_queued = !vcodec;
+                audio_eos = audio_eos_queued = !acodec;
+                loop_offset_ms = last_ts_ms + 33;
+                first_video_us = first_audio_us = -1;
+                continue;
+            }
+            // Over once everything decoded was delivered. B4S: and the sound played; sound the game
+            // stopped taking counts as delivered a second after the clock passed the end.
+            const bool clock_past_end = CurrentTime() > last_ts_ms + 1000;
+            std::unique_lock lock{mutex};
+            cv.wait_for(lock, std::chrono::milliseconds(10));
+            if (video_ready.empty() && host_video_ready.empty() && host_sound.empty() &&
+                ((audio_ready.empty() && host_audio.empty()) || clock_past_end)) {
+                break;
+            }
+            continue;
+        }
+        if (!progress) {
+            std::unique_lock lock{mutex};
+            cv.wait_for(lock, std::chrono::milliseconds(2));
+        }
+    }
+
+    ReportStats(true);
+    for (AMediaCodec* codec : {vcodec, acodec}) {
+        if (codec) {
+            AMediaCodec_stop(codec);
+            AMediaCodec_delete(codec);
+        }
+    }
+    if (!stop) {
+        active = false;
+        if (Trace()) {
+            std::printf("[AvPlayer] %s: over (%llu ms)\n", path.c_str(),
+                        static_cast<unsigned long long>(last_ts_ms));
+        }
+        Emit(AvPlayerEvents::StateStop);
+    }
+    b4s_cpu_thread_exit();
+}
+
+// ---- the API ----
+
+AvPlayerHandle PS4_SYSV_ABI Init(AvPlayerInitData* data) {
+    if (!data) {
+        return nullptr;
+    }
+    auto player = std::make_shared<Player>();
+    player->init = *data;
+    player->max_video_buffers = u32(std::clamp(data->num_output_video_framebuffers, 2, 16));
+    const auto handle = reinterpret_cast<AvPlayerHandle>(player.get());
+    std::scoped_lock lock{g_mutex};
+    g_players[handle] = std::move(player);
+    return handle;
+}
+
+s32 PS4_SYSV_ABI PostInit(AvPlayerHandle handle, AvPlayerPostInitData* data) {
+    return 0;
+}
+
+s32 PS4_SYSV_ABI AddSource(AvPlayerHandle handle, const char* filename) {
+    const auto p = Find(handle);
+    if (!p || !filename) {
+        return -1;
+    }
+    char host[1024];
+    if (runtime_file_translate(filename, host, sizeof host) != 0) {
+        std::printf("[AvPlayer] cannot translate %s\n", filename);
+        return -1;
+    }
+    p->path = filename;
+    p->fd = open(host, O_RDONLY | O_CLOEXEC);
+    struct stat st{};
+    if (p->fd < 0 || fstat(p->fd, &st) != 0) {
+        std::printf("[AvPlayer] cannot open %s (%s)\n", filename, host);
+        return -1;
+    }
+    p->extractor = AMediaExtractor_new();
+    if (AMediaExtractor_setDataSourceFd(p->extractor, p->fd, 0, st.st_size) != AMEDIA_OK) {
+        std::printf("[AvPlayer] %s: not a playable movie\n", filename);
+        return -1;
+    }
+    const size_t count = AMediaExtractor_getTrackCount(p->extractor);
+    for (size_t i = 0; i < count; ++i) {
+        AMediaFormat* format = AMediaExtractor_getTrackFormat(p->extractor, i);
+        const char* mime = nullptr;
+        AMediaFormat_getString(format, AMEDIAFORMAT_KEY_MIME, &mime);
+        Track track{.index = s32(i), .mime = mime ? mime : ""};
+        s64 duration_us = 0;
+        AMediaFormat_getInt64(format, AMEDIAFORMAT_KEY_DURATION, &duration_us);
+        track.info.duration = u64(std::max<s64>(duration_us, 0)) / 1000;
+        const char* language = nullptr;
+        AMediaFormat_getString(format, AMEDIAFORMAT_KEY_LANGUAGE, &language);
+        if (track.mime.starts_with("video/")) {
+            const u32 w = u32(FormatInt(format, AMEDIAFORMAT_KEY_WIDTH, 0));
+            const u32 h = u32(FormatInt(format, AMEDIAFORMAT_KEY_HEIGHT, 0));
+            track.info.type = AvPlayerStreamType::Video;
+            track.info.details.video.width = Common::AlignUp<u32>(w, 16);
+            track.info.details.video.height = Common::AlignUp<u32>(h, 16);
+            track.info.details.video.aspect_ratio = h ? f32(w) / f32(h) : 1.0f;
+            if (language) {
+                std::memcpy(track.info.details.video.language_code, language,
+                            std::min<size_t>(std::strlen(language), 3));
+            }
+            p->picture_width = w;
+            p->picture_height = h;
+        } else if (track.mime.starts_with("audio/")) {
+            track.info.type = AvPlayerStreamType::Audio;
+            track.info.details.audio.channel_count = u16(FormatInt(format, AMEDIAFORMAT_KEY_CHANNEL_COUNT, 2));
+            track.info.details.audio.sample_rate = u32(FormatInt(format, AMEDIAFORMAT_KEY_SAMPLE_RATE, 48000));
+            track.info.details.audio.size = 0;
+            if (language) {
+                std::memcpy(track.info.details.audio.language_code, language,
+                            std::min<size_t>(std::strlen(language), 3));
+            }
+        } else {
+            AMediaFormat_delete(format);
+            continue;
+        }
+        p->duration_ms = std::max(p->duration_ms, track.info.duration);
+        p->tracks.push_back(std::move(track));
+        AMediaFormat_delete(format);
+    }
+    std::printf("Runtime: AvPlayer %s: %zu streams, %llu ms (MediaCodec)\n", filename,
+                p->tracks.size(), static_cast<unsigned long long>(p->duration_ms));
+    p->active = true;
+    p->OnHostThread("AvPlayerEvents", [](Player& self) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        self.Emit(AvPlayerEvents::StateReady);
+    });
+    return 0;
+}
+
+s32 PS4_SYSV_ABI StreamCount(AvPlayerHandle handle) {
+    const auto p = Find(handle);
+    return p ? s32(p->tracks.size()) : -1;
+}
+
+s32 PS4_SYSV_ABI GetStreamInfo(AvPlayerHandle handle, u32 stream_id, AvPlayerStreamInfo* info) {
+    const auto p = Find(handle);
+    if (!p || !info || stream_id >= p->tracks.size()) {
+        return -1;
+    }
+    *info = p->tracks[stream_id].info;
+    return 0;
+}
+
+s32 PS4_SYSV_ABI EnableStream(AvPlayerHandle handle, u32 stream_id) {
+    const auto p = Find(handle);
+    if (!p || stream_id >= p->tracks.size()) {
+        return -1;
+    }
+    p->tracks[stream_id].enabled = true;
+    return 0;
+}
+
+s32 PS4_SYSV_ABI DisableStream(AvPlayerHandle handle, u32 stream_id) {
+    const auto p = Find(handle);
+    if (!p || stream_id >= p->tracks.size()) {
+        return -1;
+    }
+    p->tracks[stream_id].enabled = false;
+    return 0;
+}
+
+// Called on a guest thread: the game's allocators run here, through FEX.
+s32 PS4_SYSV_ABI Start(AvPlayerHandle handle) {
+    const auto p = Find(handle);
+    if (!p || !p->extractor || p->started.exchange(true)) {
+        return p ? 0 : -1;
+    }
+    const auto& mem = p->init.memory_replacement;
+    if (p->VideoTrack()) {
+        p->frame_width = Common::AlignUp<u32>(p->picture_width, 16);
+        p->frame_height = Common::AlignUp<u32>(p->picture_height, 16);
+        p->pitch = Common::AlignUp<u32>(p->picture_width, 64);
+        const u32 size = p->pitch * p->frame_height * 3 / 2;
+        for (u32 i = 0; i < p->max_video_buffers; ++i) {
+            auto* buffer = reinterpret_cast<u8*>(GuestCall(
+                reinterpret_cast<const void*>(mem.allocate_texture), mem.object_ptr, 0x100u, size));
+            if (!buffer) {
+                break;
+            }
+            p->video_all.push_back(buffer);
+        }
+        p->video_free = p->video_all;
+    }
+    if (p->AudioTrack()) {
+        for (u32 i = 0; i < p->max_video_buffers * 2; ++i) {
+            auto* buffer = reinterpret_cast<u8*>(GuestCall(
+                reinterpret_cast<const void*>(mem.allocate), mem.object_ptr, 0x10u, kAudioBufferSize));
+            if (!buffer) {
+                break;
+            }
+            p->audio_all.push_back(buffer);
+        }
+        p->audio_free = p->audio_all;
+    }
+    if (Trace()) {
+        std::printf("[AvPlayer] %s: start, %zu video and %zu audio buffers\n", p->path.c_str(),
+                    p->video_all.size(), p->audio_all.size());
+    }
+    p->start_time = Clock::now();
+    p->paused_for = {};
+    p->decoder = std::thread([p] { p->DecodeThread(); });
+    return 0;
+}
+
+void StopDecoder(Player& p) {
+    p.stop = true;
+    p.cv.notify_all();
+    if (p.decoder.joinable()) {
+        p.decoder.join();
+    }
+}
+
+s32 PS4_SYSV_ABI Stop(AvPlayerHandle handle) {
+    const auto p = Find(handle);
+    if (!p) {
+        return -1;
+    }
+    StopDecoder(*p);
+    if (p->active.exchange(false)) {
+        p->OnHostThread("AvPlayerEvents", [](Player& self) { self.Emit(AvPlayerEvents::StateStop); });
+    }
+    runtime_audio_stop_movie();
+    return 0;
+}
+
+s32 PS4_SYSV_ABI Pause(AvPlayerHandle handle) {
+    const auto p = Find(handle);
+    if (p && !p->paused.exchange(true)) {
+        p->pause_start = Clock::now();
+    }
+    return 0;
+}
+
+s32 PS4_SYSV_ABI Resume(AvPlayerHandle handle) {
+    const auto p = Find(handle);
+    if (p && p->paused.exchange(false)) {
+        p->paused_for += Clock::now() - p->pause_start;
+        p->cv.notify_all();
+    }
+    return 0;
+}
+
+s32 PS4_SYSV_ABI SetLooping(AvPlayerHandle handle, bool looping) {
+    if (const auto p = Find(handle)) {
+        p->looping = looping;
+    }
+    return 0;
+}
+
+s32 PS4_SYSV_ABI SetAvSyncMode(AvPlayerHandle handle, AvPlayerAvSyncMode mode) {
+    if (const auto p = Find(handle)) {
+        p->sync_mode = mode;
+    }
+    return 0;
+}
+
+bool PS4_SYSV_ABI IsActive(AvPlayerHandle handle) {
+    const auto p = Find(handle);
+    return p && p->active;
+}
+
+u64 PS4_SYSV_ABI CurrentTime(AvPlayerHandle handle) {
+    const auto p = Find(handle);
+    return p ? p->CurrentTime() : 0;
+}
+
+// The next frame whose time has come; the one delivered before goes back to the decoder.
+bool NextVideoFrame(Player& p, VideoFrame& out) {
+    if (!p.active || p.paused) {
+        return false;
+    }
+    const u64 now = p.CurrentTime();
+    if (StatsOn()) { // the game's polls: how often, and how close together
+        const u64 t = NowNs();
+        p.stats.polls.fetch_add(1, std::memory_order_relaxed);
+        p.stats.poll_tid.store(s32(gettid()), std::memory_order_relaxed);
+        if (const u64 last = p.stats.last_poll_ns.exchange(t, std::memory_order_relaxed)) {
+            Stats::Max(p.stats.poll_gap_max_ns, t - last);
+            if (t - last < 8'000'000) {
+                p.stats.poll_bursts.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+    }
+    std::scoped_lock lock{p.mutex};
+    const u32 depth = u32(p.video_ready.size());
+    if (depth < p.stats.guest_ready_min.load(std::memory_order_relaxed)) {
+        p.stats.guest_ready_min.store(depth, std::memory_order_relaxed);
+    }
+    if (p.video_ready.empty()) {
+        p.stats.polls_empty.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    const bool on_clock = VideoOnClock() && p.sync_mode == AvPlayerAvSyncMode::Default;
+    if (on_clock && p.video_ready.front().timestamp > now + kVideoEarlyMs) {
+        p.stats.polls_early.fetch_add(1, std::memory_order_relaxed);
+        return false;
+    }
+    // B4S (B4S_AVPLAYER_VIDEO=clock): frames behind a newer frame that is more than a frame late are
+    // skipped, so a late stretch catches up with the clock (kVideoEarlyMs, kSkipLateMs).
+    while (on_clock && p.video_ready.size() >= 2 && p.video_ready[1].timestamp + kSkipLateMs <= now) {
+        p.video_free.push_back(p.video_ready.front().data);
+        p.video_ready.pop_front();
+        p.stats.dropped.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (p.video_current) {
+        p.video_free.push_back(*p.video_current);
+    }
+    out = p.video_ready.front();
+    p.video_ready.pop_front();
+    p.video_current = out.data;
+    p.stats.delivered.fetch_add(1, std::memory_order_relaxed);
+    const s64 drift = s64(out.timestamp) - s64(now); // < 0: the picture is behind the clock
+    p.stats.video_drift_ms.store(drift, std::memory_order_relaxed);
+    if (drift < -50) { // more than about one and a half frames late
+        p.stats.late.fetch_add(1, std::memory_order_relaxed);
+        Stats::Max(p.stats.late_max_ms, u64(-drift));
+    }
+    p.cv.notify_all();
+    return true;
+}
+
+bool PS4_SYSV_ABI GetVideoDataEx(AvPlayerHandle handle, AvPlayerFrameInfoEx* info) {
+    const auto p = Find(handle);
+    VideoFrame frame;
+    if (!p || !info || !NextVideoFrame(*p, frame)) {
+        return false;
+    }
+    *info = {};
+    info->p_data = frame.data;
+    info->timestamp = frame.timestamp;
+    auto& v = info->details.video;
+    v.width = p->frame_width;
+    v.height = p->frame_height;
+    v.aspect_ratio = 1.0f; // the PC player reports the sample aspect ratio (square pixels)
+    v.crop_right_offset = p->pitch - p->picture_width;
+    v.crop_bottom_offset = p->frame_height - p->picture_height;
+    v.pitch = p->pitch;
+    v.luma_bit_depth = 8;
+    v.chroma_bit_depth = 8;
+    return true;
+}
+
+bool PS4_SYSV_ABI GetVideoData(AvPlayerHandle handle, AvPlayerFrameInfo* info) {
+    const auto p = Find(handle);
+    VideoFrame frame;
+    if (!p || !info || !NextVideoFrame(*p, frame)) {
+        return false;
+    }
+    *info = {};
+    info->p_data = frame.data;
+    info->timestamp = frame.timestamp;
+    info->details.video.width = p->frame_width;
+    info->details.video.height = p->frame_height;
+    info->details.video.aspect_ratio = 1.0f;
+    return true;
+}
+
+bool PS4_SYSV_ABI GetAudioData(AvPlayerHandle handle, AvPlayerFrameInfo* info) {
+    const auto p = Find(handle);
+    if (!p || !info || !p->active || p->paused) {
+        return false;
+    }
+    const u64 now = p->CurrentTime();
+    AudioChunk chunk;
+    {
+        std::scoped_lock lock{p->mutex};
+        if (p->audio_ready.empty() || p->audio_ready.front().timestamp > now + kAudioLeadMs) {
+            return false;
+        }
+        if (p->audio_current) {
+            p->audio_free.push_back(*p->audio_current);
+        }
+        chunk = p->audio_ready.front();
+        p->audio_ready.pop_front();
+        p->audio_current = chunk.data;
+        p->stats.audio_delivered.fetch_add(1, std::memory_order_relaxed);
+        p->stats.audio_lead_ms.store(s64(chunk.timestamp) - s64(now), std::memory_order_relaxed);
+        p->cv.notify_all();
+    }
+    *info = {};
+    info->p_data = chunk.data;
+    info->timestamp = chunk.timestamp;
+    info->details.audio.channel_count = 2;
+    info->details.audio.sample_rate = p->audio_rate;
+    info->details.audio.size = chunk.size;
+    if (MovieSoundMode() == MovieSound::Pull) {
+        runtime_audio_play_movie_pcm16(chunk.data, chunk.size, 2, p->audio_rate);
+    }
+    return true;
+}
+
+// Called on a guest thread: the game's deallocators run here, through FEX.
+s32 PS4_SYSV_ABI Close(AvPlayerHandle handle) {
+    std::shared_ptr<Player> p;
+    {
+        std::scoped_lock lock{g_mutex};
+        const auto it = g_players.find(handle);
+        if (it == g_players.end()) {
+            return 0;
+        }
+        p = it->second;
+        g_players.erase(it);
+    }
+    p->closed = true;
+    p->active = false;
+    StopDecoder(*p);
+    const auto& mem = p->init.memory_replacement;
+    for (u8* buffer : p->video_all) {
+        GuestCall(reinterpret_cast<const void*>(mem.deallocate_texture), mem.object_ptr, buffer);
+    }
+    for (u8* buffer : p->audio_all) {
+        GuestCall(reinterpret_cast<const void*>(mem.deallocate), mem.object_ptr, buffer);
+    }
+    runtime_audio_stop_movie();
+    if (Trace()) {
+        std::printf("[AvPlayer] %s: closed\n", p->path.c_str());
+    }
+    return 0;
+}
+
+s32 PS4_SYSV_ABI JumpToTime(AvPlayerHandle handle, u64 time_ms) {
+    std::printf("[AvPlayer] JumpToTime(%llu) not supported\n", static_cast<unsigned long long>(time_ms));
+    return 0;
+}
+
+u64 PS4_SYSV_ABI Unsupported() {
+    return 0;
+}
+
+} // namespace
+
+namespace {
+
+struct Export {
+    const char* nid;
+    const void* fn;
+};
+
+// NID -> function, for the fake GPU (b4s_headless) and for RegisterLib.
+const Export kExports[] = {
+    {"aS66RI0gGgo", reinterpret_cast<const void*>(Init)},
+    {"HD1YKVU26-M", reinterpret_cast<const void*>(PostInit)},
+    {"KMcEa+rHsIo", reinterpret_cast<const void*>(AddSource)},
+    {"hdTyRzCXQeQ", reinterpret_cast<const void*>(StreamCount)},
+    {"d8FcbzfAdQw", reinterpret_cast<const void*>(GetStreamInfo)},
+    {"ODJK2sn9w4A", reinterpret_cast<const void*>(EnableStream)},
+    {"BOVKAzRmuTQ", reinterpret_cast<const void*>(DisableStream)},
+    {"ET4Gr-Uu07s", reinterpret_cast<const void*>(Start)},
+    {"ZC17w3vB5Lo", reinterpret_cast<const void*>(Stop)},
+    {"9y5v+fGN4Wk", reinterpret_cast<const void*>(Pause)},
+    {"w5moABNwnRY", reinterpret_cast<const void*>(Resume)},
+    {"OVths0xGfho", reinterpret_cast<const void*>(SetLooping)},
+    {"k-q+xOxdc3E", reinterpret_cast<const void*>(SetAvSyncMode)},
+    {"UbQoYawOsfY", reinterpret_cast<const void*>(IsActive)},
+    {"wwM99gjFf1Y", reinterpret_cast<const void*>(CurrentTime)},
+    {"JdksQu8pNdQ", reinterpret_cast<const void*>(GetVideoDataEx)},
+    {"o3+RWnHViSg", reinterpret_cast<const void*>(GetVideoData)},
+    {"Wnp1OVcrZgk", reinterpret_cast<const void*>(GetAudioData)},
+    {"NkJwDzKmIlw", reinterpret_cast<const void*>(Close)},
+    {"XC9wM+xULz8", reinterpret_cast<const void*>(JumpToTime)},
+    // Not used by this game: AddSourceEx, InitEx, ChangeStream, SetTrickSpeed, logging.
+    {"x8uvuFOPZhU", reinterpret_cast<const void*>(Unsupported)},
+    {"o9eWRkSL+M4", reinterpret_cast<const void*>(Unsupported)},
+    {"buMCiJftcfw", reinterpret_cast<const void*>(Unsupported)},
+    {"av8Z++94rs0", reinterpret_cast<const void*>(Unsupported)},
+    {"eBTreZ84JFY", reinterpret_cast<const void*>(Unsupported)},
+    {"yN7Jhuv8g24", reinterpret_cast<const void*>(Unsupported)},
+};
+
+} // namespace
+
+#ifndef B4S_AVPLAYER_STANDALONE
+void RegisterLib(Core::Loader::SymbolsResolver* sym) {
+    for (const auto& e : kExports) {
+        LIB_FUNCTION(e.nid, "libSceAvPlayer", 1, "libSceAvPlayer", e.fn);
+    }
+}
+#endif
+
+} // namespace Libraries::AvPlayer
+
+extern "C" uintptr_t b4s_avplayer_resolve(const char* nid) {
+    for (const auto& e : Libraries::AvPlayer::kExports) {
+        if (std::strcmp(e.nid, nid) == 0) {
+            return reinterpret_cast<uintptr_t>(e.fn);
+        }
+    }
+    return 0;
+}

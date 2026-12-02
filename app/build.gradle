@@ -1,0 +1,80 @@
+plugins {
+    id 'com.android.application'
+}
+
+// B4S-Android: Sengoku Basara 4 Sumeragi (PS4, CUSA01159 v1.02) on the phone: the game's own x86-64
+// code under FEXCore, the PC port's HLE runtime and its shadPS4-based Vulkan renderer, in one native
+// library (libmain.so) that SDL's activity runs. No game code or data is in the APK: the player's
+// copy is read from /sdcard/B4S (see LauncherActivity).
+
+android {
+    namespace 'io.github.dezer04.b4s'
+    compileSdk 35
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    defaultConfig {
+        applicationId 'io.github.dezer04.b4s'
+        // libmain.so is built against API 30 (memfd_create for guest memory, MAP_FIXED_NOREPLACE).
+        minSdk 30
+        targetSdk 34
+        // -Pb4sVersionCode / -Pb4sVersionName (tools/app/build_apk.ps1 -Code / -Version).
+        versionCode((project.findProperty('b4sVersionCode') ?: '1') as int)
+        versionName(project.findProperty('b4sVersionName') ?: '0.1.0')
+        ndk {
+            abiFilters 'arm64-v8a'
+        }
+    }
+
+    // -Pb4sSigning=<file>: a properties file (b4s.keystore, b4s.keystorePassword, b4s.keyAlias) with a
+    // release key, so each build installs over the last. Kept out of the repo. Without it: the debug key.
+    def signingFile = project.findProperty('b4sSigning')
+    signingConfigs {
+        if (signingFile != null) {
+            release {
+                def props = new Properties()
+                file(signingFile).withInputStream { props.load(it) }
+                storeFile file(props['b4s.keystore'])
+                storePassword props['b4s.keystorePassword']
+                keyAlias props['b4s.keyAlias']
+                keyPassword props['b4s.keystorePassword']
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingFile != null ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+
+    lint {
+        // This machine builds offline, without lint's jars.
+        checkReleaseBuilds false
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    sourceSets {
+        main {
+            // Staged by tools/app/build_apk.ps1 -Mode stage from the native build (build/app-android):
+            // libmain.so and libadrenotools' hooks, and the bundled Turnip driver.
+            jniLibs.srcDirs = ['../build/app-native/jniLibs']
+            assets.srcDirs = ['../build/app-native/assets', 'src/main/assets']
+        }
+    }
+
+    packagingOptions {
+        jniLibs {
+            // Extracted at install: libadrenotools loads its hooks from nativeLibraryDir, which only
+            // holds the libraries when they are not mapped from the APK in place.
+            useLegacyPackaging true
+        }
+    }
+}

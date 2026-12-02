@@ -1,0 +1,19 @@
+# Game-derived files: never commit or distribute
+build/
+*.pkg
+boot*.bin
+
+# Downloaded third-party binaries (fetch them again from their release pages)
+third_party/pkgtool-*/
+third_party/drivers/*/*.so
+third_party/drivers/*/*.zip
+tools/vkprobe/out/
+__pycache__/
+
+# Android app (Phase 5): Gradle's own files and the machine's SDK path
+.gradle/
+local.properties
+
+# Upstream trees kept outside this repo (FEX has its own git; deps are release snapshots)
+third_party/FEX/
+third_party/deps/

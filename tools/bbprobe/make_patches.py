@@ -1,0 +1,393 @@
+"""Writes patches.bin (G3PATCH2) for the Android loader's --patches, with krixsan's patch
+generator (launcher/basara4_patches.py in the read-only PC port clone, GPL-2.0-or-later):
+  - the game's internal render resolution (MT Framework constants; 360p .. 4K, "native" = none)
+  - the font stack canary fix (Japanese dialogue crash), on by default
+  - the frame limiter removal, off by default (phones keep the game's 60 FPS limiter)
+  - B4S: the scene view sizes (--scene-views) and the shadow map size (--shadow-size)
+  - B4S (2026-12-01, from Razz's tree, below): the 2D effect position fix for GUI nodes (with any
+    resolution patch; --no-e2d leaves it out) and render sizes rounded to whole 20 px motion blur
+    tiles (480p renders at 860x480)
+  - B4S (2026-12-01 night, mobile preset, opt-in and untested on the phone): water without its dynamic
+    reflection, motion blur without reconstruction or off, and post filters not drawn
+    (docs/research/mobile-preset.md)
+  - B4S (2026-12-02, opt-in and untested on the phone): the spot/point shadow map cache forced off
+    (--no-shadow-cache) and the shadow casters' bias scaled with a smaller map (--shadow-bias-scale;
+    docs/research/shadow-512-black-ground.md)
+The eboot image comes from game/eboot.bin through prepare.parse_self (fake-signed SELF or ELF).
+
+    python tools/bbprobe/make_patches.py <game dir> <out patches.bin> [--resolution 540p]
+        [--scene-views] [--shadow-size 1024] [--shadow-bias-scale depth|both] [--no-shadow-cache]
+        [--no-canary] [--no-e2d] [--unlimited-fps]
+        [--no-water-reflection] [--motion-blur full|simple|off] [--skip-filters dof,bokeh,...]
+        [--pc-repo F:/basara_work/Basara-4-Sumeragi-Native-PC]
+"""
+import argparse
+import struct
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import prepare  # noqa: E402
+
+PT_LOAD = 1
+
+# B4S (experimental, --scene-views): four more 1920x1080 writes that basara4_patches.py leaves alone:
+# mov dword [rax+0x80], 1920; mov dword [rax+0x84], 1080 on [obj+0x100] of scene objects (next to
+# their view flags at [obj+0x10]; instructions at 0x40cbe9, 0x40da92, 0x475a07, 0x49e5f2 in v1.02).
+# Untested on the phone yet.
+# Some 3D passes stay at 1920x1080 with the resolution patch alone (menu, battle).
+# 2026-12-01 (eboot RE): these are not render views. The objects are uBasaraGUI units (the next call,
+# 0x1d8610, is in the module of the HUD projection 0x1d8bc0 and the 2D effect fix 0x1d9604), and
+# [obj+0x100] is the cGUI layout config whose +0x80/+0x84 cGUI reads as its reference size
+# (0xaea89e: scale = screen rect / that size, the function Razz's GUI unclamp patches at 0xaea909).
+# The world projection puts names and HP bars in 1920x1080 design space (HUD_PROJ_CLAMP), so with
+# 960x540 written here they land at twice their offset from the top-left corner: the enemy names
+# away from their owners in battle (user screenshot). Leave --scene-views off.
+SCENE_VIEW_PAT = "c7 80 80 00 00 00 80 07 00 00 c7 80 84 00 00 00 38 04 00 00"
+
+# B4S (experimental, --shadow-size): the shadow class's mMapSize (the side of each shadow map /
+# cascade; 2048 on PS4: 2048x2048 x2 cascades cost ~7 ms of the Adreno 710's frame in battle).
+# Found 2026-11-30 from its property list (the strings "mShadowMapType", "mMapSize"; getter
+# mov eax,[rdi+0xac]): the constructor's default (v1.02 image offset 0xb48a0a,
+# mov dword [r12+0xac], 0x800) and the setter that scene data goes through (0xb4a14e: rounds the
+# value up to 32, then recreates the maps when it changed). The patch writes the default and makes
+# the setter store the chosen size whatever it is given (idempotent: a property copied from one
+# object to another stays at that size). Untested on the phone yet.
+SHADOW_CTOR_PAT = ("41 c7 84 24 10 01 00 00 17 b7 d1 38 41 c7 84 24 0c 01 00 00 00 00 80 40 "
+                   "41 c7 84 24 ac 00 00 00 00 08 00 00")
+SHADOW_CTOR_IMM = 32  # the 0x800 of the mov to [r12+0xac]
+SHADOW_SETTER_PAT = "49 89 ff 83 c6 1f 83 e6 e0 41 39 b7 ac 00 00 00"
+SHADOW_SETTER_AT = 3  # add esi,0x1f; and esi,0xffffffe0 (6 bytes) after mov r15,rdi
+
+
+def shadow_setter_bytes(size):
+    """mov esi, size; nop - in place of the setter's rounding (6 bytes)."""
+    return bytes([0xbe]) + size.to_bytes(4, 'little') + bytes([0x90])
+
+
+# B4S (2026-12-02, docs/research/shadow-512-black-ground.md; opt-in, untested on the phone).
+#
+# --no-shadow-cache: uShadow's ShadowMapCacheEnable (bool +0x17c; constructor 0xb48ad6 sets 0; its setter
+# 0xb4a670 is the only other writer, and stage/event data reaches it through the property list). Only
+# uSpotShadow (0xb59870) and uPointShadow (0xb5c1d0) read it: with it on, static casters go to cache maps
+# (+0x60/+0x68, created at mMapSize) that CopyShadowMapCache (0xb5a3d0, 0xb5cf20) copies back each frame.
+# The patch makes the setter take false whatever it is given (mov r14d,esi -> xor r14d,r14d): the setter
+# then sees no change and returns, so the cache stays off.
+SHADOW_CACHE_SETTER_PAT = "55 48 89 e5 41 56 53 41 89 f6 48 89 fb 0f b6 83 7c 01 00 00 41 0f b6 ce 39 c8"
+SHADOW_CACHE_SETTER_AT = 7
+SHADOW_CACHE_SETTER_BYTES = bytes.fromhex('45 31 f6')  # xor r14d,r14d (was mov r14d,esi)
+
+# --shadow-bias-scale depth|both: the casters' constant block (0xb4b0d0, the "ShadowCast" setup every
+# shadow class runs before its casters) gets mShadowDepthBias (+0xec), mShadowSlopeScaledDepthBias (+0xf0)
+# and mAlphaThreshold (+0xfc) as they are. The values come from stage and event data (the event lights of
+# demo/evm and demo/evf SDL files set them per cut, 0x2100xx) and were tuned for 2048 texels; a smaller
+# map has larger texels and the same bias leaves surfaces shadowing themselves (acne; a dark, blurred
+# ground with the R32F shadow maps). The patch loads both biases as one pair and multiplies them by
+# 2048/size from a read-only vector constant of the eboot: (k, k) for "both", (k, 1) for "depth".
+#   vmovsd xmm0,[r14+0xec]; vmulps xmm0,xmm0,[rip+K]; vmovsd [rax],xmm0;
+#   vmovss xmm0,[r14+0xfc]; vmovss [rax+8],xmm0; 6-byte nop                          (41 bytes as before)
+SHADOW_CAST_BIAS_PAT = ("c4 c1 7a 10 86 ec 00 00 00 c5 fa 11 00 c4 c1 7a 10 86 f0 00 00 00 c5 fa 11 40 04 "
+                        "c4 c1 7a 10 86 fc 00 00 00 c5 fa 11 40 08")
+SHADOW_CAST_BIAS_LEN = 41
+
+
+def shadow_cast_bias_patch(bp, image, size, mode):
+    """[(image offset, bytes)] and a note: the casters' depth (and slope) bias times 2048/size."""
+    at = one_site(bp, image, SHADOW_CAST_BIAS_PAT, 'shadow caster bias block')
+    k = 2048.0 / size
+    pair = struct.pack('<ff', k, k if mode == 'both' else 1.0)
+    # The first 4-aligned (k, k|1) pair after the code site: rodata of the read-only segment. vmulps
+    # reads 16 bytes there (the upper two lanes are not stored).
+    const = image.find(pair, at)
+    while const != -1 and const % 4:
+        const = image.find(pair, const + 1)
+    if const == -1 or const + 16 > len(image):
+        raise SystemExit(f'shadow bias constant ({k}, {k if mode == "both" else 1.0}) not found')
+    code = (bytes.fromhex('c4 c1 7b 10 86 ec 00 00 00') +                     # vmovsd xmm0,[r14+0xec]
+            bytes.fromhex('c5 f8 59 05') + struct.pack('<i', const - (at + 17)) +  # vmulps xmm0,xmm0,[rip+K]
+            bytes.fromhex('c5 fb 11 00') +                                    # vmovsd [rax],xmm0
+            bytes.fromhex('c4 c1 7a 10 86 fc 00 00 00') +                     # vmovss xmm0,[r14+0xfc]
+            bytes.fromhex('c5 fa 11 40 08') +                                 # vmovss [rax+8],xmm0
+            bytes.fromhex('66 0f 1f 44 00 00'))                               # 6-byte nop
+    assert len(code) == SHADOW_CAST_BIAS_LEN
+    return [(at, code)], f'shadow caster bias x{k:g} ({mode}; code {at:#x}, constant {const:#x})'
+
+
+# B4S (2026-12-01 night, mobile preset; opt-in, untested on the phone; docs/research/mobile-preset.md).
+#
+# --no-water-reflection: uWater's mDynamicReflection (bool +0x2b5, also used by uBasaraWater) is an
+# accessor property; its setter (v1.02 0xb78940) creates the reflection target at half or a quarter of
+# the screen (mode +0x2c4) with its depth, water depth and blur targets, and the water draws
+# (0xb7aef7, 0xb7bfca, 0xb7d40b, 0xb7e370, 0x1f91c9...) render the scene again into it. The constructor
+# leaves it off (0xb7259c), so only stage data turns it on through the setter. The patch makes the
+# setter take false whatever it is given (movzx eax,sil -> xor esi,esi; xor eax,eax): the water then
+# uses its static environment map. Likely the battle profile's 480x270 pass with the main scene's
+# vertex shader (3.2 ms of GPU at 540p, plus its draws on the CPU).
+WATER_REFL_SETTER_PAT = ("55 48 89 e5 41 57 41 56 41 54 53 48 83 ec 30 48 89 fb 40 0f b6 c6 0f b6 8b b5 02 00 00 "
+                         "39 c8 0f 84 ?? ?? ?? ?? 40 88 b3 b5 02 00 00")
+WATER_REFL_SETTER_AT = 18
+WATER_REFL_SETTER_BYTES = bytes.fromhex('31 f6 31 c0')  # xor esi,esi; xor eax,eax (was movzx eax,sil)
+
+# --motion-blur simple|off: uMotionBlurFilter. mReconstructBlur (bool +0x93, constructor 0xaa9cf0 sets 1,
+# setter 0xab0690 stores it and marks the targets for re-creation) selects the reconstruction filter:
+# tile max and neighbour max at 20 px tiles (the 48x27 A2B10G10R10 pass, 1.3 ms at 540p) and the
+# reconstruction gather; without it the draw (0xaaa3f0) takes the filter's simpler path (0xaad020).
+# "simple" makes the constructor and the setter store 0. "off" returns from the draw at its entry, the
+# same as its own early-out when an input is missing (0xaacffb).
+MBLUR_CTOR_PAT = "c6 83 90 00 00 00 01 c6 83 91 00 00 00 00 c6 83 92 00 00 00 00 c6 83 93 00 00 00 01"
+MBLUR_CTOR_AT = 27  # the imm8 of mov byte [rbx+0x93], 1
+MBLUR_SETTER_PAT = "40 88 b7 93 00 00 00 c7 87 a8 00 00 00 ff ff ff ff c3"
+MBLUR_SETTER_BYTES = bytes.fromhex('c6 87 93 00 00 00 00')  # mov byte [rdi+0x93], 0 (was ..., sil)
+MBLUR_DRAW_PAT = "80 bf 93 00 00 00 00 74 05 e9 12 00 00 00 e9 ?? ?? ?? ??"
+
+# --skip-filters: post filters whose draw (vtable slot 12, (cDraw*) -> void) returns at its entry. DOF,
+# bokeh, blur, bloom, god rays and outline already skip themselves when a global render flag is set
+# (sRender +0x1067979, cleared by the constructor at 0xdbd336, setter 0xdc30b0 never called), so
+# skipping them is a state the engine supports; ssao has only the missing-input early-out. Outline
+# changes the art style (character edges); radial blur (0xaa5f00) is left alone.
+FILTER_DRAW_PATS = {
+    'dof': "80 7f 59 00 74 05 e9 05 00 00 00 e9 ?? ?? ?? ?? 55 48 89 e5 41 57 41 56 41 55 41 54 53 48 81 ec "
+           "58 01 00 00 48 89 f3",  # uDOFFilter 0xa99ec0
+    'bokeh': "55 48 89 e5 41 57 41 56 41 55 41 54 53 48 81 ec 88 03 00 00 49 89 f5 48 8b 15 ?? ?? ?? ?? "
+             "48 8b 02 48 89 45 d0 49 8b 85 10 03 00 00 48 85 c0 0f 84 ?? ?? ?? ?? 48 8d 0d ?? ?? ?? ?? "
+             "48 8b 09 80 b9 79 79 06 01 00",  # uBokehFilter 0xad11f0
+    'blur': "55 48 89 e5 41 57 41 56 41 55 41 54 53 48 81 ec 28 01 00 00 49 89 f5 49 89 fe 4c 8b 3d ?? ?? ?? ?? "
+            "49 8b 07 48 89 45 d0 4d 8b a5 10 03 00 00 4d 85 e4 0f 84 ?? ?? ?? ?? 48 8d 05 ?? ?? ?? ?? 48",
+            # uBlurFilter 0xab5430
+    'bloom': "48 89 f8 48 83 be 10 03 00 00 00 74 17 c5 fa 10 05 ?? ?? ?? ?? 48 8d 50 50 48 89 f7 48 89 c6 "
+             "e9 0c 00 00 00 c3 66 66 2e 0f 1f 84 00 00 00 00 00 55 48 89 e5 41 57 41 56 41 55 41 54 53 "
+             "48 83 ec 78 c5 f8 28 d8",  # uBloomFilter 0xabcc00 (uRadialBlurFilter's thunk is the same)
+    'godrays': "48 89 f8 80 b8 30 01 00 00 00 74 01 c3 c5 fa 10 05 ?? ?? ?? ?? 48 8d 50 50 48 89 f7 48 89 c6 "
+               "e9 0c 00 00 00",  # uGodRaysFilter 0xad75c0
+    'outline': "55 48 89 e5 41 57 41 56 41 55 41 54 53 48 81 ec 88 00 00 00 49 89 f6 49 89 fc 4c 8b 1d "
+               "?? ?? ?? ?? 49 8b 03 48 89 45 d0 49 83 be 10 03 00 00 00 0f 84 ?? ?? ?? ?? 48 8d 05",
+               # uOutlineFilter 0xacd2b0
+    'ssao': "55 48 89 e5 41 57 41 56 41 55 41 54 53 48 83 ec 58 49 89 f4 49 89 fe 4c 8b 2d ?? ?? ?? ?? "
+            "49 8b 45 00 48 89 45 d0 49 8b 9c 24 10 03 00 00 48 85 db 0f 84 ?? ?? ?? ?? 48 83 bb f0 04 00 00 00",
+            # uAmbientOcclusionFilter 0xac4d70
+}
+
+
+def one_site(bp, image, pattern, what):
+    """The single image offset of pattern; SystemExit unless there is exactly one."""
+    sites = bp.find(image, pattern)
+    if len(sites) != 1:
+        raise SystemExit(f'{what}: code found {len(sites)} times (need 1)')
+    return sites[0]
+
+
+def mobile_patches(bp, image, water_reflection, motion_blur, skip_filters):
+    """[(image offset, bytes)] and notes for the mobile preset switches (B4S, see above)."""
+    writes, notes = [], []
+    if not water_reflection:
+        at = one_site(bp, image, WATER_REFL_SETTER_PAT, 'water reflection setter')
+        writes.append((at + WATER_REFL_SETTER_AT, WATER_REFL_SETTER_BYTES))
+        notes.append(f'no water reflection (setter {at:#x})')
+    if motion_blur in ('simple', 'off'):
+        ctor = one_site(bp, image, MBLUR_CTOR_PAT, 'motion blur constructor')
+        setter = one_site(bp, image, MBLUR_SETTER_PAT, 'motion blur setter')
+        writes.append((ctor + MBLUR_CTOR_AT, b'\x00'))
+        writes.append((setter, MBLUR_SETTER_BYTES))
+        note = f'motion blur without reconstruction (constructor {ctor:#x}, setter {setter:#x})'
+        if motion_blur == 'off':
+            draw = one_site(bp, image, MBLUR_DRAW_PAT, 'motion blur draw')
+            writes.append((draw, b'\xc3'))
+            note = f'no motion blur (draw {draw:#x})'
+        notes.append(note)
+    for name in skip_filters:
+        if name not in FILTER_DRAW_PATS:
+            raise SystemExit(f'unknown filter {name}: {", ".join(FILTER_DRAW_PATS)}')
+        at = one_site(bp, image, FILTER_DRAW_PATS[name], f'{name} filter draw')
+        writes.append((at, b'\xc3'))
+        notes.append(f'no {name} filter (draw {at:#x})')
+    return writes, notes
+
+
+# --- From launcher/basara4_patches.py of razzconnect/basara4-native-pc, commit 2101b12 (Razz;
+# commits 22c4460, fc1ff3f, f0fff97 of 2026-11-16). That file's header: "Basara 4 PC - by Razz.
+# Copyright (C) 2026 Razz. GPL-2.0-or-later (NOTICE.md)." B4S, 2026-12-01: taken as is, with
+# krixsan's find() (identical to Razz's) and errors reported through make_patches' exit.
+
+# uBasaraGUI's helper that places a 2D effect on a GUI node (the pause menu cursor glow, and the
+# highlights of the restart sub-menu, confirmation popup, gallery tabs, game over and setup menus)
+# converts the node's screen position to the effect's 1280x720 space as (x + x) / 3.0 and
+# (y + y) / 3.0, i.e. x 1280/1920: right only on a 1920x1080 screen. Elsewhere the effect lands at
+# position x W/1920 (720p: 0.67, 1440p: 1.33). The site, 56 bytes:
+#   vmovss xmm0,[rbx+40h]; vmovss xmm1,[rbx+44h]; vaddss xmm0,xmm0,xmm0; vmovss xmm2,[rip+3.0];
+#   vdivss xmm0,xmm0,xmm2; vmovd eax,xmm0; vaddss xmm0,xmm1,xmm1; vdivss xmm0,xmm0,xmm2;
+#   vmovd ecx,xmm0; shl rcx,20h; or rax,rcx; mov [r14+148h],rax        (then pop rbx)
+E2D_NODE_POS_PAT = ("c5 fa 10 43 40 c5 fa 10 4b 44 c5 fa 58 c0 c5 fa 10 15 ?? ?? ?? ?? c5 fa 5e c2 "
+                    "c5 f9 7e c0 c5 f2 58 c1 c5 fa 5e c2 c5 f9 7e c1 48 c1 e1 20 48 09 c8 "
+                    "49 89 86 48 01 00 00")
+E2D_NODE_POS_LEN = 56
+# uBasaraGUI's own 1280x720-to-screen scale, only read: lea rax,[rip+viewport pointer];
+# mov rax,[rax]; vcvtdq2ps xmm0,[rax+0D30h] (the screen rect the render size patches fill);
+# vmovhlps xmm1,xmm0,xmm0; vdivss xmm1,xmm1,[rip+1280.0] (720.0 follows it); vmovss [rdi],xmm1.
+UBGUI_SCALE_PAT = ("48 8d 05 ?? ?? ?? ?? 48 8b 00 c5 f8 5b 80 30 0d 00 00 c5 f8 12 c8 "
+                   "c5 f2 5e 0d ?? ?? ?? ?? c5 fa 11 0f")
+
+
+def _rip_target(image, disp_at, next_ip):
+    """The image offset a rip-relative operand points at (its rel32 at disp_at)."""
+    return next_ip + struct.unpack_from('<i', image, disp_at)[0]
+
+
+def _f32_at(image, at):
+    if not 0 <= at <= len(image) - 4:
+        raise ValueError(f'2D effect position patch: constant at image offset {at:#x} outside the image')
+    return struct.unpack_from('<f', image, at)[0]
+
+
+def e2d_node_pos_patch(bp, image):
+    """[(image offset, bytes)] that place 2D effects on GUI nodes with the screen's real size:
+    effect = node / (W / 1280, H / 720), W x H from the screen rect, per axis. [] when this eboot
+    does not have the code; ValueError when it has it but not as expected (nothing is written)."""
+    sites = bp.find(image, E2D_NODE_POS_PAT)
+    if not sites:
+        return []
+    if len(sites) > 1:
+        raise ValueError(f'2D effect position code found {len(sites)} times')
+    scales = bp.find(image, UBGUI_SCALE_PAT)
+    if len(scales) != 1:
+        raise ValueError(f'GUI screen scale code found {len(scales)} times (need 1)')
+    a, u = sites[0], scales[0]
+    if _f32_at(image, _rip_target(image, a + 18, a + 22)) != 3.0:
+        raise ValueError(f'2D effect position code at {a:#x} does not divide by 3.0')
+    viewport = _rip_target(image, u + 3, u + 7)  # a pointer in .bss, filled at run time
+    rect = image[u + 14:u + 18]  # the game's own displacement of the screen rect (vcvtdq2ps)
+    const = _rip_target(image, u + 26, u + 30)
+    if (_f32_at(image, const), _f32_at(image, const + 4)) != (1280.0, 720.0):
+        raise ValueError(f'GUI screen scale code at {u:#x} does not divide by 1280/720')
+    if a + E2D_NODE_POS_LEN >= len(image) or image[a + E2D_NODE_POS_LEN] != 0x5b:
+        raise ValueError(f'2D effect position code at {a:#x} is not followed by pop rbx')
+
+    def rel32(target, next_ip):
+        return struct.pack('<i', target - next_ip)
+
+    code = (b'\x48\x8d\x05' + rel32(viewport, a + 7) +                 # lea rax,[rip+viewport ptr]
+            b'\x48\x8b\x00' +                                          # mov rax,[rax]
+            b'\xc5\xf8\x5b\x90' + rect +                               # vcvtdq2ps xmm2,[rax+rect]
+            b'\xc5\xe8\x12\xd2' +                                      # vmovhlps xmm2,xmm2,xmm2: W, H
+            b'\xc5\xe8\x5e\x15' + rel32(const, a + 30) +               # vdivps xmm2,xmm2,[1280, 720]
+            b'\xc5\xfa\x7e\x43\x40' +                                  # vmovq xmm0,[rbx+40h]: x, y
+            b'\xc5\xf8\x5e\xc2' +                                      # vdivps xmm0,xmm0,xmm2
+            b'\xc4\xc1\x79\xd6\x86\x48\x01\x00\x00' +                  # vmovq [r14+148h],xmm0
+            b'\xc4\xe1\xf9\x7e\xc0' +                                  # vmovq rax,xmm0 (as before)
+            b'\x0f\x1f\x00')                                           # 3-byte nop
+    assert len(code) == E2D_NODE_POS_LEN
+    return [(a, code)]
+
+
+# The game's motion blur (uMotionBlurFilter) splits the render target into 20x20 pixel tiles and
+# rounds the tile count up, (W + 19) / 20 x (H + 19) / 20: a side that is not a whole number of tiles
+# leaves the last tile partly outside the image, where it reads motion that is not there and blurs a
+# band along that edge (854x480: every column from 820). Every render size is therefore whole tiles.
+RENDER_TILE = 20
+
+
+def render_size(width, height):
+    """The render size for a target screen size: each side rounded up to whole RENDER_TILE tiles."""
+    return (-(-width // RENDER_TILE) * RENDER_TILE, -(-height // RENDER_TILE) * RENDER_TILE)
+
+# --- end of Razz's code
+
+
+def eboot_image(game):
+    """The eboot's PT_LOAD bytes at their virtual addresses (basara4_patches.eboot_image)."""
+    elf, _, ph, _, _ = prepare.parse_self((Path(game) / 'eboot.bin').read_bytes())
+    loads = [p for p in ph if p['type'] == PT_LOAD]
+    image = bytearray(max(p['vaddr'] + p['filesz'] for p in loads))
+    for p in loads:
+        image[p['vaddr']:p['vaddr'] + p['filesz']] = elf[p['offset']:p['offset'] + p['filesz']]
+    return bytes(image)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('game')
+    ap.add_argument('out')
+    ap.add_argument('--resolution', default='native')
+    ap.add_argument('--no-canary', action='store_true')
+    ap.add_argument('--no-e2d', action='store_true', help='leave out the 2D effect position fix')
+    ap.add_argument('--unlimited-fps', action='store_true')
+    ap.add_argument('--scene-views', action='store_true', help='also the scene view sizes (experimental)')
+    ap.add_argument('--shadow-size', type=int, choices=[2048, 1024, 512], default=2048,
+                    help='shadow map side (experimental; 2048: the game default)')
+    ap.add_argument('--no-shadow-cache', action='store_true',
+                    help='ShadowMapCacheEnable forced off (spot/point shadow map cache; experimental)')
+    ap.add_argument('--shadow-bias-scale', choices=['off', 'depth', 'both'], default='off',
+                    help='with --shadow-size 1024|512: caster depth bias (and slope bias) x 2048/size '
+                         '(experimental, docs/research/shadow-512-black-ground.md)')
+    ap.add_argument('--no-water-reflection', action='store_true',
+                    help='water without its dynamic reflection pass (experimental, mobile preset)')
+    ap.add_argument('--motion-blur', choices=['full', 'simple', 'off'], default='full',
+                    help='simple: no reconstruction filter (tile max passes); off: no motion blur (experimental)')
+    ap.add_argument('--skip-filters', default='',
+                    help=f'comma-separated post filters not drawn: {",".join(FILTER_DRAW_PATS)} (experimental)')
+    ap.add_argument('--pc-repo', default='F:/basara_work/Basara-4-Sumeragi-Native-PC')
+    a = ap.parse_args()
+
+    sys.path.insert(0, str(Path(a.pc_repo) / 'launcher'))
+    import basara4_patches as bp  # noqa: E402
+    # B4S (2026-12-01): every preset at whole motion blur tiles, as in Razz's tree (480p: 860x480).
+    bp.RESOLUTION_SIZES = {name: render_size(w, h) for name, (w, h) in bp.RESOLUTION_SIZES.items()}
+
+    image = eboot_image(a.game)
+    writes, notes = [], []
+    if a.unlimited_fps:
+        writes += bp.unlimited_fps(image)
+        notes.append('unlimited fps')
+    if not a.no_canary:
+        writes += bp.font_canary_patches()
+        notes.append('font stack canary check')
+    if a.resolution != 'native':
+        if a.resolution not in bp.RESOLUTION_SIZES:
+            raise SystemExit(f'unknown resolution {a.resolution}: {", ".join(bp.RESOLUTION_SIZES)}')
+        res = bp.resolution_patches(image, a.resolution)
+        if not res:
+            raise SystemExit('resolution patch sites not found')
+        writes += res
+        notes.append(f'resolution {a.resolution} {"x".join(map(str, bp.RESOLUTION_SIZES[a.resolution]))} '
+                     f'({len(res)} writes)')
+        if not a.no_e2d:
+            try:
+                e2d = e2d_node_pos_patch(bp, image)
+            except ValueError as error:
+                raise SystemExit(f'2D effect position patch: {error}')
+            writes += e2d
+            notes.append(f'2D effect positions at {", ".join(hex(o) for o, _ in e2d)}' if e2d
+                         else '2D effect position code not found')
+        if a.scene_views:
+            w, h = bp.RESOLUTION_SIZES[a.resolution]
+            sites = bp.find(image, SCENE_VIEW_PAT)
+            for off in sites:
+                writes.append((off + 6, w.to_bytes(4, 'little')))
+                writes.append((off + 16, h.to_bytes(4, 'little')))
+            notes.append(f'scene views at {", ".join(hex(o) for o in sites)}')
+    if a.shadow_size != 2048:
+        ctor, setter = bp.find(image, SHADOW_CTOR_PAT), bp.find(image, SHADOW_SETTER_PAT)
+        if len(ctor) != 1 or len(setter) != 1:
+            raise SystemExit(f'shadow patch sites not found (constructor {len(ctor)}, setter {len(setter)})')
+        writes.append((ctor[0] + SHADOW_CTOR_IMM, a.shadow_size.to_bytes(4, 'little')))
+        writes.append((setter[0] + SHADOW_SETTER_AT, shadow_setter_bytes(a.shadow_size)))
+        notes.append(f'shadow maps {a.shadow_size} (constructor {hex(ctor[0])}, setter {hex(setter[0])})')
+        if a.shadow_bias_scale != 'off':
+            bw, bn = shadow_cast_bias_patch(bp, image, a.shadow_size, a.shadow_bias_scale)
+            writes += bw
+            notes.append(bn)
+    elif a.shadow_bias_scale != 'off':
+        raise SystemExit('--shadow-bias-scale needs --shadow-size 1024 or 512')
+    if a.no_shadow_cache:
+        at = one_site(bp, image, SHADOW_CACHE_SETTER_PAT, 'ShadowMapCacheEnable setter')
+        writes.append((at + SHADOW_CACHE_SETTER_AT, SHADOW_CACHE_SETTER_BYTES))
+        notes.append(f'no shadow map cache (setter {at:#x})')
+    skip =[n.strip() for n in a.skip_filters.split(',') if n.strip()]
+    mw, mn = mobile_patches(bp, image, not a.no_water_reflection, a.motion_blur, skip)
+    writes += mw
+    notes += mn
+    bp.write_patches(a.out, writes)
+    print(f'{a.out}: {len(writes)} writes: {", ".join(notes) or "none"}')
+
+
+if __name__ == '__main__':
+    main()

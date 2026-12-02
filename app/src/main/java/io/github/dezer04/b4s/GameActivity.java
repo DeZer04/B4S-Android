@@ -1,0 +1,314 @@
+package io.github.dezer04.b4s;
+
+import android.app.AlertDialog;
+import android.content.pm.ActivityInfo;
+import android.os.Bundle;
+import android.os.Process;
+import android.system.Os;
+import android.util.Log;
+import android.view.InputDevice;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.widget.Toast;
+
+import org.libsdl.app.SDLActivity;
+
+import java.io.File;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * The game: SDL's activity running libmain.so (the loader as SDL_main, FEXCore, the PC port's
+ * runtime and renderer, SDL3 and libadrenotools), with the on-screen controls on top.
+ *
+ * Before SDL starts the native side, this sets its environment (b4s/app_android.c,
+ * b4s/vk_driver.c, the renderer's BB_* switches) and builds the loader's command line from the
+ * files in /sdcard/B4S (AppFiles). It runs in its own process (":game"), which ends with the game.
+ */
+public final class GameActivity extends SDLActivity implements TouchControlsView.Listener {
+    private static final String TAG = "B4S";
+
+    /** The on-screen controls (b4s/app_android.c -> pcport/runtime_pad.c): PS4 bits, sticks 0..255 or -1. */
+    static native void nativeSetTouchState(int buttons, int lx, int ly, int rx, int ry);
+
+    private TouchControlsView touch;
+    private boolean nativeReady;
+    private boolean leaving;
+
+    @Override
+    protected String[] getLibraries() {
+        // SDL3 is linked into libmain.so (runtime/CMakeLists.txt B4S_APP).
+        return new String[] {"main"};
+    }
+
+    /** The loader's arguments (b4s/loader.c); argv[0] is SDL's. */
+    @Override
+    protected String[] getArguments() {
+        final List<String> a = new ArrayList<>();
+        a.add(new File(AppFiles.bootDir(), "boot-linked.bin").getPath());
+        a.add("--app0");
+        a.add(AppFiles.gameDir().getPath());
+        a.add("--user");
+        a.add(AppFiles.userDir().getPath());
+        a.add("--import-names");
+        a.add(new File(AppFiles.bootDir(), "import_names.txt").getPath());
+        final File content = AppFiles.contentProfile();
+        if (content != null) {
+            a.add("--content-profile");
+            a.add(content.getPath());
+        }
+        final File patches = AppFiles.patchFile(this);
+        if (patches != null) {
+            a.add("--patches");
+            a.add(patches.getPath());
+        }
+        a.add("--timeout");
+        a.add("0"); // no watchdog in the app (the adb tests stop after 120 s by default)
+        Log.i(TAG, "loader arguments: " + a);
+        return a.toArray(new String[0]);
+    }
+
+    /** Always landscape, either way up. */
+    @Override
+    public void setOrientationBis(int w, int h, boolean resizable, String hint) {
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+    }
+
+    private static void setenv(String key, String value) {
+        try {
+            Os.setenv(key, value, true);
+        } catch (Exception e) {
+            Log.w(TAG, "setenv " + key, e);
+        }
+    }
+
+    /** The game's environment, read by the native side as it starts. env.txt comes last and wins. */
+    private void prepareEnvironment() {
+        final File data = AppFiles.dataDir();
+        if (!AppFiles.userDir().isDirectory() && !AppFiles.userDir().mkdirs()) Log.w(TAG, "cannot create the user folder");
+        if (!AppFiles.logDir().isDirectory() && !AppFiles.logDir().mkdirs()) Log.w(TAG, "cannot create the log folder");
+        AppFiles.rotateLog();
+        setenv("B4S_LOG_FILE", AppFiles.gameLog().getPath());
+        setenv("B4S_WORKDIR", data.getPath());
+        // The app's own files, for logs that must not stall on /sdcard (B4S_NGS2_LOG=1: ngs2.log); the
+        // last run's sound graph log goes next to game.log as ngs2-prev.log.
+        setenv("B4S_PRIVATE_DIR", getFilesDir().getPath());
+        AppFiles.keepPrivateLog(this, "ngs2.log", "ngs2-prev.log");
+        // B4S: the renderer's user folder (shader and pipeline caches). Its static initializer runs while
+        // libmain loads, before any native code of ours, and an app process's cwd is "/": unset, this made
+        // it create "/user" and abort on the read-only root. App-private storage is fast and always writable.
+        final File gpuDir = new File(getFilesDir(), "gpu");
+        if (!gpuDir.isDirectory() && !gpuDir.mkdirs()) Log.w(TAG, "cannot create the GPU cache folder");
+        setenv("BB_GPU_USER_DIR", gpuDir.getPath());
+        // The GPU driver: the bundled Turnip (or the player's) through libadrenotools, whose hooks are
+        // in nativeLibraryDir; without one, the phone's own driver (Vulkan 1.3 or newer is needed).
+        try {
+            final File driver = AppFiles.stageDriver(this);
+            if (driver != null) {
+                setenv("B4S_GPU_DRIVER", driver.getPath());
+                setenv("B4S_GPU_HOOK_DIR", getApplicationInfo().nativeLibraryDir);
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "could not prepare the GPU driver", e);
+            Toast.makeText(this, "GPU driver: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+        // As the phone tests ran (tools/phone/run_gpu.sh, bench_battle.sh): no FSR (its libraries call the
+        // system Vulkan loader directly, not the driver's copy), no RCAS sharpening (4 ms on an Adreno 710).
+        setenv("BB_UPSCALER", "none");
+        setenv("BB_RCAS", "0");
+        if (AppFiles.gpuStats(this)) setenv("B4S_GPU_STATS", "1");
+        // The menus' background movie target at the game's resolution (AppFiles.prepareMenuTargetMod).
+        if (AppFiles.menuTarget(this)) {
+            final File mods = AppFiles.prepareMenuTargetMod(this);
+            if (mods != null) setenv("BB_MODS_DIR", mods.getPath());
+        }
+        if (AppFiles.fpsChoice(this) == 1) {
+            setenv("B4S_FPS30", "1");       // the game's own 30 fps mode on every screen (b4s/loader.c)
+            setenv("B4S_FRAME_CAP", "30");  // flips held to 30 and presents paced (videoout driver, swapchain)
+            setenv("B4S_FRAME_RATE", "30"); // the surface asks the panel for a mode 30 divides evenly
+        }
+        if (AppFiles.thermalGovernor(this)) setenv("B4S_THERMAL_GOV", "1");
+        setenv("B4S_DEVICE_INFO", deviceInfo());
+        for (Map.Entry<String, String> e : AppFiles.readEnvFile().entrySet()) {
+            Log.i(TAG, "env.txt: " + e.getKey() + "=" + e.getValue());
+            setenv(e.getKey(), e.getValue());
+        }
+    }
+
+    /**
+     * What this phone offers for sustained performance, for the game log (b4s/app_android.c prints
+     * B4S_DEVICE_INFO): the Android game mode, sustained performance mode, cores reserved for the
+     * foreground app, the thermal status, the display's refresh rates.
+     */
+    private String deviceInfo() {
+        final StringBuilder s = new StringBuilder();
+        s.append(android.os.Build.MANUFACTURER).append(' ').append(android.os.Build.MODEL)
+                .append(", Android API ").append(android.os.Build.VERSION.SDK_INT);
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                final android.app.GameManager gm = getSystemService(android.app.GameManager.class);
+                final int mode = gm != null ? gm.getGameMode() : -1;
+                final String[] names = {"unsupported", "standard", "performance", "battery", "custom"};
+                s.append("; game mode ").append(mode >= 0 && mode < names.length ? names[mode] : String.valueOf(mode));
+            }
+        } catch (RuntimeException e) {
+            s.append("; game mode ?");
+        }
+        try {
+            final android.os.PowerManager pm = getSystemService(android.os.PowerManager.class);
+            if (pm != null) {
+                s.append("; sustained performance mode ").append(pm.isSustainedPerformanceModeSupported() ? "supported" : "no");
+                s.append("; thermal status ").append(pm.getCurrentThermalStatus());
+            }
+        } catch (RuntimeException e) {
+            s.append("; power manager ?");
+        }
+        try {
+            s.append("; exclusive cores ").append(java.util.Arrays.toString(Process.getExclusiveCores()));
+        } catch (RuntimeException e) {
+            s.append("; exclusive cores none");
+        }
+        try {
+            final android.view.Display d = getWindowManager().getDefaultDisplay();
+            s.append("; display ").append(Math.round(d.getRefreshRate())).append(" Hz (modes");
+            for (android.view.Display.Mode m : d.getSupportedModes()) {
+                s.append(' ').append(m.getPhysicalWidth()).append('x').append(m.getPhysicalHeight())
+                        .append('@').append(Math.round(m.getRefreshRate()));
+            }
+            s.append(')');
+        } catch (RuntimeException e) {
+            s.append("; display ?");
+        }
+        return s.toString();
+    }
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        prepareEnvironment();
+        super.onCreate(savedInstanceState);
+        nativeReady = !SDLActivity.mBrokenLibraries;
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        // env.txt B4S_SUSTAINED=1 (A/B): the system's sustained performance mode, where the phone
+        // supports it (flat clocks for long sessions instead of peaks that throttle).
+        if ("1".equals(AppFiles.readEnvFile().get("B4S_SUSTAINED"))) {
+            getWindow().setSustainedPerformanceMode(true);
+            Log.i(TAG, "sustained performance mode requested");
+        }
+        applyDisplayResolution();
+        if (mLayout != null && AppFiles.touchControls(this)) {
+            touch = new TouchControlsView(this, this);
+            touch.setSwapConfirm(AppFiles.swapConfirm(this));
+            mLayout.addView(touch, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+    }
+
+    /**
+     * Display Resolution: the surface gets that many lines and the compositor stretches it to the
+     * screen for free, so the swapchain and the presenter's passes cost less GPU time (the renderer
+     * draws the game at its own resolution, set by the resolution patch).
+     */
+    private void applyDisplayResolution() {
+        if (mSurface == null) return;
+        final int lines = AppFiles.DISPLAY_LINES[AppFiles.displayChoice(this)];
+        final android.util.DisplayMetrics m = new android.util.DisplayMetrics();
+        getWindowManager().getDefaultDisplay().getRealMetrics(m);
+        final int longSide = Math.max(m.widthPixels, m.heightPixels), shortSide = Math.min(m.widthPixels, m.heightPixels);
+        if (lines < 0 && shortSide > 0) {
+            // The game's own size, in a view of the game's shape centred on the screen (black bars
+            // at the sides): the presenter's blit is 1:1 and the compositor scales the buffer up
+            // without stretching it. The on-screen controls stay full-screen above it.
+            final int[] size = AppFiles.gameRenderSize(this);
+            mSurface.getHolder().setFixedSize(size[0], size[1]);
+            final int viewWidth = Math.min(longSide, Math.round(shortSide * size[0] / (float) size[1]));
+            final android.widget.RelativeLayout.LayoutParams lp =
+                    new android.widget.RelativeLayout.LayoutParams(viewWidth, shortSide);
+            lp.addRule(android.widget.RelativeLayout.CENTER_IN_PARENT);
+            mSurface.setLayoutParams(lp);
+            Log.i(TAG, "display resolution " + size[0] + "x" + size[1] + " (the game's), view " + viewWidth + "x"
+                    + shortSide + " on a " + longSide + "x" + shortSide + " screen");
+            return;
+        }
+        if (lines <= 0 || shortSide <= 0 || lines >= shortSide * 0.95f) return;
+        final int width = Math.round(longSide * (float) lines / shortSide) & ~1;
+        mSurface.getHolder().setFixedSize(width, lines);
+        Log.i(TAG, "display resolution " + width + "x" + lines + " on a " + longSide + "x" + shortSide + " screen");
+    }
+
+    @Override
+    public void onTouchState(int buttons, int lx, int ly, int rx, int ry) {
+        if (!nativeReady) return;
+        try {
+            nativeSetTouchState(buttons, lx, ly, rx, ry);
+        } catch (UnsatisfiedLinkError e) {
+            nativeReady = false;
+            Log.e(TAG, "nativeSetTouchState missing from libmain.so", e);
+        }
+    }
+
+    private static boolean fromGamepad(int source) {
+        return (source & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+                || (source & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK;
+    }
+
+    /** A gamepad in use hides the on-screen controls; touching the screen brings them back. */
+    private void gamepadUsed() {
+        if (touch != null && touch.getVisibility() == View.VISIBLE) {
+            touch.releaseAll();
+            touch.setVisibility(View.INVISIBLE);
+        }
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (fromGamepad(event.getSource()) && event.getKeyCode() != KeyEvent.KEYCODE_BACK) gamepadUsed();
+        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK && !fromGamepad(event.getSource())) {
+            if (event.getAction() == KeyEvent.ACTION_UP) confirmLeave();
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if (fromGamepad(event.getSource())) gamepadUsed();
+        return super.dispatchGenericMotionEvent(event);
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent event) {
+        if (touch != null && touch.getVisibility() != View.VISIBLE && event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            touch.setVisibility(View.VISIBLE);
+        }
+        return super.dispatchTouchEvent(event);
+    }
+
+    @Override
+    public void onBackPressed() {
+        confirmLeave();
+    }
+
+    private void confirmLeave() {
+        if (leaving) return;
+        new AlertDialog.Builder(this)
+                .setTitle("Leave the game?")
+                .setMessage("Progress since the last save is lost.")
+                .setPositiveButton("Leave", (d, w) -> {
+                    leaving = true;
+                    finish();
+                })
+                .setNegativeButton("Keep playing", null)
+                .show();
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        // The runtime starts once per process; the next game start gets a fresh one.
+        if (isFinishing()) Process.killProcess(Process.myPid());
+    }
+}

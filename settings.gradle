@@ -1,0 +1,18 @@
+// B4S-Android app (Phase 5). The native library is built by tools/app/build_apk.ps1 (runtime/,
+// -DB4S_APP=ON) and staged into build/app-native, which app/build.gradle packages.
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+rootProject.name = 'B4S'
+include ':app'

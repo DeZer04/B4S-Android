@@ -1,0 +1,5915 @@
+[
+ {
+  "importer": "eboot.bin",
+  "library": "libSceAppContent",
+  "module": "libSceAppContentUtil",
+  "nid": "VANhIWcqYak",
+  "name": "sceAppContentAddcontMount",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_content.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceAppContent",
+  "module": "libSceAppContentUtil",
+  "nid": "3rHWaV-1KC4",
+  "name": "sceAppContentAddcontUnmount",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_content.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceAppContent",
+  "module": "libSceAppContentUtil",
+  "nid": "99b82IKXpH4",
+  "name": "sceAppContentAppParamGetInt",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceAppContent",
+  "module": "libSceAppContentUtil",
+  "nid": "CN7EbEV7MFU",
+  "name": "",
+  "resolution": "missing",
+  "where": ""
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceAppContent",
+  "module": "libSceAppContentUtil",
+  "nid": "Gl6w5i0JokY",
+  "name": "sceAppContentDownloadDataGetAvailableSpaceKb",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_content.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceAppContent",
+  "module": "libSceAppContentUtil",
+  "nid": "xnd8BJzAxmk",
+  "name": "sceAppContentGetAddcontInfoList",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceAppContent",
+  "module": "libSceAppContentUtil",
+  "nid": "R9lA82OraNs",
+  "name": "sceAppContentInitialize",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceAppContent",
+  "module": "libSceAppContentUtil",
+  "nid": "a5N7lAG0y2Q",
+  "name": "",
+  "resolution": "missing",
+  "where": ""
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceAppContent",
+  "module": "libSceAppContentUtil",
+  "nid": "SaKib2Ug0yI",
+  "name": "sceAppContentTemporaryDataGetAvailableSpaceKb",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_content.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceAppContent",
+  "module": "libSceAppContentUtil",
+  "nid": "buYbeLOGWmA",
+  "name": "sceAppContentTemporaryDataMount2",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_content.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceAudioOut",
+  "module": "libSceAudioOut",
+  "nid": "ekNvsT22rsY",
+  "name": "sceAudioOutOpen",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceAudioOut",
+  "module": "libSceAudioOut",
+  "nid": "b+uAV89IlxE",
+  "name": "sceAudioOutSetVolume",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceAudioOut",
+  "module": "libSceAudioOut",
+  "nid": "QOQtbeDqsT4",
+  "name": "sceAudioOutOutput",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceAudioOut",
+  "module": "libSceAudioOut",
+  "nid": "s1--uE9mBFw",
+  "name": "sceAudioOutClose",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceAudioOut",
+  "module": "libSceAudioOut",
+  "nid": "GrQ9s4IrNaQ",
+  "name": "sceAudioOutGetPortState",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceAudioOut",
+  "module": "libSceAudioOut",
+  "nid": "JfEPXVxhFqA",
+  "name": "sceAudioOutInit",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceAvPlayer",
+  "module": "libSceAvPlayer",
+  "nid": "NkJwDzKmIlw",
+  "name": "sceAvPlayerClose",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceAvPlayer",
+  "module": "libSceAvPlayer",
+  "nid": "w5moABNwnRY",
+  "name": "sceAvPlayerResume",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceAvPlayer",
+  "module": "libSceAvPlayer",
+  "nid": "aS66RI0gGgo",
+  "name": "sceAvPlayerInit",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceAvPlayer",
+  "module": "libSceAvPlayer",
+  "nid": "HD1YKVU26-M",
+  "name": "sceAvPlayerPostInit",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceAvPlayer",
+  "module": "libSceAvPlayer",
+  "nid": "KMcEa+rHsIo",
+  "name": "sceAvPlayerAddSource",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceAvPlayer",
+  "module": "libSceAvPlayer",
+  "nid": "OVths0xGfho",
+  "name": "sceAvPlayerSetLooping",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceAvPlayer",
+  "module": "libSceAvPlayer",
+  "nid": "UbQoYawOsfY",
+  "name": "sceAvPlayerIsActive",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceAvPlayer",
+  "module": "libSceAvPlayer",
+  "nid": "JdksQu8pNdQ",
+  "name": "sceAvPlayerGetVideoDataEx",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceAvPlayer",
+  "module": "libSceAvPlayer",
+  "nid": "9y5v+fGN4Wk",
+  "name": "sceAvPlayerPause",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceAvPlayer",
+  "module": "libSceAvPlayer",
+  "nid": "hdTyRzCXQeQ",
+  "name": "sceAvPlayerStreamCount",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceAvPlayer",
+  "module": "libSceAvPlayer",
+  "nid": "d8FcbzfAdQw",
+  "name": "sceAvPlayerGetStreamInfo",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceAvPlayer",
+  "module": "libSceAvPlayer",
+  "nid": "BOVKAzRmuTQ",
+  "name": "sceAvPlayerDisableStream",
+  "resolution": "pc-port-hle",
+  "where": "gpu/shadps4/core/libraries/avplayer/avplayer.cpp"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceAvPlayer",
+  "module": "libSceAvPlayer",
+  "nid": "ODJK2sn9w4A",
+  "name": "sceAvPlayerEnableStream",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceAvPlayer",
+  "module": "libSceAvPlayer",
+  "nid": "ET4Gr-Uu07s",
+  "name": "sceAvPlayerStart",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceAvPlayer",
+  "module": "libSceAvPlayer",
+  "nid": "Wnp1OVcrZgk",
+  "name": "sceAvPlayerGetAudioData",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceCommonDialog",
+  "module": "libSceCommonDialog",
+  "nid": "uoUpLGNkygk",
+  "name": "sceCommonDialogInitialize",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceErrorDialog",
+  "module": "libSceErrorDialog",
+  "nid": "I88KChlynSs",
+  "name": "sceErrorDialogInitialize",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceErrorDialog",
+  "module": "libSceErrorDialog",
+  "nid": "WWiGuh9XfgQ",
+  "name": "sceErrorDialogUpdateStatus",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceErrorDialog",
+  "module": "libSceErrorDialog",
+  "nid": "9XAxK2PMwk8",
+  "name": "sceErrorDialogTerminate",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceErrorDialog",
+  "module": "libSceErrorDialog",
+  "nid": "M2ZF-ClLhgY",
+  "name": "sceErrorDialogOpen",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGameLiveStreaming",
+  "module": "libSceGameLiveStreaming",
+  "nid": "kvYEw2lBndk",
+  "name": "sceGameLiveStreamingInitialize",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGameLiveStreaming",
+  "module": "libSceGameLiveStreaming",
+  "nid": "9yK6Fk8mKOQ",
+  "name": "sceGameLiveStreamingTerminate",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGameLiveStreaming",
+  "module": "libSceGameLiveStreaming",
+  "nid": "3PSiwAzFISE",
+  "name": "",
+  "resolution": "missing",
+  "where": ""
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGameLiveStreaming",
+  "module": "libSceGameLiveStreaming",
+  "nid": "CoPMx369EqM",
+  "name": "sceGameLiveStreamingGetCurrentStatus",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGameLiveStreaming",
+  "module": "libSceGameLiveStreaming",
+  "nid": "K0QxEbD7q+c",
+  "name": "",
+  "resolution": "missing",
+  "where": ""
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGameLiveStreaming",
+  "module": "libSceGameLiveStreaming",
+  "nid": "dWM80AX39o4",
+  "name": "sceGameLiveStreamingEnableLiveStreaming",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGameLiveStreaming",
+  "module": "libSceGameLiveStreaming",
+  "nid": "-EHnU68gExU",
+  "name": "sceGameLiveStreamingPermitServerSideRecording",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGameLiveStreaming",
+  "module": "libSceGameLiveStreaming",
+  "nid": "q-kxuaF7URU",
+  "name": "",
+  "resolution": "missing",
+  "where": ""
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGameLiveStreaming",
+  "module": "libSceGameLiveStreaming",
+  "nid": "MLvYI86FFAo",
+  "name": "",
+  "resolution": "missing",
+  "where": ""
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGameLiveStreaming",
+  "module": "libSceGameLiveStreaming",
+  "nid": "OIIm19xu+NM",
+  "name": "",
+  "resolution": "missing",
+  "where": ""
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGameLiveStreaming",
+  "module": "libSceGameLiveStreaming",
+  "nid": "hUY-mSOyGL0",
+  "name": "",
+  "resolution": "missing",
+  "where": ""
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGameLiveStreaming",
+  "module": "libSceGameLiveStreaming",
+  "nid": "QmQYwQ7OTJI",
+  "name": "",
+  "resolution": "missing",
+  "where": ""
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGameLiveStreaming",
+  "module": "libSceGameLiveStreaming",
+  "nid": "wBOQWjbWMfU",
+  "name": "",
+  "resolution": "missing",
+  "where": ""
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGameLiveStreaming",
+  "module": "libSceGameLiveStreaming",
+  "nid": "x6deXUpQbBo",
+  "name": "sceGameLiveStreamingSetPresetSocialFeedbackCommandsDescription",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGameLiveStreaming",
+  "module": "libSceGameLiveStreaming",
+  "nid": "ycodiP2I0xo",
+  "name": "sceGameLiveStreamingSetPresetSocialFeedbackCommands",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGameLiveStreaming",
+  "module": "libSceGameLiveStreaming",
+  "nid": "yeQKjHETi40",
+  "name": "sceGameLiveStreamingGetSocialFeedbackMessagesCount",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGameLiveStreaming",
+  "module": "libSceGameLiveStreaming",
+  "nid": "PMx7N4WqNdo",
+  "name": "sceGameLiveStreamingGetSocialFeedbackMessages",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGameLiveStreaming",
+  "module": "libSceGameLiveStreaming",
+  "nid": "lZ2Sd0uEvpo",
+  "name": "",
+  "resolution": "missing",
+  "where": ""
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGameLiveStreaming",
+  "module": "libSceGameLiveStreaming",
+  "nid": "hggKhPySVgI",
+  "name": "",
+  "resolution": "missing",
+  "where": ""
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGameLiveStreaming",
+  "module": "libSceGameLiveStreaming",
+  "nid": "FcHBfHjFXkA",
+  "name": "",
+  "resolution": "missing",
+  "where": ""
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGameLiveStreaming",
+  "module": "libSceGameLiveStreaming",
+  "nid": "ZuX+zzz2DkA",
+  "name": "",
+  "resolution": "missing",
+  "where": ""
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGameLiveStreaming",
+  "module": "libSceGameLiveStreaming",
+  "nid": "6c2zGtThFww",
+  "name": "",
+  "resolution": "missing",
+  "where": ""
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "0H2vBYbTLHI",
+  "name": "sceGnmDrawInitDefaultHardwareState200",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "bQVd5YzCal0",
+  "name": "sceGnmSetPsShader",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "4MgRw-bVNQU",
+  "name": "sceGnmUpdatePsShader",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "gAhCn6UiU4Y",
+  "name": "sceGnmSetVsShader",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "V31V01UiScY",
+  "name": "sceGnmUpdateVsShader",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "FUHG8sQ3R58",
+  "name": "sceGnmSetEsShader",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "VJNjFtqiF5w",
+  "name": "sceGnmSetHsShader",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "GNlx+y7xPdE",
+  "name": "sceGnmUpdateHsShader",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "vckdzbQ46SI",
+  "name": "sceGnmSetLsShader",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "KXltnCwEJHQ",
+  "name": "sceGnmSetCsShader",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "UJwNuMBcUAk",
+  "name": "sceGnmSetGsShader",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "nLM2i2+65hA",
+  "name": "sceGnmUpdateGsShader",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "jiItzS6+22g",
+  "name": "sceGnmInsertSetMarker",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "aj3L-iaFmyk",
+  "name": "sceGnmInsertSetColorMarker",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "W1Etj-jlW7Y",
+  "name": "sceGnmInsertPushMarker",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "aPIZJTXC+cU",
+  "name": "sceGnmInsertPushColorMarker",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "7qZVNgEu+SY",
+  "name": "sceGnmInsertPopMarker",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "1qXLHIpROPE",
+  "name": "sceGnmInsertWaitFlipDone",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "26PM5Mzl8zc",
+  "name": "sceGnmLogicalCuIndexToPhysicalCuIndex",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "RU74kek-N0c",
+  "name": "sceGnmLogicalCuMaskToPhysicalCuMask",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "zwY0YV91TTI",
+  "name": "sceGnmSubmitCommandBuffers",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "xbxNatawohc",
+  "name": "sceGnmSubmitAndFlipCommandBuffers",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "iCO804ZgzdA",
+  "name": "sceGnmValidateCommandBuffers",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "b0xyllnVY-I",
+  "name": "sceGnmAddEqEvent",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "PVT+fuoS9gU",
+  "name": "sceGnmDeleteEqEvent",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "UoYY0DWMC0U",
+  "name": "sceGnmGetEqEventType",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "H7-fgvEutM0",
+  "name": "sceGnmGetEqTimeStamp",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "29oKvKXzEZo",
+  "name": "sceGnmMapComputeQueue",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "A+uGq+3KFtQ",
+  "name": "sceGnmMapComputeQueueWithPriority",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "ArSg-TGinhk",
+  "name": "sceGnmUnmapComputeQueue",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "bX5IbRvECXk",
+  "name": "sceGnmDingDong",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "iBt3Oe00Kvc",
+  "name": "sceGnmFlushGarlic",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "qpGITzPE+Zc",
+  "name": "sceGnmDebugHardwareStatus",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "yvZ73uQUqrk",
+  "name": "sceGnmSubmitDone",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "b08AgtPlHPg",
+  "name": "sceGnmAreSubmitsAllowed",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "gObODli-OH8",
+  "name": "sceGnmRequestFlipAndSubmitDone",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "+xuDhxlWRPg",
+  "name": "sceGnmSetupMipStatsReport",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "f85orjx7qts",
+  "name": "sceGnmRequestMipStatsReportAndReset",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "HHo1BAljZO8",
+  "name": "sceGnmDisableMipStatsReport",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "jtkqXpAOY6w",
+  "name": "sceGnmSetGsRingSizes",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "ln33zjBrfjk",
+  "name": "sceGnmGetTheTessellationFactorRingBufferBaseAddress",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "f33OrruQYbM",
+  "name": "sceRazorIsLoaded",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "u9YKpRRHe-M",
+  "name": "sceRazorCaptureImmediate",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "4UFagYlfuAM",
+  "name": "sceRazorCaptureSinceLastFlip",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "xeTLfxVIQO4",
+  "name": "sceRazorCaptureCommandBuffersOnlyImmediate",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "9thMn+uB1is",
+  "name": "sceRazorCaptureCommandBuffersOnlySinceLastFlip",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "d88anrgNoKY",
+  "name": "sceGnmDriverTriggerCapture",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "TLV4mswiZ4A",
+  "name": "sceGnmDriverCaptureInProgress",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "jg33rEKLfVs",
+  "name": "sceGnmIsUserPaEnabled",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceGnmDriver",
+  "module": "libSceGnmDriver",
+  "nid": "nF6bFRUBRAU",
+  "name": "sceGnmDispatchInitDefaultHardwareState",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceHttp",
+  "module": "libSceHttp",
+  "nid": "A9cVMUtEp4Y",
+  "name": "sceHttpInit",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceHttp",
+  "module": "libSceHttp",
+  "nid": "Ik-KpLTlf7Q",
+  "name": "sceHttpTerm",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceHttp",
+  "module": "libSceHttp",
+  "nid": "6381dWF+xsQ",
+  "name": "sceHttpCreateEpoll",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceHttp",
+  "module": "libSceHttp",
+  "nid": "0gYjPTR-6cY",
+  "name": "sceHttpCreateTemplate",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceHttp",
+  "module": "libSceHttp",
+  "nid": "qgxDBjorUxs",
+  "name": "sceHttpCreateConnectionWithURL",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceHttp",
+  "module": "libSceHttp",
+  "nid": "Aeu5wVKkF9w",
+  "name": "sceHttpCreateRequestWithURL",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceHttp",
+  "module": "libSceHttp",
+  "nid": "s2-NPIvz+iA",
+  "name": "sceHttpSetNonblock",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceHttp",
+  "module": "libSceHttp",
+  "nid": "-xm7kZQNpHI",
+  "name": "sceHttpSetEpoll",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceHttp",
+  "module": "libSceHttp",
+  "nid": "DK+GoXCNT04",
+  "name": "sceHttpsLoadCert",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceHttp",
+  "module": "libSceHttp",
+  "nid": "mSQCxzWTwVI",
+  "name": "sceHttpsDisableOption",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceHttp",
+  "module": "libSceHttp",
+  "nid": "f42K37mm5RM",
+  "name": "sceHttpsEnableOption",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceHttp",
+  "module": "libSceHttp",
+  "nid": "T-mGo9f3Pu4",
+  "name": "sceHttpSetAutoRedirect",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceHttp",
+  "module": "libSceHttp",
+  "nid": "EY28T2bkN7k",
+  "name": "sceHttpAddRequestHeader",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceHttp",
+  "module": "libSceHttp",
+  "nid": "XNUoD2B9a6A",
+  "name": "sceHttpSetCookieEnabled",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceHttp",
+  "module": "libSceHttp",
+  "nid": "0S9tTH0uqTU",
+  "name": "sceHttpSetConnectTimeOut",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceHttp",
+  "module": "libSceHttp",
+  "nid": "xegFfZKBVlw",
+  "name": "sceHttpSetSendTimeOut",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceHttp",
+  "module": "libSceHttp",
+  "nid": "yigr4V0-HTM",
+  "name": "sceHttpSetRecvTimeOut",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceHttp",
+  "module": "libSceHttp",
+  "nid": "1e2BNwI-XzE",
+  "name": "sceHttpSendRequest",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceHttp",
+  "module": "libSceHttp",
+  "nid": "JBN6N-EY+3M",
+  "name": "sceHttpsGetSslError",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceHttp",
+  "module": "libSceHttp",
+  "nid": "0onIrKx9NIE",
+  "name": "sceHttpGetLastErrno",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceHttp",
+  "module": "libSceHttp",
+  "nid": "59tL1AQBb8U",
+  "name": "sceHttpUnsetEpoll",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceHttp",
+  "module": "libSceHttp",
+  "nid": "qe7oZ+v4PWA",
+  "name": "sceHttpDeleteRequest",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceHttp",
+  "module": "libSceHttp",
+  "nid": "P6A3ytpsiYc",
+  "name": "sceHttpDeleteConnection",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceHttp",
+  "module": "libSceHttp",
+  "nid": "4I8vEpuEhZ8",
+  "name": "sceHttpDeleteTemplate",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceHttp",
+  "module": "libSceHttp",
+  "nid": "wYhXVfS2Et4",
+  "name": "sceHttpDestroyEpoll",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceHttp",
+  "module": "libSceHttp",
+  "nid": "P5pdoykPYTk",
+  "name": "sceHttpReadData",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceHttp",
+  "module": "libSceHttp",
+  "nid": "0a2TBNfE3BU",
+  "name": "sceHttpGetStatusCode",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceHttp",
+  "module": "libSceHttp",
+  "nid": "yuO2H2Uvnos",
+  "name": "sceHttpGetResponseContentLength",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceHttp",
+  "module": "libSceHttp",
+  "nid": "aCYPMSUIaP8",
+  "name": "sceHttpGetAllResponseHeaders",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_net.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceHttp",
+  "module": "libSceHttp",
+  "nid": "hPTXo3bICzI",
+  "name": "sceHttpParseResponseHeader",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_net.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceHttp",
+  "module": "libSceHttp",
+  "nid": "qISjDHrxONc",
+  "name": "sceHttpWaitRequest",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceIme",
+  "module": "libSceIme",
+  "nid": "WmYDzdC4EHI",
+  "name": "",
+  "resolution": "missing",
+  "where": ""
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceIme",
+  "module": "libSceIme",
+  "nid": "RPydv-Jr1bc",
+  "name": "",
+  "resolution": "missing",
+  "where": ""
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceIme",
+  "module": "libSceIme",
+  "nid": "TmVP8LzcFcY",
+  "name": "",
+  "resolution": "missing",
+  "where": ""
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceImeDialog",
+  "module": "libSceImeDialog",
+  "nid": "IADmD4tScBY",
+  "name": "sceImeDialogGetStatus",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceImeDialog",
+  "module": "libSceImeDialog",
+  "nid": "x01jxu+vxlc",
+  "name": "sceImeDialogGetResult",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceImeDialog",
+  "module": "libSceImeDialog",
+  "nid": "gyTyVn+bXMw",
+  "name": "sceImeDialogTerm",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceImeDialog",
+  "module": "libSceImeDialog",
+  "nid": "NUeBrN7hzf0",
+  "name": "sceImeDialogInit",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceInvitationDialog",
+  "module": "libSceInvitationDialog",
+  "nid": "9+g9iOq+7kg",
+  "name": "sceInvitationDialogUpdateStatus",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceInvitationDialog",
+  "module": "libSceInvitationDialog",
+  "nid": "8XKR6wa64iQ",
+  "name": "sceInvitationDialogGetResult",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceInvitationDialog",
+  "module": "libSceInvitationDialog",
+  "nid": "B6HVJtDYxEE",
+  "name": "sceInvitationDialogTerminate",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceInvitationDialog",
+  "module": "libSceInvitationDialog",
+  "nid": "XvA5KS56wcs",
+  "name": "sceInvitationDialogInitialize",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceInvitationDialog",
+  "module": "libSceInvitationDialog",
+  "nid": "0zU0G+wiVLA",
+  "name": "",
+  "resolution": "missing",
+  "where": ""
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceInvitationDialog",
+  "module": "libSceInvitationDialog",
+  "nid": "WWtCL5lzi7Y",
+  "name": "",
+  "resolution": "missing",
+  "where": ""
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceMouse",
+  "module": "libSceMouse",
+  "nid": "Qs0wWulgl7U",
+  "name": "sceMouseInit",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceMouse",
+  "module": "libSceMouse",
+  "nid": "RaqxZIf6DvE",
+  "name": "sceMouseOpen",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceMouse",
+  "module": "libSceMouse",
+  "nid": "cAnT0Rw-IwU",
+  "name": "sceMouseClose",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceMouse",
+  "module": "libSceMouse",
+  "nid": "x8qnXqh-tiM",
+  "name": "sceMouseRead",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceMsgDialog",
+  "module": "libSceMsgDialog",
+  "nid": "6fIC3XKt2k0",
+  "name": "sceMsgDialogUpdateStatus",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceMsgDialog",
+  "module": "libSceMsgDialog",
+  "nid": "Lr8ovHH9l6A",
+  "name": "sceMsgDialogGetResult",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceMsgDialog",
+  "module": "libSceMsgDialog",
+  "nid": "ePw-kqZmelo",
+  "name": "sceMsgDialogTerminate",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceMsgDialog",
+  "module": "libSceMsgDialog",
+  "nid": "lDqxaY1UbEo",
+  "name": "sceMsgDialogInitialize",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceMsgDialog",
+  "module": "libSceMsgDialog",
+  "nid": "b06Hh0DPEaE",
+  "name": "sceMsgDialogOpen",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceMsgDialog",
+  "module": "libSceMsgDialog",
+  "nid": "HTrcDKlFKuM",
+  "name": "sceMsgDialogClose",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceMsgDialog",
+  "module": "libSceMsgDialog",
+  "nid": "Gc5k1qcK4fs",
+  "name": "sceMsgDialogProgressBarInc",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceMsgDialog",
+  "module": "libSceMsgDialog",
+  "nid": "wTpfglkmv34",
+  "name": "sceMsgDialogProgressBarSetValue",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNet",
+  "module": "libSceNet",
+  "nid": "6Oc0bLsIYe0",
+  "name": "sceNetGetMacAddress",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNet",
+  "module": "libSceNet",
+  "nid": "8Kcp5d-q1Uo",
+  "name": "sceNetInetPton",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNet",
+  "module": "libSceNet",
+  "nid": "dgJBaeJnGpo",
+  "name": "sceNetPoolCreate",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNet",
+  "module": "libSceNet",
+  "nid": "K7RlrTkI-mw",
+  "name": "sceNetPoolDestroy",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNet",
+  "module": "libSceNet",
+  "nid": "304ooNZxWDY",
+  "name": "sceNetRecvfrom",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNet",
+  "module": "libSceNet",
+  "nid": "HQOwnfMGipQ",
+  "name": "sceNetErrnoLoc",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNet",
+  "module": "libSceNet",
+  "nid": "gvD1greCu0A",
+  "name": "sceNetSendto",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNet",
+  "module": "libSceNet",
+  "nid": "45ggEzakPJQ",
+  "name": "sceNetSocketClose",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNet",
+  "module": "libSceNet",
+  "nid": "Q4qBuN-c0ZM",
+  "name": "sceNetSocket",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNet",
+  "module": "libSceNet",
+  "nid": "2mKX2Spso7I",
+  "name": "sceNetSetsockopt",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNet",
+  "module": "libSceNet",
+  "nid": "bErx49PgxyY",
+  "name": "sceNetBind",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNet",
+  "module": "libSceNet",
+  "nid": "OXXX4mUk3uk",
+  "name": "sceNetConnect",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNet",
+  "module": "libSceNet",
+  "nid": "hLuXdjHnhiI",
+  "name": "",
+  "resolution": "missing",
+  "where": ""
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNet",
+  "module": "libSceNet",
+  "nid": "kOj1HiAGE54",
+  "name": "sceNetListen",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNet",
+  "module": "libSceNet",
+  "nid": "PIWqhn9oSxc",
+  "name": "sceNetAccept",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNet",
+  "module": "libSceNet",
+  "nid": "9wO9XrMsNhc",
+  "name": "sceNetRecv",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNet",
+  "module": "libSceNet",
+  "nid": "beRjXBn-z+o",
+  "name": "sceNetSend",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNetCtl",
+  "module": "libSceNetCtl",
+  "nid": "obuxdTiwkF8",
+  "name": "sceNetCtlGetInfo",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNetCtl",
+  "module": "libSceNetCtl",
+  "nid": "UJ+Z7Q+4ck0",
+  "name": "sceNetCtlRegisterCallback",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNetCtl",
+  "module": "libSceNetCtl",
+  "nid": "Rqm2OnZMCz0",
+  "name": "sceNetCtlUnregisterCallback",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNetCtl",
+  "module": "libSceNetCtl",
+  "nid": "iQw3iQPhvUQ",
+  "name": "sceNetCtlCheckCallback",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNetCtl",
+  "module": "libSceNetCtl",
+  "nid": "0cBgduPRR+M",
+  "name": "sceNetCtlGetResult",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNgs2",
+  "module": "libSceNgs2",
+  "nid": "i0VnXM-C9fc",
+  "name": "sceNgs2SystemRender",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNgs2",
+  "module": "libSceNgs2",
+  "nid": "uu94irFOGpA",
+  "name": "sceNgs2VoiceControl",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNgs2",
+  "module": "libSceNgs2",
+  "nid": "rEh728kXk3w",
+  "name": "sceNgs2VoiceGetStateFlags",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNgs2",
+  "module": "libSceNgs2",
+  "nid": "hyVLT2VlOYk",
+  "name": "sceNgs2ParseWaveformData",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNgs2",
+  "module": "libSceNgs2",
+  "nid": "iprCTXPVWMI",
+  "name": "sceNgs2ParseWaveformFile",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNgs2",
+  "module": "libSceNgs2",
+  "nid": "-TOuuAQ-buE",
+  "name": "sceNgs2VoiceGetState",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNgs2",
+  "module": "libSceNgs2",
+  "nid": "3pCNbVM11UA",
+  "name": "sceNgs2CalcWaveformBlock",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNgs2",
+  "module": "libSceNgs2",
+  "nid": "U546k6orxQo",
+  "name": "sceNgs2RackCreateWithAllocator",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNgs2",
+  "module": "libSceNgs2",
+  "nid": "lCqD7oycmIM",
+  "name": "sceNgs2RackDestroy",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNgs2",
+  "module": "libSceNgs2",
+  "nid": "MwmHz8pAdAo",
+  "name": "sceNgs2RackGetVoiceHandle",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNgs2",
+  "module": "libSceNgs2",
+  "nid": "mPYgU4oYpuY",
+  "name": "sceNgs2SystemCreateWithAllocator",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNgs2",
+  "module": "libSceNgs2",
+  "nid": "u-WrYDaJA3k",
+  "name": "sceNgs2SystemDestroy",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpAuth",
+  "module": "libSceNpAuth",
+  "nid": "gjSyfzSsDcE",
+  "name": "sceNpAuthPollAsync",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpAuth",
+  "module": "libSceNpAuth",
+  "nid": "H8wG9Bk-nPc",
+  "name": "sceNpAuthDeleteRequest",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpAuth",
+  "module": "libSceNpAuth",
+  "nid": "N+mr7GjTvr8",
+  "name": "sceNpAuthCreateAsyncRequest",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpAuth",
+  "module": "libSceNpAuth",
+  "nid": "KxGkOrQJTqY",
+  "name": "sceNpAuthGetAuthorizationCode",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpAuth",
+  "module": "libSceNpAuth",
+  "nid": "cE7wIsqXdZ8",
+  "name": "sceNpAuthAbortRequest",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_net.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpCommerce",
+  "module": "libSceNpCommerce",
+  "nid": "0aR2aWmQal4",
+  "name": "sceNpCommerceDialogInitialize",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpCommerce",
+  "module": "libSceNpCommerce",
+  "nid": "DfSCDRA3EjY",
+  "name": "sceNpCommerceDialogOpen",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpCommerce",
+  "module": "libSceNpCommerce",
+  "nid": "LR5cwFMMCVE",
+  "name": "sceNpCommerceDialogUpdateStatus",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpCommerce",
+  "module": "libSceNpCommerce",
+  "nid": "r42bWcQbtZY",
+  "name": "sceNpCommerceDialogGetResult",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpCommerce",
+  "module": "libSceNpCommerce",
+  "nid": "NU3ckGHMFXo",
+  "name": "",
+  "resolution": "missing",
+  "where": ""
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpCommerce",
+  "module": "libSceNpCommerce",
+  "nid": "m-I92Ab50W8",
+  "name": "sceNpCommerceDialogTerminate",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpCommon",
+  "module": "libSceNpCommon",
+  "nid": "i8UmXTSq7N4",
+  "name": "sceNpCmpNpId",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpManager",
+  "module": "libSceNpManager",
+  "nid": "eQH7nWPcAgc",
+  "name": "sceNpGetState",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpManager",
+  "module": "libSceNpManager",
+  "nid": "IPb1hd1wAGc",
+  "name": "sceNpGetGamePresenceStatus",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpManager",
+  "module": "libSceNpManager",
+  "nid": "GImICnh+boA",
+  "name": "sceNpRegisterPlusEventCallback",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpManager",
+  "module": "libSceNpManager",
+  "nid": "xViqJdDgKl0",
+  "name": "sceNpUnregisterPlusEventCallback",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpManager",
+  "module": "libSceNpManager",
+  "nid": "GpLQDNKICac",
+  "name": "sceNpCreateRequest",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_net.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpManager",
+  "module": "libSceNpManager",
+  "nid": "Gaxrp3EWY-M",
+  "name": "sceNpNotifyPlusFeature",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpManager",
+  "module": "libSceNpManager",
+  "nid": "r6MyYJkryz8",
+  "name": "sceNpCheckPlus",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpManager",
+  "module": "libSceNpManager",
+  "nid": "S7QTn72PrDw",
+  "name": "sceNpDeleteRequest",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpManager",
+  "module": "libSceNpManager",
+  "nid": "Ec63y59l9tw",
+  "name": "sceNpSetNpTitleId",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpManager",
+  "module": "libSceNpManager",
+  "nid": "A2CQ3kgSopQ",
+  "name": "sceNpSetContentRestriction",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpManager",
+  "module": "libSceNpManager",
+  "nid": "VfRSmPmj8Q8",
+  "name": "sceNpRegisterStateCallback",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpManager",
+  "module": "libSceNpManager",
+  "nid": "uFJpaKNBAj4",
+  "name": "sceNpRegisterGamePresenceCallback",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpManager",
+  "module": "libSceNpManager",
+  "nid": "mjjTXh+NHWY",
+  "name": "sceNpUnregisterStateCallback",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpManager",
+  "module": "libSceNpManager",
+  "nid": "3Zl8BePTh9Y",
+  "name": "sceNpCheckCallback",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpManager",
+  "module": "libSceNpManager",
+  "nid": "eiqMCt9UshI",
+  "name": "sceNpCreateAsyncRequest",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpManager",
+  "module": "libSceNpManager",
+  "nid": "2rsFmlGWleQ",
+  "name": "sceNpCheckNpAvailability",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpManager",
+  "module": "libSceNpManager",
+  "nid": "OzKvTvg3ZYU",
+  "name": "sceNpAbortRequest",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpManager",
+  "module": "libSceNpManager",
+  "nid": "uqcPJLWL08M",
+  "name": "sceNpPollAsync",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpManager",
+  "module": "libSceNpManager",
+  "nid": "ilwLM4zOmu4",
+  "name": "sceNpGetParentalControlInfo",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpManager",
+  "module": "libSceNpManager",
+  "nid": "p-o74CnoNzY",
+  "name": "sceNpGetNpId",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpManager",
+  "module": "libSceNpManager",
+  "nid": "Ghz9iWDUtC4",
+  "name": "sceNpGetAccountCountry",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpManager",
+  "module": "libSceNpManager",
+  "nid": "Oad3rvY-NJQ",
+  "name": "sceNpHasSignedUp",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpMatching2",
+  "module": "libSceNpMatching2",
+  "nid": "YfmpW719rMo",
+  "name": "sceNpMatching2CreateContext",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpMatching2",
+  "module": "libSceNpMatching2",
+  "nid": "7vjNQ6Z1op0",
+  "name": "sceNpMatching2ContextStart",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpMatching2",
+  "module": "libSceNpMatching2",
+  "nid": "LhCPctIICxQ",
+  "name": "sceNpMatching2GetServerId",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpMatching2",
+  "module": "libSceNpMatching2",
+  "nid": "Nz-ZE7ur32I",
+  "name": "sceNpMatching2DestroyContext",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpMatching2",
+  "module": "libSceNpMatching2",
+  "nid": "-f6M4caNe8k",
+  "name": "sceNpMatching2ContextStop",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpMatching2",
+  "module": "libSceNpMatching2",
+  "nid": "10t3e5+JPnU",
+  "name": "sceNpMatching2Initialize",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpMatching2",
+  "module": "libSceNpMatching2",
+  "nid": "fQQfP87I7hs",
+  "name": "sceNpMatching2RegisterContextCallback",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpMatching2",
+  "module": "libSceNpMatching2",
+  "nid": "Mqp3lJ+sjy4",
+  "name": "sceNpMatching2Terminate",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpMatching2",
+  "module": "libSceNpMatching2",
+  "nid": "tHD5FPFXtu4",
+  "name": "sceNpMatching2SignalingGetConnectionStatus",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpMatching2",
+  "module": "libSceNpMatching2",
+  "nid": "S9D8JSYIrjE",
+  "name": "sceNpMatching2SetRoomDataInternal",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpMatching2",
+  "module": "libSceNpMatching2",
+  "nid": "q7GK98-nYSE",
+  "name": "sceNpMatching2SetRoomDataExternal",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpMatching2",
+  "module": "libSceNpMatching2",
+  "nid": "HoqTrkS9c5Q",
+  "name": "sceNpMatching2SetRoomMemberDataInternal",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpMatching2",
+  "module": "libSceNpMatching2",
+  "nid": "Iw2h0Jrrb5U",
+  "name": "",
+  "resolution": "missing",
+  "where": ""
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpMatching2",
+  "module": "libSceNpMatching2",
+  "nid": "zCWZmXXN600",
+  "name": "sceNpMatching2CreateJoinRoom",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpMatching2",
+  "module": "libSceNpMatching2",
+  "nid": "p+2EnxmaAMM",
+  "name": "sceNpMatching2RegisterRoomEventCallback",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpMatching2",
+  "module": "libSceNpMatching2",
+  "nid": "uBESzz4CQws",
+  "name": "",
+  "resolution": "missing",
+  "where": ""
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpMatching2",
+  "module": "libSceNpMatching2",
+  "nid": "0UMeWRGnZKA",
+  "name": "sceNpMatching2RegisterSignalingCallback",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpMatching2",
+  "module": "libSceNpMatching2",
+  "nid": "rJNPJqDCpiI",
+  "name": "sceNpMatching2GetWorldInfoList",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpMatching2",
+  "module": "libSceNpMatching2",
+  "nid": "BD6kfx442Do",
+  "name": "sceNpMatching2LeaveRoom",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpMatching2",
+  "module": "libSceNpMatching2",
+  "nid": "VqZX7POg2Mk",
+  "name": "sceNpMatching2SearchRoom",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpMatching2",
+  "module": "libSceNpMatching2",
+  "nid": "wUmwXZHaX1w",
+  "name": "sceNpMatching2SignalingGetPingInfo",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpMatching2",
+  "module": "libSceNpMatching2",
+  "nid": "26vWrPAWJfM",
+  "name": "",
+  "resolution": "missing",
+  "where": ""
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpMatching2",
+  "module": "libSceNpMatching2",
+  "nid": "CSIMDsVjs-g",
+  "name": "sceNpMatching2JoinRoom",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpParty",
+  "module": "libSceNpParty",
+  "nid": "T2UOKf00ZN0",
+  "name": "",
+  "resolution": "missing",
+  "where": ""
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpParty",
+  "module": "libSceNpParty",
+  "nid": "DRA3ay-1DFQ",
+  "name": "sceNpPartyGetId",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpParty",
+  "module": "libSceNpParty",
+  "nid": "lhYCTQmBkds",
+  "name": "sceNpPartyInitialize",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpParty",
+  "module": "libSceNpParty",
+  "nid": "kA88gbv71ao",
+  "name": "sceNpPartyRegisterHandler",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpParty",
+  "module": "libSceNpParty",
+  "nid": "oLYkibiHqRA",
+  "name": "sceNpPartyTerminate",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpParty",
+  "module": "libSceNpParty",
+  "nid": "3e4k2mzLkmc",
+  "name": "sceNpPartyCheckCallback",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpProfileDialog",
+  "module": "libSceNpProfileDialog",
+  "nid": "haVZE9FgKqE",
+  "name": "sceNpProfileDialogUpdateStatus",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpProfileDialog",
+  "module": "libSceNpProfileDialog",
+  "nid": "8rhLl1-0W-o",
+  "name": "sceNpProfileDialogGetResult",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpProfileDialog",
+  "module": "libSceNpProfileDialog",
+  "nid": "0Sp9vJcB1-w",
+  "name": "sceNpProfileDialogTerminate",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpProfileDialog",
+  "module": "libSceNpProfileDialog",
+  "nid": "Lg+NCE6pTwQ",
+  "name": "sceNpProfileDialogInitialize",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpProfileDialog",
+  "module": "libSceNpProfileDialog",
+  "nid": "uj9Cz7Tk0cc",
+  "name": "sceNpProfileDialogOpen",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpProfileDialog",
+  "module": "libSceNpProfileDialog",
+  "nid": "wkwjz0Xdo2A",
+  "name": "",
+  "resolution": "missing",
+  "where": ""
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpScore",
+  "module": "libSceNpScore",
+  "nid": "KnNA1TEgtBI",
+  "name": "sceNpScoreCreateNpTitleCtx",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpScore",
+  "module": "libSceNpScore",
+  "nid": "G0pE+RNCwfk",
+  "name": "sceNpScoreDeleteNpTitleCtx",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpScore",
+  "module": "libSceNpScore",
+  "nid": "1i7kmKbX6hk",
+  "name": "sceNpScoreAbortRequest",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpScore",
+  "module": "libSceNpScore",
+  "nid": "m1DfNRstkSQ",
+  "name": "sceNpScorePollAsync",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpScore",
+  "module": "libSceNpScore",
+  "nid": "dK8-SgYf6r4",
+  "name": "sceNpScoreDeleteRequest",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpScore",
+  "module": "libSceNpScore",
+  "nid": "1gL5PwYzrrw",
+  "name": "sceNpScoreRecordGameDataAsync",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpScore",
+  "module": "libSceNpScore",
+  "nid": "gW8qyjYrUbk",
+  "name": "sceNpScoreCreateRequest",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpScore",
+  "module": "libSceNpScore",
+  "nid": "ANJssPz3mY0",
+  "name": "sceNpScoreRecordScoreAsync",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpScore",
+  "module": "libSceNpScore",
+  "nid": "rShmqXHwoQE",
+  "name": "sceNpScoreGetRankingByRangeAsync",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpScore",
+  "module": "libSceNpScore",
+  "nid": "Rd27dqUFZV8",
+  "name": "sceNpScoreGetRankingByNpIdAsync",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpScore",
+  "module": "libSceNpScore",
+  "nid": "JjOFRVPdQWc",
+  "name": "sceNpScoreGetGameDataAsync",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpTrophy",
+  "module": "libSceNpTrophy",
+  "nid": "XbkjbobZlCY",
+  "name": "sceNpTrophyCreateContext",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpTrophy",
+  "module": "libSceNpTrophy",
+  "nid": "E1Wrwd07Lr8",
+  "name": "sceNpTrophyDestroyContext",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpTrophy",
+  "module": "libSceNpTrophy",
+  "nid": "q7U6tEAQf7c",
+  "name": "sceNpTrophyCreateHandle",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpTrophy",
+  "module": "libSceNpTrophy",
+  "nid": "TJCAxto9SEU",
+  "name": "sceNpTrophyRegisterContext",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpTrophy",
+  "module": "libSceNpTrophy",
+  "nid": "GNcF4oidY0Y",
+  "name": "sceNpTrophyDestroyHandle",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpTrophy",
+  "module": "libSceNpTrophy",
+  "nid": "28xmRUFao68",
+  "name": "sceNpTrophyUnlockTrophy",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpTrophy",
+  "module": "libSceNpTrophy",
+  "nid": "LHuSmO3SLd8",
+  "name": "sceNpTrophyGetTrophyUnlockState",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpTus",
+  "module": "libSceNpTus",
+  "nid": "sRVb2Cf0GHg",
+  "name": "sceNpTssCreateNpTitleCtx",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpTus",
+  "module": "libSceNpTus",
+  "nid": "H3uq7x0sZOI",
+  "name": "sceNpTusDeleteNpTitleCtx",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpTus",
+  "module": "libSceNpTus",
+  "nid": "BIkMmUfNKWM",
+  "name": "sceNpTusCreateNpTitleCtx",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpTus",
+  "module": "libSceNpTus",
+  "nid": "CcIH40dYS88",
+  "name": "sceNpTusDeleteRequest",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpTus",
+  "module": "libSceNpTus",
+  "nid": "2eq1bMwgZYo",
+  "name": "sceNpTusAbortRequest",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpTus",
+  "module": "libSceNpTus",
+  "nid": "t7b6dmpQNiI",
+  "name": "sceNpTusPollAsync",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpTus",
+  "module": "libSceNpTus",
+  "nid": "3bh2aBvvmvM",
+  "name": "sceNpTusCreateRequest",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpTus",
+  "module": "libSceNpTus",
+  "nid": "DS2yu3Sjj1o",
+  "name": "sceNpTssGetDataAsync",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpTus",
+  "module": "libSceNpTus",
+  "nid": "OCozl1ZtxRY",
+  "name": "sceNpTusDeleteMultiSlotDataAsync",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpTus",
+  "module": "libSceNpTus",
+  "nid": "G68xdfQuiyU",
+  "name": "sceNpTusSetDataAsync",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpTus",
+  "module": "libSceNpTus",
+  "nid": "uHtKS5V1T5k",
+  "name": "sceNpTusGetDataAsync",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpWebApi",
+  "module": "libSceNpWebApi",
+  "nid": "or0e885BlXo",
+  "name": "sceNpWebApiUtilityParseNpId",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpWebApi",
+  "module": "libSceNpWebApi",
+  "nid": "y5Ta5JCzQHY",
+  "name": "sceNpWebApiCreatePushEventFilter",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpWebApi",
+  "module": "libSceNpWebApi",
+  "nid": "79M-JqvvGo0",
+  "name": "sceNpWebApiCreateHandle",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_net.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpWebApi",
+  "module": "libSceNpWebApi",
+  "nid": "sIFx734+xys",
+  "name": "sceNpWebApiCreateServicePushEventFilter",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpWebApi",
+  "module": "libSceNpWebApi",
+  "nid": "5Mn7TYwpl30",
+  "name": "sceNpWebApiDeleteHandle",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_net.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpWebApi",
+  "module": "libSceNpWebApi",
+  "nid": "zE+R6Rcx3W0",
+  "name": "sceNpWebApiDeletePushEventFilter",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpWebApi",
+  "module": "libSceNpWebApi",
+  "nid": "rdgs5Z1MyFw",
+  "name": "sceNpWebApiCreateRequest",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpWebApi",
+  "module": "libSceNpWebApi",
+  "nid": "kVbL4hL3K7w",
+  "name": "sceNpWebApiSendRequest",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpWebApi",
+  "module": "libSceNpWebApi",
+  "nid": "k210oKgP80Y",
+  "name": "sceNpWebApiGetHttpStatusCode",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpWebApi",
+  "module": "libSceNpWebApi",
+  "nid": "CQtPRSF6Ds8",
+  "name": "sceNpWebApiReadData",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpWebApi",
+  "module": "libSceNpWebApi",
+  "nid": "2qSZ0DgwTsc",
+  "name": "sceNpWebApiGetErrorCode",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpWebApi",
+  "module": "libSceNpWebApi",
+  "nid": "743ZzEBzlV8",
+  "name": "sceNpWebApiGetHttpResponseHeaderValueLength",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpWebApi",
+  "module": "libSceNpWebApi",
+  "nid": "VwJ5L0Higg0",
+  "name": "sceNpWebApiGetHttpResponseHeaderValue",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpWebApi",
+  "module": "libSceNpWebApi",
+  "nid": "noQgleu+KLE",
+  "name": "sceNpWebApiDeleteRequest",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpWebApi",
+  "module": "libSceNpWebApi",
+  "nid": "G3AnLNdRBjE",
+  "name": "sceNpWebApiInitialize",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpWebApi",
+  "module": "libSceNpWebApi",
+  "nid": "asz3TtIqGF8",
+  "name": "sceNpWebApiTerminate",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpWebApi",
+  "module": "libSceNpWebApi",
+  "nid": "x1Y7yiYSk7c",
+  "name": "sceNpWebApiCreateContext",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpWebApi",
+  "module": "libSceNpWebApi",
+  "nid": "PfSTDCgNMgc",
+  "name": "sceNpWebApiRegisterPushEventCallback",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpWebApi",
+  "module": "libSceNpWebApi",
+  "nid": "kJQJE0uKm5w",
+  "name": "sceNpWebApiRegisterServicePushEventCallback",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpWebApi",
+  "module": "libSceNpWebApi",
+  "nid": "2edrkr0c-wg",
+  "name": "sceNpWebApiUnregisterServicePushEventCallback",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpWebApi",
+  "module": "libSceNpWebApi",
+  "nid": "qK4o2656W4w",
+  "name": "sceNpWebApiUnregisterPushEventCallback",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpWebApi",
+  "module": "libSceNpWebApi",
+  "nid": "XUjdsSTTZ3U",
+  "name": "sceNpWebApiDeleteContext",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceNpWebApi",
+  "module": "libSceNpWebApi",
+  "nid": "PfQ+f6ws764",
+  "name": "sceNpWebApiDeleteServicePushEventFilter",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libScePad",
+  "module": "libScePad",
+  "nid": "yFVnOdGxvZY",
+  "name": "scePadSetVibration",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libScePad",
+  "module": "libScePad",
+  "nid": "6ncge5+l5Qs",
+  "name": "scePadClose",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libScePad",
+  "module": "libScePad",
+  "nid": "xk0AcarP3V4",
+  "name": "scePadOpen",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libScePad",
+  "module": "libScePad",
+  "nid": "hv1luiJrqQM",
+  "name": "scePadInit",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libScePad",
+  "module": "libScePad",
+  "nid": "YndgXqQVV7c",
+  "name": "scePadReadState",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libScePad",
+  "module": "libScePad",
+  "nid": "gjP9-KQzoUk",
+  "name": "scePadGetControllerInformation",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libScePad",
+  "module": "libScePad",
+  "nid": "rIZnR6eSpvk",
+  "name": "scePadResetOrientation",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libScePad",
+  "module": "libScePad",
+  "nid": "RR4novUEENY",
+  "name": "scePadSetLightBar",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_pad.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libScePad",
+  "module": "libScePad",
+  "nid": "DscD1i9HX1w",
+  "name": "scePadResetLightBar",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_pad.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libScePad",
+  "module": "libScePad",
+  "nid": "clVvL4ZDntw",
+  "name": "scePadSetMotionSensorState",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_pad.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libScePad",
+  "module": "libScePad",
+  "nid": "r44mAxdSG+U",
+  "name": "scePadSetAngularVelocityDeadbandState",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libScePad",
+  "module": "libScePad",
+  "nid": "vDLMoJLde8I",
+  "name": "scePadSetTiltCorrectionState",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libScePlayGo",
+  "module": "libScePlayGo",
+  "nid": "Uco1I0dlDi8",
+  "name": "scePlayGoClose",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libScePlayGo",
+  "module": "libScePlayGo",
+  "nid": "3OMbYZBaa50",
+  "name": "scePlayGoGetLanguageMask",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libScePlayGo",
+  "module": "libScePlayGo",
+  "nid": "uWIYLFkkwqk",
+  "name": "scePlayGoGetLocus",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libScePlayGo",
+  "module": "libScePlayGo",
+  "nid": "Nn7zKwnA5q0",
+  "name": "scePlayGoGetToDoList",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libScePlayGo",
+  "module": "libScePlayGo",
+  "nid": "ts6GlZOKRrE",
+  "name": "scePlayGoInitialize",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libScePlayGo",
+  "module": "libScePlayGo",
+  "nid": "M1Gma1ocrGE",
+  "name": "scePlayGoOpen",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libScePlayGo",
+  "module": "libScePlayGo",
+  "nid": "-Q1-u1a7p0g",
+  "name": "scePlayGoPrefetch",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libScePlayGo",
+  "module": "libScePlayGo",
+  "nid": "MPe0EeBGM-E",
+  "name": "scePlayGoTerminate",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceRemoteplay",
+  "module": "libSceRemoteplay",
+  "nid": "k1SwgkMSOM8",
+  "name": "sceRemoteplayInitialize",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceRemoteplay",
+  "module": "libSceRemoteplay",
+  "nid": "BOwybKVa3Do",
+  "name": "sceRemoteplayTerminate",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceRemoteplay",
+  "module": "libSceRemoteplay",
+  "nid": "xQeIryTX7dY",
+  "name": "sceRemoteplayApprove",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceRemoteplay",
+  "module": "libSceRemoteplay",
+  "nid": "mrNh78tBpmg",
+  "name": "sceRemoteplayProhibit",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceRemoteplay",
+  "module": "libSceRemoteplay",
+  "nid": "g3PNjYKWqnQ",
+  "name": "",
+  "resolution": "missing",
+  "where": ""
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceRtc",
+  "module": "libSceRtc",
+  "nid": "99bMGglFW3I",
+  "name": "sceRtcParseRFC3339",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_rtc.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceRtc",
+  "module": "libSceRtc",
+  "nid": "zO9UL3qIINQ",
+  "name": "sceRtcGetCurrentNetworkTick",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceSaveData",
+  "module": "libSceSaveData",
+  "nid": "ZkZhskCPXFw",
+  "name": "sceSaveDataInitialize",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceSaveData",
+  "module": "libSceSaveData",
+  "nid": "yKDy8S5yLA0",
+  "name": "sceSaveDataTerminate",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceSaveData",
+  "module": "libSceSaveData",
+  "nid": "32HQAQdwM2o",
+  "name": "sceSaveDataMount",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceSaveData",
+  "module": "libSceSaveData",
+  "nid": "BMR4F-Uek3E",
+  "name": "sceSaveDataUmount",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceSaveData",
+  "module": "libSceSaveData",
+  "nid": "S1GkePI17zQ",
+  "name": "sceSaveDataDelete",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceSaveData",
+  "module": "libSceSaveData",
+  "nid": "dyIhnXq-0SM",
+  "name": "sceSaveDataDirNameSearch",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceSaveData",
+  "module": "libSceSaveData",
+  "nid": "85zul--eGXs",
+  "name": "sceSaveDataSetParam",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceSaveData",
+  "module": "libSceSaveData",
+  "nid": "c88Yy54Mx0w",
+  "name": "sceSaveDataSaveIcon",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceSaveDataDialog",
+  "module": "libSceSaveDataDialog",
+  "nid": "hay1CfTmLyA",
+  "name": "sceSaveDataDialogProgressBarSetValue",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceSaveDataDialog",
+  "module": "libSceSaveDataDialog",
+  "nid": "s9e3+YpRnzw",
+  "name": "sceSaveDataDialogInitialize",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceSaveDataDialog",
+  "module": "libSceSaveDataDialog",
+  "nid": "4tPhsP6FpDI",
+  "name": "sceSaveDataDialogOpen",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceSaveDataDialog",
+  "module": "libSceSaveDataDialog",
+  "nid": "KK3Bdg1RWK0",
+  "name": "sceSaveDataDialogUpdateStatus",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceSaveDataDialog",
+  "module": "libSceSaveDataDialog",
+  "nid": "YuH2FA7azqQ",
+  "name": "sceSaveDataDialogTerminate",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceSaveDataDialog",
+  "module": "libSceSaveDataDialog",
+  "nid": "yEiJ-qqr6Cg",
+  "name": "sceSaveDataDialogGetResult",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceSaveDataDialog",
+  "module": "libSceSaveDataDialog",
+  "nid": "fH46Lag88XY",
+  "name": "sceSaveDataDialogClose",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceScreenShot",
+  "module": "libSceScreenShot",
+  "nid": "2xxUtuC-RzE",
+  "name": "sceScreenShotEnable",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceScreenShot",
+  "module": "libSceScreenShot",
+  "nid": "tIYf0W5VTi8",
+  "name": "sceScreenShotDisable",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceScreenShot",
+  "module": "libSceScreenShot",
+  "nid": "ahHhOf+QNkQ",
+  "name": "sceScreenShotSetOverlayImage",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceScreenShot",
+  "module": "libSceScreenShot",
+  "nid": "G7KlmIYFIZc",
+  "name": "sceScreenShotSetParam",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceSharePlay",
+  "module": "libSceSharePlay",
+  "nid": "isruqthpYcw",
+  "name": "sceSharePlayInitialize",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceSharePlay",
+  "module": "libSceSharePlay",
+  "nid": "UaLjloJinow",
+  "name": "sceSharePlayTerminate",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceSharePlay",
+  "module": "libSceSharePlay",
+  "nid": "OOrLKB0bSDs",
+  "name": "sceSharePlayGetCurrentConnectionInfo",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceSharePlay",
+  "module": "libSceSharePlay",
+  "nid": "co2NCj--pnc",
+  "name": "sceSharePlaySetProhibition",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceSsl",
+  "module": "libSceSsl",
+  "nid": "hdpVEUDFW3s",
+  "name": "sceSslInit",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceSsl",
+  "module": "libSceSsl",
+  "nid": "0K1yQ6Lv-Yc",
+  "name": "sceSslTerm",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceSysmodule",
+  "module": "libSceSysmodule",
+  "nid": "g8cM39EUZ6o",
+  "name": "sceSysmoduleLoadModule",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceSysmodule",
+  "module": "libSceSysmodule",
+  "nid": "eR2bZFAAU0Q",
+  "name": "sceSysmoduleUnloadModule",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceSysmodule",
+  "module": "libSceSysmodule",
+  "nid": "fMP5NHUOaMk",
+  "name": "sceSysmoduleIsLoaded",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceSystemService",
+  "module": "libSceSystemService",
+  "nid": "Vo5V8KAwCmk",
+  "name": "sceSystemServiceHideSplashScreen",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceSystemService",
+  "module": "libSceSystemService",
+  "nid": "rPo6tV8D9bM",
+  "name": "sceSystemServiceGetStatus",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceSystemService",
+  "module": "libSceSystemService",
+  "nid": "fZo48un7LK4",
+  "name": "sceSystemServiceParamGetInt",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceSystemService",
+  "module": "libSceSystemService",
+  "nid": "x1UB9bwDSOw",
+  "name": "sceSystemServiceDisableMusicPlayer",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceSystemService",
+  "module": "libSceSystemService",
+  "nid": "9kPCz7Or+1Y",
+  "name": "sceSystemServiceReenableMusicPlayer",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceSystemService",
+  "module": "libSceSystemService",
+  "nid": "656LMQSrg6U",
+  "name": "sceSystemServiceReceiveEvent",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceUserService",
+  "module": "libSceUserService",
+  "nid": "CdWp0oHWGr0",
+  "name": "sceUserServiceGetInitialUser",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceUserService",
+  "module": "libSceUserService",
+  "nid": "j3YMu1MVNNo",
+  "name": "sceUserServiceInitialize",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceUserService",
+  "module": "libSceUserService",
+  "nid": "fPhymKNvK-A",
+  "name": "sceUserServiceGetLoginUserIdList",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceUserService",
+  "module": "libSceUserService",
+  "nid": "yH17Q6NWtVg",
+  "name": "sceUserServiceGetEvent",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceUserService",
+  "module": "libSceUserService",
+  "nid": "bwFjS+bX9mA",
+  "name": "sceUserServiceTerminate",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceUserService",
+  "module": "libSceUserService",
+  "nid": "lUoqwTQu4Go",
+  "name": "sceUserServiceGetUserColor",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceUserService",
+  "module": "libSceUserService",
+  "nid": "1xxcMiGu2fo",
+  "name": "sceUserServiceGetUserName",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceVideoOut",
+  "module": "libSceVideoOut",
+  "nid": "Up36PTk687E",
+  "name": "sceVideoOutOpen",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceVideoOut",
+  "module": "libSceVideoOut",
+  "nid": "i6-sR91Wt-4",
+  "name": "sceVideoOutSetBufferAttribute",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceVideoOut",
+  "module": "libSceVideoOut",
+  "nid": "w3BY+tAEiQY",
+  "name": "sceVideoOutRegisterBuffers",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceVideoOut",
+  "module": "libSceVideoOut",
+  "nid": "CBiu4mCE1DA",
+  "name": "sceVideoOutSetFlipRate",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceVideoOut",
+  "module": "libSceVideoOut",
+  "nid": "uquVH4-Du78",
+  "name": "sceVideoOutClose",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceVideoOut",
+  "module": "libSceVideoOut",
+  "nid": "DYhhWbJSeRg",
+  "name": "sceVideoOutColorSettingsSetGamma_",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceVideoOut",
+  "module": "libSceVideoOut",
+  "nid": "pv9CI5VC+R0",
+  "name": "sceVideoOutAdjustColor_",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceVideoRecording",
+  "module": "libSceVideoRecording",
+  "nid": "OOFxrMY+mfI",
+  "name": "sceVideoRecordingStop",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceVideoRecording",
+  "module": "libSceVideoRecording",
+  "nid": "KHvkPQJDMLk",
+  "name": "sceVideoRecordingClose",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceVideoRecording",
+  "module": "libSceVideoRecording",
+  "nid": "ZvWzS2wTIMc",
+  "name": "sceVideoRecordingQueryMemSize",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceVideoRecording",
+  "module": "libSceVideoRecording",
+  "nid": "7QoTYzVuzto",
+  "name": "sceVideoRecordingOpen",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceVideoRecording",
+  "module": "libSceVideoRecording",
+  "nid": "tWoe9IlGAhs",
+  "name": "sceVideoRecordingStart",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceVideoRecording",
+  "module": "libSceVideoRecording",
+  "nid": "fZJQzFK4Gv4",
+  "name": "sceVideoRecordingGetStatus",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceVideoRecording",
+  "module": "libSceVideoRecording",
+  "nid": "Fc8qxlKINYQ",
+  "name": "sceVideoRecordingSetInfo",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceVoiceQoS",
+  "module": "libSceVoiceQoS",
+  "nid": "SpxLratrO1Q",
+  "name": "sceVoiceQoSWritePacket",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceVoiceQoS",
+  "module": "libSceVoiceQoS",
+  "nid": "kE0kdvcHTiY",
+  "name": "sceVoiceQoSDeleteLocalEndpoint",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceVoiceQoS",
+  "module": "libSceVoiceQoS",
+  "nid": "ATRGkmbolVM",
+  "name": "sceVoiceQoSEnd",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceVoiceQoS",
+  "module": "libSceVoiceQoS",
+  "nid": "F7wS7FbfumQ",
+  "name": "sceVoiceQoSSetLocalEndpointAttribute",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceVoiceQoS",
+  "module": "libSceVoiceQoS",
+  "nid": "U8IfNl6-Css",
+  "name": "sceVoiceQoSInit",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceVoiceQoS",
+  "module": "libSceVoiceQoS",
+  "nid": "lvNClhNHzxI",
+  "name": "sceVoiceQoSCreateLocalEndpoint",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceVoiceQoS",
+  "module": "libSceVoiceQoS",
+  "nid": "eZu2RP0Ma3w",
+  "name": "sceVoiceQoSGetLocalEndpointAttribute",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceVoiceQoS",
+  "module": "libSceVoiceQoS",
+  "nid": "j9Xt85krooc",
+  "name": "sceVoiceQoSDisconnect",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceVoiceQoS",
+  "module": "libSceVoiceQoS",
+  "nid": "H4zqFaDhHW4",
+  "name": "sceVoiceQoSDeleteRemoteEndpoint",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceVoiceQoS",
+  "module": "libSceVoiceQoS",
+  "nid": "PWokFqab5q4",
+  "name": "sceVoiceQoSReadPacket",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceVoiceQoS",
+  "module": "libSceVoiceQoS",
+  "nid": "iqQQW2cBmWU",
+  "name": "sceVoiceQoSCreateRemoteEndpoint",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceVoiceQoS",
+  "module": "libSceVoiceQoS",
+  "nid": "kLU6hhXsa2A",
+  "name": "sceVoiceQoSConnect",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceVoiceQoS",
+  "module": "libSceVoiceQoS",
+  "nid": "KCGOxg8iX7s",
+  "name": "sceVoiceQoSSetConnectionAttribute",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceWebBrowserDialog",
+  "module": "libSceWebBrowserDialog",
+  "nid": "h1dR-t5ISgg",
+  "name": "sceWebBrowserDialogUpdateStatus",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceWebBrowserDialog",
+  "module": "libSceWebBrowserDialog",
+  "nid": "vCaW0fgVQmc",
+  "name": "sceWebBrowserDialogGetResult",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceWebBrowserDialog",
+  "module": "libSceWebBrowserDialog",
+  "nid": "ocHtyBwHfys",
+  "name": "sceWebBrowserDialogTerminate",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceWebBrowserDialog",
+  "module": "libSceWebBrowserDialog",
+  "nid": "jqb7HntFQFc",
+  "name": "sceWebBrowserDialogInitialize",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceWebBrowserDialog",
+  "module": "libSceWebBrowserDialog",
+  "nid": "O7dIZQrwVFY",
+  "name": "",
+  "resolution": "missing",
+  "where": ""
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceWebBrowserDialog",
+  "module": "libSceWebBrowserDialog",
+  "nid": "FraP7debcdg",
+  "name": "sceWebBrowserDialogOpen",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libSceWebBrowserDialog",
+  "module": "libSceWebBrowserDialog",
+  "nid": "PSK+Eik919Q",
+  "name": "sceWebBrowserDialogClose",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_services.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "Q3VBxCXhUHs",
+  "name": "memcpy",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "8zTFvBIAIN8",
+  "name": "memset",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "PDX01ziUz+4",
+  "name": "_ZSt13_Syserror_mapi",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "j4ViWNHEgww",
+  "name": "strlen",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "eT2UsmTewbU",
+  "name": "_ZSt11_Xbad_allocv",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "tQIo+GIPklo",
+  "name": "_ZSt14_Xlength_errorPKc",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "L1SBTkC+Cvw",
+  "name": "abort",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "tcVi5SivF7Q",
+  "name": "sprintf",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "EH-x713A99c",
+  "name": "atan2f",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "+P6FRGH4LfA",
+  "name": "memmove",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "Ovb2dSJOAuE",
+  "name": "strcmp",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "6sJWiWSRuqk",
+  "name": "strncpy",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "eLdDw6l0-bU",
+  "name": "snprintf",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "viiwFMaNamA",
+  "name": "strstr",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "kiZSXIWd9vg",
+  "name": "strcpy",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "Ls4tzzhimqQ",
+  "name": "strcat",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "zlfEH8FmyUA",
+  "name": "_Stoul",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "kHg45qPC6f0",
+  "name": "strncat",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "aesyjrHVWy4",
+  "name": "strncmp",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "jjjRS7l1MPM",
+  "name": "_FLog",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "ZtjspkJQ+vw",
+  "name": "_FSin",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "QI-x0SL8jhw",
+  "name": "acosf",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "zr094EQ39Ww",
+  "name": "__cxa_pure_virtual",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "AEJdIVZTEmo",
+  "name": "qsort",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "Q2V+iqvjgC0",
+  "name": "vsnprintf",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "9LCjpWyQ5Zc",
+  "name": "pow",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "weDug8QD-lE",
+  "name": "atanf",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "ZE6RNL+eLbk",
+  "name": "tanf",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "tsvEmnenz48",
+  "name": "__cxa_atexit",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "cCXjU72Z0Ow",
+  "name": "_Sin",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "GZWjF-YIFFk",
+  "name": "asinf",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "1D0H2KNjshE",
+  "name": "powf",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "oVkZ8W8-Q8A",
+  "name": "strtok",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "ob5xAW4ln-0",
+  "name": "strchr",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "AV6ipCNa4Rw",
+  "name": "strcasecmp",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "pXvbDfchu6k",
+  "name": "strncasecmp",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "9yDWMxEFdJU",
+  "name": "strrchr",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "bzQExy189ZI",
+  "name": "_init_env",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "8G2LB+A3rzg",
+  "name": "atexit",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "XKRegsFpEpk",
+  "name": "catchReturnFromMain",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "uMei1W9uyNo",
+  "name": "exit",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "P330P3dFF68",
+  "name": "Need_sceLibc",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "1Pk0qZQGeWo",
+  "name": "sscanf",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "1uJgoVq3bQU",
+  "name": "_Getptolower",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "gQX+4GDQjpM",
+  "name": "malloc",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "tIhsqj0qsFE",
+  "name": "free",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "rcQCUr0EaRU",
+  "name": "_Getptoupper",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "n7AepwR0s34",
+  "name": "mktime",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "wLlFkwG9UcQ",
+  "name": "time",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "efhK-YSUYYQ",
+  "name": "localtime",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "Av3zjWi64Kw",
+  "name": "strftime",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "1mecP7RgI2A",
+  "name": "gmtime",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "c41UEHVtiEA",
+  "name": "_Stod",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "DfivPArhucg",
+  "name": "memcmp",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "WkkeywLJcgU",
+  "name": "wcslen",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "sUP1hBaouOw",
+  "name": "_Getpctype",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "ozMAr28BwSY",
+  "name": "_ZSt14_Xout_of_rangePKc",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "wuAQt-j+p4o",
+  "name": "exp2f",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "8zsu04XNsZ4",
+  "name": "expf",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "mnufPlYbnN0",
+  "name": "",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "88Vv-AzHVj8",
+  "name": "fmodf",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "3GPpjQdAMTw",
+  "name": "__cxa_guard_acquire",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "9rAeANT2tyE",
+  "name": "__cxa_guard_release",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "zXCi78bYrEI",
+  "name": "_Log",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "JrwFIMzKNr0",
+  "name": "ldexp",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "hcuQgD53UxM",
+  "name": "printf",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "YQ0navp+YIc",
+  "name": "puts",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "cfAXurvfl5o",
+  "name": "__cxa_allocate_exception",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "St4apgcBNfo",
+  "name": "_ZTIi",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "vkuuLfhnSZI",
+  "name": "__cxa_throw",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "usKbuvy2hQg",
+  "name": "__cxa_call_unexpected",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "f1zwJ3jAI2k",
+  "name": "_Unwind_Resume",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "3cUUypQzMiI",
+  "name": "__cxa_begin_catch",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "lX+4FNUklF0",
+  "name": "__cxa_end_catch",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "xeYO4u7uyJ0",
+  "name": "fopen",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "uodLYyUip20",
+  "name": "fclose",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "lbB+UlZqVG0",
+  "name": "fread",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "qYhnoevd9bI",
+  "name": "_ZSt9terminatev",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "ZL9FV4mJXxo",
+  "name": "__cxa_rethrow",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "byV+FWlAnB4",
+  "name": "_ZTVN10__cxxabiv117__class_type_infoE",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "pZ9WXcClPO8",
+  "name": "_ZTVN10__cxxabiv120__si_class_type_infoE",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libc",
+  "module": "libc",
+  "nid": "XwLA5cTHjt4",
+  "name": "__gxx_personality_v0",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "f7uOxY9mM1U",
+  "name": "__stack_chk_guard",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "Ou3iL1abvng",
+  "name": "__stack_chk_fail",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "9UK1vLZQft4",
+  "name": "scePthreadMutexLock",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "tn3VlD0hG60",
+  "name": "scePthreadMutexUnlock",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "aI+OeCz8xrQ",
+  "name": "scePthreadSelf",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "bt3CTBKmGyI",
+  "name": "scePthreadSetaffinity",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "2Of0f+3mhhE",
+  "name": "scePthreadMutexDestroy",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "F8bUHwAG284",
+  "name": "scePthreadMutexattrInit",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "iMp8QpE+XO4",
+  "name": "scePthreadMutexattrSettype",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "cmo1RIYva9o",
+  "name": "scePthreadMutexInit",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "smWEktiyyG0",
+  "name": "scePthreadMutexattrDestroy",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "pO96TwzOm5E",
+  "name": "sceKernelGetDirectMemorySize",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "rVjRvHJ0X6c",
+  "name": "sceKernelVirtualQuery",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "rTXw65xmLIA",
+  "name": "sceKernelAllocateDirectMemory",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "L-Q3LEjIbgA",
+  "name": "sceKernelMapDirectMemory",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "MBuItvba6z8",
+  "name": "sceKernelReleaseDirectMemory",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "nsYoNRywwNg",
+  "name": "scePthreadAttrInit",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "UTXzJbWhhTE",
+  "name": "scePthreadAttrSetstacksize",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "3qxgM4ezETA",
+  "name": "scePthreadAttrSetaffinity",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "eXbUSpEaTsA",
+  "name": "scePthreadAttrSetinheritsched",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "6UgtwV+0zb4",
+  "name": "scePthreadCreate",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "62KCwEMmzcM",
+  "name": "scePthreadAttrDestroy",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "3kg7rT0NQIs",
+  "name": "scePthreadExit",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "onNY9Byn-W8",
+  "name": "scePthreadJoin",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "1jfXLRVzisc",
+  "name": "sceKernelUsleep",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "W0Hpm2X0uPE",
+  "name": "scePthreadSetprio",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "QBi7HCK03hw",
+  "name": "sceKernelClockGettime",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "188x57JYp0g",
+  "name": "sceKernelCreateSema",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "4czppHBiriw",
+  "name": "sceKernelSignalSema",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "Zxa0VhQVTsk",
+  "name": "sceKernelWaitSema",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "UK2Tl2DWUns",
+  "name": "sceKernelClose",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "1-LFLmRFxxM",
+  "name": "sceKernelMkdir",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "naInUjYt3so",
+  "name": "sceKernelRmdir",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "uWyW3v98sU4",
+  "name": "sceKernelCheckReachability",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_file.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "1G3lF1Gg1k8",
+  "name": "sceKernelOpen",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "kBwCPsYX-m4",
+  "name": "sceKernelFstat",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "j2AIqSqJP0w",
+  "name": "sceKernelGetdents",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_file.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "eV9wAD2riIA",
+  "name": "sceKernelStat",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "AUXVxWeJU-A",
+  "name": "sceKernelUnlink",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "52NcYU9+lEo",
+  "name": "sceKernelRename",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "4wSze92BhLI",
+  "name": "sceKernelWrite",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "Cg4srZ6TKbU",
+  "name": "sceKernelRead",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "VW3TVZiM4-E",
+  "name": "sceKernelFtruncate",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "-Wreprtu0Qs",
+  "name": "scePthreadAttrSetdetachstate",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "DzES9hQF4f4",
+  "name": "scePthreadAttrSetschedparam",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "oib76F-12fk",
+  "name": "sceKernelLseek",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "R1Jvn8bSCW8",
+  "name": "sceKernelDeleteSema",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "IOnSvHzqu6A",
+  "name": "sceKernelSetEventFlag",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_eventflag.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "JTvBflhYazQ",
+  "name": "sceKernelWaitEventFlag",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_eventflag.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "rcrVFJsQWRY",
+  "name": "scePthreadGetaffinity",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "8mql9OcQnd4",
+  "name": "sceKernelDeleteEventFlag",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_eventflag.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "T72hz6ffq08",
+  "name": "scePthreadYield",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "BpFoboUJoZU",
+  "name": "sceKernelCreateEventFlag",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_eventflag.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "4DM06U2BNEY",
+  "name": "",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_sema.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "PZku4ZrXJqg",
+  "name": "sceKernelCancelEventFlag",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_eventflag.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "qBDmpCyGssE",
+  "name": "",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_thread.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "upoVrzMHFeE",
+  "name": "scePthreadMutexTrylock",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "4J2sUJmuHZQ",
+  "name": "sceKernelGetProcessTime",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "7uhBFWRAS60",
+  "name": "sceKernelClearEventFlag",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_eventflag.c"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "-2IRUCO--PM",
+  "name": "sceKernelReadTsc",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "eboot.bin",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "1j3S3n-tTW4",
+  "name": "sceKernelGetTscFrequency",
+  "resolution": "pc-port-hle",
+  "where": "src/runtime_kernel.c"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libSceFios2",
+  "module": "libSceFios2",
+  "nid": "8IGjwtnvYwI",
+  "name": "sceFiosIsValidHandle",
+  "resolution": "game-module",
+  "where": "libSceFios2.prx"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libSceFios2",
+  "module": "libSceFios2",
+  "nid": "Bn2ZF4ZjeuQ",
+  "name": "sceFiosFHReadSync",
+  "resolution": "game-module",
+  "where": "libSceFios2.prx"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libSceFios2",
+  "module": "libSceFios2",
+  "nid": "Kl-TbrDU9YM",
+  "name": "sceFiosFHWriteSync",
+  "resolution": "game-module",
+  "where": "libSceFios2.prx"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libSceFios2",
+  "module": "libSceFios2",
+  "nid": "w13Ojm7ON9o",
+  "name": "sceFiosFHOpenWithModeSync",
+  "resolution": "game-module",
+  "where": "libSceFios2.prx"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libSceFios2",
+  "module": "libSceFios2",
+  "nid": "AOujSGqU+ms",
+  "name": "sceFiosFHCloseSync",
+  "resolution": "game-module",
+  "where": "libSceFios2.prx"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libSceFios2",
+  "module": "libSceFios2",
+  "nid": "xReSebwKApA",
+  "name": "sceFiosFHSeek",
+  "resolution": "game-module",
+  "where": "libSceFios2.prx"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libSceFios2",
+  "module": "libSceFios2",
+  "nid": "G-39lsdSgXo",
+  "name": "sceFiosRenameSync",
+  "resolution": "game-module",
+  "where": "libSceFios2.prx"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libSceFios2",
+  "module": "libSceFios2",
+  "nid": "KsVTc04kN9k",
+  "name": "sceFiosDeleteSync",
+  "resolution": "game-module",
+  "where": "libSceFios2.prx"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "OMDRKKAZ8I4",
+  "name": "sceKernelDebugRaiseException",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "zE-wXIZjLoM",
+  "name": "sceKernelDebugRaiseExceptionOnReleaseMode",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "vNe1w4diLCs",
+  "name": "__tls_get_addr",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "kOcnerypnQA",
+  "name": "sceKernelGettimezone",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "2Tb92quprl0",
+  "name": "scePthreadCondInit",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "g+PZd2hiacg",
+  "name": "scePthreadCondDestroy",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "WKAXJ4XBPQ4",
+  "name": "scePthreadCondWait",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "BmMjYxmew1w",
+  "name": "scePthreadCondTimedwait",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "kDh-NfxgMtE",
+  "name": "scePthreadCondSignal",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "JGgj7Uvrl+A",
+  "name": "scePthreadCondBroadcast",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "4qGrR6eoP9Y",
+  "name": "scePthreadDetach",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "yS8U2TGCe1A",
+  "name": "nanosleep",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "9BcDykPmo1I",
+  "name": "__error",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "3PtV6p3QNX4",
+  "name": "scePthreadEqual",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "14bOACANTBo",
+  "name": "scePthreadOnce",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "geDaqgH9lTg",
+  "name": "scePthreadKeyCreate",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "PrdHuuDekhY",
+  "name": "scePthreadKeyDelete",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "+BzXYkqYeLE",
+  "name": "scePthreadSetspecific",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "eoht7mQOCmo",
+  "name": "scePthreadGetspecific",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "n88vx3C5nW8",
+  "name": "gettimeofday",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "VADc3MNQ3cM",
+  "name": "signal",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "959qrazPIrg",
+  "name": "sceKernelGetProcParam",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "p5EcQeEeJAE",
+  "name": "_sceKernelRtldSetApplicationHeapAPI",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "Wl2o5hOVZdw",
+  "name": "sceKernelPrintBacktraceWithModuleInfo",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "cQke9UuBQOk",
+  "name": "sceKernelMunmap",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "mL8NDH86iQI",
+  "name": "sceKernelMapNamedFlexibleMemory",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "3k6kx-zOOSQ",
+  "name": "sceKernelMlock",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "DRuBt2pvICk",
+  "name": "_read",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "FxVZqBAA7ks",
+  "name": "_write",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "hHlZQUnlxSM",
+  "name": "getrusage",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "djxxOmW6-aw",
+  "name": "__progname",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "lLMT9vJAck0",
+  "name": "clock_gettime",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "f7KBOafysXo",
+  "name": "sceKernelGetModuleInfoFromAddr",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "Fjc4-n1+y2g",
+  "name": "__elf_phdr_match_addr",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "kbw4UHHSYy0",
+  "name": "__pthread_cxa_finalize",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "6xVpy0Fdq+I",
+  "name": "_sigprocmask",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "6XG4B33N09g",
+  "name": "sched_yield",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "DFmMT80xcNI",
+  "name": "sysctl",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "BPE9s9vQQXo",
+  "name": "mmap",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "UqDGjXA5yUM",
+  "name": "munmap",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "mqQMh1zPPT8",
+  "name": "fstat",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "VkTAsrZDcJ0",
+  "name": "sigfillset",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "aPcyptbOiZs",
+  "name": "sigprocmask",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "tZY4+SZNFhA",
+  "name": "msync",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "HoLVWNanBBc",
+  "name": "getpid",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "crb5j7mkk1c",
+  "name": "_is_signal_return",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "mo0bFmWppIw",
+  "name": "sigreturn",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "OjWstbIRPUo",
+  "name": "__Ux86_64_setcontext",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "k+AXqu2-eBc",
+  "name": "getpagesize",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "x1X76arYMxU",
+  "name": "scePthreadAttrGet",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "8+s5BzZjxSg",
+  "name": "scePthreadAttrGetaffinity",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libc.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "6Z83sYWFlA8",
+  "name": "_exit",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libSceFios2.prx",
+  "library": "libSceDiscMap",
+  "module": "libSceDiscMap",
+  "nid": "ioKMruft1ek",
+  "name": "sceDiscMap_8A828CAEE7EDD5E9",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libSceFios2.prx",
+  "library": "libSceDiscMap",
+  "module": "libSceDiscMap",
+  "nid": "lbQKqsERhtE",
+  "name": "sceDiscMapIsRequestOnHDD",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libSceFios2.prx",
+  "library": "libSceLibcInternal",
+  "module": "libSceLibcInternal",
+  "nid": "H2e8t5ScQGc",
+  "name": "",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "libSceFios2.prx",
+  "library": "libSceLibcInternal",
+  "module": "libSceLibcInternal",
+  "nid": "ZT4ODD2Ts9o",
+  "name": "Need_sceLibcInternal",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libSceFios2.prx",
+  "library": "libSceLibcInternal",
+  "module": "libSceLibcInternal",
+  "nid": "hcuQgD53UxM",
+  "name": "printf",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "libSceFios2.prx",
+  "library": "libSceLibcInternal",
+  "module": "libSceLibcInternal",
+  "nid": "Q2V+iqvjgC0",
+  "name": "vsnprintf",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "libSceFios2.prx",
+  "library": "libSceLibcInternal",
+  "module": "libSceLibcInternal",
+  "nid": "Q3VBxCXhUHs",
+  "name": "memcpy",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "libSceFios2.prx",
+  "library": "libSceLibcInternal",
+  "module": "libSceLibcInternal",
+  "nid": "8zTFvBIAIN8",
+  "name": "memset",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "libSceFios2.prx",
+  "library": "libSceLibcInternal",
+  "module": "libSceLibcInternal",
+  "nid": "GMpvxPFW924",
+  "name": "vprintf",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "libSceFios2.prx",
+  "library": "libSceLibcInternal",
+  "module": "libSceLibcInternal",
+  "nid": "2sWzhYqFH4E",
+  "name": "_Stdout",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "libSceFios2.prx",
+  "library": "libSceLibcInternal",
+  "module": "libSceLibcInternal",
+  "nid": "MUjC4lbHrK4",
+  "name": "fflush",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "libSceFios2.prx",
+  "library": "libSceLibcInternal",
+  "module": "libSceLibcInternal",
+  "nid": "n7AepwR0s34",
+  "name": "mktime",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "libSceFios2.prx",
+  "library": "libSceLibcInternal",
+  "module": "libSceLibcInternal",
+  "nid": "wLlFkwG9UcQ",
+  "name": "time",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "libSceFios2.prx",
+  "library": "libSceLibcInternal",
+  "module": "libSceLibcInternal",
+  "nid": "efhK-YSUYYQ",
+  "name": "localtime",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "libSceFios2.prx",
+  "library": "libSceLibcInternal",
+  "module": "libSceLibcInternal",
+  "nid": "1mecP7RgI2A",
+  "name": "gmtime",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "libSceFios2.prx",
+  "library": "libSceLibcInternal",
+  "module": "libSceLibcInternal",
+  "nid": "5bBacGLyLOs",
+  "name": "",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "libSceFios2.prx",
+  "library": "libSceLibcInternal",
+  "module": "libSceLibcInternal",
+  "nid": "gQX+4GDQjpM",
+  "name": "malloc",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "libSceFios2.prx",
+  "library": "libSceLibcInternal",
+  "module": "libSceLibcInternal",
+  "nid": "tIhsqj0qsFE",
+  "name": "free",
+  "resolution": "game-module",
+  "where": "libc.prx"
+ },
+ {
+  "importer": "libSceFios2.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "ejekcaNQNq0",
+  "name": "sceKernelGettimeofday",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libSceFios2.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "+r3rMFwItV4",
+  "name": "sceKernelPread",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libSceFios2.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "nKWi-N2HBV4",
+  "name": "sceKernelPwrite",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libSceFios2.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "fTx66l5iWIA",
+  "name": "sceKernelFsync",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libSceFios2.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "taRWhTJFTgE",
+  "name": "sceKernelGetdirentries",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libSceFios2.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "WlyEA-sLDf0",
+  "name": "sceKernelTruncate",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libSceFios2.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "1FGvU0i9saQ",
+  "name": "scePthreadMutexattrSetprotocol",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libSceFios2.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "6ULAa0fq4jA",
+  "name": "scePthreadRwlockInit",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libSceFios2.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "BB+kb08Tl9A",
+  "name": "scePthreadRwlockDestroy",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libSceFios2.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "Ox9i0c7L5w0",
+  "name": "scePthreadRwlockRdlock",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libSceFios2.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "XD3mDeybCnk",
+  "name": "scePthreadRwlockTryrdlock",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libSceFios2.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "+L98PIbGttk",
+  "name": "scePthreadRwlockUnlock",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libSceFios2.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "mqdNorrB+gI",
+  "name": "scePthreadRwlockWrlock",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libSceFios2.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "bIHoZCTomsI",
+  "name": "scePthreadRwlockTrywrlock",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ },
+ {
+  "importer": "libSceFios2.prx",
+  "library": "libkernel",
+  "module": "libkernel",
+  "nid": "1tKyG7RlMJo",
+  "name": "scePthreadGetprio",
+  "resolution": "pc-port-hle",
+  "where": "src/import_names.inc"
+ }
+]

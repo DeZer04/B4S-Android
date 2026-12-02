@@ -1,0 +1,672 @@
+/* B4S-Android loader: boots the linked boot image (BBPROBE5, from tools/bbprobe/build_boot.py
+ * or the PC port's launcher) with FEXCore as the guest CPU.
+ *
+ * Derived from the PC port's src/probe.c, which runs the game's x86-64 code natively. Here:
+ *  - the guest window [32, 128) GiB is reserved before anything else maps there;
+ *  - function imports the runtime serves get an x86 stub that traps into FEX's syscall
+ *    handler (b4s_host_stub); data imports and native module bindings work as on PC;
+ *  - module initializers and the entry point run through b4s_guest_call on a guest stack;
+ *  - there is no ISA rewrite and no TCB patching (FEX implements the instructions and FS).
+ *
+ * Usage: b4s_headless boot-linked.bin --app0 <game> [--user dir] [--import-names file]
+ *        [--content-profile file] [--dlc-dir dir] [--patches file] [--list-imports] [--timeout seconds] */
+#ifndef _GNU_SOURCE /* the app build defines it on the command line */
+#define _GNU_SOURCE
+#endif
+#include "b4s_cpu.h"
+#include "gpu/bbgpu.h"
+#include "runtime.h"
+
+#include <android/log.h>
+#include <dlfcn.h>
+#include <inttypes.h>
+#include <pthread.h>
+#include <setjmp.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <ucontext.h>
+#include <unistd.h>
+#include <unwind.h>
+
+typedef struct { uint64_t address, size, flags; } Segment;
+typedef struct { uint64_t target, kind, value, addend; } Reloc;
+typedef struct { uint64_t base, size, init, tls_address, tls_memsz, tls_filesz, tls_module; } LinkedModule;
+
+static size_t page_size = 4096;
+static unsigned char *image;
+static uint64_t image_size;
+static char (*names)[128];
+static uint64_t import_count;
+static LinkedModule modules[16];
+static uint64_t module_count;
+
+static __attribute__((noreturn)) void fail(const char *message) {
+    LOG_ERROR("loader", "%s", message);
+    fprintf(stderr, "ERROR: %s\n", message);
+    exit(1);
+}
+static uint64_t read64(FILE *f) {
+    unsigned char b[8];
+    if (fread(b, 1, 8, f) != 8) fail("truncated boot file");
+    uint64_t n = 0;
+    for (int i = 7; i >= 0; --i) n = (n << 8) | b[i];
+    return n;
+}
+static size_t round_page(size_t size) { return (size + page_size - 1) & ~(page_size - 1); }
+static void *allocate(size_t size) {
+    void *low = runtime_low_map(size, PROT_READ | PROT_WRITE); /* below 1 TiB, inside our window */
+    if (!low) fail("cannot map guest memory in the low window");
+    return low;
+}
+/* Guest code is only ever read (by FEX), so execute permission maps to read. */
+static void protect(void *p, size_t size, unsigned flags) {
+    const int prot = ((flags & 4) || (flags & 1) ? PROT_READ : 0) | ((flags & 2) ? PROT_WRITE | PROT_READ : 0);
+    if (mprotect(p, size, prot)) fail("mprotect failed");
+}
+static int mapped(Segment *segments, uint64_t count, uint64_t address, uint64_t bytes) {
+    for (uint64_t i = 0; i < count; ++i)
+        if (address >= segments[i].address && bytes <= segments[i].size &&
+            address - segments[i].address <= segments[i].size - bytes) return 1;
+    return 0;
+}
+/* B4S, 2026-12-01: imports whose stub runs the body in guest code (b4s_host_stub_inline): libc
+ * memcpy and memset, sceGnmIsUserPaEnabled (always false). B4S_INLINE_STUBS=0 turns it off. Also off
+ * with BB_GUEST_IN_PLACE=1 (unless BB_WRITE_TRACKING=1): that mode has no page protection, and the
+ * host memcpy/memset tell the GPU side of their writes (pcport/runtime.c guest_memcpy). */
+static int inline_stub_kind(const char *name) {
+    static int enabled = -1;
+    if (enabled < 0) {
+        const char *env = getenv("B4S_INLINE_STUBS"), *in_place = getenv("BB_GUEST_IN_PLACE"),
+                   *tracking = getenv("BB_WRITE_TRACKING");
+        const int watch_mode = in_place && in_place[0] == '1' && !(tracking && tracking[0] == '1');
+        enabled = !(env && env[0] == '0') && !watch_mode;
+        printf("B4S: inline import stubs %s (B4S_INLINE_STUBS)\n", enabled ? "on" : "off");
+    }
+    if (!enabled) return 0;
+    if (runtime_nid_equals(name, "Q3VBxCXhUHs#libc")) return B4S_INLINE_MEMCPY;
+    if (runtime_nid_equals(name, "8zTFvBIAIN8#libc")) return B4S_INLINE_MEMSET;
+    if (runtime_nid_equals(name, "jg33rEKLfVs#libSceGnmDriver")) return B4S_INLINE_RETURN0;
+    return 0;
+}
+/* param.sfo lookup: string or integer value of key, 0 when absent (as in probe.c). */
+static int sfo_value(const char *path, const char *key, char *text, size_t text_size, uint32_t *number) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    static unsigned char data[65536];
+    size_t n = fread(data, 1, sizeof(data), f);
+    fclose(f);
+    if (n < 20 || memcmp(data, "\0PSF", 4)) return 0;
+    uint32_t keys, values, count;
+    memcpy(&keys, data + 8, 4); memcpy(&values, data + 12, 4); memcpy(&count, data + 16, 4);
+    for (uint32_t i = 0; i < count && 20 + i * 16 + 16 <= n; ++i) {
+        const unsigned char *e = data + 20 + i * 16;
+        uint16_t key_offset, format; uint32_t length, offset;
+        memcpy(&key_offset, e, 2); memcpy(&format, e + 2, 2); memcpy(&length, e + 4, 4); memcpy(&offset, e + 12, 4);
+        if (keys + key_offset >= n || values + offset + length > n || strcmp((const char *)data + keys + key_offset, key)) continue;
+        if (format == 0x0404 && number && length >= 4) { memcpy(number, data + values + offset, 4); return 1; }
+        if (text && text_size) {
+            size_t copy = length < text_size - 1 ? length : text_size - 1;
+            memcpy(text, data + values + offset, copy); text[copy] = 0;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+/* --unlock-fps: the PC port's in-memory bypass of MT Framework's 60 FPS limiter (probe.c
+ * apply_in_memory_60fps_patch, same signature and bytes). Used to measure CPU headroom. */
+static int unlock_60fps(unsigned char *img, size_t img_size) {
+    static const unsigned char anchor[8] = {0xc5, 0xe2, 0x5c, 0xd0, 0xc5, 0xf2, 0x59, 0xca};
+    for (size_t i = 0; i + 65 <= img_size; ++i) {
+        if (memcmp(img + i, anchor, 8) || img[i + 8] != 0xc5 || img[i + 9] != 0xf8 || img[i + 10] != 0x2e || img[i + 11] != 0x0d)
+            continue;
+        img[i + 16] = 0xeb;
+        img[i + 17] = 0x20;
+        int32_t disp = 0;
+        memcpy(&disp, img + i + 61, sizeof disp);
+        disp += 1;
+        img[i + 59] = 0xe9;
+        memcpy(img + i + 60, &disp, sizeof disp);
+        img[i + 64] = 0x90;
+        printf("[PATCH] 60 FPS limiter bypassed at image offset 0x%zx\n", i);
+        return 1;
+    }
+    return 0;
+}
+
+/* The game's frame timer (MT Framework sMain: mFps +0x30, mMaxFps +0x34, mDeltaTime +0x60,
+ * mDeltaTimeBorder +0x64, mDeltaTimeLimite +0x68) measures each frame in frames of mFps and clamps
+ * that step to mDeltaTimeLimite, which the game sets to 2.0 whenever it picks its frame rate (60, or
+ * 29.97 in some scenes; v1.02 image offset 0x560a1: mov dword [rax+0x68], 2.0; then
+ * mov dword [rax+0x64], 100.0). Below 30 fps in a 60 fps scene each frame then moves the game less
+ * than the real time it took: slow motion (21 fps plays at 70 % speed, 13 fps at 43 %).
+ * B4S_DELTA_LIMIT=<frames> raises the clamp (default 4: real speed down to 15 fps, 7.5 in 30 fps
+ * scenes; 2 keeps the game's value). The engine's own default is 16 (the sMain constructor). */
+static void raise_delta_limit(unsigned char *img, size_t img_size) {
+    static const unsigned char site[14] = {0xc7, 0x40, 0x68, 0x00, 0x00, 0x00, 0x40,  /* [rax+0x68] = 2.0 */
+                                           0xc7, 0x40, 0x64, 0x00, 0x00, 0xc8, 0x42}; /* [rax+0x64] = 100.0 */
+    const char *env = getenv("B4S_DELTA_LIMIT");
+    long frames = env ? strtol(env, NULL, 10) : 4;
+    if (frames <= 2) return;
+    if (frames > 16) frames = 16;
+    for (size_t i = 0; i + sizeof site <= img_size; ++i) {
+        if (memcmp(img + i, site, sizeof site)) continue;
+        const float limit = (float)frames;
+        memcpy(img + i + 3, &limit, sizeof limit);
+        printf("B4S: frame step limit %ld frames (the game's is 2) at image offset 0x%zx\n", frames, i);
+        return;
+    }
+    puts("B4S: frame step limit site not found; the game keeps its 2-frame limit");
+}
+
+/* The game picks its frame rate per scene (0x56060: mode 5 and some screens ask for 60, the
+ * others for 30, which it turns into mFps = mMaxFps = 29.97; battle runs in the 30 mode). With
+ * B4S_FPS30=1 every request takes the 30 branch: the jne/jp after `vucomiss xmm0, 30.0` (image
+ * 0x56083) become NOPs, so menus and title run at the game's own 30 fps too, its timer in
+ * 1/29.97 s steps and its limiter pacing the frames (the setting the app's "30 fps" option sets). */
+static void force_30fps_mode(unsigned char *img, size_t img_size) {
+    static const unsigned char site[18] = {0x75, 0x12, 0x7a, 0x10,                         /* jne; jp */
+                                           0x48, 0xb9, 0x8f, 0xc2, 0xef, 0x41, 0x8f, 0xc2, /* rcx = 29.97, 29.97 */
+                                           0xef, 0x41, 0x48, 0x89, 0x48, 0x30};          /* [rax+0x30] = rcx */
+    const char *env = getenv("B4S_FPS30");
+    if (!env || env[0] != '1') return;
+    for (size_t i = 0; i + sizeof site <= img_size; ++i) {
+        if (memcmp(img + i, site, sizeof site)) continue;
+        static const unsigned char nops[4] = {0x66, 0x90, 0x66, 0x90};
+        memcpy(img + i, nops, sizeof nops);
+        printf("B4S: the game's 30 fps mode everywhere (B4S_FPS30) at image offset 0x%zx\n", i);
+        return;
+    }
+    puts("B4S: the game's frame rate setter was not found; B4S_FPS30 has no effect");
+}
+
+/* The game's frame timer object (MT Framework sMain), for the perf log's game speed
+ * (b4s/perf_android.c): the frame-rate setter above (0x56060) loads the instance pointer with
+ * lea rax, [rip+disp]; mov rax, [rax]. The pointer's address in the loaded image, 0 if not found. */
+uintptr_t b4s_smain_slot;
+static void find_frame_timer(unsigned char *img, size_t img_size) {
+    static const unsigned char site[20] = {0x80, 0xbf, 0x50, 0x02, 0x00, 0x00, 0x00, /* cmp byte [rdi+0x250], 0 */
+                                           0x74, 0x4d, 0xc5, 0xfa, 0x10, 0x87, 0x54, 0x02, 0x00, 0x00,
+                                           0x48, 0x8d, 0x05};                         /* lea rax, [rip+disp] */
+    for (size_t i = 0; i + 27 <= img_size; ++i) {
+        if (memcmp(img + i, site, sizeof site) || img[i + 24] != 0x48 || img[i + 25] != 0x8b || img[i + 26] != 0x00)
+            continue;
+        int32_t disp;
+        memcpy(&disp, img + i + 20, sizeof disp);
+        const int64_t at = (int64_t)i + 24 + disp;
+        if (at < 0 || (uint64_t)at + 8 > img_size) break;
+        b4s_smain_slot = (uintptr_t)(img + at);
+        printf("B4S: frame timer (sMain) pointer at image offset 0x%llx\n", (unsigned long long)at);
+        return;
+    }
+    puts("B4S: frame timer (sMain) not found; the perf log shows no game speed");
+}
+
+/* B4S, 2026-12-02 (docs/research/label-wait-sleep.md): the main thread waits for the GPU to finish
+ * the previous frame by spinning on the frame label, 67 % of its CPU in battle. 0xdbec30 (from the
+ * present 0xdbfdf0), with rax = [sRender+0x11008c8] (the label the frame's EOP writes) and
+ * ecx = [sRender+0x11008d0] (the frame number expected):
+ *     mov dword [rbp-0x24], 0 ; jmp L ; nop ; I: inc dword [rbp-0x24] ; L: mov edx, [rax] ;
+ *     cmp edx, ecx ; jne I
+ * The same loop is in the sRender destructor (0xdbe3cc), in 0xdbe9eb and in the leaf 0xdbed20 (its
+ * counter in the red zone, [rsp-4], and a ret right after). Each becomes a call of b4s_label_wait
+ * (b4s/label_wait.c: a short spin, then a futex sleep the renderer's EOP write wakes) through an HLE
+ * stub, continuing at the loop's exit:
+ *     mov rdi, rax ; mov esi, ecx ; mov edx, ecx ; movabs rax, <stub> ; call rax ; nop...
+ * (jmp rax in the leaf: the stub's ret returns to its caller, as the leaf's ret would). After each
+ * exit rax and rcx are loaded again and rsi, rdi, r8-r11, the flags, xmm0 and the counter are not
+ * read (edx keeps the loop's value, the label). Found by the loop's bytes and the two sRender field
+ * offsets before it. The pacing loop in 0xdbfdf0 (a frame-time deadline, it may give up) stays.
+ * B4S_LABEL_SLEEP=0 keeps the game's spins. */
+uint64_t b4s_label_wait_stub(void); /* b4s/label_wait.c */
+static uint32_t read32(const unsigned char *p) { uint32_t v; memcpy(&v, p, 4); return v; }
+static void sleep_on_gpu_labels(unsigned char *img, size_t img_size) {
+    const char *env = getenv("B4S_LABEL_SLEEP");
+    if (env && env[0] == '0') { puts("B4S: GPU label waits spin (B4S_LABEL_SLEEP=0)"); return; }
+    uint64_t stub = 0;
+    unsigned patched = 0;
+    char where[160] = "";
+    size_t used = 0;
+    for (size_t i = 64; i + 7 <= img_size; ++i) {
+        /* the loop's end: mov edx, [rax] ; cmp edx, ecx ; jne <inc> */
+        if (img[i] != 0x8b || img[i + 1] != 0x10 || img[i + 2] != 0x39 || img[i + 3] != 0xca || img[i + 4] != 0x75) continue;
+        const size_t end = i + 6, inc = end + (int8_t)img[i + 5];
+        /* right before the load: inc dword [rbp+d8] (ff 45 d8), or [rsp+d8] (ff 44 24 d8) in a leaf */
+        int leaf;
+        if (inc + 3 == i && img[inc] == 0xff && img[inc + 1] == 0x45) leaf = 0;
+        else if (inc + 4 == i && img[inc] == 0xff && img[inc + 1] == 0x44 && img[inc + 2] == 0x24) leaf = 1;
+        else continue;
+        /* before that: the counter's reset, mov dword [rbp+d8], 0 (c7 45 d8 0) or [rsp+d8] (c7 44 24 d8 0),
+         * and jmp short to the load, then padding */
+        const unsigned char reset[8] = {0xc7, leaf ? 0x44 : 0x45, leaf ? 0x24 : img[i - 1], leaf ? img[i - 1] : 0, 0, 0, 0, 0};
+        const size_t reset_size = leaf ? 8 : 7;
+        size_t start = 0;
+        for (size_t s = inc - reset_size - 2; s + 40 > inc && s >= 16; --s) {
+            if (!memcmp(img + s, reset, reset_size) && img[s + reset_size] == 0xeb &&
+                s + reset_size + 2 + (int8_t)img[s + reset_size + 1] == i) {
+                start = s;
+                break;
+            }
+        }
+        /* the frame label: mov rax, [base+0x11008c8] ; mov ecx, [base+0x11008d0] (6 or 8 bytes) */
+        if (!start || read32(img + start - 4) != 0x011008d0 ||
+            (read32(img + start - 10) != 0x011008c8 && read32(img + start - 12) != 0x011008c8)) continue;
+        if (leaf && img[end] != 0xc3) {
+            printf("B4S: GPU label spin at image offset 0x%zx left alone (no ret after it)\n", start);
+            continue;
+        }
+        if (end - start < 17) continue;
+        if (!stub && !(stub = b4s_label_wait_stub())) {
+            puts("B4S: no HLE stub left for the GPU label wait; the game's spins stay");
+            return;
+        }
+        unsigned char *p = img + start;
+        *p++ = 0x48; *p++ = 0x89; *p++ = 0xc7;                    /* mov rdi, rax */
+        *p++ = 0x89; *p++ = 0xce;                                 /* mov esi, ecx */
+        if (end - start >= 19) { *p++ = 0x89; *p++ = 0xca; }      /* mov edx, ecx: edx as the loop leaves it */
+        *p++ = 0x48; *p++ = 0xb8; memcpy(p, &stub, 8); p += 8;    /* movabs rax, stub */
+        *p++ = 0xff; *p++ = leaf ? 0xe0 : 0xd0;                   /* jmp rax / call rax */
+        memset(p, 0x90, (size_t)(img + end - p));                 /* nop up to the exit */
+        ++patched;
+        if (used < sizeof where) used += (size_t)snprintf(where + used, sizeof where - used, " 0x%zx", start);
+        i = end - 1;
+    }
+    if (patched) printf("B4S: GPU label waits sleep (%u sites patched) at image offsets%s\n", patched, where);
+    else puts("B4S: GPU label spins not found; B4S_LABEL_SLEEP has no effect");
+}
+
+/* The loaded image, for the runtime's diagnostics (as in probe.c). */
+uintptr_t runtime_probe_image(uint64_t *size) {
+    if (size) *size = image_size;
+    return (uintptr_t)image;
+}
+
+static void guest_exit(void) { puts("Runtime: process finalizer callback reached"); }
+
+/* One _Unwind_Backtrace frame: "    module+0xoffset" lines appended to the report buffer. */
+static _Unwind_Reason_Code backtrace_frame(struct _Unwind_Context *context, void *arg) {
+    struct { int n; char *out; size_t left; } *bt = arg;
+    const uintptr_t pc = _Unwind_GetIP(context);
+    if (!pc || bt->n++ >= 24 || bt->left < 96) return _URC_END_OF_STACK;
+    Dl_info where;
+    const char *module = "?";
+    uintptr_t base = 0;
+    if (dladdr((void *)pc, &where) && where.dli_fname) {
+        module = strrchr(where.dli_fname, '/') ? strrchr(where.dli_fname, '/') + 1 : where.dli_fname;
+        base = (uintptr_t)where.dli_fbase;
+    }
+    const int n = snprintf(bt->out, bt->left, "    #%02d %s+0x%lx\n", bt->n - 1, module, (unsigned long)(pc - base));
+    if (n > 0 && (size_t)n < bt->left) { bt->out += n; bt->left -= (size_t)n; }
+    return _URC_NO_REASON;
+}
+
+/* Faults FEX's own handlers don't claim (they chain here): speculative guest reads recover,
+ * anything else is reported with the host PC and the faulting address. */
+static void fault(int sig, siginfo_t *info, void *context) {
+    /* GPU page tracking (write-protected guest pages) is resolved first, as in probe.c. */
+    if (sig == SIGSEGV && bbgpu_handle_fault(context, info->si_addr)) return;
+    if ((sig == SIGSEGV || sig == SIGBUS) && runtime_fault_recover) {
+        sigjmp_buf *recover = runtime_fault_recover;
+        runtime_fault_recover = NULL;
+        sigset_t unblock;
+        sigemptyset(&unblock);
+        sigaddset(&unblock, sig);
+        pthread_sigmask(SIG_UNBLOCK, &unblock, NULL);
+        siglongjmp(*recover, 1);
+    }
+    ucontext_t *uc = context;
+    const uintptr_t pc = (uintptr_t)uc->uc_mcontext.pc;
+    char line[512], thread[32] = "?";
+    pthread_getname_np(pthread_self(), thread, sizeof thread);
+    Dl_info where;
+    if (dladdr((void *)pc, &where) && where.dli_fname)
+        snprintf(line, sizeof line, "FATAL signal %d in thread %s: %s+0x%lx (%s), address %p\n", sig, thread, where.dli_fname,
+                 (unsigned long)(pc - (uintptr_t)where.dli_fbase), where.dli_sname ? where.dli_sname : "?", info->si_addr);
+    else
+        snprintf(line, sizeof line, "FATAL signal %d in thread %s: pc %p (JIT code?), address %p\n", sig, thread, (void *)pc,
+                 info->si_addr);
+    ssize_t w = write(2, line, strlen(line)); (void)w;
+    __android_log_write(ANDROID_LOG_FATAL, "B4S/loader", line);
+    /* The caller (x30): the backtrace cannot unwind from a call through a null pointer. */
+    const uintptr_t lr = (uintptr_t)uc->uc_mcontext.regs[30];
+    if (dladdr((void *)lr, &where) && where.dli_fname)
+        snprintf(line, sizeof line, "  lr %s+0x%lx (%s)\n", where.dli_fname, (unsigned long)(lr - (uintptr_t)where.dli_fbase),
+                 where.dli_sname ? where.dli_sname : "?");
+    else
+        snprintf(line, sizeof line, "  lr %p\n", (void *)lr);
+    w = write(2, line, strlen(line));
+    uint64_t call_site = 0;
+    const char *hle = b4s_cpu_current_hle(&call_site);
+    if (hle) {
+        snprintf(line, sizeof line, "  inside HLE %s, called from guest 0x%llx (image offset 0x%llx)\n", hle,
+                 (unsigned long long)call_site, (unsigned long long)(call_site - (uintptr_t)image));
+        w = write(2, line, strlen(line));
+    }
+    /* Host frames as module+offset; symbolize with the unstripped binary on the PC. */
+    static char trace[2048];
+    struct { int n; char *out; size_t left; } bt = {0, trace, sizeof trace};
+    trace[0] = 0;
+    _Unwind_Backtrace(backtrace_frame, &bt);
+    w = write(2, "  host backtrace:\n", 18);
+    w = write(2, trace, strlen(trace)); (void)w;
+    _exit(128 + sig);
+}
+
+/* The in-game menu's "restart" (to apply patches): the PC loader re-executes the launch command;
+ * here the process ends and the app starts it again. */
+volatile int runtime_restarting;
+void runtime_restart(void) {
+    runtime_restarting = 1;
+    fputs("Runtime: restart requested; exiting\n", stderr);
+    fflush(NULL);
+    _exit(0);
+}
+
+/* --patches: G3PATCH2/BBPATCH2 (krixsan's launcher/basara4_patches.py, tools/bbprobe/make_patches.py):
+ * the patches' image base, then byte writes at image offsets, applied after relocation, as probe.c
+ * does. A write may replace a whole base-relative pointer slot: the patch holds the address at the
+ * patches' base, rebased here. */
+static void apply_patches(const char *path, Segment *segments, uint64_t ns, const Reloc *relocs, uint64_t nr) {
+    FILE *f = fopen(path, "rb");
+    char magic[8];
+    if (!f || fread(magic, 1, 8, f) != 8 || (memcmp(magic, "BBPATCH2", 8) && memcmp(magic, "G3PATCH2", 8)))
+        fail("invalid patch file");
+    const uint64_t base = read64(f), count = read64(f);
+    uint64_t bytes = 0;
+    unsigned char data[4096];
+    for (uint64_t i = 0; i < count; ++i) {
+        const uint64_t offset = read64(f), length = read64(f);
+        if (!length || length > sizeof data || !mapped(segments, ns, offset, length) || fread(data, 1, length, f) != length)
+            fail("bad patch entry");
+        uint64_t slots[sizeof data / 8];
+        size_t nslots = 0;
+        for (uint64_t r = 0; r < nr; ++r) {
+            if (!(relocs[r].target < offset + length && offset < relocs[r].target + 8)) continue;
+            const uint64_t target = relocs[r].target;
+            uint64_t value;
+            if (relocs[r].kind || target < offset || target + 8 > offset + length) fail("patch overlaps a relocation");
+            memcpy(&value, data + (target - offset), 8);
+            if (value < base || !mapped(segments, ns, value - base, 1)) fail("patch writes a pointer outside the image");
+            slots[nslots++] = target;
+        }
+        memcpy(image + offset, data, length);
+        for (size_t k = 0; k < nslots; ++k) {
+            uint64_t value;
+            memcpy(&value, image + slots[k], 8);
+            value = (uint64_t)(uintptr_t)image + (value - base);
+            memcpy(image + slots[k], &value, 8);
+        }
+        bytes += length;
+    }
+    fclose(f);
+    printf("Patches: %" PRIu64 " writes, %" PRIu64 " bytes from %s\n", count, bytes, path);
+}
+
+void b4s_thread_placed(const char *name); /* b4s/thread_placement.c */
+
+static void watchdog(int sig) {
+    char line[160];
+    int n = snprintf(line, sizeof line, "STOP: watchdog timeout (%llu HLE calls so far)\n", (unsigned long long)b4s_cpu_hle_calls());
+    ssize_t w = write(2, line, (size_t)n); (void)w;
+    _exit(128 + sig);
+}
+
+#ifdef B4S_APP
+/* B4S: in the app, SDL's thread calls SDL_main (b4s/app_android.c), which sets up the log and the
+ * working folder and then runs this. */
+#define main b4s_loader_main
+int b4s_loader_main(int argc, char **argv);
+#endif
+int main(int argc, char **argv) {
+    setvbuf(stdout, NULL, _IONBF, 0);
+    runtime_memory_reserve(); /* first: nothing else may land in the guest window */
+
+    int list_imports = 0, unlock_fps = 0;
+    unsigned timeout_seconds = 120;
+    const char *content_profile = NULL, *app0 = NULL, *user_dir = "user", *import_names = NULL, *dlc_dir = NULL;
+    const char *boot_path = NULL, *patch_file = NULL;
+    for (int i = 1; i < argc; ++i) {
+        if (!strcmp(argv[i], "--list-imports")) list_imports = 1;
+        else if (!strcmp(argv[i], "--unlock-fps")) unlock_fps = 1;
+        else if (!strcmp(argv[i], "--import-names") && i + 1 < argc) import_names = argv[++i];
+        else if (!strcmp(argv[i], "--content-profile") && i + 1 < argc) content_profile = argv[++i];
+        else if (!strcmp(argv[i], "--dlc-dir") && i + 1 < argc) dlc_dir = argv[++i];
+        else if (!strcmp(argv[i], "--app0") && i + 1 < argc) app0 = argv[++i];
+        else if (!strcmp(argv[i], "--patches") && i + 1 < argc) patch_file = argv[++i];
+        else if (!strcmp(argv[i], "--user") && i + 1 < argc) user_dir = argv[++i];
+        else if (!strcmp(argv[i], "--timeout") && i + 1 < argc) timeout_seconds = (unsigned)strtoul(argv[++i], NULL, 10);
+        else if (argv[i][0] != '-' && !boot_path) boot_path = argv[i];
+        else { fprintf(stderr, "Unknown option: %s\n", argv[i]); return 1; }
+    }
+    if (!boot_path || !app0) {
+        fprintf(stderr, "usage: %s boot-linked.bin --app0 <game dir> [--user dir] [--import-names file] "
+                        "[--content-profile file] [--dlc-dir dir] [--patches file] [--list-imports] [--timeout seconds]\n", argv[0]);
+        return 1;
+    }
+
+    if (import_names) {
+        int loaded = runtime_load_import_names(import_names);
+        if (loaded < 0) fail("cannot read the import names file");
+        printf("Import names: %d symbols from %s\n", loaded, import_names);
+    }
+    if (content_profile) {
+        /* BBCONT01/02 (scripts/content_profile.py): SKU, user parameters, installed add-ons. */
+        FILE *profile = fopen(content_profile, "rb");
+        static unsigned char data[32 + 128 * 20 + 1];
+        if (!profile) fail("cannot open content profile");
+        size_t size = fread(data, 1, sizeof(data), profile);
+        fclose(profile);
+        int v2 = size >= 32 && !memcmp(data, "BBCONT02", 8);
+        if (size == sizeof(data) || (!v2 && (size != 28 || memcmp(data, "BBCONT01", 8)))) fail("invalid content profile");
+        uint32_t values[6];
+        for (unsigned i = 0; i < (v2 ? 6u : 5u); ++i) {
+            unsigned char *p = data + 8 + i * 4;
+            values[i] = (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+        }
+        runtime_content_configure(values);
+        if (v2) {
+            if (values[5] > 128 || size != 32 + values[5] * 20) fail("invalid content profile add-on list");
+            for (uint32_t i = 0; i < values[5]; ++i) runtime_content_add_addon((const char *)data + 32 + i * 20);
+        }
+    }
+    if (dlc_dir && runtime_content_configure_dlc_dir(dlc_dir) != 0)
+        fprintf(stderr, "DLC: warning, failed to configure DLC directory '%s'\n", dlc_dir);
+    runtime_file_configure(app0, user_dir);
+    char sfo[4096], id[16] = "";
+    snprintf(sfo, sizeof sfo, "%s/sce_sys/param.sfo", app0);
+    if (sfo_value(sfo, "INSTALL_DIR_SAVEDATA", id, sizeof id, NULL) || sfo_value(sfo, "TITLE_ID", id, sizeof id, NULL))
+        runtime_savedata_configure(id);
+    char title_id[16] = "";
+    if (sfo_value(sfo, "TITLE_ID", title_id, sizeof title_id, NULL)) runtime_trophy_configure(title_id);
+    bbgpu_register_kernel();
+
+    page_size = (size_t)sysconf(_SC_PAGESIZE);
+    struct sigaction sa = {0};
+    sa.sa_sigaction = fault;
+    sa.sa_flags = SA_SIGINFO;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGSEGV, &sa, NULL); sigaction(SIGILL, &sa, NULL); sigaction(SIGBUS, &sa, NULL); sigaction(SIGTRAP, &sa, NULL);
+    signal(SIGALRM, watchdog);
+    if (b4s_cpu_init()) fail("FEXCore initialization failed"); /* its SIGSEGV/SIGBUS handlers chain to fault() */
+
+    /* ---- boot image (BBPROBE5 from link_modules.py; same checks as probe.c) ---- */
+    FILE *f = fopen(boot_path, "rb");
+    if (!f) fail("cannot open boot file");
+    char magic[8];
+    if (fread(magic, 1, 8, f) != 8 || memcmp(magic, "BBPROBE5", 8)) fail("boot file is not BBPROBE5");
+    uint64_t size = read64(f), entry = read64(f), ns = read64(f), nr = read64(f);
+    import_count = read64(f);
+    uint64_t capabilities = read64(f);
+    if (capabilities & ~UINT64_C(1)) fail("unknown runtime capabilities");
+    runtime_start(capabilities);
+    if (!size || size > 512 * 1024 * 1024 || entry >= size || !ns || ns > 64 || nr > 1000000 || import_count > 100000)
+        fail("boot file limits exceeded");
+    const int native_libc = (capabilities & 1) != 0;
+    uint64_t main_tls[4], procparam = read64(f);
+    for (int i = 0; i < 4; ++i) main_tls[i] = read64(f);
+    module_count = read64(f);
+    if (!module_count || module_count > sizeof(modules) / sizeof(*modules)) fail("invalid module count");
+    for (uint64_t m = 0; m < module_count; ++m) {
+        LinkedModule *x = &modules[m];
+        x->base = read64(f); x->size = read64(f); x->init = read64(f); x->tls_address = read64(f);
+        x->tls_memsz = read64(f); x->tls_filesz = read64(f); x->tls_module = read64(f);
+        if (x->base >= size || !x->size || x->size > size - x->base || x->init < x->base || x->init - x->base >= x->size)
+            fail("invalid linked module metadata");
+    }
+    if (main_tls[1] > main_tls[2] || main_tls[2] > 1024 * 1024 || main_tls[0] > size) fail("invalid eboot TLS metadata");
+    uint64_t nb = read64(f);
+    if (nb > import_count) fail("invalid binding count");
+    uint64_t *bindings = calloc(import_count ? import_count : 1, sizeof *bindings);
+    uint64_t *binding_kinds = calloc(import_count ? import_count : 1, sizeof *binding_kinds);
+    if (!bindings || !binding_kinds) fail("allocation failed");
+    for (uint64_t i = 0; i < nb; ++i) {
+        uint64_t index = read64(f), address = read64(f), kind = read64(f);
+        if (index >= import_count || (kind != 1 && kind != 2) || bindings[index]) fail("invalid native binding");
+        bindings[index] = address; binding_kinds[index] = kind;
+    }
+    Segment *segments = calloc(ns, sizeof *segments);
+    Reloc *relocs = calloc(nr ? nr : 1, sizeof *relocs);
+    names = calloc(import_count ? import_count : 1, sizeof *names);
+    if (!segments || !relocs || !names) fail("allocation failed");
+    for (uint64_t i = 0; i < ns; ++i) {
+        segments[i].address = read64(f); segments[i].size = read64(f); segments[i].flags = read64(f);
+        if (segments[i].address > size || segments[i].size > size - segments[i].address || segments[i].flags > 7) fail("bad segment");
+    }
+    if (fread(names, 128, import_count, f) != import_count) fail("truncated import names");
+    for (uint64_t i = 0; i < import_count; ++i)
+        if (!memchr(names[i], 0, 128)) fail("unterminated import name");
+    for (uint64_t i = 0; i < nr; ++i) {
+        relocs[i].target = read64(f); relocs[i].kind = read64(f); relocs[i].value = read64(f); relocs[i].addend = read64(f);
+        if (!mapped(segments, ns, relocs[i].target, 8) || relocs[i].kind > 2 || (relocs[i].kind && relocs[i].value >= import_count) ||
+            (relocs[i].kind != 2 && relocs[i].addend) || relocs[i].addend >= page_size) fail("bad relocation");
+    }
+    image = allocate(round_page(size));
+    image_size = size;
+    if (fread(image, 1, size, f) != size || fgetc(f) != EOF) fail("incorrect memory image size");
+    fclose(f);
+
+    if (!list_imports) {
+        char title[128] = "Sengoku Basara 4 Sumeragi", serial[16] = "UNKNOWN";
+        uint32_t attributes = 0;
+        sfo_value(sfo, "TITLE", title, sizeof title, NULL);
+        sfo_value(sfo, "TITLE_ID", serial, sizeof serial, NULL);
+        sfo_value(sfo, "ATTRIBUTE", NULL, 0, &attributes);
+        uint64_t sdk = 0;
+        if (procparam) memcpy(&sdk, image + procparam + 16, 8); /* procparam: size, magic, count, sdk_version */
+        char icon[4200];
+        snprintf(icon, sizeof icon, "%s/sce_sys/icon0.png", app0);
+        BbGpuConfig gpu = {title, serial, user_dir, (uint32_t)sdk, attributes, 1920, 1080, icon};
+        /* B4S_OUTPUT=WxH: the presented size (headless: the offscreen images; the presenter's
+         * scaling and post processing run at this size). */
+        const char *output = getenv("B4S_OUTPUT");
+        int out_w = 0, out_h = 0;
+        if (output && sscanf(output, "%dx%d", &out_w, &out_h) == 2 && out_w > 0 && out_h > 0) {
+            gpu.width = out_w;
+            gpu.height = out_h;
+        }
+        if (bbgpu_init(&gpu)) fail("GPU initialization failed");
+    }
+
+    /* ---- imports: x86 stubs for runtime functions, host data addresses, native bindings ---- */
+    unsigned char *data_traps = allocate((import_count + 1) * page_size);
+    protect(data_traps, (import_count + 1) * page_size, 0);
+    uint64_t *stub_of = calloc(import_count ? import_count : 1, sizeof *stub_of);
+    unsigned char *outcome = calloc(import_count ? import_count : 1, 1); /* 1 runtime, 2 native, 3 unresolved */
+    if (!stub_of || !outcome) fail("allocation failed");
+    for (uint64_t i = 0; i < nr; ++i) {
+        const uint64_t index = relocs[i].value;
+        uintptr_t value = (uintptr_t)image + relocs[i].value;
+        if (relocs[i].kind) {
+            if (native_libc && bindings[index] && !runtime_is_host_override(names[index])) {
+                if (binding_kinds[index] != relocs[i].kind || !mapped(segments, ns, bindings[index], relocs[i].addend + 1))
+                    fail("native export kind/range mismatch");
+                value = (uintptr_t)image + bindings[index] + relocs[i].addend;
+                outcome[index] = 2;
+            } else {
+                uintptr_t resolved = runtime_resolve(names[index], relocs[i].kind == 2);
+                if (resolved && relocs[i].kind == 2) {
+                    value = resolved + relocs[i].addend; /* host data: the guest reads it in place */
+                    outcome[index] = 1;
+                } else if (resolved) {
+                    if (!stub_of[index]) {
+                        const int kind = inline_stub_kind(names[index]);
+                        stub_of[index] = kind ? b4s_host_stub_inline((const void *)resolved, names[index], kind)
+                                              : b4s_host_stub((const void *)resolved, names[index]);
+                        if (!stub_of[index]) fail("HLE stub table full");
+                    }
+                    value = stub_of[index];
+                    outcome[index] = 1;
+                } else if (native_libc && bindings[index]) {
+                    if (binding_kinds[index] != relocs[i].kind || !mapped(segments, ns, bindings[index], relocs[i].addend + 1))
+                        fail("native export kind/range mismatch");
+                    value = (uintptr_t)image + bindings[index] + relocs[i].addend;
+                    outcome[index] = 2;
+                } else if (relocs[i].kind == 2) {
+                    value = (uintptr_t)(data_traps + page_size * index + relocs[i].addend);
+                    outcome[index] = 3;
+                } else {
+                    if (!stub_of[index] && !(stub_of[index] = b4s_host_stub(NULL, names[index]))) fail("HLE stub table full");
+                    value = stub_of[index];
+                    outcome[index] = 3;
+                }
+            }
+        }
+        memcpy(image + relocs[i].target, &value, 8);
+    }
+    if (list_imports) {
+        static const char *words[] = {"unreferenced", "runtime", "native", "unresolved"};
+        unsigned counts[4] = {0};
+        for (uint64_t i = 0; i < import_count; ++i) {
+            const char *symbol = runtime_symbol(names[i]);
+            printf("%-12s %-40s %s\n", words[outcome[i]], names[i], symbol ? symbol : "?");
+            ++counts[outcome[i]];
+        }
+        printf("Imports: %u runtime, %u native, %u unresolved, %u unreferenced\n", counts[1], counts[2], counts[3], counts[0]);
+        return 0;
+    }
+
+    if (patch_file) apply_patches(patch_file, segments, ns, relocs, nr);
+    if (unlock_fps && !unlock_60fps(image, size)) fail("60 FPS limiter signature not found");
+    raise_delta_limit(image, size);
+    force_30fps_mode(image, size);
+    find_frame_timer(image, size);
+    sleep_on_gpu_labels(image, size);
+    protect(image, round_page(size), 0);
+    for (uint64_t i = 0; i < ns; ++i)
+        protect(image + segments[i].address, round_page(segments[i].size), (unsigned)segments[i].flags);
+    printf("Mapped %" PRIu64 " bytes at %p, %" PRIu64 " segments; applied %" PRIu64 " relocations\n", size, (void *)image, ns, nr);
+
+    for (uint64_t m = 0; m < module_count; ++m)
+        if (modules[m].tls_module)
+            runtime_set_module_tls(modules[m].tls_module, image + modules[m].tls_address, modules[m].tls_filesz, modules[m].tls_memsz);
+    runtime_set_main_tls(image + main_tls[0], main_tls[1], main_tls[2], main_tls[3]);
+    runtime_thread_attach_main();
+    runtime_set_procparam(image + procparam);
+
+    /* The guest main thread runs on a stack below 1 TiB like PS4 stacks. */
+    enum { MAIN_STACK = 8 * 1024 * 1024 };
+    unsigned char *stack = runtime_low_map(MAIN_STACK, PROT_READ | PROT_WRITE);
+    if (!stack) fail("cannot allocate guest main stack");
+    b4s_cpu_set_guest_stack(stack, MAIN_STACK);
+    alarm(timeout_seconds); /* 0 disables the watchdog */
+
+    if (native_libc) {
+        /* Dependencies start in link order (libc first), as the PS4 dynamic linker does. */
+        for (uint64_t m = 0; m < module_count; ++m) {
+            printf("Starting linked module %" PRIu64 " at image offset 0x%" PRIx64 "\n", m, modules[m].init);
+            const int32_t result = (int32_t)B4S_GUEST_CALL3(image + modules[m].init, 0, NULL, NULL);
+            printf("Module %" PRIu64 " initializer returned %d\n", m, result);
+            if (result) fail("module initializer failed");
+        }
+    }
+    b4s_thread_placed("main"); /* the game's main thread runs here (b4s/thread_placement.c) */
+    printf("Entering the game's x86-64 code under FEX at guest offset 0x%" PRIx64 "\n", entry);
+    LOG_INFO("loader", "Entering the game's x86-64 code under FEX at guest offset 0x%" PRIx64, entry);
+    static struct { uint64_t argc; const char *argv[2]; } params = {1, {"/app0/eboot.bin", NULL}};
+    const uint64_t exit_stub = b4s_host_stub((const void *)guest_exit, "guest_exit");
+    B4S_GUEST_CALL2(image + entry, &params, exit_stub);
+    fail("entry unexpectedly returned");
+}

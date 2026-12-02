@@ -1,0 +1,130 @@
+# B4S-Android runtime: the PC port's HLE runtime (pcport/, from krixsan's
+# Basara-4-Sumeragi-Native-PC @ 9fa72fd) built for Android arm64, with FEXCore
+# as the guest CPU (b4s/). See README.md.
+cmake_minimum_required(VERSION 3.22)
+project(b4s_runtime C CXX ASM)
+
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_CXX_STANDARD 20)
+
+# Every phone that runs Turnip (Adreno 6xx and newer) has ARMv8.2 cores (Cortex-A55/A75 and later):
+# LSE atomics inline instead of the outlined __aarch64_* helpers (~6 % of the GPU command thread
+# in battle). FEXCore keeps its own flags (tools/fex/build_fexcore.sh).
+# B4S_RCPC (an A/B experiment, off): +rcpc makes C++ acquire loads LDAPR (RCpc) instead of LDAR,
+# which need not wait for earlier release stores; the Cortex-A55/A75 and later cores have it. The
+# battle profile showed acquire loads stalling in the guest copy path (see gpu/shim/bbgpu.cpp
+# B4S_FAST_COPY). Needs its own build tree (every object changes).
+option(B4S_RCPC "Acquire loads as LDAPR (-march=armv8.2-a+rcpc)" OFF)
+if(B4S_RCPC)
+  add_compile_options(-march=armv8.2-a+rcpc)
+else()
+  add_compile_options(-march=armv8.2-a)
+endif()
+
+set(B4S_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/..)
+set(PCPORT_REPO "F:/basara_work/Basara-4-Sumeragi-Native-PC" CACHE PATH "Read-only clone of the PC port")
+set(SDL3_INCLUDE "F:/basara_work/U3Wii-Android/third_party/deps/SDL/include" CACHE PATH "SDL3 headers")
+set(FEX_SRC ${B4S_ROOT}/third_party/FEX)
+set(FEX_BUILD ${B4S_ROOT}/build/fex-android CACHE PATH "Output of tools/fex/build_fexcore.sh")
+
+# LibAtrac9 (MIT), used by the AJM/NGS2 HLE.
+file(GLOB B4S_ATRAC9 CONFIGURE_DEPENDS ${PCPORT_REPO}/third_party/LibAtrac9/C/src/*.c)
+add_library(atrac9 STATIC ${B4S_ATRAC9})
+target_compile_options(atrac9 PRIVATE -w)
+
+# FEXCore, prebuilt by tools/fex/build_fexcore.sh.
+add_library(fexcore INTERFACE)
+target_include_directories(fexcore INTERFACE
+  ${FEX_SRC}/FEXCore/include ${FEX_BUILD}/include ${FEX_SRC}/External/fmt/include
+  ${FEX_SRC}/FEXHeaderUtils ${FEX_SRC}/External/unordered_dense/include)
+target_compile_definitions(fexcore INTERFACE
+  ARCHITECTURE_arm64=1 JIT_ARM64 FEX_DISABLE_TELEMETRY=1 FEXCORE_HAS_PRESERVE_ALL_ATTR=1
+  "FEXCORE_PRESERVE_ALL_ATTR=__attribute__((preserve_all))")
+target_compile_options(fexcore INTERFACE
+  $<$<COMPILE_LANGUAGE:CXX>:-include ${B4S_ROOT}/patches/fex/compat/android_compat.h -fno-exceptions>)
+target_link_libraries(fexcore INTERFACE
+  ${FEX_BUILD}/FEXCore/Source/libFEXCore.a ${FEX_BUILD}/FEXCore/Source/libFEXCore_Base.a
+  ${FEX_BUILD}/FEXCore/Source/libJemallocLibs.a ${FEX_BUILD}/External/rpmalloc/librpmalloc.a
+  ${FEX_BUILD}/External/fmt/libfmt.a ${FEX_BUILD}/External/xxhash/cmake_unofficial/libxxhash.a
+  ${FEX_BUILD}/External/cephes/libcephes_128bit.a ${FEX_BUILD}/External/SoftFloat-3e/libsoftfloat_3e.a
+  dl log)
+
+# B4S glue: FEX guest CPU, host-call trampoline, POSIX compat, Android logging.
+add_library(b4s_core STATIC
+  b4s/cpu_fex.cpp b4s/host_call.S b4s/compat_posix.c b4s/log_android.c b4s/thread_placement.c
+  b4s/perf_android.c b4s/label_wait.c)
+target_include_directories(b4s_core PUBLIC b4s pcport)
+target_link_libraries(b4s_core PUBLIC fexcore)
+
+# The PC port's runtime sources (probe.c, the x86 loader, is replaced by b4s/loader.c).
+file(GLOB B4S_PCPORT CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/pcport/*.c)
+list(REMOVE_ITEM B4S_PCPORT ${CMAKE_CURRENT_SOURCE_DIR}/pcport/probe.c)
+add_library(pcport OBJECT ${B4S_PCPORT})
+target_include_directories(pcport PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/pcport
+  ${CMAKE_CURRENT_SOURCE_DIR}/b4s
+  ${PCPORT_REPO}
+  ${PCPORT_REPO}/third_party/LibAtrac9/C/src
+  ${SDL3_INCLUDE})
+target_compile_definitions(pcport PRIVATE _GNU_SOURCE B4S_ANDROID=1)
+target_compile_options(pcport PRIVATE -Wall -Wextra -Wno-unused-parameter)
+
+# Phase 1 gate binary for adb shell: the game boots under FEX with a headless GPU and a
+# null SDL (audio sink, no input) until its first command submission.
+add_executable(b4s_headless
+  b4s/loader.c b4s/gpu_headless.c b4s/sdl_headless.c b4s/avplayer_standalone.cpp $<TARGET_OBJECTS:pcport>)
+target_include_directories(b4s_headless PRIVATE pcport b4s ${SDL3_INCLUDE})
+target_compile_definitions(b4s_headless PRIVATE _GNU_SOURCE B4S_ANDROID=1)
+target_compile_options(b4s_headless PRIVATE -Wall -Wextra -Wno-unused-parameter)
+target_include_directories(b4s_headless PRIVATE gpu/shadps4)
+set_target_properties(b4s_headless PROPERTIES CXX_STANDARD 23)
+target_link_libraries(b4s_headless PRIVATE b4s_core atrac9 mediandk -static-libstdc++ m)
+
+# Phase 3: the renderer (gpu/, shadPS4-based) as a static library; see gpu/android.cmake.
+include(gpu/android.cmake)
+
+# Phase 3 test binary for adb shell: the game under FEX with the real renderer. With no display,
+# B4S_HEADLESS=1 renders into offscreen images and B4S_VK_DRIVER=<Turnip HAL .so> loads the
+# driver directly; BB_FINAL_DUMP_TRIGGER=<file> saves the next frame (raw BGRA) when the file
+# exists. Input and audio are still the null SDL.
+add_executable(b4s_gpu b4s/loader.c b4s/vk_driver.c b4s/sdl_headless.c b4s/sdl_headless_video.c
+  $<TARGET_OBJECTS:pcport>)
+target_include_directories(b4s_gpu PRIVATE pcport b4s ${SDL3_INCLUDE} ${B4S_ROOT}/third_party/deps/Vulkan-Headers/include)
+target_compile_definitions(b4s_gpu PRIVATE _GNU_SOURCE B4S_ANDROID=1)
+target_compile_options(b4s_gpu PRIVATE -Wall -Wextra -Wno-unused-parameter)
+target_link_libraries(b4s_gpu PRIVATE bbgpu b4s_core atrac9 -static-libstdc++ m)
+target_link_options(b4s_gpu PRIVATE -Wl,--error-limit=0)
+
+# Phase 5: the Android app's native library, libmain.so (SDL's SDLActivity loads it; see app/ and
+# tools/app/build_apk.ps1, which configures its own build tree with -DB4S_APP=ON; the adb test
+# binaries above are not affected). Inside: the loader as SDL_main (b4s/app_android.c), the
+# runtime, the renderer, real SDL3 (the surface, gamepads, AAudio) and libadrenotools, which loads
+# the player's Turnip under a second copy of the system Vulkan loader, so the loader's WSI works.
+option(B4S_APP "Build the Android app's libmain.so" OFF)
+if(B4S_APP)
+  set(SDL3_SOURCE "F:/basara_work/U3Wii-Android/third_party/deps/SDL" CACHE PATH "SDL3 source tree (3.4.4)")
+  set(ADRENOTOOLS_SOURCE "F:/basara_work/U3Wii-Android/third_party/src/libadrenotools" CACHE PATH
+      "libadrenotools source (BSD-2-Clause)")
+  set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+  set(SDL_STATIC ON CACHE BOOL "" FORCE)
+  set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+  set(SDL_TESTS OFF CACHE BOOL "" FORCE)
+  set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
+  set(SDL_DISABLE_INSTALL ON CACHE BOOL "" FORCE)
+  add_subdirectory(${SDL3_SOURCE} ${CMAKE_BINARY_DIR}/SDL3 EXCLUDE_FROM_ALL)
+  add_subdirectory(${ADRENOTOOLS_SOURCE} ${CMAKE_BINARY_DIR}/adrenotools EXCLUDE_FROM_ALL)
+
+  add_library(b4s_main SHARED b4s/app_android.c b4s/loader.c b4s/vk_driver.c $<TARGET_OBJECTS:pcport>)
+  set_target_properties(b4s_main PROPERTIES OUTPUT_NAME main)
+  target_include_directories(b4s_main PRIVATE pcport b4s ${SDL3_INCLUDE} ${B4S_ROOT}/third_party/deps/Vulkan-Headers/include)
+  target_compile_definitions(b4s_main PRIVATE _GNU_SOURCE B4S_ANDROID=1 B4S_APP=1 B4S_ADRENOTOOLS=1)
+  target_compile_options(b4s_main PRIVATE -Wall -Wextra -Wno-unused-parameter)
+  target_link_libraries(b4s_main PRIVATE bbgpu b4s_core atrac9 SDL3::SDL3-static adrenotools android log
+    -static-libstdc++ m)
+  # 16 KiB-page phones (Android 15+) load it too; the hooks are loaded from nativeLibraryDir.
+  # B4S, 2026-12-02: -Bsymbolic-functions binds libmain's calls to its own functions at link time; with
+  # every C++ symbol exported they went through PLT stubs (3.8 % of the GPU command thread on the X6).
+  # Nothing interposes them (the adrenotools hooks live in the driver's namespace).
+  target_link_options(b4s_main PRIVATE -Wl,-z,max-page-size=16384 -Wl,--error-limit=0 -Wl,-Bsymbolic-functions)
+  add_dependencies(b4s_main main_hook file_redirect_hook gsl_alloc_hook hook_impl)
+endif()

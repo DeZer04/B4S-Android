@@ -1,0 +1,124 @@
+// SPDX-FileCopyrightText: Copyright 2020 yuzu Emulator Project
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+#include <limits>
+#ifdef B4S_ANDROID
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#endif
+#include "video_core/renderer_vulkan/vk_breadcrumbs.h"
+#include "video_core/renderer_vulkan/vk_instance.h"
+#include "video_core/renderer_vulkan/vk_semaphore.h"
+
+#include "common/assert.h"
+
+namespace Vulkan {
+
+constexpr u64 WAIT_TIMEOUT = std::numeric_limits<u64>::max();
+
+Semaphore::Semaphore(const Instance& instance_) : instance{instance_} {
+    const vk::StructureChain semaphore_chain = {
+        vk::SemaphoreCreateInfo{},
+        vk::SemaphoreTypeCreateInfo{
+            .semaphoreType = vk::SemaphoreType::eTimeline,
+            .initialValue = 0,
+        },
+    };
+    auto [semaphore_result, sem] =
+        instance.GetDevice().createSemaphoreUnique(semaphore_chain.get());
+    ASSERT_MSG(semaphore_result == vk::Result::eSuccess, "Failed to create master semaphore: {}",
+               vk::to_string(semaphore_result));
+    semaphore = std::move(sem);
+}
+
+Semaphore::~Semaphore() = default;
+
+#ifdef B4S_ANDROID
+namespace {
+/// B4S: the counter read is a zero-timeout poll of the submissions in flight (Mesa's emulated
+/// timeline on KGSL). Turnip builds before Mesa's kgsl_poll_timestamp (2026; e.g. K11MCH1 v26,
+/// Mesa 26.0-devel) pass the 0 ms to KGSL's wait ioctl, which waits until the GPU is done:
+/// every "is it free yet?" becomes a wait for the GPU (ARMSX3 #281: +26 % once fixed). The
+/// bundled Vauzi v4.6 (Mesa 27.0-devel, 2026-11-08) polls. Slow reads are reported.
+void NoteCounterRead(std::chrono::steady_clock::duration took) {
+    static std::atomic<u64> reads{0}, slow{0};
+    static std::atomic<u64> window_start{0};
+    const u64 n = reads.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (took < std::chrono::milliseconds(2)) {
+        return;
+    }
+    const u64 s = slow.fetch_add(1, std::memory_order_relaxed) + 1;
+    const u64 now_s = u64(std::chrono::duration_cast<std::chrono::seconds>(
+                              std::chrono::steady_clock::now().time_since_epoch())
+                              .count());
+    u64 start = window_start.load(std::memory_order_relaxed);
+    if (s <= 3 || (now_s >= start + 10 &&
+                   window_start.compare_exchange_strong(start, now_s, std::memory_order_relaxed))) {
+        std::printf("B4S: GPU progress read took %.1f ms (%llu of %llu reads over 2 ms): the GPU "
+                    "driver waits on zero-timeout polls; use the bundled Turnip\n",
+                    std::chrono::duration<double, std::milli>(took).count(),
+                    static_cast<unsigned long long>(s), static_cast<unsigned long long>(n));
+    }
+}
+} // namespace
+#endif
+
+void Semaphore::Refresh() {
+    u64 this_tick{};
+    u64 counter{};
+    do {
+        this_tick = gpu_tick.load(std::memory_order_acquire);
+#ifdef B4S_ANDROID
+        const auto read_start = std::chrono::steady_clock::now();
+#endif
+        auto [counter_result, cntr] = instance.GetDevice().getSemaphoreCounterValue(*semaphore);
+#ifdef B4S_ANDROID
+        NoteCounterRead(std::chrono::steady_clock::now() - read_start);
+#endif
+        if (counter_result == vk::Result::eErrorDeviceLost) {
+            Breadcrumbs::ReportDeviceLost("reading the GPU progress");
+        }
+        ASSERT_MSG(counter_result == vk::Result::eSuccess,
+                   "Failed to get master semaphore value: {}", vk::to_string(counter_result));
+        counter = cntr;
+        if (counter < this_tick) {
+            return;
+        }
+    } while (!gpu_tick.compare_exchange_weak(this_tick, counter, std::memory_order_release,
+                                             std::memory_order_relaxed));
+}
+
+void Semaphore::Wait(u64 tick) {
+    // No need to wait if the GPU is ahead of the tick
+    if (IsFree(tick)) {
+        return;
+    }
+    // Update the GPU tick and try again
+    Refresh();
+    if (IsFree(tick)) {
+        return;
+    }
+
+    // If none of the above is hit, fallback to a regular wait
+    const vk::SemaphoreWaitInfo wait_info = {
+        .semaphoreCount = 1,
+        .pSemaphores = &semaphore.get(),
+        .pValues = &tick,
+    };
+
+    // engine: a lost device ends the wait with a report instead of a silent endless loop.
+    while (true) {
+        const vk::Result result = instance.GetDevice().waitSemaphores(&wait_info, WAIT_TIMEOUT);
+        if (result == vk::Result::eSuccess) {
+            break;
+        }
+        if (result == vk::Result::eErrorDeviceLost) {
+            Breadcrumbs::ReportDeviceLost("waiting for a submission");
+            ASSERT_MSG(false, "Device lost while waiting for a submission");
+        }
+    }
+    Refresh();
+}
+
+} // namespace Vulkan

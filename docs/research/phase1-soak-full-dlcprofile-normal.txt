@@ -1,0 +1,619 @@
+== before
+battery=29C cpu-0-0=55C cpu-0-1=56C cpu-0-2=57C cpu-0-3=57C cpu-1-0=53C cpu-1-1=53C cpu-1-2=53C cpu-1-3=53C cpu-1-4=55C cpu-1-5=55C cpu-1-6=54C 
+cpu4 cur=960000 max=1900800
+cpu7 cur=691200 max=1900800
+Import names: 438 symbols from import_names.txt
+Runtime: add-on DLCXBGMXXXXXX024 (installed)
+Runtime: add-on DLCXBGMXXXXXX000 (installed)
+Runtime: add-on DLCXBGMXXXXXX001 (installed)
+Runtime: add-on DLCXBGMXXXXXX002 (installed)
+Runtime: add-on DLCXBGMXXXXXX003 (installed)
+Runtime: add-on DLCXBGMXXXXXX004 (installed)
+Runtime: add-on DLCXBGMXXXXXX005 (installed)
+Runtime: add-on DLCXBGMXXXXXX006 (installed)
+Runtime: add-on DLCXBGMXXXXXX007 (installed)
+Runtime: add-on DLCXBGMXXXXXX008 (installed)
+Runtime: add-on DLCXBGMXXXXXX009 (installed)
+Runtime: add-on DLCXBGMXXXXXX010 (installed)
+Runtime: add-on DLCXBGMXXXXXX011 (installed)
+Runtime: add-on DLCXBGMXXXXXX012 (installed)
+Runtime: add-on DLCXBGMXXXXXX013 (installed)
+Runtime: add-on DLCXBGMXXXXXX014 (installed)
+Runtime: add-on DLCXBGMXXXXXX015 (installed)
+Runtime: add-on DLCXBGMXXXXXX016 (installed)
+Runtime: add-on DLCXBGMXXXXXX017 (installed)
+Runtime: add-on DLCXBGMXXXXXX018 (installed)
+Runtime: add-on DLCXBGMXXXXXX019 (installed)
+Runtime: add-on DLCXBGMXXXXXX020 (installed)
+Runtime: add-on DLCXBGMXXXXXX021 (installed)
+Runtime: add-on DLCXBGMXXXXXX022 (installed)
+Runtime: add-on DLCXUNLOCKXXX000 (installed)
+Runtime: add-on DLCXUNLOCKXXX001 (installed)
+Runtime: add-on PLCOS00003XXX000 (installed)
+Runtime: add-on PLCOS00004XXX007 (installed)
+Runtime: add-on PLCOS00008XXX009 (installed)
+Runtime: add-on PLCOS00103XXX001 (installed)
+Runtime: add-on PLCOS00106XXX016 (installed)
+Runtime: add-on PLCOS00203XXX002 (installed)
+Runtime: add-on PLCOS00205XXX010 (installed)
+Runtime: add-on PLCOS00303XXX003 (installed)
+Runtime: add-on PLCOS00305XXX017 (installed)
+Runtime: add-on PLCOS00306XXX026 (installed)
+Runtime: add-on PLCOS00404XXX018 (installed)
+Runtime: add-on PLCOS00604XXX021 (installed)
+Runtime: add-on PLCOS00704XXX011 (installed)
+Runtime: add-on PLCOS01603XXX008 (installed)
+Runtime: add-on PLCOS02104XXX028 (installed)
+Runtime: add-on PLCOS02305XXX019 (installed)
+Runtime: add-on PLCOS02804XXX020 (installed)
+Runtime: add-on PLCOS03004XXX014 (installed)
+Runtime: add-on PLCOS03104XXX015 (installed)
+Runtime: add-on PLCOS03303XXX004 (installed)
+Runtime: add-on PLCOS03305XXX022 (installed)
+Runtime: add-on PLCOS03403XXX005 (installed)
+Runtime: add-on PLCOS03405XXX013 (installed)
+Runtime: add-on PLCOS03504XXX023 (installed)
+Runtime: add-on PLCOS03703XXX006 (installed)
+Runtime: add-on PLCOS03706XXX024 (installed)
+Runtime: add-on PLCOS03707XXX012 (installed)
+Runtime: add-on PLCOS03804XXX025 (installed)
+Runtime: add-on PLCOS03904XXX029 (installed)
+Runtime: add-on PLCOS04104XXX027 (installed)
+[INFO ] [gpu     ] fake GPU (PM4 labels only, no rendering) for '戦国BASARA4 皇' (CUSA01159), SDK 0x02000071
+Mapped 24659988 bytes at 0x800000000, 6 segments; applied 128340 relocations
+Runtime: libc param size 0x78, entries 9, heap size 0x300000, delayed alloc -, extended alloc -, initial size -
+Starting linked module 0 at image offset 0x1540000
+Runtime: application heap API registered
+Runtime: mapped flexible memory 0x1000000000, size=3145728, prot=0x3
+Module 0 initializer returned 0
+Starting linked module 1 at image offset 0x1620000
+Module 1 initializer returned 0
+Entering the game's x86-64 code under FEX at guest offset 0x9c3c60
+[INFO ] [loader  ] Entering the game's x86-64 code under FEX at guest offset 0x9c3c60
+Runtime: _init_env returned (verified libc implementation: RET)
+Runtime: semaphore id=1, attr=0, initial=0, max=1
+Runtime: semaphore id=2, attr=0, initial=0, max=1
+[Thread] 'readAsyncThread' requested stack 65536 bytes; raised to the 2097152-byte minimum
+[INFO ] [thread  ] Thread 'readAsyncThread' created (entry=0x800a1f980, guest offset=0xa1f980, stack=2097152, prio=700)
+Runtime: guest thread 'readAsyncThread' created (stack=2097152, prio=700, entry=0x800a1f980, guest offset=0xa1f980)
+[Thread] 'readAsyncThread' created: entry=0x800a1f980 (guest offset=0xa1f980), stack=2097152, prio=700
+Runtime: semaphore id=3, attr=0, initial=0, max=1
+Runtime: semaphore id=4, attr=0, initial=0, max=1
+[Thread] 'readAsyncThread' requested stack 65536 bytes; raised to the 2097152-byte minimum
+[INFO ] [thread  ] Thread 'readAsyncThread' created (entry=0x800a1f980, guest offset=0xa1f980, stack=2097152, prio=700)
+Runtime: guest thread 'readAsyncThread' created (stack=2097152, prio=700, entry=0x800a1f980, guest offset=0xa1f980)
+[Thread] 'readAsyncThread' created: entry=0x800a1f980 (guest offset=0xa1f980), stack=2097152, prio=700
+Runtime: semaphore id=5, attr=0, initial=0, max=1
+Runtime: semaphore id=6, attr=0, initial=0, max=1
+[Thread] 'readAsyncThread' requested stack 65536 bytes; raised to the 2097152-byte minimum
+[INFO ] [thread  ] Thread 'readAsyncThread' created (entry=0x800a1f980, guest offset=0xa1f980, stack=2097152, prio=700)
+Runtime: guest thread 'readAsyncThread' created (stack=2097152, prio=700, entry=0x800a1f980, guest offset=0xa1f980)
+[Thread] 'readAsyncThread' created: entry=0x800a1f980 (guest offset=0xa1f980), stack=2097152, prio=700
+Runtime: AppContent host provider loaded; references=1
+Runtime: direct allocation offset=0x0, size=134217728 bytes, type=0
+Runtime: mapped direct memory 0x1000300000, size=134217728, prot=0x13
+Runtime: direct allocation offset=0x8000000, size=268435456 bytes, type=0
+Runtime: mapped direct memory 0x1008300000, size=268435456, prot=0x13
+Runtime: direct allocation offset=0x18000000, size=83886080 bytes, type=0
+Runtime: mapped direct memory 0x1019000000, size=83886080, prot=0x13
+Runtime: direct allocation offset=0x1d000000, size=1048576 bytes, type=0
+Runtime: mapped direct memory 0x1018300000, size=1048576, prot=0x13
+Runtime: direct allocation offset=0x1d100000, size=33554432 bytes, type=0
+Runtime: mapped direct memory 0x101e000000, size=33554432, prot=0x13
+Runtime: direct allocation offset=0x1f100000, size=2097152 bytes, type=0
+Runtime: mapped direct memory 0x1018400000, size=2097152, prot=0x13
+Runtime: direct allocation offset=0x1f400000, size=536870912 bytes, type=0
+Runtime: mapped direct memory 0x1020000000, size=536870912, prot=0x33
+Runtime: direct allocation offset=0x3f400000, size=2147483648 bytes, type=3
+Runtime: mapped direct memory 0x1040000000, size=2147483648, prot=0x33
+Runtime: AppContent initialized; offline base-game profile, 56 add-on(s)
+Runtime: AppContent parameter 1 = 0
+Runtime: AppContent parameter 2 = 0
+Runtime: AppContent parameter 3 = 0
+Runtime: AppContent parameter 4 = 0
+Runtime: semaphore id=7, attr=1, initial=0, max=4096
+[Thread] 'DelayJobThread' requested stack 1048576 bytes; raised to the 2097152-byte minimum
+[INFO ] [thread  ] Thread 'DelayJobThread' created (entry=0x800dad630, guest offset=0xdad630, stack=2097152, prio=730)
+Runtime: guest thread 'DelayJobThread' created (stack=2097152, prio=730, entry=0x800dad630, guest offset=0xdad630)
+[Thread] 'DelayJobThread' created: entry=0x800dad630 (guest offset=0xdad630), stack=2097152, prio=730
+[Thread] 'DelayJobThread' requested stack 1048576 bytes; raised to the 2097152-byte minimum
+[INFO ] [thread  ] Thread 'DelayJobThread' created (entry=0x800dad630, guest offset=0xdad630, stack=2097152, prio=730)
+Runtime: guest thread 'DelayJobThread' created (stack=2097152, prio=730, entry=0x800dad630, guest offset=0xdad630)
+[Thread] 'DelayJobThread' created: entry=0x800dad630 (guest offset=0xdad630), stack=2097152, prio=730
+[Thread] 'DelayJobThread' requested stack 1048576 bytes; raised to the 2097152-byte minimum
+[INFO ] [thread  ] Thread 'DelayJobThread' created (entry=0x800dad630, guest offset=0xdad630, stack=2097152, prio=730)
+Runtime: guest thread 'DelayJobThread' created (stack=2097152, prio=730, entry=0x800dad630, guest offset=0xdad630)
+[Thread] 'DelayJobThread' created: entry=0x800dad630 (guest offset=0xdad630), stack=2097152, prio=730
+[Thread] 'DelayJobThread' requested stack 1048576 bytes; raised to the 2097152-byte minimum
+[INFO ] [thread  ] Thread 'DelayJobThread' created (entry=0x800dad630, guest offset=0xdad630, stack=2097152, prio=730)
+Runtime: guest thread 'DelayJobThread' created (stack=2097152, prio=730, entry=0x800dad630, guest offset=0xdad630)
+[Thread] 'DelayJobThread' created: entry=0x800dad630 (guest offset=0xdad630), stack=2097152, prio=730
+[Thread] 'DelayJobThread' requested stack 1048576 bytes; raised to the 2097152-byte minimum
+[INFO ] [thread  ] Thread 'DelayJobThread' created (entry=0x800dad630, guest offset=0xdad630, stack=2097152, prio=730)
+Runtime: guest thread 'DelayJobThread' created (stack=2097152, prio=730, entry=0x800dad630, guest offset=0xdad630)
+[Thread] 'DelayJobThread' created: entry=0x800dad630 (guest offset=0xdad630), stack=2097152, prio=730
+[Thread] 'DelayJobThread' requested stack 1048576 bytes; raised to the 2097152-byte minimum
+[INFO ] [thread  ] Thread 'DelayJobThread' created (entry=0x800dad630, guest offset=0xdad630, stack=2097152, prio=730)
+Runtime: guest thread 'DelayJobThread' created (stack=2097152, prio=730, entry=0x800dad630, guest offset=0xdad630)
+[Thread] 'DelayJobThread' created: entry=0x800dad630 (guest offset=0xdad630), stack=2097152, prio=730
+[Thread] 'CollisionMoveThread' requested stack 65536 bytes; raised to the 2097152-byte minimum
+[INFO ] [thread  ] Thread 'CollisionMoveThread' created (entry=0x8009d6ac0, guest offset=0x9d6ac0, stack=2097152, prio=700)
+Runtime: guest thread 'CollisionMoveThread' created (stack=2097152, prio=700, entry=0x8009d6ac0, guest offset=0x9d6ac0)
+[Thread] 'CollisionMoveThread' created: entry=0x8009d6ac0 (guest offset=0x9d6ac0), stack=2097152, prio=700
+Runtime: semaphore id=8, attr=1, initial=0, max=2
+Runtime: semaphore id=9, attr=1, initial=0, max=2
+Runtime: semaphore id=10, attr=1, initial=0, max=1024
+[Thread] 'Resource Loader' requested stack 131072 bytes; raised to the 2097152-byte minimum
+[INFO ] [thread  ] Thread 'Resource Loader' created (entry=0x800dc7ea0, guest offset=0xdc7ea0, stack=2097152, prio=680)
+Runtime: guest thread 'Resource Loader' created (stack=2097152, prio=680, entry=0x800dc7ea0, guest offset=0xdc7ea0)
+[Thread] 'Resource Loader' created: entry=0x800dc7ea0 (guest offset=0xdc7ea0), stack=2097152, prio=680
+[Thread] 'decodeProc' requested stack 131072 bytes; raised to the 2097152-byte minimum
+[INFO ] [thread  ] Thread 'decodeProc' created (entry=0x800dc83e0, guest offset=0xdc83e0, stack=2097152, prio=679)
+Runtime: guest thread 'decodeProc' created (stack=2097152, prio=679, entry=0x800dc83e0, guest offset=0xdc83e0)
+[Thread] 'decodeProc' created: entry=0x800dc83e0 (guest offset=0xdc83e0), stack=2097152, prio=679
+[Thread] 'decodeProc' requested stack 131072 bytes; raised to the 2097152-byte minimum
+[INFO ] [thread  ] Thread 'decodeProc' created (entry=0x800dc83e0, guest offset=0xdc83e0, stack=2097152, prio=679)
+Runtime: guest thread 'decodeProc' created (stack=2097152, prio=679, entry=0x800dc83e0, guest offset=0xdc83e0)
+[Thread] 'decodeProc' created: entry=0x800dc83e0 (guest offset=0xdc83e0), stack=2097152, prio=679
+[Thread] 'decodeProc' requested stack 131072 bytes; raised to the 2097152-byte minimum
+[INFO ] [thread  ] Thread 'decodeProc' created (entry=0x800dc83e0, guest offset=0xdc83e0, stack=2097152, prio=679)
+Runtime: guest thread 'decodeProc' created (stack=2097152, prio=679, entry=0x800dc83e0, guest offset=0xdc83e0)
+[Thread] 'decodeProc' created: entry=0x800dc83e0 (guest offset=0xdc83e0), stack=2097152, prio=679
+Runtime: system module 0x83 loaded (host implementation)
+Runtime: PlayGo initialized; 56 chunks, all installed locally
+Runtime: system module 0xb6 loaded (host implementation)
+Runtime: system module 0x81 loaded (host implementation)
+[Thread] 'update GLSL' requested stack 16384 bytes; raised to the 2097152-byte minimum
+[INFO ] [thread  ] Thread 'update GLSL' created (entry=0x8009d6ac0, guest offset=0x9d6ac0, stack=2097152, prio=700)
+Runtime: guest thread 'update GLSL' created (stack=2097152, prio=700, entry=0x8009d6ac0, guest offset=0x9d6ac0)
+[Thread] 'update GLSL' created: entry=0x8009d6ac0 (guest offset=0x9d6ac0), stack=2097152, prio=700
+[Thread] 'update GLSS' requested stack 16384 bytes; raised to the 2097152-byte minimum
+[INFO ] [thread  ] Thread 'update GLSS' created (entry=0x8009d6ac0, guest offset=0x9d6ac0, stack=2097152, prio=700)
+Runtime: guest thread 'update GLSS' created (stack=2097152, prio=700, entry=0x8009d6ac0, guest offset=0x9d6ac0)
+[Thread] 'update GLSS' created: entry=0x8009d6ac0 (guest offset=0x9d6ac0), stack=2097152, prio=700
+Runtime: system module 0x9c loaded (host implementation)
+Runtime: system module 0x85 loaded (host implementation)
+[Thread] 'update REC' requested stack 16384 bytes; raised to the 2097152-byte minimum
+[INFO ] [thread  ] Thread 'update REC' created (entry=0x8009d6ac0, guest offset=0x9d6ac0, stack=2097152, prio=700)
+Runtime: guest thread 'update REC' created (stack=2097152, prio=700, entry=0x8009d6ac0, guest offset=0x9d6ac0)
+[Thread] 'update REC' created: entry=0x8009d6ac0 (guest offset=0x9d6ac0), stack=2097152, prio=700
+Runtime: system module 0xd3 loaded (host implementation)
+[Thread] 'CommandCacheUpdateThread' requested stack 16384 bytes; raised to the 2097152-byte minimum
+[INFO ] [thread  ] Thread 'CommandCacheUpdateThread' created (entry=0x8009d6ac0, guest offset=0x9d6ac0, stack=2097152, prio=700)
+Runtime: guest thread 'CommandCacheUpdateThread' created (stack=2097152, prio=700, entry=0x8009d6ac0, guest offset=0x9d6ac0)
+[Thread] 'CommandCacheUpdateThread' created: entry=0x8009d6ac0 (guest offset=0x9d6ac0), stack=2097152, prio=700
+Runtime: semaphore id=11, attr=1, initial=0, max=2
+Runtime: semaphore id=12, attr=1, initial=0, max=2
+[Thread] 'SubThread' requested stack 65536 bytes; raised to the 2097152-byte minimum
+[INFO ] [thread  ] Thread 'SubThread' created (entry=0x8009d6ac0, guest offset=0x9d6ac0, stack=2097152, prio=700)
+Runtime: guest thread 'SubThread' created (stack=2097152, prio=700, entry=0x8009d6ac0, guest offset=0x9d6ac0)
+[Thread] 'SubThread' created: entry=0x8009d6ac0 (guest offset=0x9d6ac0), stack=2097152, prio=700
+Runtime: semaphore id=13, attr=1, initial=0, max=2
+Runtime: semaphore id=14, attr=1, initial=0, max=2
+Runtime: semaphore id=15, attr=0, initial=0, max=1
+Runtime: semaphore id=16, attr=0, initial=0, max=1
+[INFO ] [thread  ] Thread 'rendering' created (entry=0x800dbe020, guest offset=0xdbe020, stack=2097152, prio=600)
+Runtime: guest thread 'rendering' created (stack=2097152, prio=600, entry=0x800dbe020, guest offset=0xdbe020)
+[Thread] 'rendering' created: entry=0x800dbe020 (guest offset=0xdbe020), stack=2097152, prio=600
+[INFO ] [thread  ] Thread 'renderingSub' created (entry=0x800dbe0a0, guest offset=0xdbe0a0, stack=2097152, prio=600)
+Runtime: guest thread 'renderingSub' created (stack=2097152, prio=600, entry=0x800dbe0a0, guest offset=0xdbe0a0)
+[Thread] 'renderingSub' created: entry=0x800dbe0a0 (guest offset=0xdbe0a0), stack=2097152, prio=600
+[INFO ] [thread  ] Thread 'renderingSub' created (entry=0x800dbe0a0, guest offset=0xdbe0a0, stack=2097152, prio=600)
+Runtime: guest thread 'renderingSub' created (stack=2097152, prio=600, entry=0x800dbe0a0, guest offset=0xdbe0a0)
+[Thread] 'renderingSub' created: entry=0x800dbe0a0 (guest offset=0xdbe0a0), stack=2097152, prio=600
+[INFO ] [thread  ] Thread 'renderingSub' created (entry=0x800dbe0a0, guest offset=0xdbe0a0, stack=2097152, prio=600)
+Runtime: guest thread 'renderingSub' created (stack=2097152, prio=600, entry=0x800dbe0a0, guest offset=0xdbe0a0)
+[Thread] 'renderingSub' created: entry=0x800dbe0a0 (guest offset=0xdbe0a0), stack=2097152, prio=600
+[INFO ] [thread  ] Thread 'renderingSub' created (entry=0x800dbe0a0, guest offset=0xdbe0a0, stack=2097152, prio=600)
+Runtime: guest thread 'renderingSub' created (stack=2097152, prio=600, entry=0x800dbe0a0, guest offset=0xdbe0a0)
+[Thread] 'renderingSub' created: entry=0x800dbe0a0 (guest offset=0xdbe0a0), stack=2097152, prio=600
+Runtime: semaphore id=17, attr=1, initial=1, max=1
+Runtime: system module 0xac loaded (host implementation)
+Runtime: system module 0xa4 loaded (host implementation)
+Runtime: system module 0xad loaded (host implementation)
+Runtime: system module 0x9d loaded (host implementation)
+Runtime: system module 0x2c loaded (host implementation)
+[Thread] 'MtThread' requested stack 524288 bytes; raised to the 2097152-byte minimum
+[INFO ] [thread  ] Thread 'MtThread' created (entry=0x8009d6ac0, guest offset=0x9d6ac0, stack=2097152, prio=700)
+Runtime: guest thread 'MtThread' created (stack=2097152, prio=700, entry=0x8009d6ac0, guest offset=0x9d6ac0)
+[Thread] 'MtThread' created: entry=0x8009d6ac0 (guest offset=0x9d6ac0), stack=2097152, prio=700
+Runtime: UserService initialized (user 1 logged in)
+[Dialog] sceCommonDialogInitialize() -> 0
+Runtime: system module 0x96 loaded (host implementation)
+Runtime: system module 0xa4 loaded (host implementation)
+Runtime: system module 0xac loaded (host implementation)
+[INFO ] [pad     ] scePadInit called (pad subsystem initialized)
+[INFO ] [pad     ] scePadOpen called (user=1, type=0)
+Runtime: pad opened for user 1 (SDL gamepad or keyboard)
+[Thread] 'Storage access thread' requested stack 1048576 bytes; raised to the 2097152-byte minimum
+[INFO ] [thread  ] Thread 'Storage access thread' created (entry=0x8009d6ac0, guest offset=0x9d6ac0, stack=2097152, prio=700)
+Runtime: guest thread 'Storage access thread' created (stack=2097152, prio=700, entry=0x8009d6ac0, guest offset=0x9d6ac0)
+[Thread] 'Storage access thread' created: entry=0x8009d6ac0 (guest offset=0x9d6ac0), stack=2097152, prio=700
+Runtime: semaphore id=18, attr=0, initial=0, max=1
+[SaveData] sceSaveDataInitialize(param=0x0) -> 0
+Runtime: system module 0xa0 loaded (host implementation)
+[Dialog] sceCommonDialogInitialize() -> 0
+[Thread] 'sSound::UpdateThread' requested stack 16384 bytes; raised to the 2097152-byte minimum
+[INFO ] [thread  ] Thread 'sSound::UpdateThread' created (entry=0x8009d6ac0, guest offset=0x9d6ac0, stack=2097152, prio=700)
+Runtime: guest thread 'sSound::UpdateThread' created (stack=2097152, prio=700, entry=0x8009d6ac0, guest offset=0x9d6ac0)
+[Thread] 'sSound::UpdateThread' created: entry=0x8009d6ac0 (guest offset=0x9d6ac0), stack=2097152, prio=700
+[Thread] 'sSound::LoadThread' requested stack 262144 bytes; raised to the 2097152-byte minimum
+[INFO ] [thread  ] Thread 'sSound::LoadThread' created (entry=0x8009d6ac0, guest offset=0x9d6ac0, stack=2097152, prio=700)
+Runtime: guest thread 'sSound::LoadThread' created (stack=2097152, prio=700, entry=0x8009d6ac0, guest offset=0x9d6ac0)
+[Thread] 'sSound::LoadThread' created: entry=0x8009d6ac0 (guest offset=0x9d6ac0), stack=2097152, prio=700
+[Thread] 'AudioOutThread' requested stack 65536 bytes; raised to the 2097152-byte minimum
+[INFO ] [thread  ] Thread 'AudioOutThread' created (entry=0x8009d6ac0, guest offset=0x9d6ac0, stack=2097152, prio=700)
+Runtime: guest thread 'AudioOutThread' created (stack=2097152, prio=700, entry=0x8009d6ac0, guest offset=0x9d6ac0)
+[Thread] 'AudioOutThread' created: entry=0x8009d6ac0 (guest offset=0x9d6ac0), stack=2097152, prio=700
+Runtime: system module 0xb loaded (host implementation)
+[INFO ] [audio   ] Audio subsystem initializing (sceAudioOutInit)
+Runtime: audio backend null
+[INFO ] [audio   ] Audio port 0 opened (handle=0x20000000, type=0, ch=8, rate=48000, frames=256)
+[INFO ] [audio   ] Audio port 8 opened (handle=0x20010008, type=1, ch=8, rate=48000, frames=256)
+[INFO ] [audio   ] Audio port 1 opened (handle=0x20000001, type=0, ch=8, rate=48000, frames=256)
+Runtime: system module 0xa5 loaded (host implementation)
+Runtime: system module 0x8e loaded (host implementation)
+Runtime: system module 0x88 loaded (host implementation)
+[Thread] 'PtrUpdateThread' requested stack 32768 bytes; raised to the 2097152-byte minimum
+[INFO ] [thread  ] Thread 'PtrUpdateThread' created (entry=0x8009d6ac0, guest offset=0x9d6ac0, stack=2097152, prio=700)
+Runtime: guest thread 'PtrUpdateThread' created (stack=2097152, prio=700, entry=0x8009d6ac0, guest offset=0x9d6ac0)
+[Thread] 'PtrUpdateThread' created: entry=0x8009d6ac0 (guest offset=0x9d6ac0), stack=2097152, prio=700
+Runtime: semaphore id=19, attr=1, initial=0, max=2
+Runtime: semaphore id=20, attr=1, initial=0, max=2
+Runtime: no gamepad or a port's controller missing; devices re-enumerated: 0 found
+[Thread] 'JobThread' requested stack 1048576 bytes; raised to the 2097152-byte minimum
+[INFO ] [thread  ] Thread 'JobThread' created (entry=0x800dad600, guest offset=0xdad600, stack=2097152, prio=700)
+Runtime: guest thread 'JobThread' created (stack=2097152, prio=700, entry=0x800dad600, guest offset=0xdad600)
+[Thread] 'JobThread' created: entry=0x800dad600 (guest offset=0xdad600), stack=2097152, prio=700
+[Thread] 'JobThread' requested stack 1048576 bytes; raised to the 2097152-byte minimum
+[INFO ] [thread  ] Thread 'JobThread' created (entry=0x800dad600, guest offset=0xdad600, stack=2097152, prio=700)
+Runtime: guest thread 'JobThread' created (stack=2097152, prio=700, entry=0x800dad600, guest offset=0xdad600)
+[Thread] 'JobThread' created: entry=0x800dad600 (guest offset=0xdad600), stack=2097152, prio=700
+[Thread] 'JobThread' requested stack 1048576 bytes; raised to the 2097152-byte minimum
+[INFO ] [thread  ] Thread 'JobThread' created (entry=0x800dad600, guest offset=0xdad600, stack=2097152, prio=700)
+Runtime: guest thread 'JobThread' created (stack=2097152, prio=700, entry=0x800dad600, guest offset=0xdad600)
+[Thread] 'JobThread' created: entry=0x800dad600 (guest offset=0xdad600), stack=2097152, prio=700
+[Thread] 'JobThread' requested stack 1048576 bytes; raised to the 2097152-byte minimum
+[INFO ] [thread  ] Thread 'JobThread' created (entry=0x800dad600, guest offset=0xdad600, stack=2097152, prio=700)
+Runtime: guest thread 'JobThread' created (stack=2097152, prio=700, entry=0x800dad600, guest offset=0xdad600)
+[Thread] 'JobThread' created: entry=0x800dad600 (guest offset=0xdad600), stack=2097152, prio=700
+[Thread] 'JobThread' requested stack 1048576 bytes; raised to the 2097152-byte minimum
+[INFO ] [thread  ] Thread 'JobThread' created (entry=0x800dad600, guest offset=0xdad600, stack=2097152, prio=700)
+Runtime: guest thread 'JobThread' created (stack=2097152, prio=700, entry=0x800dad600, guest offset=0xdad600)
+[Thread] 'JobThread' created: entry=0x800dad600 (guest offset=0xdad600), stack=2097152, prio=700
+[INFO ] [gate    ] GATE REACHED: first sceGnmSubmitAndFlipCommandBuffers after 1.0 s of guest execution (216583 HLE calls)
+Runtime: SystemService: splash screen hidden
+[Dialog] MsgDialogUpdateStatus() -> 0
+[Dialog] MsgDialogInitialize() -> 0
+[Dialog] MsgDialogOpen() -> 0 (completed immediately, status=3 FINISHED)
+Runtime: MsgDialog opened; completed immediately (status=3 FINISHED)
+[Dialog] MsgDialogUpdateStatus() -> 3
+[Dialog] sceMsgDialogGetResult() -> result=0, button=1
+[Dialog] MsgDialogTerminate() -> 0 (status=0 NONE)
+[Thread] 'Trophy register context thread' requested stack 262144 bytes; raised to the 2097152-byte minimum
+[INFO ] [thread  ] Thread 'Trophy register context thread' created (entry=0x8009d6ac0, guest offset=0x9d6ac0, stack=2097152, prio=700)
+Runtime: guest thread 'Trophy register context thread' created (stack=2097152, prio=700, entry=0x8009d6ac0, guest offset=0x9d6ac0)
+[Thread] 'Trophy register context thread' created: entry=0x8009d6ac0 (guest offset=0x9d6ac0), stack=2097152, prio=700
+[Dialog] MsgDialogUpdateStatus() -> 0
+Runtime: trophies: 43 in the game, 0 unlocked before (names: the launcher's Achievements tab)
+[Dialog] MsgDialogTerminate() -> 0 (status=0 NONE)
+[INFO ] [fakegpu ] loop 53.7 fps (CPU side), 54 flips, 54 submits, 318k HLE calls/s, 162 labels
+[INFO ] [fakegpu ] loop 53.8 fps (CPU side), 108 flips, 108 submits, 301k HLE calls/s, 324 labels
+[SaveData] sceSaveDataMount(user=1, title=(null), dir=CUSA011590000, mode=0x1) -> 0, point=/savedata0, exists=1, rdonly=1
+Runtime: save data 'CUSA011590000' mounted at /savedata0 (existing, read-only, freeBlocks=1048576)
+[FileIO] do_stat('/savedata0/BSR4_SUMERAGI.DAT') -> 0, size=3724612
+[FileIO] do_open('/savedata0/BSR4_SUMERAGI.DAT', flags=0x0, mode=00) -> fd 3
+[FileIO] do_read(fd=3, '/savedata0/BSR4_SUMERAGI.DAT', size=3724612) -> 3724612
+[FileIO] do_close(fd=3, '/savedata0/BSR4_SUMERAGI.DAT') -> 0
+[SaveData] sceSaveDataUmount(/savedata0) -> 0
+[INFO ] [fakegpu ] loop 51.8 fps (CPU side), 160 flips, 160 submits, 186k HLE calls/s, 480 labels
+  ATRAC9 initialized: sfSize=192 framesInSf=4 smpPerFrame=256
+Runtime: AppContent add-on list: 56 of 56
+[INFO ] [fakegpu ] loop 43.3 fps (CPU side), 204 flips, 204 submits, 115k HLE calls/s, 612 labels
+Runtime: no gamepad or a port's controller missing; devices re-enumerated: 0 found
+[INFO ] [fakegpu ] loop 47.1 fps (CPU side), 252 flips, 252 submits, 63k HLE calls/s, 756 labels
+[INFO ] [fakegpu ] loop 42.5 fps (CPU side), 295 flips, 295 submits, 25k HLE calls/s, 885 labels
+[INFO ] [fakegpu ] loop 42.1 fps (CPU side), 338 flips, 338 submits, 25k HLE calls/s, 1014 labels
+[INFO ] [fakegpu ] loop 43.0 fps (CPU side), 382 flips, 382 submits, 25k HLE calls/s, 1146 labels
+[INFO ] [fakegpu ] loop 53.8 fps (CPU side), 436 flips, 436 submits, 87k HLE calls/s, 1308 labels
+Runtime: no gamepad or a port's controller missing; devices re-enumerated: 0 found
+[INFO ] [fakegpu ] loop 59.1 fps (CPU side), 496 flips, 496 submits, 131k HLE calls/s, 1488 labels
+[INFO ] [fakegpu ] loop 60.1 fps (CPU side), 557 flips, 557 submits, 158k HLE calls/s, 1671 labels
+[INFO ] [fakegpu ] loop 60.1 fps (CPU side), 618 flips, 618 submits, 162k HLE calls/s, 1854 labels
+[INFO ] [fakegpu ] loop 59.6 fps (CPU side), 678 flips, 678 submits, 156k HLE calls/s, 2034 labels
+[INFO ] [fakegpu ] loop 58.9 fps (CPU side), 737 flips, 737 submits, 161k HLE calls/s, 2211 labels
+[INFO ] [fakegpu ] loop 59.5 fps (CPU side), 797 flips, 797 submits, 179k HLE calls/s, 2391 labels
+[INFO ] [fakegpu ] loop 59.9 fps (CPU side), 857 flips, 857 submits, 174k HLE calls/s, 2571 labels
+[INFO ] [fakegpu ] loop 59.8 fps (CPU side), 917 flips, 917 submits, 156k HLE calls/s, 2751 labels
+[INFO ] [fakegpu ] loop 60.0 fps (CPU side), 977 flips, 977 submits, 157k HLE calls/s, 2931 labels
+[MovieIO] do_open('/app0/nativePS4/movie/op_01.mp4', flags=0x0, mode=0555) -> fd 3
+[MovieIO] do_close(fd=3, '/app0/nativePS4/movie/op_01.mp4') -> 0
+[Thread] 'uMovie soundDecodeThread' requested stack 65536 bytes; raised to the 2097152-byte minimum
+[INFO ] [thread  ] Thread 'uMovie soundDecodeThread' created (entry=0x800b3d970, guest offset=0xb3d970, stack=2097152, prio=690)
+Runtime: guest thread 'uMovie soundDecodeThread' created (stack=2097152, prio=690, entry=0x800b3d970, guest offset=0xb3d970)
+[Thread] 'uMovie soundDecodeThread' created: entry=0x800b3d970 (guest offset=0xb3d970), stack=2097152, prio=690
+[INFO ] [fakegpu ] loop 54.8 fps (CPU side), 1032 flips, 1032 submits, 150k HLE calls/s, 3096 labels
+[INFO ] [fakegpu ] loop 52.8 fps (CPU side), 1086 flips, 1086 submits, 118k HLE calls/s, 3258 labels
+[INFO ] [fakegpu ] loop 57.3 fps (CPU side), 1144 flips, 1144 submits, 186k HLE calls/s, 3432 labels
+[INFO ] [fakegpu ] loop 55.7 fps (CPU side), 1200 flips, 1200 submits, 138k HLE calls/s, 3600 labels
+[INFO ] [fakegpu ] loop 58.3 fps (CPU side), 1259 flips, 1259 submits, 134k HLE calls/s, 3777 labels
+[INFO ] [fakegpu ] loop 59.7 fps (CPU side), 1319 flips, 1319 submits, 178k HLE calls/s, 3957 labels
+Runtime: a bound controller was not found in 6 rescans: treated as disconnected (the in-game menu's Rescan controllers tries again)
+[INFO ] [fakegpu ] loop 56.1 fps (CPU side), 1376 flips, 1376 submits, 124k HLE calls/s, 4128 labels
+[INFO ] [fakegpu ] loop 59.3 fps (CPU side), 1436 flips, 1436 submits, 160k HLE calls/s, 4308 labels
+[INFO ] [fakegpu ] loop 58.9 fps (CPU side), 1495 flips, 1495 submits, 165k HLE calls/s, 4485 labels
+[INFO ] [fakegpu ] loop 58.5 fps (CPU side), 1554 flips, 1554 submits, 146k HLE calls/s, 4662 labels
+[INFO ] [fakegpu ] loop 58.6 fps (CPU side), 1614 flips, 1614 submits, 152k HLE calls/s, 4842 labels
+[INFO ] [fakegpu ] loop 58.9 fps (CPU side), 1673 flips, 1673 submits, 169k HLE calls/s, 5019 labels
+[INFO ] [fakegpu ] loop 58.9 fps (CPU side), 1733 flips, 1733 submits, 140k HLE calls/s, 5199 labels
+[INFO ] [fakegpu ] loop 57.7 fps (CPU side), 1791 flips, 1791 submits, 153k HLE calls/s, 5373 labels
+[INFO ] [fakegpu ] loop 52.4 fps (CPU side), 1844 flips, 1844 submits, 139k HLE calls/s, 5532 labels
+[INFO ] [fakegpu ] loop 58.5 fps (CPU side), 1903 flips, 1903 submits, 138k HLE calls/s, 5709 labels
+[INFO ] [fakegpu ] loop 57.8 fps (CPU side), 1961 flips, 1961 submits, 154k HLE calls/s, 5883 labels
+[INFO ] [fakegpu ] loop 58.2 fps (CPU side), 2020 flips, 2020 submits, 117k HLE calls/s, 6060 labels
+[INFO ] [fakegpu ] loop 52.8 fps (CPU side), 2073 flips, 2073 submits, 89k HLE calls/s, 6219 labels
+[INFO ] [fakegpu ] loop 58.5 fps (CPU side), 2132 flips, 2132 submits, 117k HLE calls/s, 6396 labels
+[INFO ] [fakegpu ] loop 57.6 fps (CPU side), 2190 flips, 2190 submits, 104k HLE calls/s, 6570 labels
+[INFO ] [fakegpu ] loop 57.6 fps (CPU side), 2248 flips, 2248 submits, 131k HLE calls/s, 6744 labels
+[INFO ] [fakegpu ] loop 54.9 fps (CPU side), 2304 flips, 2304 submits, 104k HLE calls/s, 6912 labels
+[INFO ] [fakegpu ] loop 58.1 fps (CPU side), 2363 flips, 2363 submits, 108k HLE calls/s, 7089 labels
+[INFO ] [fakegpu ] loop 54.9 fps (CPU side), 2418 flips, 2418 submits, 111k HLE calls/s, 7254 labels
+[INFO ] [fakegpu ] loop 57.9 fps (CPU side), 2476 flips, 2476 submits, 109k HLE calls/s, 7428 labels
+[INFO ] [fakegpu ] loop 58.9 fps (CPU side), 2535 flips, 2535 submits, 106k HLE calls/s, 7605 labels
+[INFO ] [fakegpu ] loop 57.8 fps (CPU side), 2593 flips, 2593 submits, 113k HLE calls/s, 7779 labels
+[INFO ] [fakegpu ] loop 58.4 fps (CPU side), 2652 flips, 2652 submits, 120k HLE calls/s, 7956 labels
+[INFO ] [fakegpu ] loop 58.5 fps (CPU side), 2711 flips, 2711 submits, 120k HLE calls/s, 8133 labels
+[INFO ] [fakegpu ] loop 57.7 fps (CPU side), 2769 flips, 2769 submits, 110k HLE calls/s, 8307 labels
+[INFO ] [fakegpu ] loop 58.9 fps (CPU side), 2828 flips, 2828 submits, 114k HLE calls/s, 8484 labels
+[INFO ] [fakegpu ] loop 58.2 fps (CPU side), 2887 flips, 2887 submits, 113k HLE calls/s, 8661 labels
+[INFO ] [fakegpu ] loop 57.9 fps (CPU side), 2946 flips, 2946 submits, 110k HLE calls/s, 8838 labels
+[INFO ] [fakegpu ] loop 59.2 fps (CPU side), 3006 flips, 3006 submits, 127k HLE calls/s, 9018 labels
+[INFO ] [fakegpu ] loop 57.9 fps (CPU side), 3064 flips, 3064 submits, 118k HLE calls/s, 9192 labels
+[INFO ] [fakegpu ] loop 56.8 fps (CPU side), 3121 flips, 3121 submits, 120k HLE calls/s, 9363 labels
+[INFO ] [fakegpu ] loop 54.9 fps (CPU side), 3176 flips, 3176 submits, 109k HLE calls/s, 9528 labels
+[INFO ] [fakegpu ] loop 59.3 fps (CPU side), 3236 flips, 3236 submits, 143k HLE calls/s, 9708 labels
+[INFO ] [fakegpu ] loop 55.9 fps (CPU side), 3293 flips, 3293 submits, 113k HLE calls/s, 9879 labels
+[INFO ] [fakegpu ] loop 59.0 fps (CPU side), 3352 flips, 3352 submits, 129k HLE calls/s, 10056 labels
+[INFO ] [fakegpu ] loop 58.4 fps (CPU side), 3411 flips, 3411 submits, 115k HLE calls/s, 10233 labels
+[INFO ] [fakegpu ] loop 52.5 fps (CPU side), 3464 flips, 3464 submits, 112k HLE calls/s, 10392 labels
+[INFO ] [fakegpu ] loop 52.4 fps (CPU side), 3517 flips, 3517 submits, 114k HLE calls/s, 10551 labels
+[INFO ] [fakegpu ] loop 57.9 fps (CPU side), 3575 flips, 3575 submits, 104k HLE calls/s, 10725 labels
+[INFO ] [fakegpu ] loop 59.1 fps (CPU side), 3635 flips, 3635 submits, 145k HLE calls/s, 10905 labels
+[INFO ] [fakegpu ] loop 55.7 fps (CPU side), 3691 flips, 3691 submits, 130k HLE calls/s, 11073 labels
+[INFO ] [fakegpu ] loop 57.2 fps (CPU side), 3749 flips, 3749 submits, 125k HLE calls/s, 11247 labels
+[INFO ] [fakegpu ] loop 49.6 fps (CPU side), 3799 flips, 3799 submits, 80k HLE calls/s, 11397 labels
+[INFO ] [fakegpu ] loop 53.1 fps (CPU side), 3853 flips, 3853 submits, 116k HLE calls/s, 11559 labels
+[INFO ] [fakegpu ] loop 57.3 fps (CPU side), 3911 flips, 3911 submits, 114k HLE calls/s, 11733 labels
+[INFO ] [fakegpu ] loop 58.5 fps (CPU side), 3970 flips, 3970 submits, 121k HLE calls/s, 11910 labels
+[INFO ] [fakegpu ] loop 57.0 fps (CPU side), 4028 flips, 4028 submits, 110k HLE calls/s, 12084 labels
+[INFO ] [fakegpu ] loop 58.8 fps (CPU side), 4087 flips, 4087 submits, 131k HLE calls/s, 12261 labels
+[INFO ] [fakegpu ] loop 58.6 fps (CPU side), 4146 flips, 4146 submits, 136k HLE calls/s, 12438 labels
+[INFO ] [fakegpu ] loop 56.1 fps (CPU side), 4203 flips, 4203 submits, 147k HLE calls/s, 12609 labels
+[INFO ] [fakegpu ] loop 57.9 fps (CPU side), 4261 flips, 4261 submits, 150k HLE calls/s, 12783 labels
+[INFO ] [fakegpu ] loop 54.5 fps (CPU side), 4316 flips, 4316 submits, 101k HLE calls/s, 12948 labels
+[INFO ] [fakegpu ] loop 56.6 fps (CPU side), 4373 flips, 4373 submits, 99k HLE calls/s, 13119 labels
+[INFO ] [fakegpu ] loop 56.9 fps (CPU side), 4430 flips, 4430 submits, 103k HLE calls/s, 13290 labels
+[INFO ] [fakegpu ] loop 57.0 fps (CPU side), 4487 flips, 4487 submits, 98k HLE calls/s, 13461 labels
+[INFO ] [fakegpu ] loop 59.0 fps (CPU side), 4546 flips, 4546 submits, 125k HLE calls/s, 13638 labels
+[INFO ] [fakegpu ] loop 56.9 fps (CPU side), 4603 flips, 4603 submits, 102k HLE calls/s, 13809 labels
+[INFO ] [fakegpu ] loop 57.5 fps (CPU side), 4661 flips, 4661 submits, 136k HLE calls/s, 13983 labels
+[INFO ] [fakegpu ] loop 55.6 fps (CPU side), 4718 flips, 4718 submits, 114k HLE calls/s, 14154 labels
+[INFO ] [fakegpu ] loop 56.5 fps (CPU side), 4775 flips, 4775 submits, 107k HLE calls/s, 14325 labels
+[INFO ] [fakegpu ] loop 57.9 fps (CPU side), 4833 flips, 4833 submits, 126k HLE calls/s, 14499 labels
+[INFO ] [fakegpu ] loop 58.6 fps (CPU side), 4892 flips, 4892 submits, 118k HLE calls/s, 14676 labels
+[INFO ] [fakegpu ] loop 58.6 fps (CPU side), 4951 flips, 4951 submits, 136k HLE calls/s, 14853 labels
+[INFO ] [fakegpu ] loop 56.9 fps (CPU side), 5008 flips, 5008 submits, 129k HLE calls/s, 15024 labels
+[INFO ] [fakegpu ] loop 58.2 fps (CPU side), 5067 flips, 5067 submits, 122k HLE calls/s, 15201 labels
+[INFO ] [fakegpu ] loop 58.8 fps (CPU side), 5126 flips, 5126 submits, 117k HLE calls/s, 15378 labels
+[INFO ] [fakegpu ] loop 54.8 fps (CPU side), 5181 flips, 5181 submits, 124k HLE calls/s, 15543 labels
+[INFO ] [fakegpu ] loop 55.2 fps (CPU side), 5237 flips, 5237 submits, 112k HLE calls/s, 15711 labels
+[INFO ] [fakegpu ] loop 56.1 fps (CPU side), 5294 flips, 5294 submits, 148k HLE calls/s, 15882 labels
+[INFO ] [fakegpu ] loop 54.8 fps (CPU side), 5350 flips, 5350 submits, 132k HLE calls/s, 16050 labels
+[INFO ] [fakegpu ] loop 53.3 fps (CPU side), 5404 flips, 5404 submits, 168k HLE calls/s, 16212 labels
+[INFO ] [fakegpu ] loop 55.2 fps (CPU side), 5460 flips, 5460 submits, 121k HLE calls/s, 16380 labels
+[INFO ] [fakegpu ] loop 55.6 fps (CPU side), 5516 flips, 5516 submits, 163k HLE calls/s, 16548 labels
+[INFO ] [fakegpu ] loop 58.1 fps (CPU side), 5575 flips, 5575 submits, 155k HLE calls/s, 16725 labels
+[INFO ] [fakegpu ] loop 59.2 fps (CPU side), 5635 flips, 5635 submits, 140k HLE calls/s, 16905 labels
+[INFO ] [fakegpu ] loop 56.8 fps (CPU side), 5692 flips, 5692 submits, 101k HLE calls/s, 17076 labels
+[INFO ] [fakegpu ] loop 58.1 fps (CPU side), 5751 flips, 5751 submits, 133k HLE calls/s, 17253 labels
+[INFO ] [fakegpu ] loop 57.1 fps (CPU side), 5809 flips, 5809 submits, 112k HLE calls/s, 17427 labels
+[INFO ] [fakegpu ] loop 58.7 fps (CPU side), 5868 flips, 5868 submits, 122k HLE calls/s, 17604 labels
+[INFO ] [fakegpu ] loop 57.8 fps (CPU side), 5927 flips, 5927 submits, 111k HLE calls/s, 17781 labels
+[INFO ] [fakegpu ] loop 55.9 fps (CPU side), 5983 flips, 5983 submits, 101k HLE calls/s, 17949 labels
+[INFO ] [fakegpu ] loop 56.0 fps (CPU side), 6040 flips, 6040 submits, 343k HLE calls/s, 18120 labels
+[INFO ] [fakegpu ] loop 58.4 fps (CPU side), 6099 flips, 6099 submits, 470k HLE calls/s, 18297 labels
+[INFO ] [fakegpu ] loop 56.9 fps (CPU side), 6157 flips, 6157 submits, 311k HLE calls/s, 18471 labels
+[INFO ] [fakegpu ] loop 58.1 fps (CPU side), 6216 flips, 6216 submits, 136k HLE calls/s, 18648 labels
+[INFO ] [fakegpu ] loop 58.0 fps (CPU side), 6274 flips, 6274 submits, 141k HLE calls/s, 18822 labels
+[INFO ] [fakegpu ] loop 58.8 fps (CPU side), 6333 flips, 6333 submits, 161k HLE calls/s, 18999 labels
+[INFO ] [fakegpu ] loop 56.0 fps (CPU side), 6390 flips, 6390 submits, 142k HLE calls/s, 19170 labels
+[INFO ] [fakegpu ] loop 57.7 fps (CPU side), 6448 flips, 6448 submits, 116k HLE calls/s, 19344 labels
+[INFO ] [fakegpu ] loop 58.5 fps (CPU side), 6507 flips, 6507 submits, 129k HLE calls/s, 19521 labels
+[INFO ] [fakegpu ] loop 59.0 fps (CPU side), 6567 flips, 6567 submits, 138k HLE calls/s, 19701 labels
+[INFO ] [fakegpu ] loop 56.3 fps (CPU side), 6624 flips, 6624 submits, 145k HLE calls/s, 19872 labels
+[INFO ] [fakegpu ] loop 56.9 fps (CPU side), 6681 flips, 6681 submits, 229k HLE calls/s, 20043 labels
+[INFO ] [fakegpu ] loop 59.2 fps (CPU side), 6741 flips, 6741 submits, 195k HLE calls/s, 20223 labels
+[INFO ] [fakegpu ] loop 59.0 fps (CPU side), 6801 flips, 6801 submits, 173k HLE calls/s, 20403 labels
+[INFO ] [fakegpu ] loop 59.1 fps (CPU side), 6861 flips, 6861 submits, 172k HLE calls/s, 20583 labels
+[INFO ] [fakegpu ] loop 57.7 fps (CPU side), 6919 flips, 6919 submits, 171k HLE calls/s, 20757 labels
+[INFO ] [fakegpu ] loop 58.9 fps (CPU side), 6978 flips, 6978 submits, 196k HLE calls/s, 20934 labels
+[INFO ] [fakegpu ] loop 59.7 fps (CPU side), 7038 flips, 7038 submits, 177k HLE calls/s, 21114 labels
+[INFO ] [fakegpu ] loop 57.7 fps (CPU side), 7096 flips, 7096 submits, 150k HLE calls/s, 21288 labels
+[INFO ] [fakegpu ] loop 59.6 fps (CPU side), 7156 flips, 7156 submits, 176k HLE calls/s, 21468 labels
+[INFO ] [fakegpu ] loop 58.8 fps (CPU side), 7215 flips, 7215 submits, 174k HLE calls/s, 21645 labels
+[INFO ] [fakegpu ] loop 58.4 fps (CPU side), 7274 flips, 7274 submits, 159k HLE calls/s, 21822 labels
+[INFO ] [fakegpu ] loop 59.7 fps (CPU side), 7334 flips, 7334 submits, 200k HLE calls/s, 22002 labels
+[INFO ] [fakegpu ] loop 59.7 fps (CPU side), 7394 flips, 7394 submits, 185k HLE calls/s, 22182 labels
+[INFO ] [fakegpu ] loop 56.3 fps (CPU side), 7451 flips, 7451 submits, 143k HLE calls/s, 22353 labels
+[INFO ] [fakegpu ] loop 59.5 fps (CPU side), 7511 flips, 7511 submits, 183k HLE calls/s, 22533 labels
+[INFO ] [fakegpu ] loop 58.6 fps (CPU side), 7570 flips, 7570 submits, 165k HLE calls/s, 22710 labels
+[INFO ] [fakegpu ] loop 59.5 fps (CPU side), 7630 flips, 7630 submits, 168k HLE calls/s, 22890 labels
+[INFO ] [fakegpu ] loop 59.5 fps (CPU side), 7690 flips, 7690 submits, 199k HLE calls/s, 23070 labels
+[INFO ] [fakegpu ] loop 54.1 fps (CPU side), 7745 flips, 7745 submits, 144k HLE calls/s, 23235 labels
+[INFO ] [fakegpu ] loop 56.7 fps (CPU side), 7802 flips, 7802 submits, 138k HLE calls/s, 23406 labels
+[INFO ] [fakegpu ] loop 58.3 fps (CPU side), 7861 flips, 7861 submits, 139k HLE calls/s, 23583 labels
+[INFO ] [fakegpu ] loop 57.6 fps (CPU side), 7919 flips, 7919 submits, 172k HLE calls/s, 23757 labels
+[INFO ] [fakegpu ] loop 58.0 fps (CPU side), 7978 flips, 7978 submits, 157k HLE calls/s, 23934 labels
+[INFO ] [fakegpu ] loop 54.4 fps (CPU side), 8033 flips, 8033 submits, 99k HLE calls/s, 24099 labels
+[INFO ] [fakegpu ] loop 57.4 fps (CPU side), 8091 flips, 8091 submits, 138k HLE calls/s, 24273 labels
+[INFO ] [fakegpu ] loop 57.6 fps (CPU side), 8149 flips, 8149 submits, 141k HLE calls/s, 24447 labels
+[INFO ] [fakegpu ] loop 58.3 fps (CPU side), 8208 flips, 8208 submits, 160k HLE calls/s, 24624 labels
+[INFO ] [fakegpu ] loop 58.4 fps (CPU side), 8267 flips, 8267 submits, 181k HLE calls/s, 24801 labels
+[INFO ] [fakegpu ] loop 58.9 fps (CPU side), 8327 flips, 8327 submits, 171k HLE calls/s, 24981 labels
+[INFO ] [fakegpu ] loop 57.7 fps (CPU side), 8385 flips, 8385 submits, 166k HLE calls/s, 25155 labels
+[INFO ] [fakegpu ] loop 57.7 fps (CPU side), 8443 flips, 8443 submits, 152k HLE calls/s, 25329 labels
+[INFO ] [fakegpu ] loop 57.5 fps (CPU side), 8501 flips, 8501 submits, 180k HLE calls/s, 25503 labels
+[INFO ] [fakegpu ] loop 56.7 fps (CPU side), 8558 flips, 8558 submits, 161k HLE calls/s, 25674 labels
+[INFO ] [fakegpu ] loop 58.3 fps (CPU side), 8617 flips, 8617 submits, 163k HLE calls/s, 25851 labels
+[INFO ] [fakegpu ] loop 58.2 fps (CPU side), 8676 flips, 8676 submits, 155k HLE calls/s, 26028 labels
+[INFO ] [fakegpu ] loop 58.6 fps (CPU side), 8735 flips, 8735 submits, 158k HLE calls/s, 26205 labels
+[INFO ] [fakegpu ] loop 58.9 fps (CPU side), 8795 flips, 8795 submits, 171k HLE calls/s, 26385 labels
+[INFO ] [fakegpu ] loop 56.8 fps (CPU side), 8852 flips, 8852 submits, 180k HLE calls/s, 26556 labels
+[INFO ] [fakegpu ] loop 51.4 fps (CPU side), 8904 flips, 8904 submits, 93k HLE calls/s, 26712 labels
+[INFO ] [fakegpu ] loop 53.5 fps (CPU side), 8958 flips, 8958 submits, 259k HLE calls/s, 26874 labels
+[INFO ] [fakegpu ] loop 57.2 fps (CPU side), 9016 flips, 9016 submits, 149k HLE calls/s, 27048 labels
+[INFO ] [fakegpu ] loop 59.0 fps (CPU side), 9075 flips, 9075 submits, 170k HLE calls/s, 27225 labels
+[INFO ] [fakegpu ] loop 59.7 fps (CPU side), 9135 flips, 9135 submits, 197k HLE calls/s, 27405 labels
+[INFO ] [fakegpu ] loop 57.8 fps (CPU side), 9193 flips, 9193 submits, 163k HLE calls/s, 27579 labels
+[INFO ] [fakegpu ] loop 59.3 fps (CPU side), 9253 flips, 9253 submits, 176k HLE calls/s, 27759 labels
+[INFO ] [fakegpu ] loop 57.7 fps (CPU side), 9311 flips, 9311 submits, 184k HLE calls/s, 27933 labels
+[INFO ] [fakegpu ] loop 56.0 fps (CPU side), 9368 flips, 9368 submits, 160k HLE calls/s, 28104 labels
+[INFO ] [fakegpu ] loop 54.1 fps (CPU side), 9423 flips, 9423 submits, 125k HLE calls/s, 28269 labels
+[INFO ] [fakegpu ] loop 57.7 fps (CPU side), 9481 flips, 9481 submits, 149k HLE calls/s, 28443 labels
+[INFO ] [fakegpu ] loop 57.9 fps (CPU side), 9539 flips, 9539 submits, 166k HLE calls/s, 28617 labels
+[INFO ] [fakegpu ] loop 58.9 fps (CPU side), 9598 flips, 9598 submits, 177k HLE calls/s, 28794 labels
+[INFO ] [fakegpu ] loop 58.5 fps (CPU side), 9657 flips, 9657 submits, 163k HLE calls/s, 28971 labels
+[INFO ] [fakegpu ] loop 58.8 fps (CPU side), 9716 flips, 9716 submits, 167k HLE calls/s, 29148 labels
+[INFO ] [fakegpu ] loop 58.4 fps (CPU side), 9775 flips, 9775 submits, 183k HLE calls/s, 29325 labels
+[INFO ] [fakegpu ] loop 57.0 fps (CPU side), 9832 flips, 9832 submits, 158k HLE calls/s, 29496 labels
+[INFO ] [fakegpu ] loop 48.6 fps (CPU side), 9881 flips, 9881 submits, 57k HLE calls/s, 29643 labels
+[INFO ] [fakegpu ] loop 58.7 fps (CPU side), 9940 flips, 9940 submits, 177k HLE calls/s, 29820 labels
+[INFO ] [fakegpu ] loop 58.9 fps (CPU side), 9999 flips, 9999 submits, 156k HLE calls/s, 29997 labels
+[INFO ] [fakegpu ] loop 58.3 fps (CPU side), 10058 flips, 10058 submits, 161k HLE calls/s, 30174 labels
+[INFO ] [fakegpu ] loop 58.5 fps (CPU side), 10117 flips, 10117 submits, 159k HLE calls/s, 30351 labels
+[INFO ] [fakegpu ] loop 59.5 fps (CPU side), 10177 flips, 10177 submits, 161k HLE calls/s, 30531 labels
+[INFO ] [fakegpu ] loop 58.9 fps (CPU side), 10236 flips, 10236 submits, 164k HLE calls/s, 30708 labels
+[INFO ] [fakegpu ] loop 59.3 fps (CPU side), 10296 flips, 10296 submits, 164k HLE calls/s, 30888 labels
+[INFO ] [fakegpu ] loop 58.8 fps (CPU side), 10355 flips, 10355 submits, 154k HLE calls/s, 31065 labels
+[INFO ] [fakegpu ] loop 57.5 fps (CPU side), 10413 flips, 10413 submits, 157k HLE calls/s, 31239 labels
+[INFO ] [fakegpu ] loop 59.0 fps (CPU side), 10473 flips, 10473 submits, 192k HLE calls/s, 31419 labels
+[INFO ] [fakegpu ] loop 58.8 fps (CPU side), 10533 flips, 10533 submits, 155k HLE calls/s, 31599 labels
+[INFO ] [fakegpu ] loop 59.5 fps (CPU side), 10593 flips, 10593 submits, 175k HLE calls/s, 31779 labels
+[INFO ] [fakegpu ] loop 58.2 fps (CPU side), 10652 flips, 10652 submits, 152k HLE calls/s, 31956 labels
+[INFO ] [fakegpu ] loop 59.4 fps (CPU side), 10712 flips, 10712 submits, 164k HLE calls/s, 32136 labels
+[INFO ] [fakegpu ] loop 58.6 fps (CPU side), 10771 flips, 10771 submits, 155k HLE calls/s, 32313 labels
+[INFO ] [fakegpu ] loop 59.5 fps (CPU side), 10831 flips, 10831 submits, 184k HLE calls/s, 32493 labels
+[INFO ] [fakegpu ] loop 58.2 fps (CPU side), 10890 flips, 10890 submits, 161k HLE calls/s, 32670 labels
+[INFO ] [fakegpu ] loop 57.9 fps (CPU side), 10948 flips, 10948 submits, 123k HLE calls/s, 32844 labels
+[INFO ] [fakegpu ] loop 55.2 fps (CPU side), 11004 flips, 11004 submits, 121k HLE calls/s, 33012 labels
+[INFO ] [fakegpu ] loop 58.6 fps (CPU side), 11063 flips, 11063 submits, 149k HLE calls/s, 33189 labels
+[INFO ] [fakegpu ] loop 57.9 fps (CPU side), 11121 flips, 11121 submits, 118k HLE calls/s, 33363 labels
+[INFO ] [fakegpu ] loop 55.2 fps (CPU side), 11177 flips, 11177 submits, 106k HLE calls/s, 33531 labels
+[INFO ] [fakegpu ] loop 54.8 fps (CPU side), 11233 flips, 11233 submits, 112k HLE calls/s, 33699 labels
+[INFO ] [fakegpu ] loop 52.0 fps (CPU side), 11285 flips, 11285 submits, 105k HLE calls/s, 33855 labels
+[INFO ] [fakegpu ] loop 56.3 fps (CPU side), 11342 flips, 11342 submits, 140k HLE calls/s, 34026 labels
+[INFO ] [fakegpu ] loop 57.6 fps (CPU side), 11401 flips, 11401 submits, 128k HLE calls/s, 34203 labels
+[INFO ] [fakegpu ] loop 58.7 fps (CPU side), 11460 flips, 11460 submits, 120k HLE calls/s, 34380 labels
+[INFO ] [fakegpu ] loop 58.0 fps (CPU side), 11519 flips, 11519 submits, 111k HLE calls/s, 34557 labels
+[INFO ] [fakegpu ] loop 57.7 fps (CPU side), 11577 flips, 11577 submits, 108k HLE calls/s, 34731 labels
+[INFO ] [fakegpu ] loop 55.8 fps (CPU side), 11633 flips, 11633 submits, 111k HLE calls/s, 34899 labels
+[INFO ] [fakegpu ] loop 52.8 fps (CPU side), 11686 flips, 11686 submits, 755k HLE calls/s, 35058 labels
+[INFO ] [fakegpu ] loop 59.5 fps (CPU side), 11746 flips, 11746 submits, 704k HLE calls/s, 35238 labels
+[INFO ] [fakegpu ] loop 56.9 fps (CPU side), 11803 flips, 11803 submits, 239k HLE calls/s, 35409 labels
+[INFO ] [fakegpu ] loop 58.7 fps (CPU side), 11862 flips, 11862 submits, 188k HLE calls/s, 35586 labels
+[INFO ] [fakegpu ] loop 55.2 fps (CPU side), 11918 flips, 11918 submits, 128k HLE calls/s, 35754 labels
+[INFO ] [fakegpu ] loop 52.9 fps (CPU side), 11971 flips, 11971 submits, 301k HLE calls/s, 35913 labels
+[INFO ] [fakegpu ] loop 55.0 fps (CPU side), 12026 flips, 12026 submits, 134k HLE calls/s, 36078 labels
+[INFO ] [fakegpu ] loop 53.5 fps (CPU side), 12080 flips, 12080 submits, 124k HLE calls/s, 36240 labels
+[INFO ] [fakegpu ] loop 57.3 fps (CPU side), 12138 flips, 12138 submits, 123k HLE calls/s, 36414 labels
+[INFO ] [fakegpu ] loop 57.4 fps (CPU side), 12196 flips, 12196 submits, 119k HLE calls/s, 36588 labels
+[INFO ] [fakegpu ] loop 59.0 fps (CPU side), 12255 flips, 12255 submits, 139k HLE calls/s, 36765 labels
+[INFO ] [fakegpu ] loop 57.7 fps (CPU side), 12313 flips, 12313 submits, 127k HLE calls/s, 36939 labels
+[INFO ] [fakegpu ] loop 54.9 fps (CPU side), 12368 flips, 12368 submits, 100k HLE calls/s, 37104 labels
+[INFO ] [fakegpu ] loop 56.9 fps (CPU side), 12425 flips, 12425 submits, 97k HLE calls/s, 37275 labels
+[INFO ] [fakegpu ] loop 58.9 fps (CPU side), 12484 flips, 12484 submits, 122k HLE calls/s, 37452 labels
+[INFO ] [fakegpu ] loop 58.4 fps (CPU side), 12543 flips, 12543 submits, 126k HLE calls/s, 37629 labels
+[INFO ] [fakegpu ] loop 59.3 fps (CPU side), 12603 flips, 12603 submits, 128k HLE calls/s, 37809 labels
+[INFO ] [fakegpu ] loop 57.6 fps (CPU side), 12661 flips, 12661 submits, 116k HLE calls/s, 37983 labels
+[INFO ] [fakegpu ] loop 58.0 fps (CPU side), 12719 flips, 12719 submits, 150k HLE calls/s, 38157 labels
+[INFO ] [fakegpu ] loop 54.0 fps (CPU side), 12773 flips, 12773 submits, 121k HLE calls/s, 38319 labels
+[INFO ] [fakegpu ] loop 52.9 fps (CPU side), 12826 flips, 12826 submits, 97k HLE calls/s, 38478 labels
+[INFO ] [fakegpu ] loop 54.8 fps (CPU side), 12881 flips, 12881 submits, 102k HLE calls/s, 38643 labels
+[INFO ] [fakegpu ] loop 53.0 fps (CPU side), 12934 flips, 12934 submits, 116k HLE calls/s, 38802 labels
+[INFO ] [fakegpu ] loop 55.8 fps (CPU side), 12990 flips, 12990 submits, 115k HLE calls/s, 38970 labels
+[INFO ] [fakegpu ] loop 55.3 fps (CPU side), 13046 flips, 13046 submits, 109k HLE calls/s, 39138 labels
+[INFO ] [fakegpu ] loop 56.5 fps (CPU side), 13103 flips, 13103 submits, 122k HLE calls/s, 39309 labels
+[INFO ] [fakegpu ] loop 58.6 fps (CPU side), 13162 flips, 13162 submits, 133k HLE calls/s, 39486 labels
+[INFO ] [fakegpu ] loop 58.6 fps (CPU side), 13221 flips, 13221 submits, 136k HLE calls/s, 39663 labels
+[INFO ] [fakegpu ] loop 58.8 fps (CPU side), 13280 flips, 13280 submits, 133k HLE calls/s, 39840 labels
+[INFO ] [fakegpu ] loop 58.9 fps (CPU side), 13340 flips, 13340 submits, 127k HLE calls/s, 40020 labels
+[INFO ] [fakegpu ] loop 58.9 fps (CPU side), 13400 flips, 13400 submits, 127k HLE calls/s, 40200 labels
+[INFO ] [fakegpu ] loop 59.9 fps (CPU side), 13460 flips, 13460 submits, 150k HLE calls/s, 40380 labels
+[INFO ] [fakegpu ] loop 56.1 fps (CPU side), 13517 flips, 13517 submits, 258k HLE calls/s, 40551 labels
+[INFO ] [fakegpu ] loop 56.6 fps (CPU side), 13574 flips, 13574 submits, 328k HLE calls/s, 40722 labels
+[INFO ] [fakegpu ] loop 56.2 fps (CPU side), 13631 flips, 13631 submits, 138k HLE calls/s, 40893 labels
+[INFO ] [fakegpu ] loop 56.7 fps (CPU side), 13688 flips, 13688 submits, 174k HLE calls/s, 41064 labels
+[INFO ] [fakegpu ] loop 58.6 fps (CPU side), 13747 flips, 13747 submits, 127k HLE calls/s, 41241 labels
+[INFO ] [fakegpu ] loop 56.6 fps (CPU side), 13804 flips, 13804 submits, 126k HLE calls/s, 41412 labels
+[INFO ] [fakegpu ] loop 53.9 fps (CPU side), 13858 flips, 13858 submits, 126k HLE calls/s, 41574 labels
+[INFO ] [fakegpu ] loop 45.8 fps (CPU side), 13904 flips, 13904 submits, 95k HLE calls/s, 41712 labels
+[INFO ] [fakegpu ] loop 46.5 fps (CPU side), 13951 flips, 13951 submits, 95k HLE calls/s, 41853 labels
+[INFO ] [fakegpu ] loop 48.9 fps (CPU side), 14001 flips, 14001 submits, 117k HLE calls/s, 42003 labels
+[INFO ] [fakegpu ] loop 56.8 fps (CPU side), 14058 flips, 14058 submits, 122k HLE calls/s, 42174 labels
+[INFO ] [fakegpu ] loop 57.0 fps (CPU side), 14115 flips, 14115 submits, 128k HLE calls/s, 42345 labels
+[INFO ] [fakegpu ] loop 57.9 fps (CPU side), 14173 flips, 14173 submits, 122k HLE calls/s, 42519 labels
+[INFO ] [fakegpu ] loop 56.7 fps (CPU side), 14230 flips, 14230 submits, 142k HLE calls/s, 42690 labels
+[INFO ] [fakegpu ] loop 58.8 fps (CPU side), 14289 flips, 14289 submits, 128k HLE calls/s, 42867 labels
+[INFO ] [fakegpu ] loop 56.8 fps (CPU side), 14346 flips, 14346 submits, 141k HLE calls/s, 43038 labels
+[INFO ] [fakegpu ] loop 59.1 fps (CPU side), 14406 flips, 14406 submits, 151k HLE calls/s, 43218 labels
+[INFO ] [fakegpu ] loop 53.9 fps (CPU side), 14460 flips, 14460 submits, 137k HLE calls/s, 43380 labels
+[INFO ] [fakegpu ] loop 52.8 fps (CPU side), 14513 flips, 14513 submits, 104k HLE calls/s, 43539 labels
+[INFO ] [fakegpu ] loop 53.0 fps (CPU side), 14567 flips, 14567 submits, 117k HLE calls/s, 43701 labels
+[INFO ] [fakegpu ] loop 55.5 fps (CPU side), 14623 flips, 14623 submits, 153k HLE calls/s, 43869 labels
+[INFO ] [fakegpu ] loop 56.5 fps (CPU side), 14680 flips, 14680 submits, 167k HLE calls/s, 44040 labels
+[INFO ] [fakegpu ] loop 59.4 fps (CPU side), 14740 flips, 14740 submits, 176k HLE calls/s, 44220 labels
+[INFO ] [fakegpu ] loop 54.5 fps (CPU side), 14795 flips, 14795 submits, 151k HLE calls/s, 44385 labels
+[INFO ] [fakegpu ] loop 50.8 fps (CPU side), 14846 flips, 14846 submits, 138k HLE calls/s, 44538 labels
+[INFO ] [fakegpu ] loop 44.0 fps (CPU side), 14891 flips, 14891 submits, 80k HLE calls/s, 44673 labels
+[INFO ] [fakegpu ] loop 49.9 fps (CPU side), 14941 flips, 14941 submits, 73k HLE calls/s, 44823 labels
+[INFO ] [fakegpu ] loop 55.7 fps (CPU side), 14997 flips, 14997 submits, 122k HLE calls/s, 44991 labels
+[INFO ] [fakegpu ] loop 48.3 fps (CPU side), 15047 flips, 15047 submits, 105k HLE calls/s, 45141 labels
+[INFO ] [fakegpu ] loop 30.2 fps (CPU side), 15078 flips, 15078 submits, 61k HLE calls/s, 45234 labels
+[INFO ] [fakegpu ] loop 39.4 fps (CPU side), 15118 flips, 15118 submits, 165k HLE calls/s, 45354 labels
+[INFO ] [fakegpu ] loop 42.3 fps (CPU side), 15162 flips, 15162 submits, 159k HLE calls/s, 45486 labels
+[INFO ] [fakegpu ] loop 49.0 fps (CPU side), 15211 flips, 15211 submits, 286k HLE calls/s, 45633 labels
+[INFO ] [fakegpu ] loop 53.4 fps (CPU side), 15265 flips, 15265 submits, 124k HLE calls/s, 45795 labels
+[INFO ] [fakegpu ] loop 46.8 fps (CPU side), 15312 flips, 15312 submits, 127k HLE calls/s, 45936 labels
+[INFO ] [fakegpu ] loop 52.0 fps (CPU side), 15365 flips, 15365 submits, 158k HLE calls/s, 46095 labels
+[INFO ] [fakegpu ] loop 55.1 fps (CPU side), 15421 flips, 15421 submits, 184k HLE calls/s, 46263 labels
+[INFO ] [fakegpu ] loop 59.0 fps (CPU side), 15480 flips, 15480 submits, 190k HLE calls/s, 46440 labels
+[INFO ] [fakegpu ] loop 59.0 fps (CPU side), 15539 flips, 15539 submits, 207k HLE calls/s, 46617 labels
+[INFO ] [fakegpu ] loop 57.8 fps (CPU side), 15597 flips, 15597 submits, 223k HLE calls/s, 46791 labels
+[INFO ] [fakegpu ] loop 57.5 fps (CPU side), 15655 flips, 15655 submits, 198k HLE calls/s, 46965 labels
+[INFO ] [fakegpu ] loop 57.8 fps (CPU side), 15713 flips, 15713 submits, 318k HLE calls/s, 47139 labels
+[INFO ] [fakegpu ] loop 53.8 fps (CPU side), 15769 flips, 15769 submits, 358k HLE calls/s, 47307 labels
+[INFO ] [fakegpu ] loop 58.8 fps (CPU side), 15828 flips, 15828 submits, 242k HLE calls/s, 47484 labels
+[INFO ] [fakegpu ] loop 54.9 fps (CPU side), 15883 flips, 15883 submits, 175k HLE calls/s, 47649 labels
+[INFO ] [fakegpu ] loop 57.1 fps (CPU side), 15941 flips, 15941 submits, 177k HLE calls/s, 47823 labels
+[INFO ] [fakegpu ] loop 57.9 fps (CPU side), 15999 flips, 15999 submits, 197k HLE calls/s, 47997 labels
+[INFO ] [fakegpu ] loop 57.3 fps (CPU side), 16057 flips, 16057 submits, 192k HLE calls/s, 48171 labels
+[INFO ] [fakegpu ] loop 59.1 fps (CPU side), 16117 flips, 16117 submits, 191k HLE calls/s, 48351 labels
+[INFO ] [fakegpu ] loop 56.1 fps (CPU side), 16174 flips, 16174 submits, 177k HLE calls/s, 48522 labels
+[INFO ] [fakegpu ] loop 59.7 fps (CPU side), 16234 flips, 16234 submits, 204k HLE calls/s, 48702 labels
+[INFO ] [fakegpu ] loop 58.2 fps (CPU side), 16293 flips, 16293 submits, 202k HLE calls/s, 48879 labels
+[INFO ] [fakegpu ] loop 56.4 fps (CPU side), 16350 flips, 16350 submits, 188k HLE calls/s, 49050 labels
+[INFO ] [fakegpu ] loop 60.0 fps (CPU side), 16410 flips, 16410 submits, 214k HLE calls/s, 49230 labels
+[INFO ] [fakegpu ] loop 55.6 fps (CPU side), 16466 flips, 16466 submits, 186k HLE calls/s, 49398 labels
+[INFO ] [fakegpu ] loop 59.5 fps (CPU side), 16526 flips, 16526 submits, 208k HLE calls/s, 49578 labels
+[INFO ] [fakegpu ] loop 59.7 fps (CPU side), 16586 flips, 16586 submits, 218k HLE calls/s, 49758 labels
+[INFO ] [fakegpu ] loop 56.9 fps (CPU side), 16643 flips, 16643 submits, 177k HLE calls/s, 49929 labels
+[INFO ] [fakegpu ] loop 58.3 fps (CPU side), 16702 flips, 16702 submits, 226k HLE calls/s, 50106 labels
+[INFO ] [fakegpu ] loop 57.7 fps (CPU side), 16760 flips, 16760 submits, 203k HLE calls/s, 50280 labels
+[INFO ] [fakegpu ] loop 56.7 fps (CPU side), 16817 flips, 16817 submits, 194k HLE calls/s, 50451 labels
+[INFO ] [fakegpu ] loop 58.9 fps (CPU side), 16876 flips, 16876 submits, 208k HLE calls/s, 50628 labels
+STOP: watchdog timeout (45870900 HLE calls so far)
+exit=142
+== after
+battery=29C cpu-0-0=49C cpu-0-1=50C cpu-0-2=50C cpu-0-3=49C cpu-1-0=46C cpu-1-1=47C cpu-1-2=46C cpu-1-3=46C cpu-1-4=46C cpu-1-5=47C cpu-1-6=46C 
+cpu4 cur=1900800 max=1900800
+cpu7 cur=1190400 max=1900800

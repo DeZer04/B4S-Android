@@ -1,0 +1,6 @@
+// AGP 8.13.1 with Gradle 9.1, as the sibling ports (U3Wii-Android, B2HWii-Android) build on this PC.
+plugins {
+    id 'com.android.application' version '8.13.1' apply false
+}
+// The root project's own outputs stay inside build/ with everything else (build/gradle).
+layout.buildDirectory = file('build/gradle')

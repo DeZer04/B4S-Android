@@ -1,0 +1,421 @@
+package io.github.dezer04.b4s;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.Environment;
+import android.util.Log;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.io.RandomAccessFile;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Where the game's files are, the launcher's settings, and the GPU driver.
+ *
+ * Layout on the phone (the same folders the adb tests use, tools/phone/push_game.sh):
+ * <pre>
+ *   /sdcard/B4S/CUSA01159/         the game (eboot.bin, sce_module, sce_sys, ...; v1.02 merged)
+ *   /sdcard/B4S/boot/              from the PC (tools/bbprobe, build/out): boot-linked.bin,
+ *                                  import_names.txt, content-nodlc.bin, patches-*.bin
+ *   /sdcard/B4S/user/              saves, the renderer's caches (created by the game)
+ *   /sdcard/B4S/logs/game.log      the last run's log (game-prev.log the one before)
+ *   /sdcard/B4S/driver/*.so        optional: another Turnip build instead of the bundled one
+ *   /sdcard/B4S/env.txt            optional: KEY=VALUE lines added to the game's environment
+ *   /sdcard/B4S/basara.ini         optional: the PC port's settings file (the game's working folder)
+ * </pre>
+ */
+final class AppFiles {
+    private static final String TAG = "B4S";
+
+    static final String TITLE_ID = "CUSA01159";
+    static final String PREFS = "b4s";
+
+    /** The game's own resolution patch (tools/bbprobe/make_patches.py): file stem in boot/, "" = none. */
+    // B4S: 512² shadow maps measured +33 % in battle on the Poco X6 (21.1 -> 28.0 fps at the same cap, 2026-11-30),
+    // shadows look intact; first, so it is the default.
+    // B4S, 2026-12-01 evening: the "scene views" writes are uBasaraGUI layout sizes, not render views (cGUI
+    // scales by screen / that size), so they put enemy names and markers at twice their offset; dropped from
+    // the choices except the experimental one. Same indexes as before (the saved choice keeps its meaning).
+    // B4S, 2026-12-02: with 512 shadows the ground of a flooded story stage (Hanbei's dialogue) renders near
+    // black; "540p" renders it (user's A/B). Labelled until the cause is found.
+    static final String[] PATCH_NAMES = {"540p + 512 shadows (fastest; black ground in some stages)", "540p + 1024 shadows",
+            "540p + scene views (experiment: enemy names misplaced)", "540p", "720p", "480p", "None (1080p)"};
+    static final String[] PATCH_FILES = {"patches-540p-shadow512.bin", "patches-540p-shadow1024.bin",
+            "patches-540p-views.bin", "patches-540p.bin", "patches-720p.bin", "patches-480p.bin", ""};
+
+    /**
+     * The surface's height (the compositor scales it to the screen for free); 0 = the screen's own;
+     * -1 = the game's own render size, the surface in the game's 16:9 shape (the GPU does no scaling at
+     * all: the fast present path, b4s vk_presenter.cpp). New choices go at the end: the index is saved.
+     */
+    static final String[] DISPLAY_NAMES = {"720p", "540p", "1080p", "Screen's own", "Game's own (fastest)"};
+    static final int[] DISPLAY_LINES = {720, 540, 1080, 0, -1};
+    static final int DISPLAY_GAME = 4;
+
+    /** The frame rate: the game's own choice per screen, or its 30 fps mode everywhere, paced. */
+    static final String[] FPS_NAMES = {"Game's own (menus 60, battle 30)", "30 fps everywhere (steady, cooler)"};
+
+    static final String DRIVER_BUNDLED = "bundled";
+    static final String DRIVER_SYSTEM = "system";
+
+    private AppFiles() {
+    }
+
+    static File dataDir() {
+        return new File(Environment.getExternalStorageDirectory(), "B4S");
+    }
+
+    static File gameDir() {
+        return new File(dataDir(), TITLE_ID);
+    }
+
+    static File bootDir() {
+        return new File(dataDir(), "boot");
+    }
+
+    static File userDir() {
+        return new File(dataDir(), "user");
+    }
+
+    static File logDir() {
+        return new File(dataDir(), "logs");
+    }
+
+    static File gameLog() {
+        return new File(logDir(), "game.log");
+    }
+
+    static File envFile() {
+        return new File(dataDir(), "env.txt");
+    }
+
+    static File customDriverDir() {
+        return new File(dataDir(), "driver");
+    }
+
+    static boolean hasFileAccess() {
+        return Environment.isExternalStorageManager();
+    }
+
+    static SharedPreferences prefs(Context context) {
+        // Read by the game's own process too (it starts fresh each time, so it sees the last write).
+        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    static int patchChoice(Context c) {
+        return clamp(prefs(c).getInt("patch", 0), PATCH_FILES.length);
+    }
+
+    static int displayChoice(Context c) {
+        return clamp(prefs(c).getInt("display", DISPLAY_GAME), DISPLAY_LINES.length);
+    }
+
+    static int fpsChoice(Context c) {
+        return clamp(prefs(c).getInt("fps", 0), FPS_NAMES.length);
+    }
+
+    /** The menus' background movie target at the game's resolution (prepareMenuTargetMod). */
+    static boolean menuTarget(Context c) {
+        return prefs(c).getBoolean("menu_target", true);
+    }
+
+    /** b4s/perf_android.c: lower the frame cap as the phone nears throttling. */
+    static boolean thermalGovernor(Context c) {
+        return prefs(c).getBoolean("thermal_gov", false);
+    }
+
+    /** The game's render size {width, height} with the chosen resolution patch (1920x1080 without one). */
+    static int[] gameRenderSize(Context c) {
+        final String name = PATCH_FILES[patchChoice(c)];
+        if (patchFile(c) == null) return new int[] {1920, 1080};
+        if (name.contains("480p")) return new int[] {860, 480}; // whole 20 px motion blur tiles (make_patches.py)
+        if (name.contains("540p")) return new int[] {960, 540};
+        if (name.contains("720p")) return new int[] {1280, 720};
+        return new int[] {1920, 1080};
+    }
+
+    static final String MENU_TARGET = "nativePS4/movie/RenderTargetTexture_ps4.rtex";
+
+    /**
+     * A copy of the game's movie render target descriptor at the game's render size, in the app's own
+     * files, for the runtime's read-only BB_MODS_DIR overlay (pcport/runtime_file.c). The menus
+     * (fr-bg_00, cs-bg_00, gl-bg_00) play their background movie into this 1920x1080 target, which
+     * the resolution patches do not reach (tools/bbprobe/make_rtex_mod.py does the same on the PC).
+     * Made from the player's own file at each start; the mods folder, or null (no patch, unreadable).
+     */
+    static File prepareMenuTargetMod(Context c) {
+        final int[] size = gameRenderSize(c);
+        if (size[1] >= 1080) return null;
+        final byte[] d = new byte[16];
+        try (RandomAccessFile f = new RandomAccessFile(new File(gameDir(), MENU_TARGET), "r")) {
+            f.readFully(d);
+        } catch (IOException e) {
+            Log.w(TAG, "menu target: " + e);
+            return null;
+        }
+        // MT Framework RTX header: "RTX\0", version 0x9e, then mips (6 bits), width (13), height (13).
+        if (d[0] != 'R' || d[1] != 'T' || d[2] != 'X' || d[3] != 0 || (d[4] & 0xff) != 0x9e) {
+            Log.w(TAG, "menu target: unexpected header");
+            return null;
+        }
+        final int dims = (le32(d, 8) & 0x3f) | size[0] << 6 | size[1] << 19;
+        for (int i = 0; i < 4; ++i) d[8 + i] = (byte) (dims >>> (8 * i));
+        final File mods = new File(c.getFilesDir(), "mods");
+        final File out = new File(mods, MENU_TARGET);
+        try {
+            final File dir = out.getParentFile();
+            if (dir != null && !dir.isDirectory() && !dir.mkdirs()) throw new IOException("cannot create " + dir);
+            try (OutputStream o = new FileOutputStream(out)) {
+                o.write(d);
+            }
+        } catch (IOException e) {
+            Log.w(TAG, "menu target: " + e);
+            return null;
+        }
+        return mods;
+    }
+
+    static boolean touchControls(Context c) {
+        return prefs(c).getBoolean("touch", true);
+    }
+
+    /** Western confirm: the on-screen Cross sends Circle and the other way round (the game confirms with Circle). */
+    static boolean swapConfirm(Context c) {
+        return prefs(c).getBoolean("swap_confirm", false);
+    }
+
+    static boolean gpuStats(Context c) {
+        return prefs(c).getBoolean("gpu_stats", false);
+    }
+
+    static String driverChoice(Context c) {
+        return prefs(c).getString("driver", DRIVER_BUNDLED);
+    }
+
+    private static int clamp(int v, int n) {
+        return v < 0 || v >= n ? 0 : v;
+    }
+
+    /** The PC-built files the loader needs; missing ones by name. */
+    static List<String> missingBootFiles() {
+        final List<String> missing = new ArrayList<>();
+        for (String name : new String[] {"boot-linked.bin", "import_names.txt"}) {
+            if (!new File(bootDir(), name).isFile()) missing.add("boot/" + name);
+        }
+        return missing;
+    }
+
+    /** The content profile: no DLC declared (the release's content.bin lists 56 the player lacks). */
+    static File contentProfile() {
+        final File nodlc = new File(bootDir(), "content-nodlc.bin");
+        return nodlc.isFile() ? nodlc : null;
+    }
+
+    static File patchFile(Context c) {
+        final String name = PATCH_FILES[patchChoice(c)];
+        if (name.isEmpty()) return null;
+        final File f = new File(bootDir(), name);
+        return f.isFile() ? f : null;
+    }
+
+    /** {TITLE_ID, APP_VER} from the game's param.sfo, or null when it can't be read. */
+    static String[] readParamSfo() {
+        final File sfo = new File(gameDir(), "sce_sys/param.sfo");
+        try (RandomAccessFile f = new RandomAccessFile(sfo, "r")) {
+            final int length = (int) Math.min(f.length(), 65536);
+            final byte[] d = new byte[length];
+            f.readFully(d);
+            if (length < 20 || d[0] != 0 || d[1] != 'P' || d[2] != 'S' || d[3] != 'F') return null;
+            final int keys = le32(d, 8), values = le32(d, 12), count = le32(d, 16);
+            String title = null, version = null;
+            for (int i = 0; i < count && 20 + i * 16 + 16 <= length; ++i) {
+                final int e = 20 + i * 16;
+                final int keyOffset = (d[e] & 0xff) | (d[e + 1] & 0xff) << 8;
+                final int len = le32(d, e + 4), off = le32(d, e + 12);
+                final String key = cString(d, keys + keyOffset);
+                if (values + off + len > length) continue;
+                if (key.equals("TITLE_ID")) title = cString(d, values + off);
+                if (key.equals("APP_VER")) version = cString(d, values + off);
+            }
+            return new String[] {title, version};
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static int le32(byte[] d, int at) {
+        return (d[at] & 0xff) | (d[at + 1] & 0xff) << 8 | (d[at + 2] & 0xff) << 16 | (d[at + 3] & 0xff) << 24;
+    }
+
+    private static String cString(byte[] d, int at) {
+        int end = at;
+        while (end < d.length && d[end] != 0) ++end;
+        return new String(d, at, end - at, StandardCharsets.UTF_8);
+    }
+
+    /** Custom drivers the player put in /sdcard/B4S/driver. */
+    static List<File> customDrivers() {
+        final List<File> out = new ArrayList<>();
+        final File[] files = customDriverDir().listFiles();
+        if (files != null) {
+            for (File f : files) {
+                if (f.isFile() && f.getName().endsWith(".so")) out.add(f);
+            }
+        }
+        return out;
+    }
+
+    /** The bundled driver's file name in the APK's assets (gpu_driver/), or null. */
+    static String bundledDriverName(Context c) {
+        try {
+            final String[] names = c.getAssets().list("gpu_driver");
+            if (names != null) {
+                for (String n : names) {
+                    if (n.endsWith(".so")) return n;
+                }
+            }
+        } catch (IOException ignored) {
+        }
+        return null;
+    }
+
+    /**
+     * The driver for this start, copied into the app's private files (libadrenotools can only dlopen
+     * from there): the bundled Turnip, or a .so from /sdcard/B4S/driver by name. Null: the phone's own.
+     */
+    static File stageDriver(Context c) throws IOException {
+        final String choice = driverChoice(c);
+        if (DRIVER_SYSTEM.equals(choice)) return null;
+        final File dir = new File(c.getFilesDir(), "gpu_driver");
+        if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("cannot create " + dir);
+        if (DRIVER_BUNDLED.equals(choice)) {
+            final String name = bundledDriverName(c);
+            if (name == null) return null;
+            final File out = new File(dir, name);
+            // Copied again after each install of the APK (it may carry another build).
+            long stamp = 0;
+            try {
+                stamp = c.getPackageManager().getPackageInfo(c.getPackageName(), 0).lastUpdateTime;
+            } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {
+            }
+            final File mark = new File(dir, name + ".stamp");
+            if (!out.isFile() || !String.valueOf(stamp).equals(readText(mark))) {
+                try (InputStream in = c.getAssets().open("gpu_driver/" + name)) {
+                    copy(in, out);
+                }
+                writeText(mark, String.valueOf(stamp));
+            }
+            return out;
+        }
+        final File src = new File(customDriverDir(), choice);
+        if (!src.isFile()) return null;
+        final File out = new File(dir, "custom_" + src.getName());
+        if (out.length() != src.length() || out.lastModified() < src.lastModified()) {
+            try (InputStream in = new FileInputStream(src)) {
+                copy(in, out);
+            }
+        }
+        return out;
+    }
+
+    /** KEY=VALUE lines of /sdcard/B4S/env.txt ('#' starts a comment). */
+    static Map<String, String> readEnvFile() {
+        final Map<String, String> env = new LinkedHashMap<>();
+        final String text = readText(envFile());
+        if (text == null) return env;
+        for (String line : text.split("\n")) {
+            line = line.trim();
+            if (line.isEmpty() || line.startsWith("#")) continue;
+            final int eq = line.indexOf('=');
+            if (eq <= 0) continue;
+            env.put(line.substring(0, eq).trim(), line.substring(eq + 1).trim());
+        }
+        return env;
+    }
+
+    /** The last lines of the last run's log, for the launcher. */
+    static String logTail(int lines) {
+        final File log = gameLog();
+        if (!log.isFile()) return null;
+        try (RandomAccessFile f = new RandomAccessFile(log, "r")) {
+            final long size = f.length();
+            final int chunk = (int) Math.min(size, 16384);
+            final byte[] d = new byte[chunk];
+            f.seek(size - chunk);
+            f.readFully(d);
+            final String[] all = new String(d, StandardCharsets.UTF_8).split("\n");
+            final StringBuilder sb = new StringBuilder();
+            for (int i = Math.max(1, all.length - lines); i < all.length; ++i) sb.append(all[i]).append('\n');
+            return sb.toString();
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    /**
+     * A log the game wrote to the app's own files (fast storage, not /sdcard's FUSE: B4S_NGS2_LOG=1 writes
+     * ngs2.log there) is copied next to game.log under another name at the next start, where adb and the
+     * player can read it.
+     */
+    static void keepPrivateLog(Context c, String name, String as) {
+        final File from = new File(c.getFilesDir(), name);
+        if (!from.isFile()) return;
+        try (InputStream in = new FileInputStream(from)) {
+            copy(in, new File(logDir(), as));
+        } catch (IOException e) {
+            Log.w(TAG, "cannot copy " + from + ": " + e);
+            return;
+        }
+        if (!from.delete()) Log.w(TAG, "cannot delete " + from);
+    }
+
+    /** game.log becomes game-prev.log, so a crash's log survives the next start. */
+    static void rotateLog() {
+        final File log = gameLog();
+        if (log.isFile()) {
+            final File prev = new File(logDir(), "game-prev.log");
+            if (prev.exists() && !prev.delete()) Log.w(TAG, "cannot delete " + prev);
+            if (!log.renameTo(prev)) Log.w(TAG, "cannot rename " + log);
+        }
+    }
+
+    static String readText(File f) {
+        try (InputStream in = new FileInputStream(f)) {
+            final byte[] d = new byte[(int) Math.min(f.length(), 1 << 20)];
+            int n = 0;
+            while (n < d.length) {
+                final int r = in.read(d, n, d.length - n);
+                if (r < 0) break;
+                n += r;
+            }
+            return new String(d, 0, n, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    static void writeText(File f, String text) throws IOException {
+        try (OutputStream out = new FileOutputStream(f)) {
+            out.write(text.getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    private static void copy(InputStream in, File out) throws IOException {
+        final File tmp = new File(out.getPath() + ".tmp");
+        try (OutputStream o = new FileOutputStream(tmp)) {
+            final byte[] buf = new byte[1 << 16];
+            int n;
+            while ((n = in.read(buf)) > 0) o.write(buf, 0, n);
+        }
+        if (!tmp.renameTo(out)) throw new IOException("cannot rename " + tmp + " to " + out);
+    }
+}
