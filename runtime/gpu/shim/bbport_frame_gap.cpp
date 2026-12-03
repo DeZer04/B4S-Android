@@ -113,7 +113,7 @@ Snapshot Take() {
             if (!p || std::sscanf(p, "%llu %llu", &utime, &stime) != 2) {
                 continue;
             }
-            s.threads[tid] = {std::string(open + 1, close), utime + stime};
+            s.threads[tid] = {std::string(open + 1, close) + "/" + std::to_string(tid), utime + stime};
         }
         closedir(dir);
     }

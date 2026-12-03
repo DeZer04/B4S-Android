@@ -1364,6 +1364,21 @@ bool NativeEligible(uint64_t entry) {
 // dirty (+0xc19a, +0xc199): the next preDraw sets the shaders again, so the renderer's registers and the CUE agree.
 // False (nothing done) when no entry is eligible, or the CUE mirrors draws for dispatch (+0xc58c: not modelled).
 bool NativeSplit(B4SRecompCtx* c, uint64_t srender, uint32_t ctx) {
+  // Not across a scene change: after a pause of the executor over 250 ms (loading), the next 60 chunks of the
+  // context go to the executor whole. The renderer reads a native run's objects only when it decodes the marker,
+  // and around a scene load objects are freed and reused (phone, 2026-12-03: a stale RT set at the battle start).
+  static uint64_t last_ns[4];
+  static uint32_t cooldown[4];
+  const uint64_t now = NowNs();
+  const uint32_t slot = ctx & 3;
+  if (last_ns[slot] && now - last_ns[slot] > 250000000ull) {
+    cooldown[slot] = 60;
+  }
+  last_ns[slot] = now;
+  if (cooldown[slot]) {
+    --cooldown[slot];
+    return false;
+  }
   const uint64_t desc = srender + kCtxDesc + 0x20ull * ctx;
   const uint64_t gfx = R64(desc + 8), entries = R64(desc + 0x10);
   const uint32_t count = R32(desc + 0x18);

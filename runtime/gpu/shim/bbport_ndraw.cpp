@@ -29,6 +29,7 @@
 #include "bbport_ndraw.h"
 #include "bbport_ndraw_lcue.h"
 #include "bbport_ndraw_viewport.h"
+#include "bbport_toggles.h"
 
 #include <algorithm>
 #include <array>
@@ -751,6 +752,7 @@ std::size_t g_native_at;
 constexpr std::size_t kNativeRingDwords = 1u << 20;
 std::atomic<u64> native_runs, native_draws;
 std::atomic<u64> walks_invalid; // chunks whose objects the model could not follow (Walk::Invalid)
+std::atomic<u64> walks_faulted; // walks a fault on a stale object pointer ended (OnMarker)
 
 u64 NativeTable(const u32* dwords, u32 n) {
     if (!g_native_ring) {
@@ -862,7 +864,20 @@ const std::vector<u32>* OnMarker(const u32* payload, u32 dwords) {
         walk.stream = &g_native_stream;
         walk.table_addresses = &g_table_addresses;
     }
-    walk.Run(entries, count);
+    // The walk reads the game's objects when the decoder reaches the marker. A pointer there can be stale: an
+    // object freed or reused by then (phone, 2026-12-03, battle start after the scene load: an RT set whose RTV
+    // pointer was 0x176fa). A fault in the walk returns here (runtime_fault_recover, as the draw-preparation
+    // workers do); the chunk keeps the draws walked so far, the rest are not compared (or not drawn, in a native
+    // run: the guest side does not make runs native right after a long pause, see b4s/ndraw_stats.cpp).
+    sigjmp_buf recover;
+    if (sigsetjmp(recover, 0)) {
+        runtime_fault_recover = nullptr;
+        walks_faulted.fetch_add(1, std::memory_order_relaxed);
+    } else {
+        runtime_fault_recover = &recover;
+        walk.Run(entries, count);
+        runtime_fault_recover = nullptr;
+    }
     if (!native) {
         return nullptr;
     }
@@ -1049,6 +1064,11 @@ void Report(double frames, double seconds) {
     const double tex = fetched[0].exchange(0) / frames, smp = fetched[1].exchange(0) / frames,
                  buf = fetched[2].exchange(0) / frames;
     const double runs = native_runs.exchange(0) / frames, drawn = native_draws.exchange(0) / frames;
+    if (const u64 n = walks_faulted.exchange(0)) {
+        std::printf("Native shadow: %llu chunk walks ended by a fault on a stale object pointer (the rest of those "
+                    "chunks not compared)\n",
+                    static_cast<unsigned long long>(n));
+    }
     if (const u64 n = walks_invalid.exchange(0)) {
         std::printf("Native shadow: %llu chunk walks stopped at a null pass, shader or state object (the rest of "
                     "those chunks not compared)\n",
