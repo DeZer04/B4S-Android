@@ -9,6 +9,7 @@
 #include "video_core/texture_cache/image_view.h"
 
 #include <magic_enum/magic_enum.hpp>
+#include "bbport_desc_cache.h" // B4S M2: view serials
 
 namespace VideoCore {
 
@@ -219,6 +220,7 @@ ImageView::ImageView(const Vulkan::Instance& instance, const ImageViewInfo& info
         return;
     }
     image_view = std::move(view);
+    serial = BbDescCache::NextSerial(); // B4S M2: the descriptor-set cache's key for this view
 
     const auto view_aspect = aspect & vk::ImageAspectFlagBits::eDepth     ? "Depth"
                              : aspect & vk::ImageAspectFlagBits::eStencil ? "Stencil"

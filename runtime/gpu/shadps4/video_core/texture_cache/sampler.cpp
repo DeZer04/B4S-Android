@@ -7,6 +7,7 @@
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/texture_cache/sampler.h"
+#include "bbport_desc_cache.h" // B4S M2: sampler serials
 
 namespace VideoCore {
 
@@ -126,6 +127,7 @@ Sampler::Sampler(const Vulkan::Instance& instance, const AmdGpu::Sampler& sample
     ASSERT_MSG(sampler_result == vk::Result::eSuccess, "Failed to create sampler: {}",
                vk::to_string(sampler_result));
     handle = std::move(smplr);
+    serial = BbDescCache::NextSerial(); // B4S M2: the descriptor-set cache's key for this sampler
 }
 
 Sampler::~Sampler() = default;

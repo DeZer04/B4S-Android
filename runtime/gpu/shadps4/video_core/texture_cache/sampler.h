@@ -30,10 +30,18 @@ public:
         return *handle;
     }
 
+    /// B4S M2 (bbport_desc_cache.h): the creation serial, BbDescCache::NextSerial(). Samplers are
+    /// garbage-collected (TextureCache), so a freed sampler's handle value can come back for another:
+    /// the descriptor-set cache keys on this, not on the handle.
+    u64 Serial() const noexcept {
+        return serial;
+    }
+
     size_t lru_id{};
 
 private:
     vk::UniqueSampler handle;
+    u64 serial{};
 };
 
 } // namespace VideoCore

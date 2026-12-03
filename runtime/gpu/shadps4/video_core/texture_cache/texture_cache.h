@@ -216,9 +216,11 @@ public:
 
     /// Retrieves the sampler that matches the provided S# descriptor.
     /// extra_lod_bias: bbport, added to the S#'s bias (reduced scene rendering).
+    /// B4S M2: `serial` (when given) receives the sampler's creation serial (Sampler::Serial).
     [[nodiscard]] vk::Sampler GetSampler(const AmdGpu::Sampler& sampler,
                                          AmdGpu::BorderColorBuffer border_color_base,
-                                         bool is_depth, float extra_lod_bias = 0.0f);
+                                         bool is_depth, float extra_lod_bias = 0.0f,
+                                         u64* serial = nullptr);
 
     /// B4S: the garbage collection tick (one per guest submission; samplers and images are only
     /// destroyed in RunGarbageCollector, which ends the tick). A sampler GetSampler returned at

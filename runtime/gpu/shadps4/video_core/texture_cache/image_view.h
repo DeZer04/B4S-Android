@@ -60,6 +60,9 @@ struct ImageView {
 
     ImageViewInfo info;
     vk::UniqueImageView image_view;
+    /// B4S M2 (bbport_desc_cache.h): this view's creation serial, BbDescCache::NextSerial() (0: none,
+    /// the view was not made): the descriptor-set cache keys on it, never on the reusable handle.
+    u64 serial = 0;
 };
 
 } // namespace VideoCore
