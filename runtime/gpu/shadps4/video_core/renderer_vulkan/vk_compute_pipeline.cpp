@@ -1,6 +1,11 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <thread>
 #include <boost/container/small_vector.hpp>
 
 #include "common/serdes.h"
@@ -10,6 +15,15 @@
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 
 namespace Vulkan {
+
+// B4S, 2026-12-03: how often a failed pipeline creation is tried again (B4S_PIPELINE_RETRY, 0-10).
+static u32 PipelineCreateRetries() {
+    static const u32 retries = [] {
+        const char* env = std::getenv("B4S_PIPELINE_RETRY");
+        return env && *env ? std::min<u32>(u32(std::strtoul(env, nullptr, 10)), 10u) : 10u;
+    }();
+    return retries;
+}
 
 ComputePipeline::ComputePipeline(const Instance& instance, Scheduler& scheduler,
                                  DescriptorHeap& desc_heap, const Shader::Profile& profile,
@@ -109,6 +123,21 @@ ComputePipeline::ComputePipeline(const Instance& instance, Scheduler& scheduler,
     };
     auto [pipeline_result, pipe] =
         instance.GetDevice().createComputePipelineUnique(pipeline_cache, compute_pipeline_ci);
+    // B4S, 2026-12-03: a failed creation is tried again, from razzconnect/basara4-native-pc (Razz),
+    // commit 2101b12 (its fix cb954c2), GPL-2.0-or-later; as in vk_graphics_pipeline.cpp.
+    for (u32 retry = 0; !preloading && pipeline_result != vk::Result::eSuccess &&
+                        retry < PipelineCreateRetries();
+         ++retry) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        auto retry_res = instance.GetDevice().createComputePipelineUnique(
+            retry < 5 ? pipeline_cache : vk::PipelineCache{}, compute_pipeline_ci);
+        pipeline_result = retry_res.result;
+        pipe = std::move(retry_res.value);
+        if (pipeline_result == vk::Result::eSuccess) {
+            std::fprintf(stderr, "[PIPELINE RETRY] compute %s: built on retry %u\n",
+                         debug_str.c_str(), retry + 1);
+        }
+    }
     if (preloading && pipeline_result != vk::Result::eSuccess) {
         // engine: a pipeline from the cache the driver rejects is a damaged cache entry: the
         // cache is rebuilt (PipelineCache::WarmUp) instead of stopping the game at every start.

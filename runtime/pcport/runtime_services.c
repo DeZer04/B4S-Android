@@ -259,19 +259,68 @@ static int32_t dialog_term(int i) {
     fprintf(stderr, "[Dialog] %sTerminate() -> 0 (status=0 NONE)\n", dialogs[i].name); fflush(stderr);
     return 0;
 }
+/* B4S, 2026-12-03: progress bar semantics, from razzconnect/basara4-native-pc (Razz), commit 2101b12,
+ * GPL-2.0-or-later, with B4S_DIALOG_PROGRESS=1 (unset: every dialog finishes at once, as above). A
+ * progress bar (MsgDialog mode 2, SaveDataDialog mode 5) runs until the game closes it, then finishes;
+ * Close and the progress calls on a dialog that is not running return NOT_RUNNING, GetResult before
+ * the end NOT_FINISHED, and the MsgDialog result carries its mode. The mode is logged either way. */
+#define DIALOG_RUNNING 2
+#define DIALOG_FINISHED 3
+#define DIALOG_NOT_FINISHED ((int32_t)0x80B80005)
+#define DIALOG_PARAM_INVALID ((int32_t)0x80B8000A)
+#define DIALOG_NOT_RUNNING ((int32_t)0x80B8000B)
+static int dialog_progress_on(void) {
+    static int on=-1;
+    if (on<0) { const char *e=getenv("B4S_DIALOG_PROGRESS"); on=e && e[0]=='1'; }
+    return on;
+}
+static int32_t dialog_open_mode(int i, uint32_t mode, uint32_t progress_mode) {
+    fprintf(stderr, "[Dialog] %sOpen(mode=%u)\n", dialogs[i].name, mode); fflush(stderr);
+    if (!dialog_progress_on() || mode!=progress_mode) return dialog_open(i);
+    dialogs[i].initialized=1; dialogs[i].status=DIALOG_RUNNING;
+    fprintf(stderr, "[Dialog] %sOpen() -> 0 (progress bar, status=2 RUNNING until Close)\n", dialogs[i].name); fflush(stderr);
+    return 0;
+}
+static int32_t dialog_close_mode(int i) {
+    if (!dialog_progress_on()) return dialog_close(i);
+    if (dialogs[i].status!=DIALOG_RUNNING) return DIALOG_NOT_RUNNING;
+    dialogs[i].status=DIALOG_FINISHED;
+    fprintf(stderr, "[Dialog] %sClose() -> 0 (status=3 FINISHED)\n", dialogs[i].name); fflush(stderr);
+    return 0;
+}
+static int32_t dialog_progress(int i, uint32_t target) {
+    if (!dialog_progress_on()) return 0;
+    if (dialogs[i].status!=DIALOG_RUNNING) return DIALOG_NOT_RUNNING;
+    return target ? DIALOG_PARAM_INVALID : 0; /* the default bar is the only one */
+}
+static int32_t dialog_unfinished(int i) {
+    return dialog_progress_on() && dialogs[i].status!=DIALOG_FINISHED ? DIALOG_NOT_FINISHED : 0;
+}
 #define DIALOG(tag,i) \
     static ABI int32_t tag##_init(void) { return dialog_init(i); } \
     static ABI int32_t tag##_open(const void *p) { (void)p; return dialog_open(i); } \
     static ABI int32_t tag##_status(void) { return dialog_status(i); } \
     static ABI __attribute__((unused)) int32_t tag##_close(void) { return dialog_close(i); } \
     static ABI int32_t tag##_term(void) { return dialog_term(i); }
-DIALOG(msg,1) DIALOG(profile,3) DIALOG(commerce,4) DIALOG(webbrowser,6) DIALOG(invitation,7) DIALOG(error,8)
+DIALOG(profile,3) DIALOG(commerce,4) DIALOG(webbrowser,6) DIALOG(invitation,7) DIALOG(error,8)
+/* OrbisMsgDialogParam: BaseParam (48), size @48, mode @56 (1 user message, 2 progress bar, 3 system). */
+static uint32_t msg_mode;
+static ABI int32_t msg_init(void) { return dialog_init(1); }
+static ABI int32_t msg_open(const void *p) {
+    msg_mode=0;
+    if (p) memcpy(&msg_mode,(const char *)p+56,sizeof(msg_mode));
+    return dialog_open_mode(1,msg_mode,2);
+}
+static ABI int32_t msg_status(void) { return dialog_status(1); }
+static ABI int32_t msg_close(void) { return dialog_close_mode(1); }
+static ABI int32_t msg_term(void) { return dialog_term(1); }
+static ABI int32_t msg_progress(uint32_t target, uint32_t value) { (void)value; return dialog_progress(1,target); }
 static int32_t save_last_mode=1;
 static char save_last_dirname[32]="BASARA4S";
 static ABI int32_t save_init(void) { return dialog_init(2); }
 static ABI int32_t save_open(const void *p) {
+    int32_t mode=0;
     if (p) {
-        int32_t mode=0;
         memcpy(&mode,(const char *)p+0x34,sizeof(mode));
         if (mode) save_last_mode=mode;
         const char *const *items=NULL;
@@ -284,12 +333,14 @@ static ABI int32_t save_open(const void *p) {
             }
         }
     }
-    return dialog_open(2);
+    return dialog_open_mode(2,(uint32_t)mode,5);
 }
 static ABI int32_t save_status(void) { return dialog_status(2); }
 static ABI int32_t save_term(void) { return dialog_term(2); }
-static ABI int32_t save_close(const void *p) { (void)p; return dialog_close(2); }
+static ABI int32_t save_close(const void *p) { (void)p; return dialog_close_mode(2); }
+static ABI int32_t save_progress(uint32_t target, uint32_t rate) { (void)rate; return dialog_progress(2,target); }
 static ABI int32_t save_result(void *r) {
+    if (dialog_unfinished(2)) return DIALOG_NOT_FINISHED;
     if (!r) return (int32_t)0x80B80001;
     int32_t mode=save_last_mode ? save_last_mode : 1;
     int32_t res_ok=0; /* ORBIS_COMMON_DIALOG_RESULT_OK */
@@ -315,7 +366,9 @@ static ABI int32_t profile_result(void *result) { if (result) memset(result,0,4)
  * button 1 (OK/Yes). OrbisMsgDialogResult: mode, result, buttonId, reserved[32]. */
 typedef struct { int32_t mode, result, button; char reserved[32]; } MsgDialogResult;
 static ABI int32_t msg_result(MsgDialogResult *r) {
+    if (dialog_unfinished(1)) return DIALOG_NOT_FINISHED;
     if (!r) return (int32_t)0x80B80001;
+    if (dialog_progress_on()) r->mode=(int32_t)msg_mode; /* B4S: B4S_DIALOG_PROGRESS, see above */
     r->result=0; r->button=1; memset(r->reserved,0,sizeof(r->reserved));
     fprintf(stderr, "[Dialog] sceMsgDialogGetResult() -> result=0, button=1\n"); fflush(stderr);
     return 0;
@@ -914,9 +967,9 @@ static const RuntimeExport exports[]={
     {"sceVoiceInit",ok_void}, {"sceVoiceEnd",ok_void},
     {"sceCommonDialogGetStatus",common_status}, {"sceCommonDialogUpdateStatus",common_status},
     {"sceSaveDataDialogGetStatus",save_status}, {"sceSaveDataDialogGetResult",save_result},
-    {"sceSaveDataDialogClose",save_close}, {"sceSaveDataDialogProgressBarSetValue",ok_void},
+    {"sceSaveDataDialogClose",save_close}, {"sceSaveDataDialogProgressBarSetValue",save_progress},
     {"sceMsgDialogClose",msg_close}, {"sceMsgDialogGetStatus",msg_status},
-    {"sceMsgDialogProgressBarInc",ok_void}, {"sceMsgDialogProgressBarSetValue",ok_void},
+    {"sceMsgDialogProgressBarInc",msg_progress}, {"sceMsgDialogProgressBarSetValue",msg_progress},
     {"sceErrorDialogInitialize",error_init}, {"sceErrorDialogOpen",error_open},
     {"sceErrorDialogUpdateStatus",error_status}, {"sceErrorDialogGetStatus",error_status},
     {"sceErrorDialogTerminate",error_term}, {"sceErrorDialogClose",ok_void},

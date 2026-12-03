@@ -271,3 +271,25 @@ view when FindImage ends up creating a new image), #4, #2 behind `B4S_NGS2=graph
 FX callbacks through `B4S_GUEST_CALL1`, buffered log in app-private storage via `B4S_NGS2_LOG=1`, channel-only
 clears), the unused waveform read in `ngs2_parse_file` dropped, and `NOTICE.md`. #5's WAV capture is left out.
 Phone tests: `docs/phone-test-plan.md` §6.
+
+## 10. Stability pass (2026-12-03)
+
+Razz's `main` has no commits after `2101b12` (checked with `git fetch` on 2026-12-03). The owner's decision: keep
+the krixsan-derived base and take Razz's fixes into it. Razz's fix commits, checked against our tree:
+
+| Razz commit | Fix | In our tree? | Action |
+|---|---|---|---|
+| `a95093b`, `cb954c2` | Pipeline creation tried again after a driver failure (out of host memory, a rejected cache) | No: a failed pipeline skipped its draws | **Ported (#9):** up to 10 more tries 20 ms apart, the last 5 without the pipeline cache, graphics and compute, not for pipelines preloaded from the disk cache (those already rebuild the cache). On by default; `B4S_PIPELINE_RETRY=0..10` |
+| (dialog code at `2101b12`) | Progress-bar dialogs stay RUNNING until Close, GetResult NOT_FINISHED before that, MsgDialog result carries its mode | No | **Ported (#6)** behind `B4S_DIALOG_PROGRESS=1` (off: every dialog still finishes at once). The dialog mode is logged either way |
+| `4ad90c4`, `3cd8880` | Texture cache: colour view of a depth image, mip expansion in the cutscene bloom/DoF chain | Yes: krixsan's `texture_cache.cpp` already has the depth-mismatch recreate and the fresh colour image | none |
+| `3e2a466` | FindImage overlap order | Yes (#3, 2026-12-01) | none |
+| `94ba6d1` | CopyImage clamp | Yes (#4); the rest of that commit is Windows fullscreen, 4K and FSR | none |
+| `15b0288` | GPU-written texels kept across 1D/2D pool reuse | No: needs SpartanPort's alias-copy infrastructure (#8) | Not ported; only on a symptom (dark or wrong ulti effects, a Turnip fault on a 1D view) |
+| `a76b1b9` | "fix-crashes": Windows stack-failure minidump hook; DLC folder found by `CONTENT_ID` | Crash part is Windows-only; krixsan already matches DLC folders by `CONTENT_ID` | none |
+| `f03de36`, `9f95bda` | Stage-EX stub crash, stage selector fallback | Superseded in Razz by the text parser guard (#7); krixsan's font-canary patch covers the same parser | Not ported; only on a symptom |
+| `9c8a50c`, `95cfdae`, `16b7437` | Windows commit limits, pool sizes, 8 GB RAM / iGPU fallbacks | Windows memory model | none |
+
+Built into libmain `a0577a59` (shared tree, 0 warnings). Nothing run on a phone yet. Phone checks: the log line
+`[PIPELINE RETRY] … built on retry N` appears only when a driver failed a pipeline (watch the Qualcomm driver on
+the 8 Elite); with `B4S_DIALOG_PROGRESS=1`, the save and load dialogs must still close and the game must not wait at
+a progress bar.

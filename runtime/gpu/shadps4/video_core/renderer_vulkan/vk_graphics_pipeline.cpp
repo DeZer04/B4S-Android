@@ -3,7 +3,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <thread>
 #include <utility>
 #include <boost/container/small_vector.hpp>
 
@@ -30,6 +33,15 @@ static constexpr std::array LogicalStageToStageBit = {
     vk::ShaderStageFlagBits::eGeometry,
     vk::ShaderStageFlagBits::eCompute,
 };
+
+// B4S, 2026-12-03: how often a failed pipeline creation is tried again (B4S_PIPELINE_RETRY, 0-10).
+static u32 PipelineCreateRetries() {
+    static const u32 retries = [] {
+        const char* env = std::getenv("B4S_PIPELINE_RETRY");
+        return env && *env ? std::min<u32>(u32(std::strtoul(env, nullptr, 10)), 10u) : 10u;
+    }();
+    return retries;
+}
 
 GraphicsPipeline::GraphicsPipeline(
     const Instance& instance, Scheduler& scheduler, DescriptorHeap& desc_heap,
@@ -430,6 +442,23 @@ GraphicsPipeline::GraphicsPipeline(
 
     auto [pipeline_result, pipe] =
         device.createGraphicsPipelineUnique(pipeline_cache, pipeline_info);
+    // B4S, 2026-12-03: a failed creation is tried again, from razzconnect/basara4-native-pc (Razz),
+    // commit 2101b12 (its fixes a95093b, cb954c2), GPL-2.0-or-later: up to 10 more tries 20 ms apart,
+    // the last 5 without the pipeline cache (a driver briefly out of memory, or a cache it rejects).
+    // Not for a pipeline preloaded from the disk cache (rebuilt below). B4S_PIPELINE_RETRY=0: off.
+    for (u32 retry = 0; !preloading && pipeline_result != vk::Result::eSuccess &&
+                        retry < PipelineCreateRetries();
+         ++retry) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        auto retry_res = device.createGraphicsPipelineUnique(
+            retry < 5 ? pipeline_cache : vk::PipelineCache{}, pipeline_info);
+        pipeline_result = retry_res.result;
+        pipe = std::move(retry_res.value);
+        if (pipeline_result == vk::Result::eSuccess) {
+            std::fprintf(stderr, "[PIPELINE RETRY] graphics %s: built on retry %u\n",
+                         debug_str.c_str(), retry + 1);
+        }
+    }
     if (preloading && pipeline_result != vk::Result::eSuccess) {
         // engine: a pipeline from the cache the driver rejects is a damaged cache entry: the
         // cache is rebuilt (PipelineCache::WarmUp) instead of stopping the game at every start.
