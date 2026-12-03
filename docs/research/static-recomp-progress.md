@@ -1,25 +1,28 @@
 # Progres rekompilasi statis — B4S-Android
 
-**Branch:** `static-recomp` · **Diperbarui:** 2 Desember 2026, 16:10 WIB
+**Branch:** `static-recomp` · **Diperbarui:** 3 Desember 2026, 08:00 WIB
 **Tracker langsung:** https://claude.ai/artifact/4EqGu3ZHDj6jnCnHCxg4oo
 **Rencana:** [static-recomp-plan.md](static-recomp-plan.md) · **Sensus:** [static-recomp-census.md](static-recomp-census.md) · **Jembatan:** [recomp-bridge.md](recomp-bridge.md)
 
 Tujuan: kode x86-64 game (eboot PS4, MT Framework) berjalan sebagai kode ARM64 hasil kompilasi, bukan lewat JIT
 FEX. FEX tetap jadi cadangan untuk yang belum diterjemahkan, jadi pekerjaannya bisa bertahap. Hasil terjemahan
-adalah turunan kode game: dibuat dari eboot milik pemain sendiri, tidak masuk repo dan tidak masuk APK.
+tidak masuk repo. Atas keputusan pemilik proyek, modul arm64-nya dibundel di APK sebagai `librecomp.so` (seperti
+Utage); data game tetap tidak ikut dan tester memakai file `.pkg` mereka sendiri.
 
 ## Ringkasan
 
-**Progres keseluruhan: ~62%** (persentase berbobot: tiap target punya bobot sesuai perkiraan beratnya, total 100).
+**Progres keseluruhan rekompilasi statis: ~85%** (persentase berbobot: tiap target punya bobot sesuai perkiraan
+beratnya, total 100). Untuk seluruh port (termasuk jalur GPU dan Vulkan native) perkiraannya ~60%; lihat bagian
+3 Desember di bawah.
 
 | Fase | Bobot | Progres | Isi |
 |---|---:|---:|---|
-| R0 — sensus, kontrak, lifter | 20 | ~97% | sensus ✓, kontrak ✓, lifter v5 selesai (sisa: x87 di modul tertaut) |
-| R1 — uji diferensial | 10 | 85% | seluruh program (all5): 33.803 lolos, 18 gagal (17 x87 setelah escape), 99,9% |
+| R0 — sensus, kontrak, lifter | 20 | ~97% | sensus ✓, kontrak ✓ (ABI 3), lifter v7 |
+| R1 — uji diferensial | 10 | 95% | all7f: 0 gagal di difftest |
 | R2 — jembatan runtime | 10 | 100% | jalan di HP |
-| R2 — uji HP pertama | 10 | 90% | uji asap lulus, 0 SIGBUS, A/B battle 3 ronde selesai (lihat di bawah) |
-| R3 — pohon panggilan sampai seluruh program | 35 | 45% | all6b (51.345 fungsi, ABI 3) jalan di HP, dibundel di APK; tinggal 2 fungsi label + optimasi |
-| R4 — terjemahan di HP tester | 15 | 0% | belum mulai |
+| R2 — uji HP pertama | 10 | 100% | uji asap, A/B battle, sesi pemilik native vs FEX |
+| R3 — pohon panggilan sampai seluruh program | 35 | 65% | all6c (stabil) dibundel di APK tester; all7 (tanpa flag di batas panggilan, 13% lebih kecil) crash sekali di battle, varian diagnosis all7e/e2/f siap |
+| R4 — kode native di HP tester | 15 | 100% | diganti: modul dibundel di APK sejak launcher 0.1.0, tanpa terjemahan di HP |
 
 ## Angka utama
 
@@ -123,14 +126,37 @@ Dimainkan langsung oleh pemilik: Free Battle Osaka, bos 1, satu sesi native lalu
 - Pembatas sekarang jalur GPU: penerjemahan PM4 di GpuComm (~16,7 µs × 800–1.700 draw per frame), recorder,
   dan beban GPU (shadow 2048²).
 
+## Jalur GPU, perbaikan visual, Vulkan native (3 Desember 2026)
+
+Semua sesi dimainkan langsung oleh pemilik di Poco X6 (Free Battle Osaka, modul all6c). Angka fps diambil dari
+baris `GPU stats` dengan ≥ 600 draw.
+
+**Membandingkan sesi:** pakai siklus CPU per draw (µs/draw × batas clock core besar di baris perf). Selisih fps
+antar sesi pagi ini ternyata datang dari batas clock (2,05 vs 2,35 GHz) dan isi adegan, bukan dari toggle TBR /
+recorder; per siklus, toggle-toggle itu netral sampai ~5% lebih hemat.
+
+| Percobaan | Hasil |
+|---|---|
+| `BB_EARLY_SUBMIT=150` | tidak menaikkan fps: recorder menghabiskan 2,9 → 8,6 ms/frame untuk submit, GPU menunggu salinan 17% → 34% |
+| `PoolSmallCopies` (toggle 524288, A/B bergantian tiap 30 detik dalam satu sesi) | recorder 26,8 → 6,7 ms/frame, GPU menunggu salinan 17% → 2%, **+1,9–2,3 fps di adegan ramai** (1000–1800+ draw) |
+| `B4S_SHADER_NANSAFE=1` (semantik NaN GCN: legacy mac/mad, rsq_clamp, min/max/clamp) | **bintik hitam di rambut Hanbei hilang** (dikonfirmasi pemilik) |
+| `B4S_FLOOR_BIAS=depthonly` (depth bias minimum hanya di pass depth saja) | **kedipan rumput dan background layar persiapan hilang** (dikonfirmasi pemilik) |
+| `B4S_NDRAW_NATIVE=1` (post-process layar penuh digambar dari objek game) | cocok 100% dengan jalur PM4, sampai ~96 draw/frame native; crash dua kali di awal battle (objek scene basi di `Walk::RtSet`); dev9 menambah pemulihan fault + jeda native setelah pergantian adegan, belum dites |
+
+- Pembatas sekarang: thread GPU (decode PM4, ~19 µs/draw × ~1.300 draw) dan present di Turnip (~19 ms).
+- Loading masuk battle dengan cache shader baru: 3,9 detik, 3,3 detik di antaranya kompilasi 204 pipeline; baca
+  file hanya 22 ms. Jeda awal battle dengan cache hangat ~0,6–0,75 detik, sebagian besar waktu kernel untuk alokasi
+  gambar (sedang dikerjakan GPU).
+- Porsi native saat ini: ≤ ~10% draw (kelas post-process); 87% draw adalah model ber-indeks yang masih lewat PM4.
+
 ## Berikutnya
 
-1. Modul seluruh program (all5, ~48 ribu fungsi) di-build di rn4qsla (LIFT), uji diferensial all5 (TEST).
-2. A/B di HP: seluruh program native vs FEX, dengan jumlah perpindahan native ↔ FEX sebagai ukuran utama.
-3. Perpindahan yang tersisa diperkecil (fungsi yang dikecualikan ditangani di sisi native, perpindahan lebih
-   murah).
-4. Karena fps dibatasi jalur GPU, kenaikan fps butuh pekerjaan di GpuComm/PM4 dan `nDraw` → Vulkan native;
-   rekompilasi statis memberi CPU yang lebih ringan sebagai fondasinya.
+1. NANSAFE dan FLOOR_BIAS=depthonly jadi default (LIFT, GPU), termasuk jalur Prepare shader; ukur biayanya di HP.
+2. Uji ulang Vulkan native dengan dev9; lalu M2: cache descriptor + susunan slot API (DRAW).
+3. Jeda awal battle: pakai ulang alokasi gambar besar (GPU); pengukuran transisi dengan cache hangat.
+4. PoolSmallCopies + `BB_COPY_INLINE` sebagai kandidat default; `BB_EARLY_SUBMIT` dicoba lagi setelah salinan murah.
+5. all7: cari penyebab crash g_22690 dengan all7f + `B4S_DIAG_22690=1`, lalu modul all7 untuk tester.
+6. Rilis tester 0.1.3 dengan perbaikan visual sebagai default.
 
 ## Catatan penting
 
@@ -150,3 +176,12 @@ Dimainkan langsung oleh pemilik: Free Battle Osaka, bos 1, satu sesi native lalu
 | `52eeddf` | Jembatan v2 (libc HP, nama export, modul sadar patch) |
 | `36fdbcf` | A/B battle dan perbaikan rute bench |
 | `1e8909b` | Kontrak ABI 2: state x87 |
+| `f451ac4`, `9f5bc99`, `8e8e84c` | Kontrak ABI 3 (escape dilanjutkan di FEX), jembatan R3, export opsional |
+| `a2977f1`, `7d552b5` | Kode game hasil rekompilasi dibundel di APK |
+| `d0ca504`, `2a2f23e`, `b150612` | Difftest seluruh program, lifter v6 (x87 tiruan, ABI 3), lifter v7 |
+| `c883540`, `2e18848`, `9063b9e` | Launcher tester 0.1.0–0.1.2 |
+| `70d1c2d` | Lifter: fxsave dan segmen native (getcontext), helper Prepare shader, diagnosis 0x22690 |
+| `843da83`, `e455785`, `6ae44be` | Jalur GPU: present di luar kunci submit, salinan lebih murah, salinan kecil saat decode |
+| `220b5bd`, `0b60b44`, `59e7370`, `36f2c02` | nDraw native M1: replay post-process, perbaikan shadow, pengaman walk |
+| `45654e9`, `a43bd4e` | Penerjemah shader: susunan slot API (M2), semantik NaN GCN, invariance posisi |
+| `02e0861` | Bench HP: rute menu tahan fps rendah, pengukuran present |
