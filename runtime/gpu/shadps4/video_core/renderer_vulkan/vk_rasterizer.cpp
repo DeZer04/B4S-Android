@@ -4913,18 +4913,52 @@ void Rasterizer::UpdateDepthStencilState() const {
                                      regs.depth_buffer.DepthValid() &&
                                      regs.depth_control.depth_write_enable &&
                                      !regs.depth_render_control.depth_clear_enable;
-    // B4S, 2026-12-02: B4S_FLOOR_BIAS=depthonly keeps the enforced floor to depth-only passes (the
-    // shadow maps); colour passes keep the guest's own polygon offset. Test for doors and building
-    // details flickering against their walls on the Poco X6 (Turnip), present before this round.
-    static const bool floor_depth_only = [] {
+    // B4S, 2026-12-03: which passes get the enforced floor (B4S_FLOOR_BIAS):
+    //   shadow (default): depth-only passes, and depth-writing passes into a square depth target:
+    //     the shadow maps (512x512), into which the character casters draw with a colour target
+    //     still bound (see above). Main-view passes (960x540, 1920x1080) keep the guest's own
+    //     offset: the floor there, then their EQUAL/LEQUAL passes without it, flickered (grass,
+    //     the battle preparation screen's background; LIFT, dev8 with depthonly: gone).
+    //   depthonly: depth-only passes only (dev8, confirmed on the phone; character casters with a
+    //     colour target bound lose the floor).
+    //   all: every depth-writing pass (before 2026-12-03).
+    enum class FloorMode { Shadow, DepthOnly, All };
+    static const FloorMode floor_mode = [] {
         const char* env = std::getenv("B4S_FLOOR_BIAS");
-        const bool on = env && std::string_view{env} == "depthonly";
-        if (on) {
-            std::printf("GPU: enforced depth bias floor on depth-only passes only (B4S_FLOOR_BIAS)\n");
-        }
-        return on;
+        const std::string_view value = env ? env : "";
+        const FloorMode mode = value == "all"         ? FloorMode::All
+                               : value == "depthonly" ? FloorMode::DepthOnly
+                                                      : FloorMode::Shadow;
+        std::printf("GPU: enforced depth bias floor on %s (B4S_FLOOR_BIAS=%s)\n",
+                    mode == FloorMode::All         ? "every depth-writing pass"
+                    : mode == FloorMode::DepthOnly ? "depth-only passes"
+                                                   : "depth-only passes and square depth targets",
+                    mode == FloorMode::All ? "all" : mode == FloorMode::DepthOnly ? "depthonly" : "shadow");
+        return mode;
     }();
-    const bool shadow_like = is_depth_only || (depth_write_enabled && !floor_depth_only);
+    const bool square_target = regs.depth_buffer.DepthValid() &&
+                               regs.depth_buffer.Pitch() == regs.depth_buffer.Height();
+    const bool shadow_like =
+        is_depth_only ||
+        (depth_write_enabled &&
+         (floor_mode == FloorMode::All || (floor_mode == FloorMode::Shadow && square_target)));
+    // Which square targets got it through a colour-bound pass (once per size: proof for the log).
+    if (shadow_like && !is_depth_only && floor_mode == FloorMode::Shadow) {
+        static std::array<u32, 8> told{};
+        const u32 key = regs.depth_buffer.Pitch() << 16 | regs.depth_buffer.Height();
+        for (auto& slot : told) {
+            if (slot == key) {
+                break;
+            }
+            if (slot == 0) {
+                slot = key;
+                std::printf("GPU: depth bias floor on a %ux%u depth target with a colour target "
+                            "bound (B4S_FLOOR_BIAS=shadow)\n",
+                            regs.depth_buffer.Pitch(), regs.depth_buffer.Height());
+                break;
+            }
+        }
+    }
     const bool depth_bias_enabled = polygon_offset || shadow_like;
     dynamic_state.SetDepthBiasEnabled(depth_bias_enabled);
     if (depth_bias_enabled) {

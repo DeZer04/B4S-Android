@@ -3,7 +3,12 @@
 
 #include "bbport_toggles.h"
 #include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <mutex>
 #include <ranges>
+#include <vector>
 #include "common/assert.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
@@ -85,20 +90,258 @@ static vk::FormatFeatureFlags2 FormatFeatureFlags(const vk::ImageUsageFlags usag
     return feature_flags;
 }
 
-UniqueImage::~UniqueImage() {
-    if (image) {
-        BbStats::vk_image_bytes.fetch_sub(size_bytes, std::memory_order_relaxed);
-        vmaDestroyImage(allocator, image, allocation);
+namespace {
+// B4S BB_IMAGE_REUSE_MB=<MB> (default 0: off), BB_IMAGE_REUSE_S=<seconds> (default 20): the memory of
+// an image with memory of its own (BB_VMA_DEDICATED_MB, 4 MB and up) is not given back to the driver
+// when the image is freed, but parked for up to that long (at most that many MB in all), and a new
+// image of the same memory type and the same size or up to a quarter smaller is bound to it. On the
+// X6 (KGSL) new memory is allocated, zeroed and mapped by the kernel: images made at a battle start
+// cost the GPU thread ~54 ms of kernel time for 57 ms of image creation (dev8 frame gap,
+// 2026-12-03). The images are made unbound (vkCreateImage) and their memory taken without the
+// dedicated-allocation link to one image (vmaAllocateMemory), so it can be bound to another later;
+// an image whose driver requires a dedicated allocation takes the usual path. Parked memory is only
+// freed or reused after the image is destroyed, which already happens once the GPU is done with it.
+class ImageMemoryReuse {
+public:
+    static ImageMemoryReuse& Get() {
+        static ImageMemoryReuse reuse;
+        return reuse;
+    }
+
+    bool Enabled() const {
+        return cap_bytes != 0;
+    }
+
+    /// Parked memory for an image of `size` whose memory types are `type_bits`, or null.
+    VmaAllocation Take(u32 type_bits, VkDeviceSize size, u32& type, VkDeviceSize& taken_size) {
+        std::scoped_lock lk{mutex};
+        const auto now = Clock::now();
+        ExpireLocked(now);
+        size_t best = entries.size();
+        for (size_t i = 0; i < entries.size(); ++i) {
+            const auto& e = entries[i];
+            if (!((type_bits >> e.type) & 1) || e.size < size || e.size > size + size / 4) {
+                continue;
+            }
+            if (best == entries.size() || e.size < entries[best].size) {
+                best = i;
+            }
+        }
+        if (best == entries.size()) {
+            ++missed;
+            missed_bytes += size;
+            ReportLocked(now);
+            return nullptr;
+        }
+        const Entry entry = entries[best];
+        entries.erase(entries.begin() + best);
+        parked_bytes -= entry.size;
+        parked_count.store(entries.size(), std::memory_order_relaxed);
+        ++reused;
+        reused_bytes += entry.size;
+        type = entry.type;
+        taken_size = entry.size;
+        ReportLocked(now);
+        return entry.allocation;
+    }
+
+    /// Memory of a destroyed image: parked, or freed when it does not fit.
+    void Park(VmaAllocator allocator, VmaAllocation allocation, VkDeviceSize size, u32 type) {
+        std::scoped_lock lk{mutex};
+        const auto now = Clock::now();
+        ExpireLocked(now);
+        if (size > cap_bytes) {
+            vmaFreeMemory(allocator, allocation);
+            ++freed;
+            freed_bytes += size;
+            return;
+        }
+        while (!entries.empty() && parked_bytes + size > cap_bytes) {
+            FreeLocked(0, evicted, evicted_bytes);
+        }
+        entries.push_back({allocator, allocation, size, type, now});
+        parked_bytes += size;
+        parked_count.store(entries.size(), std::memory_order_relaxed);
+        ReportLocked(now);
+    }
+
+    /// New memory made for a reusable image (it will be parked when the image goes).
+    void NoteNew(VkDeviceSize size) {
+        std::scoped_lock lk{mutex};
+        ++created;
+        created_bytes += size;
+    }
+
+    void Expire() {
+        if (parked_count.load(std::memory_order_relaxed) == 0) {
+            return;
+        }
+        std::scoped_lock lk{mutex};
+        const auto now = Clock::now();
+        ExpireLocked(now);
+        ReportLocked(now);
+    }
+
+private:
+    using Clock = std::chrono::steady_clock;
+    struct Entry {
+        VmaAllocator allocator;
+        VmaAllocation allocation;
+        VkDeviceSize size;
+        u32 type;
+        Clock::time_point parked;
+    };
+
+    ImageMemoryReuse() {
+        const char* mb = std::getenv("BB_IMAGE_REUSE_MB");
+        cap_bytes = VkDeviceSize(mb && mb[0] ? std::strtoull(mb, nullptr, 10) : 0) << 20;
+        const char* seconds = std::getenv("BB_IMAGE_REUSE_S");
+        keep = std::chrono::seconds(seconds && seconds[0] ? std::strtoul(seconds, nullptr, 10) : 20);
+        if (cap_bytes) {
+            std::printf("GPU: BB_IMAGE_REUSE_MB=%llu: the memory of freed images with memory of "
+                        "their own is kept up to %lld s for new images (BB_IMAGE_REUSE_S)\n",
+                        static_cast<unsigned long long>(cap_bytes >> 20),
+                        static_cast<long long>(keep.count()));
+        }
+    }
+
+    void FreeLocked(size_t i, u64& count, u64& bytes) {
+        const Entry e = entries[i];
+        entries.erase(entries.begin() + i);
+        parked_bytes -= e.size;
+        parked_count.store(entries.size(), std::memory_order_relaxed);
+        vmaFreeMemory(e.allocator, e.allocation);
+        ++count;
+        bytes += e.size;
+    }
+
+    void ExpireLocked(Clock::time_point now) {
+        while (!entries.empty() && now - entries.front().parked > keep) {
+            FreeLocked(0, expired, expired_bytes);
+        }
+    }
+
+    /// Every 5 s with BB_FRAME_STATS: "Image memory reuse:" (the reuse rate).
+    void ReportLocked(Clock::time_point now) {
+        if (!BbStats::enabled || now - since < std::chrono::seconds(5)) {
+            return;
+        }
+        since = now;
+        const u64 device_alloc = BbStats::device_alloc_bytes.load(std::memory_order_relaxed);
+        const double mb = 1.0 / (1 << 20);
+        const u64 asked = reused + missed;
+        std::printf("Image memory reuse (BB_IMAGE_REUSE_MB): %llu of %llu images with memory of their "
+                    "own took parked memory (%.1f MB; %.0f%%), %llu got new (%.1f MB); parked now "
+                    "%zu (%.1f MB); freed after %lld s %llu (%.1f MB), for room %llu (%.1f MB), "
+                    "too big %llu; all new device memory in the window %.1f MB\n",
+                    static_cast<unsigned long long>(reused), static_cast<unsigned long long>(asked),
+                    reused_bytes * mb, asked ? 100.0 * double(reused) / double(asked) : 0.0,
+                    static_cast<unsigned long long>(created), created_bytes * mb, entries.size(),
+                    parked_bytes * mb, static_cast<long long>(keep.count()),
+                    static_cast<unsigned long long>(expired), expired_bytes * mb,
+                    static_cast<unsigned long long>(evicted), evicted_bytes * mb,
+                    static_cast<unsigned long long>(freed), (device_alloc - last_device_alloc) * mb);
+        last_device_alloc = device_alloc;
+        reused = reused_bytes = missed = missed_bytes = created = created_bytes = 0;
+        expired = expired_bytes = evicted = evicted_bytes = freed = freed_bytes = 0;
+    }
+
+    std::mutex mutex;
+    std::vector<Entry> entries; ///< oldest first
+    VkDeviceSize parked_bytes = 0;
+    std::atomic<size_t> parked_count{0};
+    VkDeviceSize cap_bytes = 0;
+    std::chrono::seconds keep{20};
+    Clock::time_point since = Clock::now();
+    u64 last_device_alloc = 0;
+    u64 reused = 0, reused_bytes = 0, missed = 0, missed_bytes = 0, created = 0, created_bytes = 0;
+    u64 expired = 0, expired_bytes = 0, evicted = 0, evicted_bytes = 0, freed = 0, freed_bytes = 0;
+};
+} // namespace
+
+void ExpireParkedImageMemory() {
+    auto& reuse = ImageMemoryReuse::Get();
+    if (reuse.Enabled()) {
+        reuse.Expire();
     }
 }
 
-void UniqueImage::Destroy() {
-    if (image) {
-        BbStats::vk_image_bytes.fetch_sub(size_bytes, std::memory_order_relaxed);
-        vmaDestroyImage(allocator, image, allocation);
-        image = vk::Image{};
-        allocation = {};
+void UniqueImage::Release() {
+    if (!image) {
+        return;
     }
+    BbStats::vk_image_bytes.fetch_sub(size_bytes, std::memory_order_relaxed);
+    if (reusable) {
+        device.destroyImage(image);
+        ImageMemoryReuse::Get().Park(allocator, allocation, size_bytes, memory_type);
+    } else {
+        vmaDestroyImage(allocator, image, allocation);
+    }
+    image = vk::Image{};
+    allocation = {};
+    reusable = false;
+}
+
+UniqueImage::~UniqueImage() {
+    Release();
+}
+
+void UniqueImage::Destroy() {
+    Release();
+}
+
+bool UniqueImage::CreateReusable(const vk::ImageCreateInfo& ci) {
+    auto& reuse = ImageMemoryReuse::Get();
+    vk::Image new_image{};
+    if (device.createImage(&ci, nullptr, &new_image) != vk::Result::eSuccess) {
+        return false;
+    }
+    const VkImage raw_image = static_cast<VkImage>(new_image);
+    const vk::ImageMemoryRequirementsInfo2 info{.image = new_image};
+    const auto chain =
+        device.getImageMemoryRequirements2<vk::MemoryRequirements2, vk::MemoryDedicatedRequirements>(
+            info);
+    const auto& requirements = chain.get<vk::MemoryRequirements2>().memoryRequirements;
+    if (chain.get<vk::MemoryDedicatedRequirements>().requiresDedicatedAllocation) {
+        device.destroyImage(new_image);
+        return false;
+    }
+    u32 type = 0;
+    VkDeviceSize size = 0;
+    VmaAllocation memory = reuse.Take(requirements.memoryTypeBits, requirements.size, type, size);
+    const bool reused = memory != nullptr;
+    if (!memory) {
+        const VkMemoryRequirements raw_requirements = static_cast<VkMemoryRequirements>(requirements);
+        const VmaAllocationCreateInfo alloc_ci = {
+            .flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT,
+            .usage = VMA_MEMORY_USAGE_UNKNOWN,
+            .requiredFlags = 0,
+            .preferredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+        };
+        VmaAllocationInfo alloc_info{};
+        if (vmaAllocateMemory(allocator, &raw_requirements, &alloc_ci, &memory, &alloc_info) !=
+            VK_SUCCESS) {
+            device.destroyImage(new_image);
+            return false;
+        }
+        type = alloc_info.memoryType;
+        size = alloc_info.size;
+    }
+    if (vmaBindImageMemory(allocator, memory, raw_image) != VK_SUCCESS) {
+        device.destroyImage(new_image);
+        reuse.Park(allocator, memory, size, type);
+        return false;
+    }
+    if (!reused) {
+        reuse.NoteNew(size);
+    }
+    image = new_image;
+    allocation = memory;
+    size_bytes = size;
+    memory_type = type;
+    reusable = true;
+    BbStats::vk_image_bytes.fetch_add(size_bytes, std::memory_order_relaxed);
+    return true;
 }
 
 bool UniqueImage::Create(const vk::ImageCreateInfo& image_ci, bool allow_failure) {
@@ -119,6 +362,10 @@ bool UniqueImage::Create(const vk::ImageCreateInfo& image_ci, bool allow_failure
         if (dedicated_from != 0 && memory_size >= dedicated_from) {
             dedicated = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
         }
+    }
+    // B4S BB_IMAGE_REUSE_MB: memory of its own from the reuse pool (or new, kept for it later).
+    if (dedicated && device && ImageMemoryReuse::Get().Enabled() && CreateReusable(image_ci)) {
+        return true;
     }
 
     const VkImageCreateInfo image_ci_unsafe = static_cast<VkImageCreateInfo>(image_ci);

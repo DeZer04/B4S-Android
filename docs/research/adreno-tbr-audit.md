@@ -560,3 +560,39 @@ only once it is decoded (the profile's 24.9 ms of "GPU idle between submissions"
 - The TBR counters check a plain flag (no guard load-acquire per call).
 - Copy-ahead coalescing of tiny copies across draws is not done. It needs reset rules at every CP
   write and label; BB_COPY_INLINE removes the same queue items more simply.
+
+## Depth-bias floor on shadow targets only; image memory reuse (2026-12-03, agent GPU; built, not run)
+
+**B4S_FLOOR_BIAS (vk_rasterizer.cpp, UpdateDepthStencilState):**
+- **New default, `shadow`:** the enforced floor (constant 8, slope 4) goes to depth-only passes, and to
+  depth-writing passes into a square depth target: the 512² shadow maps, including the character casters
+  that keep a colour target bound.
+  - Main-view passes (960x540, 1920x1080) keep the guest's own offset. With the floor, they and their
+    later EQUAL/LEQUAL passes, which drew without it, flickered (grass, the battle preparation screen;
+    LIFT's diagnosis, gone with `depthonly` on dev8).
+  - A line "depth bias floor on a WxH depth target with a colour target bound" names each square
+    target that took the floor through a colour-bound pass.
+- **Opt-outs:**
+  - `depthonly`: dev8, confirmed on the phone; the colour-bound casters lose the floor.
+  - `all`: the old behaviour.
+- **Acne:** shadow maps keep the floor as before, so shadow acne should not come back (inferred; check
+  on the phone).
+
+**BB_IMAGE_REUSE_MB=<MB> / BB_IMAGE_REUSE_S=<s> (default off / 20 s; image.cpp UniqueImage):**
+- The memory of a freed image that has memory of its own (BB_VMA_DEDICATED_MB, 4 MB and up) is
+  parked instead of being freed.
+- A new image of the same memory type, and of the same size or up to a quarter smaller, is bound to
+  it. The image is made unbound, and its memory is taken without the link to one image, so it can be
+  bound to another later.
+- An image whose driver requires a dedicated allocation takes the usual path.
+- The texture collector frees memory parked longer than BB_IMAGE_REUSE_S. When the pool is full, the
+  oldest memory goes first.
+- **Proof line every 5 s (BB_FRAME_STATS):** "Image memory reuse":
+  - how many images took parked memory (MB, %), and how many got new memory;
+  - what is parked now;
+  - what was freed after the timeout or for room;
+  - all new device memory in the window (VMA blocks too).
+- **Why:** on KGSL the kernel allocates, zeroes and maps new memory: 54 of 57 ms of image creation at a
+  battle start was kernel time (dev8 frame gap).
+- Images under 4 MB come out of 64 MB VMA blocks. A new block costs the same kernel work.
+  `BB_VMA_DEDICATED_MB=1` puts those images on the reusable path too.

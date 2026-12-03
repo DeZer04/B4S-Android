@@ -1593,6 +1593,7 @@ void TextureCache::NoteVramShort() {
 }
 
 void TextureCache::RunGarbageCollector() {
+    ExpireParkedImageMemory(); // B4S BB_IMAGE_REUSE_MB
     SCOPE_EXIT {
         ++gc_tick;
     };

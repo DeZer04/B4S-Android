@@ -47,10 +47,11 @@ struct UniqueImage {
     UniqueImage& operator=(const UniqueImage&) = delete;
 
     UniqueImage(UniqueImage&& other)
-        : allocator{std::exchange(other.allocator, VK_NULL_HANDLE)},
+        : device{other.device}, allocator{std::exchange(other.allocator, VK_NULL_HANDLE)},
           allocation{std::exchange(other.allocation, VK_NULL_HANDLE)},
           image{std::exchange(other.image, VK_NULL_HANDLE)}, image_ci{std::move(other.image_ci)},
-          size_bytes{std::exchange(other.size_bytes, 0)} {}
+          size_bytes{std::exchange(other.size_bytes, 0)},
+          reusable{std::exchange(other.reusable, false)}, memory_type{other.memory_type} {}
     UniqueImage& operator=(UniqueImage&& other) {
         if (this == &other) return *this;
         Destroy();
@@ -60,6 +61,8 @@ struct UniqueImage {
         allocation = std::exchange(other.allocation, VK_NULL_HANDLE);
         image_ci = std::move(other.image_ci);
         size_bytes = std::exchange(other.size_bytes, 0);
+        reusable = std::exchange(other.reusable, false);
+        memory_type = other.memory_type;
         return *this;
     }
 
@@ -68,6 +71,12 @@ struct UniqueImage {
     bool Create(const vk::ImageCreateInfo& image_ci, bool allow_failure = false);
 
     void Destroy();
+
+    /// B4S BB_IMAGE_REUSE_MB: frees the image; its memory goes back to the reuse pool or the driver.
+    void Release();
+    /// B4S BB_IMAGE_REUSE_MB: an image with memory of its own made from the reuse pool's memory
+    /// (or new memory that can go back to it). False: nothing made, the usual path follows.
+    bool CreateReusable(const vk::ImageCreateInfo& image_ci);
 
     operator vk::Image() const {
         return image;
@@ -84,7 +93,13 @@ public:
     vk::Image image{};
     vk::ImageCreateInfo image_ci{};
     vk::DeviceSize size_bytes{};
+    bool reusable = false; ///< B4S: memory bound by CreateReusable (not vmaCreateImage's)
+    u32 memory_type = 0;   ///< B4S: its memory type (CreateReusable)
 };
+
+/// B4S BB_IMAGE_REUSE_MB: frees reuse-pool memory parked longer than BB_IMAGE_REUSE_S (called once a
+/// frame by the texture collector; cheap when nothing is parked).
+void ExpireParkedImageMemory();
 
 struct Image {
     explicit Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime,
