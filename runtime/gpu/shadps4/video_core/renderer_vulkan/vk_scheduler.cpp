@@ -1688,13 +1688,37 @@ void Scheduler::ReportSubmitStats() {
         const double after = double(s.shown_after_return.exchange(0));
         const double after_ms =
             double(s.shown_after_return_ns.exchange(0)) / 1e6 / std::max(after, 1.0);
-        std::printf("Present: acquire %.2f ms/frame (max %.2f); %.0f%% of presents began with the "
+        // B4S PRESENT: the call alone, VK_SUBOPTIMAL_KHR, recreations and their parts, and
+        // BB_PRESENT_UNLOCKED=2's wait (a present's time above includes its recreation).
+        const double queue_presents = double(s.queue_presents.exchange(0));
+        const double queue_present = ms(s.queue_present_ns);
+        const double max_queue_present = double(s.max_queue_present_ns.exchange(0)) / 1e6;
+        const double suboptimal = double(s.suboptimal.exchange(0));
+        const double recreates = per_frame(s.recreates);
+        const double recreate = ms(s.recreate_ns), recreate_idle = ms(s.recreate_idle_ns),
+                     recreate_create = ms(s.recreate_create_ns),
+                     recreate_destroy = ms(s.recreate_destroy_ns);
+        const double prev_wait = ms(s.prev_wait_ns);
+        static const bool keep_suboptimal = [] {
+            const char* env = std::getenv("BB_PRESENT_SUBOPTIMAL");
+            return env && std::string{env} == "keep";
+        }();
+        std::printf("Present: acquire %.2f ms/frame (max %.2f); vkQueuePresentKHR %.2f ms/frame "
+                    "(max %.2f), VK_SUBOPTIMAL_KHR %.0f%% of them (%s, BB_PRESENT_SUBOPTIMAL=keep); "
+                    "swapchain recreated %.2f/frame, %.2f ms/frame (device idle %.2f, "
+                    "vkCreateSwapchainKHR %.2f, old one destroyed %.2f); waited outside the lock "
+                    "for the previous present's work %.2f ms/frame (BB_PRESENT_UNLOCKED=2); "
+                    "%.0f%% of presents began with the "
                     "game's submitted GPU work unfinished, %.0f%% of those returned after it "
                     "finished (a present took %.2f ms with work queued, %.2f ms without); frames shown (VK_GOOGLE_display_timing, paced) %.1f/frame: %.2f ms "
                     "after the desired time, %.2f ms after the earliest possible, latched %.2f ms "
                     "after the GPU finished them, %.2f ms apart; shown before their present "
                     "returned %.0f (by %.2f ms), after %.0f (by %.2f ms)\n",
-                    acquire, max_acquire, presents > 0 ? 100.0 * busy / presents : 0.0,
+                    acquire, max_acquire, queue_present, max_queue_present,
+                    queue_presents > 0 ? 100.0 * suboptimal / queue_presents : 0.0,
+                    keep_suboptimal ? "kept" : "recreated", recreates, recreate, recreate_idle,
+                    recreate_create, recreate_destroy, prev_wait,
+                    presents > 0 ? 100.0 * busy / presents : 0.0,
                     busy > 0 ? 100.0 * drained / busy : 0.0, busy_ms, idle_ms, shown / frames,
                     late, held, margin,
                     interval, before, before_ms, after, after_ms);

@@ -761,6 +761,14 @@ struct SubmitStats {
     std::atomic<u64> shown{0}, shown_late_ns{0}, shown_held_ns{0}, shown_margin_ns{0},
         shown_interval_ns{0}, shown_intervals{0}, shown_before_return{0},
         shown_before_return_ns{0}, shown_after_return{0}, shown_after_return_ns{0};
+    // B4S PRESENT (2026-12-03, vk_swapchain.cpp, vk_presenter.cpp; "Present:" line): the
+    // vkQueuePresentKHR call alone; its VK_SUBOPTIMAL_KHR answers (BB_PRESENT_SUBOPTIMAL=keep);
+    // swapchain recreations: count, whole time, device idle, vkCreateSwapchainKHR, the old one's
+    // vkDestroySwapchainKHR; BB_PRESENT_UNLOCKED=2's wait for the previous present's work.
+    std::atomic<u64> queue_present_ns{0}, max_queue_present_ns{0}, queue_presents{0},
+        suboptimal{0};
+    std::atomic<u64> recreates{0}, recreate_ns{0}, recreate_idle_ns{0}, recreate_create_ns{0},
+        recreate_destroy_ns{0}, prev_wait_ns{0};
 };
 
 class Scheduler {

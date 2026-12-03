@@ -18,6 +18,8 @@
 #include <vk_mem_alloc.h> // B4S: headless images (after vk_common.h: beta extensions)
 #ifdef B4S_ANDROID
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <ctime>
 #include "bbport_toggles.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h" // B4S: Scheduler::submit_stats
@@ -89,6 +91,28 @@ u64 PacedPresentTime(vk::Device device, vk::SwapchainKHR swapchain, u32 fps) {
 /// for the display).
 std::array<std::pair<u32, u64>, 64> present_returns{};
 u64 last_shown_ns = 0;
+
+// B4S PRESENT (2026-12-03): Android's loader answers VK_SUBOPTIMAL_KHR to every vkQueuePresentKHR
+// whose swapchain preTransform differs from the window's transform hint (swapchain.cpp,
+// PresentOneSwapchain, Android 16). In landscape on the Poco X6's portrait panel the hint is
+// ROTATE_90 and ours is IDENTITY, so each present recreated the swapchain: device idle, a new
+// BufferQueue connection, new gralloc buffers imported by the driver (logcat 2026-12-01: one
+// BufferQueue disconnect per frame). The swapchain stays valid after it (the loader orphans it
+// only on errors; the compositor rotates). BB_PRESENT_SUBOPTIMAL=keep keeps it.
+vk::SurfaceTransformFlagBitsKHR surface_transform = vk::SurfaceTransformFlagBitsKHR::eIdentity;
+
+bool KeepSuboptimal() {
+    static const bool keep = [] {
+        const char* env = std::getenv("BB_PRESENT_SUBOPTIMAL");
+        return env && std::string{env} == "keep";
+    }();
+    return keep;
+}
+
+void AddNs(std::atomic<u64>& total, std::chrono::steady_clock::time_point start) {
+    total.fetch_add(u64((std::chrono::steady_clock::now() - start).count()),
+                    std::memory_order_relaxed);
+}
 
 void NoteDisplayTiming(vk::Device device, vk::SwapchainKHR swapchain, u32 present_id) {
     timespec now_ts{};
@@ -175,6 +199,8 @@ void Swapchain::Create(u32 width_, u32 height_) {
     needs_recreation = false;
 
 #ifdef B4S_ANDROID
+    // B4S PRESENT (BB_FRAME_STATS): what a recreation costs ("Present:" line).
+    const auto create_start = std::chrono::steady_clock::now();
     ResetPacing(); // a new swapchain: pacing starts again and reads the refresh period
     // B4S, 2026-12-02: no surface now (another app in front, or it went away during a long frame):
     // nothing is made on it; the swapchain is not presentable until the next surface, whose new
@@ -257,7 +283,16 @@ void Swapchain::Create(u32 width_, u32 height_) {
     const auto try_create = [&](vk::PresentModeKHR mode) {
         auto info = swapchain_info;
         info.presentMode = mode;
+#ifdef B4S_ANDROID
+        const auto call_start = std::chrono::steady_clock::now();
+        auto created = instance.GetDevice().createSwapchainKHR(info);
+        if (BbStats::enabled) {
+            AddNs(Scheduler::submit_stats.recreate_create_ns, call_start);
+        }
+        return created;
+#else
         return instance.GetDevice().createSwapchainKHR(info);
+#endif
     };
 
     auto [swapchain_result, chain] = try_create(present_mode);
@@ -311,12 +346,26 @@ void Swapchain::Create(u32 width_, u32 height_) {
                vk::to_string(swapchain_result));
     swapchain = chain;
     if (old_swapchain) {
+#ifdef B4S_ANDROID
+        const auto destroy_start = std::chrono::steady_clock::now();
         instance.GetDevice().destroySwapchainKHR(old_swapchain);
+        if (BbStats::enabled) {
+            AddNs(Scheduler::submit_stats.recreate_destroy_ns, destroy_start);
+        }
+#else
+        instance.GetDevice().destroySwapchainKHR(old_swapchain);
+#endif
     }
     LowLatency::OnSwapchain(swapchain);
 
     SetupImages();
     RefreshSemaphores();
+#ifdef B4S_ANDROID
+    if (BbStats::enabled) {
+        Scheduler::submit_stats.recreates.fetch_add(1, std::memory_order_relaxed);
+        AddNs(Scheduler::submit_stats.recreate_ns, create_start);
+    }
+#endif
 }
 
 #ifdef B4S_ANDROID
@@ -459,8 +508,45 @@ bool Swapchain::Present(u64 present_id) {
         .pImageIndices = &image_index,
     };
 
+#ifdef B4S_ANDROID
+    const auto call_start = std::chrono::steady_clock::now();
+#endif
     auto result = instance.GetPresentQueue().presentKHR(present_info);
 #ifdef B4S_ANDROID
+    // B4S PRESENT (BB_FRAME_STATS): the call alone, without a recreation after it ("Present:" line).
+    if (BbStats::enabled) {
+        auto& s = Scheduler::submit_stats;
+        const u64 ns = u64((std::chrono::steady_clock::now() - call_start).count());
+        s.queue_present_ns.fetch_add(ns, std::memory_order_relaxed);
+        u64 max = s.max_queue_present_ns.load(std::memory_order_relaxed);
+        while (ns > max &&
+               !s.max_queue_present_ns.compare_exchange_weak(max, ns, std::memory_order_relaxed)) {
+        }
+        s.queue_presents.fetch_add(1, std::memory_order_relaxed);
+        if (result == vk::Result::eSuboptimalKHR) {
+            s.suboptimal.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    // B4S PRESENT: VK_SUBOPTIMAL_KHR from the transform alone (see KeepSuboptimal) keeps the
+    // swapchain with BB_PRESENT_SUBOPTIMAL=keep. A size change still recreates it (the presenter
+    // compares the window's size), and so does VK_ERROR_OUT_OF_DATE_KHR.
+    if (result == vk::Result::eSuboptimalKHR) {
+        static bool noted = false;
+        if (!noted) {
+            noted = true;
+            std::printf("B4S: vkQueuePresentKHR returned VK_SUBOPTIMAL_KHR: swapchain preTransform "
+                        "%s, window transform %s (Android answers it to every present until they "
+                        "match); %s\n",
+                        vk::to_string(transform).c_str(), vk::to_string(surface_transform).c_str(),
+                        KeepSuboptimal() ? "the swapchain is kept (BB_PRESENT_SUBOPTIMAL=keep)"
+                                         : "the swapchain is recreated after every present "
+                                           "(BB_PRESENT_SUBOPTIMAL=keep keeps it)");
+            std::fflush(stdout);
+        }
+        if (KeepSuboptimal()) {
+            result = vk::Result::eSuccess;
+        }
+    }
     if (BbStats::enabled && present_time.desiredPresentTime && result == vk::Result::eSuccess) {
         NoteDisplayTiming(instance.GetDevice(), swapchain, present_time.presentID);
     }
@@ -688,6 +774,9 @@ void Swapchain::SetSurfaceProperties() {
     if (!(capabilities.supportedTransforms & transform)) {
         transform = capabilities.currentTransform;
     }
+#ifdef B4S_ANDROID
+    surface_transform = capabilities.currentTransform; // B4S PRESENT: the VK_SUBOPTIMAL_KHR note
+#endif
 
     // Opaque is not supported everywhere.
     composite_alpha = vk::CompositeAlphaFlagBitsKHR::eOpaque;
@@ -698,7 +787,16 @@ void Swapchain::SetSurfaceProperties() {
 
 void Swapchain::Destroy() {
     vk::Device device = instance.GetDevice();
+#ifdef B4S_ANDROID
+    // B4S PRESENT (BB_FRAME_STATS): the device idle of a recreation ("Present:" line).
+    const auto idle_start = std::chrono::steady_clock::now();
     const auto wait_result = device.waitIdle();
+    if (BbStats::enabled) {
+        AddNs(Scheduler::submit_stats.recreate_idle_ns, idle_start);
+    }
+#else
+    const auto wait_result = device.waitIdle();
+#endif
     if (wait_result != vk::Result::eSuccess) {
         LOG_WARNING(Render_Vulkan, "Failed to wait for device to become idle: {}",
                     vk::to_string(wait_result));

@@ -596,3 +596,124 @@ only once it is decoded (the profile's 24.9 ms of "GPU idle between submissions"
   battle start was kernel time (dev8 frame gap).
 - Images under 4 MB come out of 64 MB VMA blocks. A new block costs the same kernel work.
   `BB_VMA_DEDICATED_MB=1` puts those images on the reusable path too.
+
+## The present on Turnip: the swapchain was recreated every frame (2026-12-03, agent PRESENT; built, not run)
+
+**Mechanism.** "Verified" means read in the source or seen in a log; "inferred" means not checked.
+
+1. **Our swapchain uses preTransform IDENTITY** (verified, code). `SetSurfaceProperties` picks identity
+   whenever the surface lists it, and Android's loader lists every transform (`kSupportedTransforms`).
+2. **The window's transform hint is ROTATE_90** (verified, logcat 20261201-A). The panel is portrait
+   (1220x2712) and the game runs in landscape. Our SurfaceView's BLAST layer logged "transformHint is
+   updated from 4 to 0" when the run ended.
+3. **Android answers VK_SUBOPTIMAL_KHR to every present** (verified, AOSP `android16-release`,
+   `vulkan/libvulkan/swapchain.cpp`, `PresentOneSwapchain`).
+   - After queueBuffer, the loader compares the swapchain's `pre_transform` with
+     `NATIVE_WINDOW_TRANSFORM_HINT`. It returns SUBOPTIMAL whenever they differ, not only when the hint
+     changes.
+   - It orphans the swapchain only on errors, not on SUBOPTIMAL, so the swapchain stays usable.
+4. **We recreated the swapchain after each present** (verified, code).
+   - `Swapchain::Present` sets `needs_recreation`, so `Presenter::Present` calls
+     `swapchain.Recreate()`.
+   - This runs under `Scheduler::submit_mutex`, inside the time the "Submit:"/"Present:" lines count as
+     "present".
+5. **What one recreation does** (verified, code and loader source):
+   - `Destroy`: `vkDeviceWaitIdle`, which waits for everything queued, the game's next frame included.
+   - `vkCreateSwapchainKHR` with oldSwapchain. The surface was used before, so the loader disconnects
+     and reconnects the BufferQueue, which frees its buffers. It then dequeues all 4 buffers, which
+     gralloc allocates again. For each one it calls `vkCreateImage` with `VkNativeBufferANDROID` (Turnip
+     imports the dma-buf into KGSL), and then it cancels the buffers.
+   - `vkDestroySwapchainKHR` of the old swapchain destroys its 4 images.
+   - New image views and semaphores, and `ResetPacing`.
+6. **It happened every frame** (verified for the 2026-12-01 build, logcat 20261201-A).
+   - Our process logged one `BufferQueueProducer ... disconnect: api 1` per frame: 30 per second at
+     30 fps, fewer when fps dropped.
+   - Only the loader's `CreateSwapchainKHR` disconnects a used surface. Our code never calls it.
+   - The disconnects stopped 7 ms after the hint turned 0.
+   - For the 2026-12-03 builds this is inferred: the code is unchanged, and there is no logcat.
+7. **What it explains** (inferred from the code; it fits every number):
+   - "100 % of presents that began with work unfinished returned after it finished": the device idle.
+   - The recording thread's queue lock is about equal to the present: t5-base lock 52–59 ms against a
+     present of 55–62 ms; d12 32.8 ms of 47.8 ms. The recreation holds `submit_mutex`.
+   - **VK_GOOGLE_display_timing reported 0 frames** (verified, loader source). The loader reports a
+     swapchain's timings only after 5 presents on it (`MIN_NUM_FRAMES_AGO`), and no swapchain had more
+     than one.
+   - **Frame pacing (B4S_PACE) never acted** (verified, code). `Create` resets it, so every present asked
+     for "now − half a refresh".
+   - With BB_PRESENT_UNLOCKED=1 the GPU wait moved out ("waited for the frame"). The rest of the
+     recreation stayed: about 15 ms a frame in battle (d7-copies) and 58 ms in the menu (t5-unlock).
+   - Why the menu's recreation is slower is not known. Candidates (inferred): gralloc allocation, or
+     dequeues waiting while SurfaceFlinger still holds the old buffers. The new line splits the time.
+8. **The stock Qualcomm driver goes through the same loader**, so it recreates every frame too
+   (inferred).
+
+**The driver is not the cause** (verified from Mesa source at the bundled commit `6384fd6037`, Vauzi
+v4.6). The `.so` is stripped, so any patches Vauzi added on top are not checked.
+- **Release image:** the loader calls `vkQueueSignalReleaseImageANDROID`, which is
+  `vk_common_QueueSignalReleaseImageANDROID` in `vk_android.c`.
+  - It makes one empty `vkQueueSubmit2` that waits on our semaphore and signals a semaphore that can be
+    exported as a SYNC_FD. Then it calls `vkGetSemaphoreFdKHR`.
+  - There is no `vkQueueWaitIdle` fallback in this version. With no wait semaphore it returns -1.
+- **KGSL** (`tu_knl_kgsl.cc`):
+  - An empty submission makes no ioctl: it merges its waits with the queue's last timestamp.
+  - The export turns that timestamp into a sync file (`IOCTL_KGSL_TIMESTAMP_EVENT`,
+    `KGSL_TIMESTAMP_EVENT_FENCE`). Nothing waits on the CPU.
+  - The device submit mode is DEFERRED (emulated timelines), so `GetSemaphoreFdKHR` does not wait for
+    pending work either. Mesa main (cc47bb0b, 2026-12-03) has the same path.
+- **Extensions:**
+  - `VK_KHR_external_semaphore_fd` is exposed, and the KGSL sync type imports and exports sync files.
+  - present_id and present_wait are exposed only with a Mesa WSI platform (`TU_USE_WSI_PLATFORM`), not
+    on Android. The Android loader's swapchain has no present_wait either. So neither can be used.
+- **The one CPU wait left in vkQueuePresentKHR is BufferQueue's** (verified, AOSP
+  `BufferQueueProducer::queueBuffer`).
+  - The loader connects as `NATIVE_WINDOW_API_EGL`. queueBuffer then waits for the previous queued
+    buffer's fence ("Throttling EGL Production"), unless the flag `bq_producer_throttles_only_async_mode`
+    is on.
+  - That fence is the previous present's release fence: the work queued before the previous present.
+- **No Turnip patch is needed**, and no build was made.
+
+**Changes (all off by default):**
+1. **`BB_PRESENT_SUBOPTIMAL=keep`** (vk_swapchain.cpp, `Swapchain::Present`): VK_SUBOPTIMAL_KHR counts as
+   success, so the swapchain is kept.
+   - A size change (the window against the swapchain), VK_ERROR_OUT_OF_DATE_KHR and a lost surface still
+     recreate it.
+   - The compositor rotates our buffer, as before.
+   - Each run prints one line: "B4S: vkQueuePresentKHR returned VK_SUBOPTIMAL_KHR: swapchain preTransform
+     Identity, window transform Rotate90 …".
+   - Side effects: pacing (B4S_PACE) works for the first time, and the display-timing part of the
+     "Present:" line fills in.
+2. **`BB_PRESENT_UNLOCKED=2`** (vk_presenter.cpp):
+   - Under the lock, at each present, it notes the ticks submitted so far by the draw, present and flip
+     schedulers. All three submit under `submit_mutex`, so these come just before the release
+     submission.
+   - Before the next present, it waits for those ticks outside the lock. BufferQueue's throttle inside
+     the present then finds that fence signalled.
+   - `=1` waits for this frame's blit instead. That is one frame more than the throttle needs, and it
+     ends the CPU/GPU overlap.
+   - With a present queue of its own (the stock driver), nothing changes.
+3. **The "Present:" line** (BB_FRAME_STATS), after acquire:
+   - `vkQueuePresentKHR` time per frame, without the recreation (and its max);
+   - VK_SUBOPTIMAL_KHR as a % of presents, and whether the swapchain was kept or recreated;
+   - recreations per frame and their ms: device idle, `vkCreateSwapchainKHR`, the old swapchain's
+     destroy;
+   - BB_PRESENT_UNLOCKED=2's wait.
+   - The "Submit:" line's "present" still includes the recreation.
+
+**Phone A/B** (menu first, then stage select and battle; `BB_FRAME_STATS=1`):
+
+| arm | env | expected |
+|---|---|---|
+| A | `BB_PRESENT_UNLOCKED=1` (t5-unlock) | SUBOPTIMAL 100 % (recreated); recreated 1.00/frame; recreation ms ≈ present − vkQueuePresentKHR |
+| B | A + `BB_PRESENT_SUBOPTIMAL=keep` | SUBOPTIMAL 100 % (kept); recreated 0.00/frame; vkQueuePresentKHR a few ms; menu at the 30 fps cap; queue lock near 0; frames shown > 0 |
+| C | `BB_PRESENT_SUBOPTIMAL=keep` + `BB_PRESENT_UNLOCKED=2` | vkQueuePresentKHR under 1 ms; the wait moves to "waited outside the lock"; battle fps ≥ B |
+| D | `BB_PRESENT_SUBOPTIMAL=keep` alone | BufferQueue's throttle under the lock: vkQueuePresentKHR and queue lock show it |
+| E | C + `B4S_PACE=0` | whether the pacing that now works costs anything (acquire, frames shown) |
+
+**Follow-ups:**
+- Make `keep` the default once B confirms it.
+- **Pre-rotation:** preTransform = currentTransform, with the swapchain's width and height swapped.
+  - The presenter's blit would have to be drawn rotated, since vkCmdBlitImage cannot rotate, and the
+    overlay too.
+  - It saves the compositor's rotation. That is done either by the display hardware or by SurfaceFlinger
+    on this same GPU, and which one is unknown here. `dumpsys SurfaceFlinger` shows our layer's
+    composition type.

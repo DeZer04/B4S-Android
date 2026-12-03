@@ -1170,12 +1170,37 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     // the frame's GPU work is waited for here first (present_done, the blit after the frame),
     // outside the lock: the present then has nothing left to wait for on the GPU (inferred: it
     // waited for the frame inside the driver), and the lock is held for the call alone.
-    static const bool unlocked = [] {
+    // B4S PRESENT (BB_PRESENT_UNLOCKED=2, 2026-12-03): what the present waits for on the CPU is
+    // BufferQueue's throttle in queueBuffer (Android 16 BufferQueueProducer, connected as EGL): the
+    // previous present's release fence, i.e. the work queued before the previous present (the
+    // release submission inside vkQueuePresentKHR follows it). That work is waited for here,
+    // outside the lock, instead of this frame's (=1): the present under the lock then finds it
+    // done, and this frame's GPU work can still overlap the next frame's recording.
+    static const int unlocked_mode = [] {
         const char* env = std::getenv("BB_PRESENT_UNLOCKED");
-        return env && env[0] == '1';
+        return env && (env[0] == '1' || env[0] == '2') ? env[0] - '0' : 0;
     }();
+    const bool unlocked = unlocked_mode != 0;
+    static u64 prev_draw_tick = 0, prev_present_tick = 0, prev_flip_tick = 0;
     const bool own_queue = unlocked && instance.HasSeparatePresentQueue();
-    if (unlocked && !own_queue) {
+    if (unlocked_mode == 2 && !own_queue) {
+        const auto wait_start = std::chrono::steady_clock::now();
+        if (prev_draw_tick) {
+            draw_scheduler.GetWorkSemaphore()->Wait(prev_draw_tick);
+        }
+        if (prev_present_tick) {
+            present_scheduler.GetWorkSemaphore()->Wait(prev_present_tick);
+        }
+        if (prev_flip_tick) {
+            flip_scheduler.GetWorkSemaphore()->Wait(prev_flip_tick);
+        }
+        if (BbStats::enabled) {
+            Scheduler::submit_stats.prev_wait_ns.fetch_add(
+                u64((std::chrono::steady_clock::now() - wait_start).count()),
+                std::memory_order_relaxed);
+        }
+    }
+    if (unlocked_mode == 1 && !own_queue) {
         const auto wait_start = std::chrono::steady_clock::now();
         (void)instance.GetDevice().waitForFences(frame->present_done, VK_TRUE,
                                                  std::numeric_limits<u64>::max());
@@ -1193,6 +1218,13 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
             queue_lock.lock();
         } else {
             submit_lock.lock();
+        }
+        if (unlocked_mode == 2 && !own_queue) {
+            // B4S PRESENT: read under the lock, so nothing is submitted between these and the
+            // release submission inside vkQueuePresentKHR (the next present's throttle point).
+            prev_draw_tick = draw_scheduler.SubmittedTick();
+            prev_present_tick = present_scheduler.SubmittedTick();
+            prev_flip_tick = flip_scheduler.SubmittedTick();
         }
         LowLatency::PresentStart(latency_id);
         // B4S (BB_FRAME_STATS): whether the game's submitted GPU work was unfinished when the
