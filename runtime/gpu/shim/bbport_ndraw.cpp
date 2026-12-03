@@ -94,6 +94,7 @@ struct Expected {
     u32 sharps_begin, sharps_end;
     u32 vb_begin, vb_end; // vertex buffer ranges (a buffer the VS reads there is explained)
     s32 user_data;        // index into g_user_data, -1 when the CUE was not modelled (ES/GS)
+    s32 slot;             // B4S_NDRAW_NATIVE=m2, a native draw: index into g_slot_draws (-1: none)
 };
 
 // The user data the CUE writes, per stage (0 PS, 1 VS) and user SGPR, as a draw expects it.
@@ -213,6 +214,10 @@ struct Walk {
     UserData ud{};       // the user data the chunk's CUE calls wrote so far
     bool lcue_ok = true; // false once a GS pipeline was bound (not modelled)
     u64 layout = 0;      // the pass's InputLayout (the executor's record +0x58)
+    // B4S_NDRAW_NATIVE=m2, a native run: per post-class draw its pass and slot layouts (null: not asked for), and
+    // the bound pass's objects (VS + PS; 0 when the binding is not one the slot layout covers).
+    std::vector<SlotDraw>* slot_draws = nullptr;
+    u64 slot_pass = 0, slot_vso = 0, slot_pso = 0;
 
     // bbport_ndraw_lcue.h's Out: user data into ud, tables into the arena (pointers to them carry bit 63, the
     // table's index in bits 32..62 and 4 · the dword offset below).
@@ -353,6 +358,7 @@ struct Walk {
 
     void Binding(u64 B) {
         draw_sharps.clear();
+        slot_pass = 0;
         if (!B) {
             return;
         }
@@ -372,6 +378,9 @@ struct Walk {
                 return;
             }
             lcue.SetVsShader(vs, Rd<u32>(vso + 0x30), Rd<u64>(vso + 0x28), vso + 0x34); // 0xeef550
+            if (slot_draws) {
+                slot_pass = P, slot_vso = vso, slot_pso = pso;
+            }
         } else {
             lcue_ok = false;
         }
@@ -586,6 +595,27 @@ struct Walk {
         e.vb_end = u32(vbs.size());
     }
 
+    // B4S_NDRAW_NATIVE=m2: the slot layouts of the bound pass from its objects' InputResourceOffsets tables (the
+    // previous draw's again when it is the same pass with the same tables: runs repeat their pass).
+    s32 SlotFor() {
+        constexpr u32 bytes = Shader::SlotLayout::IroBytes;
+        const u64 tables[2] = {slot_vso + 0x34, slot_pso + 0x20};
+        if (!slot_draws->empty()) {
+            const SlotDraw& last = slot_draws->back();
+            if (last.pass == slot_pass &&
+                !std::memcmp(last.layouts[0].iro.data(), reinterpret_cast<const void*>(tables[0]), bytes) &&
+                !std::memcmp(last.layouts[1].iro.data(), reinterpret_cast<const void*>(tables[1]), bytes)) {
+                return s32(slot_draws->size() - 1);
+            }
+        }
+        SlotDraw& d = slot_draws->emplace_back();
+        d.pass = slot_pass;
+        for (u32 stage = 0; stage < 2; ++stage) { // Shader::SlotStage: 0 the VS object, 1 PS
+            d.layouts[stage].Set(reinterpret_cast<const u8*>(tables[stage]), bytes, stage);
+        }
+        return s32(slot_draws->size() - 1);
+    }
+
     // One draw packet: binding, RT set, state set, geometry, VGT_INDX_OFFSET, the packet.
     void Draw(u64 c, u8 type, bool indexed, u32 count, u32 start, u32 base_vertex, u32 instances, u32 clear_flags,
               u64 clear_cmd, u32 step = 0) {
@@ -616,6 +646,7 @@ struct Walk {
             e.instances_known = instances_one;
         }
         e.cls = type == 4 ? Clear : (type == 0 && count <= 6 && (!G || !Rd<u64>(G + 0x38))) ? Post : Other;
+        e.slot = slot_draws && slot_pass && e.cls == Post ? SlotFor() : -1;
         e.checks_begin = u32(checks.size());
         for (std::size_t i = 0; i < kTracked.size(); ++i) {
             if (known[i]) {
@@ -751,6 +782,47 @@ std::unique_ptr<u32[]> g_native_ring;
 std::size_t g_native_at;
 constexpr std::size_t kNativeRingDwords = 1u << 20;
 std::atomic<u64> native_runs, native_draws;
+// B4S_NDRAW_NATIVE=m2: the current native run's slot layouts (Expected::slot), and the window's counts.
+std::vector<SlotDraw> g_slot_draws;
+std::atomic<u64> slot_draws_bound, fallbacks[int(Fallback::Count)];
+std::atomic<u64> cache_counts[8]; // CacheCounts, in order (alive: the latest value)
+// The passes refused (CountFallback): written by the GPU command thread, read by the game's render threads
+// (b4s_ndraw_pass_refused). Open addressing over the pass pointer, never emptied: a pass refused once stays PM4
+// (a freed pass whose pointer comes back for another one is refused too, which only costs that one the M2 way).
+// A full table takes no more passes; their draws keep falling back one by one.
+constexpr std::size_t kRefusedSlots = 4096;
+std::atomic<u64> g_refused[kRefusedSlots];
+std::atomic<u32> g_refused_count;
+std::size_t RefusedHome(u64 pass) {
+    return std::size_t(((pass >> 3) * 0x9E3779B97F4A7C15ull) >> 52) % kRefusedSlots;
+}
+bool Refused(u64 pass) {
+    if (!pass || !g_refused_count.load(std::memory_order_acquire)) {
+        return false;
+    }
+    for (std::size_t i = 0, at = RefusedHome(pass); i < 32; ++i, at = (at + 1) % kRefusedSlots) {
+        const u64 v = g_refused[at].load(std::memory_order_acquire);
+        if (v == pass) {
+            return true;
+        }
+        if (!v) {
+            return false;
+        }
+    }
+    return false;
+}
+void Refuse(u64 pass) {
+    if (!pass || Refused(pass)) {
+        return;
+    }
+    for (std::size_t i = 0, at = RefusedHome(pass); i < 32; ++i, at = (at + 1) % kRefusedSlots) {
+        if (!g_refused[at].load(std::memory_order_relaxed)) { // one writer: no race on the slot
+            g_refused[at].store(pass, std::memory_order_release);
+            g_refused_count.fetch_add(1, std::memory_order_release);
+            return;
+        }
+    }
+}
 std::atomic<u64> walks_invalid; // chunks whose objects the model could not follow (Walk::Invalid)
 std::atomic<u64> walks_faulted; // walks a fault on a stale object pointer ended (OnMarker)
 
@@ -808,6 +880,12 @@ extern "C" int b4s_ndraw_native_ready(void) {
     return ready ? 1 : 0;
 }
 
+/// B4S_NDRAW_NATIVE=m2: whether the renderer refused a pass (b4s/ndraw_stats.cpp NativeEligible asks: its draws then
+/// go to the executor). Any thread.
+extern "C" int b4s_ndraw_pass_refused(std::uint64_t pass) {
+    return BbNdraw::Refused(pass) ? 1 : 0;
+}
+
 namespace BbNdraw {
 
 Mode GetMode() {
@@ -816,20 +894,66 @@ Mode GetMode() {
         if (!env || !*env || env[0] == '0') {
             return Mode::Off;
         }
-        const Mode m = std::strcmp(env, "1") == 0         ? Mode::Native
+        const bool m2 = std::strcmp(env, "m2") == 0;
+        const Mode m = std::strcmp(env, "1") == 0 || m2   ? Mode::Native
                        : std::strcmp(env, "compare") == 0 ? Mode::Compare
                                                           : Mode::Shadow;
         std::printf("GPU: nDraw native front end (B4S_NDRAW_NATIVE=%s): %s; each draw the executor writes is "
                     "compared with the state its nDraw objects imply\n",
                     env,
-                    m == Mode::Native ? "runs of post-pass draws drawn from their objects (no executor PM4), the "
-                                        "rest compared"
+                    m2 ? "runs of post-pass draws drawn from their objects (no executor PM4) in the API-slot layout, "
+                         "set 0 from the descriptor-set cache (M2; a pass that does not fit goes back to PM4), the "
+                         "rest compared"
+                    : m == Mode::Native ? "runs of post-pass draws drawn from their objects (no executor PM4), the "
+                                          "rest compared"
                     : m == Mode::Compare
                         ? "the image compare is not built yet (TODO, design doc §15.4): shadow compare only"
                         : "shadow compare");
         return m;
     }();
     return mode;
+}
+
+bool M2() {
+    static const bool m2 = [] {
+        const char* env = std::getenv("B4S_NDRAW_NATIVE");
+        return env && std::strcmp(env, "m2") == 0;
+    }();
+    return m2;
+}
+
+const SlotDraw* CurrentSlotDraw() {
+    if (!g_current || g_current->slot < 0 || std::size_t(g_current->slot) >= g_slot_draws.size()) {
+        return nullptr;
+    }
+    const SlotDraw& draw = g_slot_draws[g_current->slot];
+    if (Refused(draw.pass)) {
+        fallbacks[int(Fallback::Refused)].fetch_add(1, std::memory_order_relaxed);
+        return nullptr;
+    }
+    return &draw;
+}
+
+void CountFallback(u64 pass, Fallback why) {
+    fallbacks[int(why)].fetch_add(1, std::memory_order_relaxed);
+    if (why == Fallback::StageFailed || why == Fallback::Unsupported || why == Fallback::Bind) {
+        Refuse(pass);
+    }
+}
+
+void CountSlotDraw() {
+    slot_draws_bound.fetch_add(1, std::memory_order_relaxed);
+}
+
+void AddCacheCounts(const CacheCounts& c) {
+    const u64 values[8] = {c.hits, c.misses, c.one_shots, c.touches, c.alive, c.allocated, c.reused, c.retired};
+    for (int i = 0; i < 8; ++i) {
+        if (i == 4) {
+            cache_counts[i].store(values[i], std::memory_order_relaxed);
+        } else {
+            cache_counts[i].fetch_add(values[i], std::memory_order_relaxed);
+        }
+    }
 }
 
 const std::vector<u32>* OnMarker(const u32* payload, u32 dwords) {
@@ -858,11 +982,15 @@ const std::vector<u32>* OnMarker(const u32* payload, u32 dwords) {
     }
     const u64 gfx = payload[9] | u64(payload[10]) << 32;
     Walk walk{g_draws, g_checks, g_sharps, g_vbs, g_user_data, g_arena, g_arena_written, g_tables, gfx ? gfx + 0x2c8 : 0};
+    g_slot_draws.clear();
     if (native) { // the guest skipped the executor for this run (b4s/ndraw_stats.cpp NativeSplit): draw it here
         g_native_stream.clear();
         g_table_addresses.clear();
         walk.stream = &g_native_stream;
         walk.table_addresses = &g_table_addresses;
+        if (M2()) {
+            walk.slot_draws = &g_slot_draws;
+        }
     }
     // The walk reads the game's objects when the decoder reaches the marker. A pointer there can be stale: an
     // object freed or reused by then (phone, 2026-12-03, battle start after the scene load: an RT set whose RTV
@@ -1075,9 +1203,29 @@ void Report(double frames, double seconds) {
                     static_cast<unsigned long long>(n));
     }
     if (GetMode() == Mode::Native) {
-        std::printf("Native runs (B4S_NDRAW_NATIVE=1): %.1f runs/frame, %.1f draws/frame drawn from their objects "
+        std::printf("Native runs (B4S_NDRAW_NATIVE=%s): %.1f runs/frame, %.1f draws/frame drawn from their objects "
                     "(compared below with the rest)\n",
-                    runs, drawn);
+                    M2() ? "m2" : "1", runs, drawn);
+    }
+    if (M2()) {
+        u64 c[8], f[int(Fallback::Count)];
+        for (int i = 0; i < 8; ++i) {
+            c[i] = i == 4 ? cache_counts[i].load() : cache_counts[i].exchange(0);
+        }
+        for (int i = 0; i < int(Fallback::Count); ++i) {
+            f[i] = fallbacks[i].exchange(0);
+        }
+        const auto ull = [](u64 v) { return static_cast<unsigned long long>(v); };
+        std::printf("M2 (B4S_NDRAW_NATIVE=m2): %.1f draws/frame in the slot layout; set 0 per frame: %.1f cache hits, "
+                    "%.1f misses, %.1f one-shots, %.1f rebinds of the previous draw's; sets: %llu allocated, %llu "
+                    "reused, %llu retired, %llu alive; fallbacks per frame: refused pass %.1f, no pipeline yet %.1f, "
+                    "stage does not fit %.1f, unsupported table %.1f, bind %.1f (dropped), set 0 from the heap %.1f; "
+                    "%u passes refused\n",
+                    slot_draws_bound.exchange(0) / frames, c[0] / frames, c[1] / frames, c[2] / frames, c[3] / frames,
+                    ull(c[5]), ull(c[6]), ull(c[7]), ull(c[4]), f[int(Fallback::Refused)] / frames,
+                    f[int(Fallback::NoPipeline)] / frames, f[int(Fallback::StageFailed)] / frames,
+                    f[int(Fallback::Unsupported)] / frames, f[int(Fallback::Bind)] / frames,
+                    f[int(Fallback::HeapSet0)] / frames, g_refused_count.load());
     }
     std::printf("Native shadow (B4S_NDRAW_NATIVE): %.1f markers/frame; draws compared %.0f/frame, %.1f %% fully matched "
                 "(%s); PM4 draws without a marker %.1f/frame, expected draws not seen %.1f/frame; mismatches per "

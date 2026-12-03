@@ -671,3 +671,70 @@ format words, the sample count and the renderer's specialization bits.
 - set-0 bindings fixed by (stage, class, API slot);
 - the set-1 buffer layout;
 - whether the flag is per Profile or per Info.
+
+## 17. M2 binding (`B4S_NDRAW_NATIVE=m2`, 2026-12-03): built, not run yet
+
+`=m2` is `=1` (§15.5) plus LIFT's API-slot layout for the native draws. `=1` and the default path are unchanged.
+
+**Opt-in.** At a version-3 marker the walk records, per post-class draw, its pass (binding +8) and a
+`Shader::SlotLayout` per stage from the VS object's table (+0x34) and the PS object's (+0x20), 0xdc bytes each
+(`bbport_ndraw.cpp` `SlotFor`; reused while a run repeats its pass). `Rasterizer::SelectSlotPipeline` puts them in
+`Shader::slot_request` (a thread-local in `runtime_info.h`) around `GetGraphicsPipeline`, and
+`RuntimeInfo::Initialize` copies the stage's layout into the runtime info. This avoids changing `BuildRuntimeInfo`
+in `vk_pipeline_cache.cpp`, which LIFT was editing at the time. The stages get a permutation of their own, so the
+pipeline key differs from the PM4 path's.
+
+**Layout.** `GraphicsPipeline::CheckSlotLayout` accepts a pipeline when every stage is in `SlotMode` and its table
+has one entry per buffer, image and sampler. Set-0 entries must be single sampled images or samplers, and no image
+may use mip-level arrays. `BuildSlotSetLayouts` then builds set 0 as a plain layout and set 1 as a push layout below
+the device's push limit (else a descriptor-heap set). A pipeline that asked for the slot layout but does not fit is
+not built: it has no `Handle`.
+
+**Binding.** `BindResources` resolves images, samplers and buffers as before, on the serial (non-helper) path,
+and also records each `image_infos` entry's creation serial. A serial is 0 for:
+- null and proxy views;
+- upscaler and FSR redirects;
+- storage, feedback-loop and attached images.
+
+`PrepareSlotSets` then moves the descriptors to the slot layout:
+- set-1 writes to their slot bindings;
+- set 0 into `ImageSlot` / `SamplerSlot` lists sorted by binding;
+- user data and buffer offsets into each stage's window.
+
+`AcquireSlotSet0` runs right before the bind is recorded, on the GPU command thread. It calls `Touch` when the
+previous draw's set 0 is identical, else `Get(layout, …, CurrentTick())`. If the cache cannot allocate, set 0
+comes from the descriptor heap. `Pipeline::BindResources` binds set 0, then pushes set 1. Each layout is registered
+with the cache at its first bind, on the owner thread.
+
+**Retire.** `Rasterizer::OnSubmit`, once per guest submission: `Retire(KnownGpuTick())`, then the memo is cleared.
+
+**Fallbacks.** Each fallback is counted:
+
+| Fallback | This draw | Pass refused |
+|---|---|---|
+| no pipeline yet | drawn the M1 way | no |
+| stage does not fit | drawn the M1 way | yes |
+| unsupported table | drawn the M1 way | yes |
+| bind mismatch | dropped (`CheckSlotLayout` rules it out) | yes |
+
+The guest side (`NativeEligible`, `=m2` only) asks `b4s_ndraw_pass_refused` and gives refused passes to the
+executor from then on.
+
+**Stats.** With BB_FRAME_STATS, every 5 s, one line: `M2 (B4S_NDRAW_NATIVE=m2): …`. It has:
+- draws per frame in the slot layout;
+- set-0 hits, misses, one-shots and rebinds per frame;
+- sets allocated, reused, retired and alive;
+- fallbacks per frame by reason;
+- passes refused.
+
+**Tests.** `tools/ndraw/test`:
+- `test_desc_cache` also checks the allocated, reused and retired counts;
+- `test_native` also runs as `m2`: a refused pass goes to the executor with `=m2`, and `=1` never asks.
+
+The renderer side needs the phone.
+
+**Known limits:**
+- A pipeline destroyed while the game runs leaves its set-0 layout registered in the cache. The handle can come
+  back for another layout. This does not happen today: pipelines live until exit.
+- One-shot sets are as costly as the push path. Draws that sample scene proxies or the upscaler's output stay
+  one-shots, because those creators have no serials.

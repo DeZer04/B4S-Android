@@ -28,7 +28,8 @@
 // tools/ndraw/ndraw_passes.py). Passes are deduplicated by content, not by pointer.
 //
 // B4S_NDRAW_NATIVE=1 (design doc §15.4-15.5): runs of post-pass draws get a version-3 marker instead of
-// the executor's PM4; the renderer draws them itself (NativeSplit below).
+// the executor's PM4; the renderer draws them itself (NativeSplit below). B4S_NDRAW_NATIVE=m2 (§16): the same, with
+// the renderer binding them in the API-slot layout; a pass it refused (b4s_ndraw_pass_refused) goes to the executor.
 //
 // B4S_NDRAW_NATIVE (shadow; docs/research/ndraw-native-design.md): before the executor writes its PM4 for a
 // chunk, the wrapper puts a private NOP (payload gpu/shim/bbport_ndraw.h MarkerMagic, version 2: sRender, a
@@ -81,6 +82,8 @@
 
 // B4S_NDRAW_NATIVE=1: whether the renderer replays native runs (gpu/shim/bbport_ndraw.cpp; absent in tests).
 extern "C" int b4s_ndraw_native_ready(void) __attribute__((weak));
+// B4S_NDRAW_NATIVE=m2: whether the renderer refused a pass (its draws did not fit the API-slot layout; same file).
+extern "C" int b4s_ndraw_pass_refused(uint64_t pass) __attribute__((weak));
 
 namespace {
 
@@ -664,7 +667,8 @@ struct State {
   B4SRecompFn original = nullptr;
   int level = 0; // B4S_NDRAW_STATS: 1 summaries, 2 also a line per frame (0: no walk, markers only)
   bool markers = false; // B4S_NDRAW_NATIVE
-  bool native = false;  // B4S_NDRAW_NATIVE=1: post-pass runs drawn by the renderer (NativeSplit)
+  bool native = false;  // B4S_NDRAW_NATIVE=1 or m2: post-pass runs drawn by the renderer (NativeSplit)
+  bool m2 = false;      // B4S_NDRAW_NATIVE=m2: passes the renderer refused stay with the executor
   Seen seen[kNumCats];
   // the open frame
   bool open = false;
@@ -1341,7 +1345,8 @@ bool WriteMarker(uint64_t srender, uint32_t ctx, uint64_t list, uint32_t count, 
 
 // B4S_NDRAW_NATIVE=1: whether a top-level entry is one the renderer draws itself (the post-pass class: an auto
 // draw of at most 6 vertices without an index buffer, with an RT set, a state set and a VS + PS pass; ES/GS
-// pipelines are not modelled). gpu/shim/bbport_ndraw.cpp replays such runs from their marker.
+// pipelines are not modelled). gpu/shim/bbport_ndraw.cpp replays such runs from their marker. With =m2 not a pass the
+// renderer refused.
 bool NativeEligible(uint64_t entry) {
   const uint64_t cmd = R64(entry + 8);
   if (!cmd || ((R32(cmd) >> 16) & 0xf) != 0 || R32(cmd + 0x28) > 6) {
@@ -1353,7 +1358,8 @@ bool NativeEligible(uint64_t entry) {
   }
   const uint64_t pass = R64(binding + 8);
   const uint64_t vso = pass ? R64(pass + 0x28) : 0;
-  return vso && !R64(vso + 0x20) && R64(pass + 0x30);
+  return vso && !R64(vso + 0x20) && R64(pass + 0x30) &&
+         !(g->m2 && b4s_ndraw_pass_refused && b4s_ndraw_pass_refused(pass));
 }
 
 // B4S_NDRAW_NATIVE=1: the chunk split into runs. A run of eligible entries gets a version-3 marker and no PM4;
@@ -1460,7 +1466,8 @@ extern "C" void b4s_ndraw_init(void) {
   auto* s = new State;
   s->level = level > 0 || frames > 0 || pass_dump ? std::max(level, 1) : 0;
   s->markers = markers;
-  s->native = markers && strcmp(native, "1") == 0;
+  s->native = markers && (strcmp(native, "1") == 0 || strcmp(native, "m2") == 0);
+  s->m2 = markers && strcmp(native, "m2") == 0;
   if (const char* dir = getenv("B4S_NDRAW_DUMP_DIR"); dir && *dir) {
     s->dump_dir = dir;
   } else if (const char* log = getenv("B4S_LOG_FILE"); log && strrchr(log, '/')) {
@@ -1516,10 +1523,11 @@ extern "C" void b4s_ndraw_init(void) {
   }
   if (s->markers) {
     Log("ndraw: B4S_NDRAW_NATIVE=%s: a marker ahead of each chunk of the executor 0x%llx (the renderer compares "
-        "the draws after it)%s",
+        "the draws after it)%s%s",
         native, (unsigned long long)kExecutor,
         s->native ? "; runs of post-pass draws (auto, at most 6 vertices, no index buffer) drawn by the renderer "
-                    "instead of the executor, once the renderer reports it is ready" : "");
+                    "instead of the executor, once the renderer reports it is ready" : "",
+        s->m2 ? " (M2: in the API-slot layout; passes the renderer refuses stay with the executor)" : "");
   }
   if (s->level > 0) {
     Log("ndraw: statistics on (B4S_NDRAW_STATS=%d): the executor 0x%llx is walked before it runs; a summary every 5 "

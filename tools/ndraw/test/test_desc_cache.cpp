@@ -1,6 +1,7 @@
 // tools/ndraw/test: runtime/gpu/shim/bbport_desc_cache.cpp (B4S M2) with a fake Backend: hits and misses by key
 // (binding, serial, image layout), one-shots for serial 0, Touch, retirement by the record tick (never before the
-// tick completed; cached sets after keep_ticks), reuse of retired sets, pool blocks per layout.
+// tick completed; cached sets after keep_ticks), reuse of retired sets, pool blocks per layout, and the counts of the
+// stats line (B4S_NDRAW_NATIVE=m2: sets allocated, reused, retired).
 #include "bbport_desc_cache.h"
 
 #include <cstdio>
@@ -75,24 +76,29 @@ int main() {
     cache.Touch(h1, 20); // h1 bound again at tick 20
     Cache::Stats st = cache.TakeStats();
     CHECK(st.hits == 1 && st.misses == 2 && st.one_shots == 2 && st.touches == 1 && st.alive == 4 && st.written == 4);
+    CHECK(st.allocated == 4 && st.reused == 0 && st.retired == 0);
     // Nothing completed yet: nothing retired, even with keep_ticks 0.
     cache.Retire(11, 0);
-    CHECK(cache.TakeStats().alive == 4);
+    st = cache.TakeStats();
+    CHECK(st.alive == 4 && st.retired == 0);
     // Tick 12 completed: the one-shots go at once; h3 (cached, last use 12) stays for keep_ticks.
     cache.Retire(12, 64);
-    CHECK(cache.TakeStats().alive == 2);
+    st = cache.TakeStats();
+    CHECK(st.alive == 2 && st.retired == 2);
     // h1 was touched at 20: kept until 20 completed and keep_ticks passed; h3 goes at 12 + 64.
     cache.Retire(76, 64);
-    CHECK(cache.TakeStats().alive == 1);
+    st = cache.TakeStats();
+    CHECK(st.alive == 1 && st.retired == 1);
     CHECK(cache.Get(layout, images, samplers, 80).set == h1.set); // still cached
     cache.Retire(200, 64);
-    CHECK(cache.TakeStats().alive == 0);
+    st = cache.TakeStats();
+    CHECK(st.alive == 0 && st.retired == 1 && st.hits == 1);
     // Retired sets are reused before any new allocation; the old key misses.
     const int allocated = fake.allocated;
     const Handle again = cache.Get(layout, images, samplers, 300);
     CHECK(again.set && fake.allocated == allocated);
     st = cache.TakeStats();
-    CHECK(st.misses == 1 && st.hits == 0);
+    CHECK(st.misses == 1 && st.hits == 0 && st.reused == 1 && st.allocated == 0);
   }
   CHECK(fake.destroyed == fake.pools); // the pools go with the cache
   std::printf("%s: %d checks, %d failed (bbport_desc_cache)\n", failures ? "FAILED" : "passed", checks, failures);

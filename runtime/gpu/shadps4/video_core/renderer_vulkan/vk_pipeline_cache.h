@@ -155,6 +155,12 @@ public:
         return used_prepared;
     }
 
+    /// B4S M2: the GPU thread's selection state as the last GetGraphicsPipeline left it (its stages' Infos
+    /// and runtime infos: why a pipeline asked for in the slot layout was not built).
+    [[nodiscard]] const PipelineSelection& Selection() const noexcept {
+        return sel;
+    }
+
     const ComputePipeline* GetComputePipeline();
 
     using Result = std::tuple<const Shader::Info*, vk::ShaderModule,

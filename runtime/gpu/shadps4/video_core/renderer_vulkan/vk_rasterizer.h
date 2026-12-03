@@ -9,6 +9,8 @@
 #include <functional>
 #include <mutex>
 #include <thread>
+#include <unordered_set>
+#include <vector>
 #include "common/recursive_lock.h"
 #include "common/shared_first_mutex.h"
 #include "video_core/buffer_cache/buffer_cache.h"
@@ -27,9 +29,14 @@
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/texture_cache/texture_cache.h"
+#include "bbport_desc_cache.h"
 
 namespace AmdGpu {
 struct Liverpool;
+}
+
+namespace BbNdraw {
+struct SlotDraw;
 }
 
 namespace Core {
@@ -386,6 +393,13 @@ private:
                       Shader::Backend::Bindings& binding, u32& write_index, bool& barrier,
                       bool on_helper = false);
     bool BindResources(const Pipeline* pipeline);
+    /// B4S M2 (nDraw native, B4S_NDRAW_NATIVE=m2): the pipeline of a native draw in the slot layout (null: the
+    /// draw goes the M1 way; a pass that does not fit is refused); after BindResources, its descriptors moved
+    /// to the slot layout's bindings (false: they do not match its table); right before the bind is recorded,
+    /// set 0 from the descriptor-set cache.
+    const GraphicsPipeline* SelectSlotPipeline(const BbNdraw::SlotDraw& draw);
+    bool PrepareSlotSets(const GraphicsPipeline* pipeline);
+    vk::DescriptorSet AcquireSlotSet0(const GraphicsPipeline* pipeline);
     void ForceAnisotropy(AmdGpu::Sampler& sharp, bool is_depth) const;
     void BindSamplers(const Shader::Info& stage, const PreparedStage* prepared,
                       Shader::Backend::Bindings& binding, u32& write_index);
@@ -505,6 +519,26 @@ private:
     u32 set_write_index{};
     Pipeline::DescriptorWrites set_writes;
     Shader::PushData push_data;
+    // B4S M2 (B4S_NDRAW_NATIVE=m2; SelectSlotPipeline and after): while binding a pipeline in the slot layout,
+    // the creation serial of each image_infos entry (0: a view the descriptor-set cache does not key on).
+    bool collect_serials = false;
+    boost::container::static_vector<u64, Shader::NUM_IMAGES> image_serials;
+    u64 slot_pass = 0; ///< the pass of the native draw being bound (what a fallback refuses)
+    std::vector<BbDescCache::ImageSlot> slot_images;     ///< set 0, by binding
+    std::vector<BbDescCache::SamplerSlot> slot_samplers; ///< set 0, by binding
+    Pipeline::DescriptorWrites slot_writes;              ///< set 1 (swapped with set_writes)
+    std::unique_ptr<BbDescCache::Backend> desc_backend;
+    std::unique_ptr<BbDescCache::Cache> desc_cache; ///< GPU command thread only (no draw pipe with =m2)
+    std::unordered_set<VkDescriptorSetLayout> desc_cache_layouts; ///< registered with desc_cache
+    /// The previous slot draw's set 0 (Touch instead of Get when this one's is the same); cleared at each
+    /// Retire (a retired set may have been reused for another key since).
+    struct SlotMemo {
+        bool valid = false;
+        VkDescriptorSetLayout layout = VK_NULL_HANDLE;
+        std::vector<BbDescCache::ImageSlot> images;
+        std::vector<BbDescCache::SamplerSlot> samplers;
+        BbDescCache::Handle handle;
+    } slot_memo;
 
     // engine: bindings point at their description instead of copying it (a hot spot): into
     // image_desc_cache for memoized lookups (pinned for the current BindTextures call), else
@@ -684,6 +718,7 @@ private:
         bool is_depth = false;
         u64 gc_tick = ~0ull;
         vk::Sampler handle{};
+        u64 serial = 0; ///< B4S M2: the sampler's creation serial (Sampler::Serial)
     };
     std::array<SamplerMemo, 64> sampler_memo{};
     AmdGpu::Regs pipe_regs{};

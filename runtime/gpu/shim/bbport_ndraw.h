@@ -8,10 +8,16 @@
 //            register by register, and after pipeline selection the descriptors the shaders read. Counts and
 //            the first differences go to the stats window ("Native shadow:" line, videoout/driver.cpp). Nothing
 //            is drawn natively; zero visual risk.
+//   1        M1 (design doc §15.5): runs of post-pass draws drawn from their objects, bound the PM4 way;
+//   m2       as 1, with the native draws in LIFT's API-slot layout (design doc §16): set 0 (sampled images and
+//            samplers) from the descriptor-set cache (bbport_desc_cache.h), set 1 (buffers) pushed. A draw whose
+//            pass does not fit goes the M1 way and its pass is refused: the guest side makes it PM4 from then on.
 // The GPU command thread calls all of this (the draw pipe off; with it on the compare is skipped).
 #pragma once
 #include <cstdint>
 #include <vector>
+
+#include "shader_recompiler/slot_layout.h"
 
 namespace AmdGpu {
 union Regs;
@@ -22,8 +28,8 @@ class GraphicsPipeline;
 
 namespace BbNdraw {
 
-/// Shadow: compare only. Native (B4S_NDRAW_NATIVE=1): runs of post-pass draws drawn from their objects (version-3
-/// markers), the rest compared. Compare: as Shadow for now (the image compare is a TODO, design doc §15.4).
+/// Shadow: compare only. Native (B4S_NDRAW_NATIVE=1 or m2): runs of post-pass draws drawn from their objects
+/// (version-3 markers), the rest compared. Compare: as Shadow for now (the image compare is a TODO, design doc §15.4).
 enum class Mode : int { Off = 0, Shadow = 1, Native = 2, Compare = 3 };
 Mode GetMode();
 inline bool Active() {
@@ -47,6 +53,35 @@ const std::vector<std::uint32_t>* OnMarker(const std::uint32_t* payload, std::ui
 void OnDraw(const AmdGpu::Regs& regs, bool indexed, std::uint32_t index_offset);
 /// Its pipeline (after GetGraphicsPipeline): compares the descriptors the stages fetch.
 void OnPipeline(const Vulkan::GraphicsPipeline* pipeline);
+
+/// B4S_NDRAW_NATIVE=m2 (Mode::Native as well).
+bool M2();
+/// A native draw of =m2: its pass, and the slot layout of each stage from the game's InputResourceOffsets tables.
+struct SlotDraw {
+    std::uint64_t pass;            ///< the game's pass object (binding +8): what a fallback refuses
+    Shader::SlotLayout layouts[2]; ///< by slot stage: 0 the VS object's table (+0x34), 1 the PS object's (+0x20)
+};
+/// The current draw's (after OnDraw), when it is a native draw of =m2 whose pass has not been refused; else null.
+const SlotDraw* CurrentSlotDraw();
+/// Why a native draw of =m2 did not bind in the slot layout (the stats line).
+enum class Fallback : int {
+    Refused,     ///< its pass was refused before (a draw already on its way when the guest side learned it)
+    NoPipeline,  ///< no slot-layout pipeline (yet: compiling, or not built): the M1 way for this draw
+    StageFailed, ///< a stage does not fit the slot layout (LIFT's slot_layout_failed): refused
+    Unsupported, ///< a binding table the binder does not handle (descriptor arrays, mixed stages): refused
+    Bind,        ///< the draw's descriptors did not match its table: dropped, refused
+    HeapSet0,    ///< the cache could not allocate: set 0 written from the descriptor heap (the draw is drawn)
+    Count
+};
+/// Counts a fallback; StageFailed, Unsupported and Bind also refuse `pass` (b4s_ndraw_pass_refused).
+void CountFallback(std::uint64_t pass, Fallback why);
+/// A draw bound in the slot layout.
+void CountSlotDraw();
+/// The descriptor-set cache's counts since the last call (the GPU command thread, once per submission).
+struct CacheCounts {
+    std::uint64_t hits, misses, one_shots, touches, alive, allocated, reused, retired;
+};
+void AddCacheCounts(const CacheCounts& counts);
 
 /// The stats window's line.
 void Report(double frames, double seconds);

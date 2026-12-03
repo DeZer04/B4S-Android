@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <atomic>
+#include <cstdio>
 #include <utility>
 #include <boost/container/small_vector.hpp>
 
@@ -9,6 +11,7 @@
 #include "common/assert.h"
 #include "shader_recompiler/backend/spirv/emit_spirv_discard_frag.h"
 #include "shader_recompiler/backend/spirv/emit_spirv_quad_rect.h"
+#include "shader_recompiler/slot_layout_compute.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
@@ -39,7 +42,9 @@ GraphicsPipeline::GraphicsPipeline(
       fetch_shader{std::move(fetch_shader_)} {
     const vk::Device device = instance.GetDevice();
     std::ranges::copy(infos, stages.begin());
-    BuildDescSetLayout(preloading);
+    if (!BuildDescSetLayout(preloading, runtime_infos)) {
+        return; // B4S M2: asked for in the slot layout, but its stages do not fit it (no Handle)
+    }
     const auto debug_str = GetDebugString();
 
     const vk::PushConstantRange push_constants = {
@@ -48,10 +53,12 @@ GraphicsPipeline::GraphicsPipeline(
         .size = sizeof(Shader::PushData),
     };
 
-    const vk::DescriptorSetLayout set_layout = *desc_layout;
+    // B4S M2: the slot layout has two sets, set 0 the cached images and samplers (BuildSlotSetLayouts)
+    const vk::DescriptorSetLayout set_layouts[2] = {slot_layout ? *set0_layout : *desc_layout,
+                                                    *desc_layout};
     const vk::PipelineLayoutCreateInfo layout_info = {
-        .setLayoutCount = 1U,
-        .pSetLayouts = &set_layout,
+        .setLayoutCount = slot_layout ? 2U : 1U,
+        .pSetLayouts = set_layouts,
         .pushConstantRangeCount = 1,
         .pPushConstantRanges = &push_constants,
     };
@@ -499,7 +506,92 @@ template void GraphicsPipeline::GetVertexInputs(
     VertexInputs<AmdGpu::Buffer>& guest_buffers, u32 step_rate_0, u32 step_rate_1,
     std::span<const AmdGpu::Buffer> sharps) const;
 
-void GraphicsPipeline::BuildDescSetLayout(bool preloading) {
+GraphicsPipeline::SlotFit GraphicsPipeline::CheckSlotLayout(
+    std::span<const Shader::Info* const, MaxShaderStages> infos,
+    std::span<const Shader::RuntimeInfo, MaxShaderStages> runtime_infos) {
+    bool asked = false;
+    for (u32 i = 0; i < MaxShaderStages; ++i) {
+        asked |= infos[i] && runtime_infos[i].slot_layout.Enabled();
+    }
+    if (!asked) {
+        return SlotFit::Off;
+    }
+    using Shader::SlotDescriptor;
+    for (u32 i = 0; i < MaxShaderStages; ++i) {
+        if (!infos[i]) {
+            continue;
+        }
+        const auto& info = *infos[i];
+        if (!runtime_infos[i].slot_layout.Enabled()) {
+            return SlotFit::Unsupported; // a stage the front end has no table for (a GS, hull or ES stage)
+        }
+        if (!Shader::SlotMode(info, runtime_infos[i])) {
+            return SlotFit::StageFailed;
+        }
+        // One entry per buffer, image and sampler of the Info the binding code reads (the program's: a
+        // permutation whose resource lists differ from it is not bound this way), with the descriptor types
+        // and sets the binder writes: set 0 single sampled images and samplers, set 1 the rest.
+        u32 buffers = 0, images = 0, samplers = 0;
+        for (const auto& b : info.slot_bindings) {
+            bool ok = false;
+            switch (b.type) {
+            case SlotDescriptor::StorageBuffer:
+                ok = b.set == 1 && b.count == 1 && b.resource < info.buffers.size();
+                ++buffers;
+                break;
+            case SlotDescriptor::SampledImage:
+                ok = b.set == 0 && b.count == 1 && b.resource < info.images.size() &&
+                     !info.images[b.resource].is_written;
+                ++images;
+                break;
+            case SlotDescriptor::StorageImage:
+                ok = b.set == 1 && b.resource < info.images.size() && info.images[b.resource].is_written;
+                ++images;
+                break;
+            case SlotDescriptor::Sampler:
+                ok = b.set == 0 && b.count == 1 && b.resource < info.samplers.size();
+                ++samplers;
+                break;
+            default:
+                break;
+            }
+            if (!ok) {
+                return SlotFit::Unsupported;
+            }
+        }
+        if (buffers != info.buffers.size() || images != info.images.size() ||
+            samplers != info.samplers.size()) {
+            return SlotFit::Unsupported;
+        }
+        for (const auto& image : info.images) {
+            if (image.mip_fallback_mode != Shader::MipStorageFallbackMode::None) {
+                return SlotFit::Unsupported; // descriptor arrays sized by the T# at bind time
+            }
+        }
+    }
+    return SlotFit::Fits;
+}
+
+bool GraphicsPipeline::BuildDescSetLayout(
+    bool preloading, std::span<const Shader::RuntimeInfo, MaxShaderStages> runtime_infos) {
+    // B4S M2 (nDraw native, B4S_NDRAW_NATIVE=m2): LIFT's API-slot layout when the front end asked for it
+    switch (CheckSlotLayout(stages, runtime_infos)) {
+    case SlotFit::Off:
+        break;
+    case SlotFit::Fits:
+        BuildSlotSetLayouts();
+        return true;
+    case SlotFit::StageFailed:
+    case SlotFit::Unsupported: {
+        static std::atomic<u32> logged{0};
+        if (logged.fetch_add(1, std::memory_order_relaxed) < 8) {
+            std::printf("GPU: nDraw M2: pipeline %s not built in the slot layout (a stage does not fit it); its "
+                        "draws go the M1 way\n",
+                        GetDebugString().c_str());
+        }
+        return false;
+    }
+    }
     boost::container::small_vector<vk::DescriptorSetLayoutBinding, 32> bindings;
     u32 binding{};
 
@@ -553,6 +645,64 @@ void GraphicsPipeline::BuildDescSetLayout(bool preloading) {
     ASSERT_MSG(layout_result == vk::Result::eSuccess,
                "Failed to create graphics descriptor set layout: {}", vk::to_string(layout_result));
     desc_layout = std::move(layout);
+    return true;
+}
+
+void GraphicsPipeline::BuildSlotSetLayouts() {
+    // B4S M2: the union of the stages' binding tables (their numbers never collide: stage * 64 in set 0,
+    // stage * 32 in set 1). Set 0 is a plain layout (the descriptor-set cache allocates and writes it); set 1 is
+    // pushed when it fits the device's push limit, as the sequential layout is.
+    boost::container::small_vector<vk::DescriptorSetLayoutBinding, 32> set0, set1;
+    u32 set1_descriptors = 0;
+    for (u32 i = 0; i < MaxShaderStages; ++i) {
+        const auto* stage = stages[i];
+        if (!stage) {
+            continue;
+        }
+        const auto stage_bit = LogicalStageToStageBit[u32(stage->sw_stage)];
+        slot_tables[i].assign(stage->slot_bindings.begin(), stage->slot_bindings.end());
+        for (const auto& b : stage->slot_bindings) {
+            const auto type = b.type == Shader::SlotDescriptor::SampledImage ? vk::DescriptorType::eSampledImage
+                              : b.type == Shader::SlotDescriptor::Sampler    ? vk::DescriptorType::eSampler
+                              : b.type == Shader::SlotDescriptor::StorageImage
+                                  ? vk::DescriptorType::eStorageImage
+                                  : vk::DescriptorType::eStorageBuffer;
+            (b.set == 0 ? set0 : set1).push_back({
+                .binding = b.binding,
+                .descriptorType = type,
+                .descriptorCount = b.count,
+                .stageFlags = stage_bit,
+            });
+            if (b.set != 0) {
+                set1_descriptors += b.count;
+            } else if (b.type == Shader::SlotDescriptor::Sampler) {
+                set0_samplers += b.count;
+            } else {
+                set0_images += b.count;
+            }
+        }
+    }
+    const vk::Device device = instance.GetDevice();
+    const vk::DescriptorSetLayoutCreateInfo set0_ci = {
+        .bindingCount = static_cast<u32>(set0.size()),
+        .pBindings = set0.data(),
+    };
+    auto [set0_result, set0_handle] = device.createDescriptorSetLayoutUnique(set0_ci);
+    ASSERT_MSG(set0_result == vk::Result::eSuccess,
+               "Failed to create the slot layout's set 0: {}", vk::to_string(set0_result));
+    uses_push_descriptors = set1_descriptors < instance.MaxPushDescriptors();
+    const vk::DescriptorSetLayoutCreateInfo set1_ci = {
+        .flags = uses_push_descriptors ? vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR
+                                       : vk::DescriptorSetLayoutCreateFlagBits{},
+        .bindingCount = static_cast<u32>(set1.size()),
+        .pBindings = set1.data(),
+    };
+    auto [set1_result, set1_handle] = device.createDescriptorSetLayoutUnique(set1_ci);
+    ASSERT_MSG(set1_result == vk::Result::eSuccess,
+               "Failed to create the slot layout's set 1: {}", vk::to_string(set1_result));
+    set0_layout = std::move(set0_handle);
+    desc_layout = std::move(set1_handle);
+    slot_layout = true;
 }
 
 } // namespace Vulkan

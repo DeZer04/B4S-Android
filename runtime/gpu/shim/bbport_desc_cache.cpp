@@ -94,6 +94,7 @@ Handle Cache::Get(VkDescriptorSetLayout layout, std::span<const ImageSlot> image
     if (!data.free.empty()) {
         set = data.free.back();
         data.free.pop_back();
+        ++stats_.reused;
     } else {
         if (!data.pools.empty()) {
             set = backend_.Allocate(data.pools.back(), layout);
@@ -109,6 +110,7 @@ Handle Cache::Get(VkDescriptorSetLayout layout, std::span<const ImageSlot> image
                 return {};
             }
         }
+        ++stats_.allocated;
     }
     backend_.Write(set, images, samplers);
     ++stats_.written;
@@ -163,6 +165,7 @@ void Cache::Retire(std::uint64_t completed_tick, std::uint64_t keep_ticks) {
             }
         }
         layouts_[e.layout].free.push_back(e.set);
+        ++stats_.retired;
         e.alive = false;
         e.key.clear();
         free_entries_.push_back(index);

@@ -60,12 +60,41 @@ public:
     using DescriptorWrites = std::vector<vk::WriteDescriptorSet>;
     /// `image_infos` and `buffer_infos`: the arrays the writes point into, if known (their
     /// descriptors are then copied for the recording thread in one piece each).
+    /// B4S M2: in the slot layout `set_writes` are set 1's and `set0` is bound as set 0 (none: no set 0).
     void BindResources(DescriptorWrites& set_writes, const Shader::PushData& push_data,
                        std::span<const vk::DescriptorImageInfo> image_infos = {},
-                       std::span<const vk::DescriptorBufferInfo> buffer_infos = {}) const;
+                       std::span<const vk::DescriptorBufferInfo> buffer_infos = {},
+                       vk::DescriptorSet set0 = {}) const;
+
+    /// B4S M2 (nDraw native, B4S_NDRAW_NATIVE=m2; GraphicsPipeline::BuildDescSetLayout): the pipeline is in
+    /// LIFT's API-slot layout (shader_recompiler/slot_layout.h). Set 0 (Set0Layout) holds the sampled images
+    /// and samplers, bound from the descriptor-set cache; set 1 (desc_layout) the buffers and storage images,
+    /// pushed (uses_push_descriptors) or else from the descriptor heap.
+    bool SlotLayout() const noexcept {
+        return slot_layout;
+    }
+    /// The binding table of the stage at `index` (SwStage) the layout was built from.
+    std::span<const Shader::SlotBinding> SlotBindings(u32 index) const noexcept {
+        return slot_tables[index];
+    }
+    vk::DescriptorSetLayout Set0Layout() const noexcept {
+        return *set0_layout;
+    }
+    /// Set 0's descriptors: sampled images, samplers.
+    u32 Set0Images() const noexcept {
+        return set0_images;
+    }
+    u32 Set0Samplers() const noexcept {
+        return set0_samplers;
+    }
+    /// A set 0 from the descriptor heap (the cache could not allocate one), for the caller to write.
+    vk::DescriptorSet CommitSet0() const;
 
 protected:
     [[nodiscard]] std::string GetDebugString() const;
+    /// Records the push of `writes` into set `set` (the copies for a deferred recording thread).
+    void PushWrites(DescriptorWrites& set_writes, std::span<const vk::DescriptorImageInfo> image_infos,
+                    std::span<const vk::DescriptorBufferInfo> buffer_infos, u32 set) const;
 
     const Instance& instance;
     Scheduler& scheduler;
@@ -77,6 +106,11 @@ protected:
     std::array<const Shader::Info*, Shader::MaxStageTypes> stages{};
     bool uses_push_descriptors{};
     bool is_compute;
+    // B4S M2: the slot layout (SlotLayout above).
+    bool slot_layout{};
+    vk::UniqueDescriptorSetLayout set0_layout;
+    u32 set0_images{}, set0_samplers{};
+    std::array<std::vector<Shader::SlotBinding>, Shader::MaxStageTypes> slot_tables;
 };
 
 } // namespace Vulkan

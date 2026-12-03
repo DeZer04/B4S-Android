@@ -4,6 +4,8 @@
 // address still there), version-3 markers for [1, 3) and [5, 6) with copies of their entries, each run's marker
 // ahead of its PM4, the CUE's VS and PS marked dirty, and at the end the descriptor as before and rsp popped.
 // A chunk without eligible entries and one whose CUE mirrors draws for dispatch go to the executor whole.
+// Run with the argument m2 (B4S_NDRAW_NATIVE=m2) the same holds, and a pass the renderer refused
+// (b4s_ndraw_pass_refused) goes to the executor; with =1 the refusal is not asked.
 #include "recomp_bridge.h"
 
 #include "b4s_recomp.h"
@@ -81,9 +83,14 @@ extern "C" int b4s_recomp_bridge_wrap(std::uint64_t image_offset, void (*wrapper
 extern "C" int b4s_ndraw_native_ready(void) {
   return 1;
 }
+std::uint64_t g_refused_pass; // the pass the "renderer" refused (0: none)
+extern "C" int b4s_ndraw_pass_refused(std::uint64_t pass) {
+  return pass && pass == g_refused_pass;
+}
 
-int main() {
-  setenv("B4S_NDRAW_NATIVE", "1", 1);
+int main(int argc, char** argv) {
+  const bool m2 = argc > 1 && !strcmp(argv[1], "m2");
+  setenv("B4S_NDRAW_NATIVE", m2 ? "m2" : "1", 1);
   unsetenv("B4S_NDRAW_STATS");
   unsetenv("B4S_NDRAW_DUMP");
   unsetenv("B4S_NDRAW_PASSES");
@@ -108,11 +115,12 @@ int main() {
   const std::uint64_t rtset = alloc(0xd8), stateset = alloc(0x20);
   const std::uint64_t vso = alloc(0x110), vso_es = alloc(0x110), pso = alloc(0x100);
   W64(vso_es + 0x20, alloc(0x100));
-  const std::uint64_t pass = alloc(0x60), pass_es = alloc(0x60);
+  const std::uint64_t pass = alloc(0x60), pass_es = alloc(0x60), pass2 = alloc(0x60);
   W64(pass + 0x28, vso), W64(pass + 0x30, pso);
   W64(pass_es + 0x28, vso_es), W64(pass_es + 0x30, pso);
-  const std::uint64_t binding = alloc(0x20), binding_es = alloc(0x20);
-  W64(binding + 8, pass), W64(binding_es + 8, pass_es);
+  W64(pass2 + 0x28, vso), W64(pass2 + 0x30, pso);
+  const std::uint64_t binding = alloc(0x20), binding_es = alloc(0x20), binding2 = alloc(0x20);
+  W64(binding + 8, pass), W64(binding_es + 8, pass_es), W64(binding2 + 8, pass2);
   const std::uint64_t geometry_ib = alloc(0x40);
   W64(geometry_ib + 0x38, alloc(0x38));
   const auto command = [&](std::uint32_t type, std::uint64_t b, std::uint64_t g, std::uint32_t count) {
@@ -192,11 +200,25 @@ int main() {
   CHECK(dcb[2] == 2 && dcb[7] == 2 && dcb[12] == 0xE0E0u);
   CHECK(gfx_mem[0x2c8 + 0xc199] == 0);
 
+  // [post, post with another pass], the first pass refused by the renderer: with =m2 the executor takes the first
+  // entry (version-2 marker, its PM4), the second is a native run; with =1 the refusal is not asked (one run).
+  g_refused_pass = pass;
+  const std::uint64_t list3 = alloc(16 * 2);
+  W64(list3 + 8, cmds[1]), W64(list3 + 24, command(0, binding2, 0, 3));
+  CHECK(run(list3, 2) == g_rsp0 + 8);
+  if (m2) {
+    CHECK(g_calls.size() == 1 && g_calls[0].entries == list3 && g_calls[0].count == 1 && g_calls[0].rsp_ok);
+    CHECK(dcb[2] == 2 && dcb[7] == 1 && dcb[12] == 0xE0E0u && dcb[15] == 3 && dcb[20] == 1);
+  } else {
+    CHECK(g_calls.empty() && dcb[2] == 3 && dcb[7] == 2 && dcb[12] == 0);
+  }
+  g_refused_pass = 0;
+
   // The CUE mirrors draws for dispatch: not modelled, the executor whole.
   gfx_mem[0x2c8 + 0xc58c] = 1;
   CHECK(run(list, 6) == g_rsp0 + 8);
   CHECK(g_calls.size() == 1 && g_calls[0].entries == list && g_calls[0].count == 6);
-  printf("%s: %d checks, %d failed (B4S_NDRAW_NATIVE=1 run splitting)\n", failures ? "FAILED" : "passed", checks,
-         failures);
+  printf("%s: %d checks, %d failed (B4S_NDRAW_NATIVE=%s run splitting)\n", failures ? "FAILED" : "passed", checks,
+         failures, m2 ? "m2" : "1");
   return failures ? 1 : 0;
 }

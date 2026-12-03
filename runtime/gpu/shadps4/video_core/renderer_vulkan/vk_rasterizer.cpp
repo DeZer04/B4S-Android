@@ -4,6 +4,7 @@
 #ifndef _WIN32
 #include <dlfcn.h>
 #endif
+#include <algorithm>
 #include <limits>
 #include <map>
 #include <type_traits>
@@ -1571,7 +1572,17 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const PreparedDraw* pre
             return;
         }
     }
-    const GraphicsPipeline* pipeline = pipeline_cache.GetGraphicsPipeline({}, prepared);
+    // B4S B4S_NDRAW_NATIVE=m2: a native post-class draw in LIFT's API-slot layout (SelectSlotPipeline; null: the
+    // M1 way below, with the pipeline the PM4 path would select).
+    const GraphicsPipeline* pipeline = nullptr;
+    if (ndraw_shadow && BbNdraw::M2()) {
+        if (const BbNdraw::SlotDraw* slot = BbNdraw::CurrentSlotDraw()) {
+            pipeline = SelectSlotPipeline(*slot);
+        }
+    }
+    if (!pipeline) {
+        pipeline = pipeline_cache.GetGraphicsPipeline({}, prepared);
+    }
     const PreparedDraw* used_prepared = pipeline_cache.UsedPrepared();
     if (prepared) {
         draw_prep->Count(pipeline != nullptr &&
@@ -1699,6 +1710,14 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
         vertex_part_draw.valid = false;
         return;
     }
+    if (pipeline->SlotLayout() && !PrepareSlotSets(pipeline)) {
+        // B4S M2: descriptors that do not match the pipeline's table (CheckSlotLayout rules this out): the
+        // draw is dropped, its pass refused (the guest side makes it PM4 from the next frame).
+        BbNdraw::CountFallback(slot_pass, BbNdraw::Fallback::Bind);
+        vertex_part_draw.valid = false;
+        ResetBindings(false);
+        return;
+    }
     const auto state = BeginRendering(pipeline);
 
     if (!inputs_resolved) {
@@ -1807,8 +1826,10 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     }
     {
         BB_SECTION(PipelineBind);
+        // B4S M2: the cached set 0 is taken at the tick of the submission this bind is recorded into
+        const vk::DescriptorSet set0 = pipeline->SlotLayout() ? AcquireSlotSet0(pipeline) : vk::DescriptorSet{};
         pipeline->BindResources(set_writes, push_data, {image_infos.data(), image_infos.size()},
-                                {buffer_infos.data(), buffer_infos.size()});
+                                {buffer_infos.data(), buffer_infos.size()}, set0);
     }
     // engine: jitter geometry drawn with the scene depth, not full-screen passes (a shifted
     // full-screen quad leaves an edge column unwritten).
@@ -2324,6 +2345,17 @@ void Rasterizer::OnSubmit() {
     texture_cache.ProcessDownloadImages();
     texture_cache.RunGarbageCollector();
     runtime.TickFrame();
+    if (desc_cache) {
+        // B4S M2 (B4S_NDRAW_NATIVE=m2): sets whose last submission the GPU finished become reusable (Retire keys
+        // on the tick each bind was recorded into); the previous draw's memo may name one of them.
+        auto* semaphore = scheduler.GetWorkSemaphore();
+        semaphore->Refresh();
+        desc_cache->Retire(semaphore->KnownGpuTick());
+        slot_memo.valid = false;
+        const auto st = desc_cache->TakeStats();
+        BbNdraw::AddCacheCounts({st.hits, st.misses, st.one_shots, st.touches, st.alive, st.allocated,
+                                 st.reused, st.retired});
+    }
 }
 
 const PreparedStage* Rasterizer::FindPreparedStage(const Shader::Info& stage) const {
@@ -2450,6 +2482,8 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
     set_writes.clear();
     buffer_infos.clear();
     image_infos.clear();
+    collect_serials = pipeline->SlotLayout(); // B4S M2: the descriptor-set cache keys on them
+    image_serials.clear();
     // engine: G-buffer passes sample material textures for a scene rendered below the output
     // size; the temporal upscaler restores the detail of the output's mip level (FSR guide:
     // log2(render / output)). Shadows, post-processing and UI keep the guest's bias.
@@ -2490,7 +2524,7 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
     // Bind resource buffers and textures.
     Shader::Backend::Bindings binding{};
     push_data = MakeUserData(Regs());
-    if (!HelperEligible(pipeline)) {
+    if (!HelperEligible(pipeline) || collect_serials) {
         ++helper_serial;
         for (const auto* stage : pipeline->GetStages()) {
             if (!stage) {
@@ -2571,6 +2605,161 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
     }
 
     return true;
+}
+
+// B4S M2 (nDraw native, B4S_NDRAW_NATIVE=m2; docs/research/ndraw-native-design.md §16): the pipeline of a native
+// post-class draw in LIFT's API-slot layout, each stage's table from the game's InputResourceOffsets (bbport_ndraw.cpp
+// SlotFor). RuntimeInfo::Initialize takes them from Shader::slot_request while GetGraphicsPipeline builds the stages'
+// runtime infos: the stages are translated in the slot layout (a permutation of their own) and the pipeline key
+// differs from the PM4 path's. Null: this draw goes the M1 way; a pass whose stages do not fit is also refused.
+const GraphicsPipeline* Rasterizer::SelectSlotPipeline(const BbNdraw::SlotDraw& draw) {
+    const Shader::SlotRequest request{{&draw.layouts[0], &draw.layouts[1], nullptr, nullptr}};
+    Shader::slot_request = &request;
+    const GraphicsPipeline* pipeline = pipeline_cache.GetGraphicsPipeline({}, nullptr);
+    Shader::slot_request = nullptr;
+    if (pipeline && pipeline->SlotLayout()) {
+        slot_pass = draw.pass;
+        BbNdraw::CountSlotDraw();
+        return pipeline;
+    }
+    // Not built in the slot layout (GraphicsPipeline::BuildDescSetLayout leaves such a pipeline without a
+    // Handle): stages that do not fit refuse the pass; anything else (a pipeline still compiling with
+    // BB_ASYNC_PIPELINES, a selection that failed) only sends this draw the M1 way.
+    using Fit = GraphicsPipeline::SlotFit;
+    const auto& sel = pipeline_cache.Selection();
+    const Fit fit = pipeline ? Fit::Unsupported : GraphicsPipeline::CheckSlotLayout(sel.infos, sel.runtime_infos);
+    BbNdraw::CountFallback(draw.pass, fit == Fit::StageFailed   ? BbNdraw::Fallback::StageFailed
+                                      : fit == Fit::Unsupported ? BbNdraw::Fallback::Unsupported
+                                                                : BbNdraw::Fallback::NoPipeline);
+    return nullptr;
+}
+
+// B4S M2: BindResources wrote the draw's descriptors in the sequential layout (per stage in GetStages order: its
+// buffers, images, samplers; user data and buffer offsets packed after the previous stages'). Here they move to the
+// slot layout: set 1's writes to their slot bindings (set_writes), set 0 into slot_images / slot_samplers with the
+// serials the descriptor-set cache keys on, the push data into each stage's fixed windows (slot_layout.h). False
+// when a descriptor does not match its table entry (GraphicsPipeline::CheckSlotLayout rules that out).
+bool Rasterizer::PrepareSlotSets(const GraphicsPipeline* pipeline) {
+    using Shader::SlotDescriptor;
+    slot_images.clear();
+    slot_samplers.clear();
+    slot_writes.clear();
+    const Shader::PushData sequential = push_data;
+    push_data.ud_regs.fill(0);
+    push_data.buf_offsets.fill(0);
+    // Serials go with image_infos one for one; if they ever do not, every set 0 is a one-shot (correct, uncached).
+    const bool serials = image_serials.size() == image_infos.size();
+    u32 write = 0, ud = 0, offset = 0;
+    const auto stages = pipeline->GetStages();
+    for (u32 index = 0; index < stages.size(); ++index) {
+        const Shader::Info* stage = stages[index];
+        if (!stage) {
+            continue;
+        }
+        const u32 slot_stage = Shader::SlotStage(stage->hw_stage);
+        const u32 num_ud = stage->ud_mask.NumRegs();
+        const u32 num_buffers = u32(stage->buffers.size()), num_images = u32(stage->images.size());
+        const u32 ud_base = Shader::SlotUdBase(slot_stage), offset_base = Shader::SlotBufOffsetBase(slot_stage);
+        if (ud + num_ud > sequential.ud_regs.size() || ud_base + num_ud > push_data.ud_regs.size() ||
+            offset + num_buffers > sequential.buf_offsets.size() ||
+            offset_base + num_buffers > push_data.buf_offsets.size()) {
+            return false;
+        }
+        std::copy_n(sequential.ud_regs.begin() + ud, num_ud, push_data.ud_regs.begin() + ud_base);
+        std::copy_n(sequential.buf_offsets.begin() + offset, num_buffers, push_data.buf_offsets.begin() + offset_base);
+        ud += num_ud;
+        offset += num_buffers;
+        for (const Shader::SlotBinding& b : pipeline->SlotBindings(index)) {
+            const u32 at = write + (b.type == SlotDescriptor::StorageBuffer ? b.resource
+                                    : b.type == SlotDescriptor::Sampler     ? num_buffers + num_images + b.resource
+                                                                            : num_buffers + b.resource);
+            if (at >= set_writes.size()) {
+                return false;
+            }
+            const vk::WriteDescriptorSet& w = set_writes[at];
+            const auto type = b.type == SlotDescriptor::SampledImage   ? vk::DescriptorType::eSampledImage
+                              : b.type == SlotDescriptor::StorageImage ? vk::DescriptorType::eStorageImage
+                              : b.type == SlotDescriptor::Sampler      ? vk::DescriptorType::eSampler
+                                                                       : vk::DescriptorType::eStorageBuffer;
+            if (w.descriptorType != type || w.descriptorCount != b.count) {
+                return false;
+            }
+            if (b.set != 0) {
+                slot_writes.emplace_back(w).dstBinding = b.binding;
+                continue;
+            }
+            if (!w.pImageInfo) {
+                return false;
+            }
+            const std::size_t info = std::size_t(w.pImageInfo - image_infos.data());
+            const u64 serial = serials && info < image_serials.size() ? image_serials[info] : 0;
+            if (b.type == SlotDescriptor::Sampler) {
+                slot_samplers.push_back({b.binding, static_cast<VkSampler>(w.pImageInfo->sampler), serial});
+            } else {
+                slot_images.push_back({b.binding, static_cast<VkImageView>(w.pImageInfo->imageView),
+                                       static_cast<VkImageLayout>(w.pImageInfo->imageLayout), serial});
+            }
+        }
+        write += num_buffers + num_images + u32(stage->samplers.size());
+    }
+    if (write != set_writes.size()) {
+        return false;
+    }
+    std::ranges::sort(slot_images, {}, &BbDescCache::ImageSlot::binding);
+    std::ranges::sort(slot_samplers, {}, &BbDescCache::SamplerSlot::binding);
+    set_writes.swap(slot_writes);
+    return true;
+}
+
+// B4S M2: set 0 for the draw PrepareSlotSets prepared, from the descriptor-set cache at the current tick (the
+// submission the bind is recorded into: nothing is recorded between this and the bind). The previous draw's set
+// again (Touch) when the images and samplers are the same; one from the descriptor heap if the cache has none.
+vk::DescriptorSet Rasterizer::AcquireSlotSet0(const GraphicsPipeline* pipeline) {
+    if (slot_images.empty() && slot_samplers.empty()) {
+        return {}; // the pipeline has no set 0
+    }
+    if (!desc_cache) {
+        desc_backend = BbDescCache::MakeVulkanBackend(static_cast<VkDevice>(instance.GetDevice()));
+        desc_cache = std::make_unique<BbDescCache::Cache>(*desc_backend);
+    }
+    const auto layout = static_cast<VkDescriptorSetLayout>(pipeline->Set0Layout());
+    if (desc_cache_layouts.insert(layout).second) {
+        desc_cache->RegisterLayout(layout, pipeline->Set0Images(), pipeline->Set0Samplers());
+    }
+    const u64 tick = scheduler.CurrentTick();
+    const auto same_images = [](const auto& a, const auto& b) {
+        return std::ranges::equal(a, b, [](const BbDescCache::ImageSlot& x, const BbDescCache::ImageSlot& y) {
+            return x.binding == y.binding && x.view == y.view && x.layout == y.layout && x.serial == y.serial;
+        });
+    };
+    const auto same_samplers = [](const auto& a, const auto& b) {
+        return std::ranges::equal(a, b, [](const BbDescCache::SamplerSlot& x, const BbDescCache::SamplerSlot& y) {
+            return x.binding == y.binding && x.sampler == y.sampler && x.serial == y.serial;
+        });
+    };
+    if (slot_memo.valid && slot_memo.layout == layout && same_images(slot_memo.images, slot_images) &&
+        same_samplers(slot_memo.samplers, slot_samplers)) {
+        desc_cache->Touch(slot_memo.handle, tick);
+        return vk::DescriptorSet{slot_memo.handle.set};
+    }
+    const BbDescCache::Handle handle = desc_cache->Get(layout, slot_images, slot_samplers, tick);
+    if (!handle.set) {
+        BbNdraw::CountFallback(slot_pass, BbNdraw::Fallback::HeapSet0);
+        slot_memo.valid = false;
+        const vk::DescriptorSet set = pipeline->CommitSet0();
+        desc_backend->Write(static_cast<VkDescriptorSet>(set), slot_images, slot_samplers);
+        return set;
+    }
+    // Only a cached set is remembered: a one-shot is retired as soon as its tick completes.
+    slot_memo.valid = std::ranges::all_of(slot_images, [](const auto& s) { return s.serial != 0; }) &&
+                      std::ranges::all_of(slot_samplers, [](const auto& s) { return s.serial != 0; });
+    if (slot_memo.valid) {
+        slot_memo.layout = layout;
+        slot_memo.images = slot_images;
+        slot_memo.samplers = slot_samplers;
+        slot_memo.handle = handle;
+    }
+    return vk::DescriptorSet{handle.set};
 }
 
 void Rasterizer::BindVertexBuffers(const GraphicsPipeline* pipeline, const PreparedDraw* prepared) {
@@ -3691,6 +3880,9 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
                 }
             }
             image_infos.emplace_back(VK_NULL_HANDLE, stand_in, vk::ImageLayout::eGeneral);
+            if (collect_serials) {
+                image_serials.push_back(0);
+            }
         } else {
             if (auto& old_image = texture_cache.GetImage(image_id);
                 old_image.binding.needs_rebind) {
@@ -3717,6 +3909,9 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
                 if (const auto proxy = scene_targets->SampleProxy(image, desc.view_info)) {
                     image.usage.texture = 1u;
                     image_infos.emplace_back(VK_NULL_HANDLE, proxy->view, proxy->layout);
+                    if (collect_serials) {
+                        image_serials.push_back(0); // SceneTargets proxies have no serial
+                    }
                     if (set_ok && binding_index < resolved.size()) {
                         resolved[binding_index] = {image_id, proxy->view, image.backing,
                                                    desc.view_info.range, true};
@@ -3774,6 +3969,14 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
                 }
             }
             image_infos.emplace_back(VK_NULL_HANDLE, view, layout);
+            if (collect_serials) {
+                // B4S M2: the view's serial keys the cached set 0. 0 (a one-shot set) for a view the cache
+                // cannot identify (upscaler or FSR redirects) and for an image this draw also uses otherwise
+                // (storage, a feedback loop, an attached depth target): those stay out of the cached sets.
+                const bool plain = view == *image_view.image_view && !is_storage && !binding.force_general &&
+                                   !binding.is_target;
+                image_serials.push_back(plain ? image_view.serial : 0);
+            }
             if (set_ok && binding_index < resolved.size()) {
                 resolved[binding_index] = {image_id, *image_view.image_view, image.backing,
                                            desc.view_info.range};
@@ -3884,6 +4087,7 @@ void Rasterizer::BindSamplers(const Shader::Info& stage, const PreparedStage* pr
         ForceAnisotropy(ssharp, sampler.is_depth);
         const float lod_bias = sampler.is_depth ? 0.0f : sampler_lod_bias;
         vk::Sampler vk_sampler{};
+        u64 serial = 0; // B4S M2: Sampler::Serial
         if (BbPm4::FastPath() && !BindHelper::OnHelper()) {
             const u32 bias_bits = std::bit_cast<u32>(lod_bias);
             const u64 tick = texture_cache.GcTick();
@@ -3894,16 +4098,20 @@ void Rasterizer::BindSamplers(const Shader::Info& stage, const PreparedStage* pr
             if (memo.gc_tick == tick && memo.raw0 == ssharp.raw0 && memo.raw1 == ssharp.raw1 &&
                 memo.lod_bias_bits == bias_bits && memo.is_depth == sampler.is_depth) {
                 vk_sampler = memo.handle;
+                serial = memo.serial;
             } else {
                 vk_sampler = texture_cache.GetSampler(ssharp, Regs().ta_bc_base,
-                                                      sampler.is_depth, lod_bias);
-                memo = {ssharp.raw0, ssharp.raw1, bias_bits, sampler.is_depth, tick, vk_sampler};
+                                                      sampler.is_depth, lod_bias, &serial);
+                memo = {ssharp.raw0, ssharp.raw1, bias_bits, sampler.is_depth, tick, vk_sampler, serial};
             }
         } else {
             vk_sampler = texture_cache.GetSampler(ssharp, Regs().ta_bc_base, sampler.is_depth,
-                                                  lod_bias);
+                                                  lod_bias, &serial);
         }
         image_infos.emplace_back(vk_sampler, VK_NULL_HANDLE, vk::ImageLayout::eGeneral);
+        if (collect_serials) {
+            image_serials.push_back(serial);
+        }
         auto& set_write = set_writes[write_index++];
         set_write.dstSet = VK_NULL_HANDLE;
         set_write.dstBinding = binding.unified++;
@@ -3946,7 +4154,7 @@ Rasterizer::BeginSignature Rasterizer::MakeBeginSignature(const GraphicsPipeline
 bool Rasterizer::BindTexturesFromSet(const Shader::Info& stage, const PreparedStage* prepared,
                                      u32 first_image_idx, bool& barrier, TextureSet*& slot) {
     const u32 count = static_cast<u32>(stage.images.size());
-    if (!prepared || count == 0 || count > TextureSet::MaxImages ||
+    if (!prepared || count == 0 || count > TextureSet::MaxImages || collect_serials ||
         BbToggle::Disabled(BbToggle::TextureSetMemo) || FrameCapture::Active()) {
         return false;
     }

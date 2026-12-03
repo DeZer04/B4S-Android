@@ -100,9 +100,10 @@ public:
     /// completed_tick.
     void Retire(std::uint64_t completed_tick, std::uint64_t keep_ticks = 64);
 
-    /// For the stats window (counts since the last call; alive is current).
+    /// For the stats window (counts since the last call; alive is current). Sets: allocated new from a pool, reused
+    /// (a retired one taken again), retired (made reusable).
     struct Stats {
-        std::uint64_t hits, misses, one_shots, touches, alive, written;
+        std::uint64_t hits, misses, one_shots, touches, alive, written, allocated, reused, retired;
     };
     Stats TakeStats();
 

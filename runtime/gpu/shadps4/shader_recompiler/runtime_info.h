@@ -42,6 +42,14 @@ constexpr u32 MaxStageTypes = static_cast<u32>(SwStage::NumLogicalStages);
 constexpr u32 SlotStage(HwStage stage) {
     return stage == HwStage::Fragment ? 1 : stage == HwStage::Geometry ? 2 : stage == HwStage::Compute ? 3 : 0;
 }
+
+/// B4S M2 (nDraw native, B4S_NDRAW_NATIVE=m2): the slot layouts a front end asks for, by SlotStage, while it
+/// selects a pipeline on this thread (Rasterizer::SelectSlotPipeline sets it around GetGraphicsPipeline).
+/// RuntimeInfo::Initialize takes its stage's; null (every other thread and time): the sequential layout.
+struct SlotRequest {
+    std::array<const SlotLayout*, 4> stage{};
+};
+inline thread_local const SlotRequest* slot_request = nullptr;
 constexpr auto MaxEmulatedClipDistances = 4u;
 
 constexpr HwStage StageFromIndex(size_t index) noexcept {
@@ -313,6 +321,11 @@ struct RuntimeInfo {
         this->sw_stage = l_stage;
         if (stage == HwStage::Fragment) {
             hw.fs.num_samples = 1;
+        }
+        if (slot_request) [[unlikely]] { // B4S M2: the front end's slot layout for this stage
+            if (const SlotLayout* layout = slot_request->stage[SlotStage(stage)]) {
+                slot_layout = *layout;
+            }
         }
     }
 

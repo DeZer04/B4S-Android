@@ -112,8 +112,20 @@ public:
                          VertexInputs<AmdGpu::Buffer>& guest_buffers, u32 step_rate_0,
                          u32 step_rate_1, std::span<const AmdGpu::Buffer> sharps = {}) const;
 
+    /// B4S M2 (nDraw native, B4S_NDRAW_NATIVE=m2): how a selection's stages stand to LIFT's API-slot layout.
+    /// Off: no stage asked for it. Fits: every stage is in it, with a table the binder handles (one descriptor
+    /// per set-0 binding, no mip-level arrays, one entry per resource). StageFailed: a stage asked for it does
+    /// not fit (the translator kept the sequential layout). Unsupported: anything else. A pipeline that asked
+    /// for it and does not fit is not built (no Handle): the rasterizer draws the M1 way instead.
+    enum class SlotFit : u8 { Off, Fits, StageFailed, Unsupported };
+    static SlotFit CheckSlotLayout(std::span<const Shader::Info* const, MaxShaderStages> infos,
+                                   std::span<const Shader::RuntimeInfo, MaxShaderStages> runtime_infos);
+
 private:
-    void BuildDescSetLayout(bool preloading);
+    /// False (nothing built) for a pipeline asked for in the slot layout whose stages do not fit it.
+    bool BuildDescSetLayout(bool preloading,
+                            std::span<const Shader::RuntimeInfo, MaxShaderStages> runtime_infos);
+    void BuildSlotSetLayouts();
 
 private:
     GraphicsPipelineKey key;
