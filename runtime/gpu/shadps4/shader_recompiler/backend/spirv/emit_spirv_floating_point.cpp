@@ -8,9 +8,13 @@
 namespace Shader::Backend::SPIRV {
 
 namespace {
-/// B4S_SHADER_NANSAFE (b4s_shader_flags.h): GCN's NaN rules for min/max/clamp.
-bool NanSafe(const EmitContext& ctx) {
-    return (ctx.profile.b4s_shader_flags & B4sNanSafe) != 0;
+/// B4S NaN rules (b4s_shader_flags.h): v_min/v_max/v_med3 as GCN with IEEE_MODE 0.
+bool NanMinMax(const EmitContext& ctx) {
+    return (ctx.profile.b4s_shader_flags & B4sNanMinMax) != 0;
+}
+/// B4S NaN rules (b4s_shader_flags.h): the clamp modifier as GCN with DX10_CLAMP.
+bool NanClamp(const EmitContext& ctx) {
+    return (ctx.profile.b4s_shader_flags & B4sNanClamp) != 0;
 }
 } // namespace
 
@@ -47,38 +51,38 @@ Id EmitFPFma64(EmitContext& ctx, IR::Inst* inst, Id a, Id b, Id c) {
     return Decorate(ctx, inst, ctx.OpFma(ctx.F64[1], a, b, c));
 }
 
-// B4S_SHADER_NANSAFE: GCN v_min/v_max with IEEE_MODE 0 return the operand that is not NaN (NMin/NMax);
+// B4S NaN rules (minmax): GCN v_min/v_max with IEEE_MODE 0 return the operand that is not NaN (NMin/NMax);
 // FMin/FMax leave it undefined.
 Id EmitFPMax32(EmitContext& ctx, Id a, Id b) {
-    if (NanSafe(ctx)) {
+    if (NanMinMax(ctx)) {
         return ctx.OpNMax(ctx.F32[1], a, b);
     }
     return ctx.OpFMax(ctx.F32[1], a, b);
 }
 
 Id EmitFPMax64(EmitContext& ctx, Id a, Id b) {
-    if (NanSafe(ctx)) {
+    if (NanMinMax(ctx)) {
         return ctx.OpNMax(ctx.F64[1], a, b);
     }
     return ctx.OpFMax(ctx.F64[1], a, b);
 }
 
 Id EmitFPMin32(EmitContext& ctx, Id a, Id b) {
-    if (NanSafe(ctx)) {
+    if (NanMinMax(ctx)) {
         return ctx.OpNMin(ctx.F32[1], a, b);
     }
     return ctx.OpFMin(ctx.F32[1], a, b);
 }
 
 Id EmitFPMin64(EmitContext& ctx, Id a, Id b) {
-    if (NanSafe(ctx)) {
+    if (NanMinMax(ctx)) {
         return ctx.OpNMin(ctx.F64[1], a, b);
     }
     return ctx.OpFMin(ctx.F64[1], a, b);
 }
 
 Id EmitFPMinTri32(EmitContext& ctx, Id a, Id b, Id c) {
-    if (NanSafe(ctx)) {
+    if (NanMinMax(ctx)) {
         return ctx.OpNMin(ctx.F32[1], ctx.OpNMin(ctx.F32[1], a, b), c);
     }
     if (ctx.profile.supports_trinary_minmax) {
@@ -88,7 +92,7 @@ Id EmitFPMinTri32(EmitContext& ctx, Id a, Id b, Id c) {
 }
 
 Id EmitFPMaxTri32(EmitContext& ctx, Id a, Id b, Id c) {
-    if (NanSafe(ctx)) {
+    if (NanMinMax(ctx)) {
         return ctx.OpNMax(ctx.F32[1], ctx.OpNMax(ctx.F32[1], a, b), c);
     }
     if (ctx.profile.supports_trinary_minmax) {
@@ -98,7 +102,7 @@ Id EmitFPMaxTri32(EmitContext& ctx, Id a, Id b, Id c) {
 }
 
 Id EmitFPMedTri32(EmitContext& ctx, Id a, Id b, Id c) {
-    if (NanSafe(ctx)) {
+    if (NanMinMax(ctx)) {
         // GCN v_med3_f32: with a NaN operand the result is v_min3 of the three (NaN-suppressing)
         const Id t{ctx.F32[1]};
         const Id bt{ctx.U1[1]};
@@ -183,12 +187,12 @@ Id EmitFPSqrt(EmitContext& ctx, Id value) {
     return ctx.OpSqrt(ctx.F32[1], value);
 }
 
-// B4S_SHADER_NANSAFE: the clamp output modifier with DX10_CLAMP maps NaN to 0 (NMax then NMin give the lower
+// B4S NaN rules (clamp): the clamp output modifier with DX10_CLAMP maps NaN to 0 (NMax then NMin give the lower
 // bound for NaN, as NClamp); FClamp leaves it undefined.
 Id EmitFPSaturate32(EmitContext& ctx, Id value) {
     const Id zero{ctx.ConstF32(f32{0.0})};
     const Id one{ctx.ConstF32(f32{1.0})};
-    if (NanSafe(ctx)) {
+    if (NanClamp(ctx)) {
         return ctx.OpNMin(ctx.F32[1], ctx.OpNMax(ctx.F32[1], value, zero), one);
     }
     return ctx.OpFClamp(ctx.F32[1], value, zero, one);
@@ -197,21 +201,21 @@ Id EmitFPSaturate32(EmitContext& ctx, Id value) {
 Id EmitFPSaturate64(EmitContext& ctx, Id value) {
     const Id zero{ctx.Constant(ctx.F64[1], f64{0.0})};
     const Id one{ctx.Constant(ctx.F64[1], f64{1.0})};
-    if (NanSafe(ctx)) {
+    if (NanClamp(ctx)) {
         return ctx.OpNMin(ctx.F64[1], ctx.OpNMax(ctx.F64[1], value, zero), one);
     }
     return ctx.OpFClamp(ctx.F64[1], value, zero, one);
 }
 
 Id EmitFPClamp32(EmitContext& ctx, Id value, Id min_value, Id max_value) {
-    if (NanSafe(ctx)) {
+    if (NanClamp(ctx)) {
         return ctx.OpNMin(ctx.F32[1], ctx.OpNMax(ctx.F32[1], value, min_value), max_value);
     }
     return ctx.OpFClamp(ctx.F32[1], value, min_value, max_value);
 }
 
 Id EmitFPClamp64(EmitContext& ctx, Id value, Id min_value, Id max_value) {
-    if (NanSafe(ctx)) {
+    if (NanClamp(ctx)) {
         return ctx.OpNMin(ctx.F64[1], ctx.OpNMax(ctx.F64[1], value, min_value), max_value);
     }
     return ctx.OpFClamp(ctx.F64[1], value, min_value, max_value);

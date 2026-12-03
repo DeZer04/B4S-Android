@@ -324,17 +324,45 @@ Off by default. A stage opts in through its `RuntimeInfo::slot_layout` (the IRO 
 **Later, behind its own switch:** CBs as UBO-dynamic, when the CB ring gets dynamic offsets (§16: only once shader reads are shown never to pass their CB).
 
 ## Translator toggles for the Turnip visual bugs (2026-12-03; `shader_recompiler/b4s_shader_flags.h`)
-All are off by default. They sit in `Profile::b4s_shader_flags` (the struct's last padding byte, so its size is unchanged). The pipeline cache opens `<serial>-sf<flags>` when any of them is set, so each combination keeps its own cache.
+The NaN rules are **on by default** (set 0x59) since the dev8 phone run with `B4S_SHADER_NANSAFE=1` and `B4S_FLOOR_BIAS=depthonly` fixed the three visual bugs: the hair black spots, the grass flicker and the prep-screen background flicker. The set sits in `Profile::b4s_shader_flags` (the struct's last padding byte, so its size is unchanged).
+- **Cache folders:** the default set uses the plain cache folder `<serial>`. Any other set uses `<serial>-sh<2 hex digits>`, so two sets never share SPIR-V.
+- **Same set everywhere:** the runtime and b4s-shaderc both get the set from `B4sShaderFlagsFromEnv()`.
+- **Prepare:** the helper only exports the recipe (metas, keys) and packs GCN code. It writes no SPIR-V, so the set does not concern it. The runtime translates the recipe with its own set.
 
-| env | what changes |
-|---|---|
-| `B4S_SHADER_NANSAFE=1` | GCN's NaN/Inf rules: clamp modifier NaN → 0 (DX10_CLAMP); v_min/max(3)/med3 return the non-NaN operand (IEEE_MODE 0); v_mac/v_mad_legacy multiply as v_mul_legacy (0·x = 0); v_rsq/v_rcp/v_log_clamp give ±max_float instead of ±Inf, v_rsq/v_rcp_legacy ±0; f32 → i32/u32 give 0 for NaN and saturate |
-| `B4S_SHADER_NANVIS=1` | diagnostic: a pixel shader writes magenta to MRT0 when any float colour export is NaN or Inf |
-| `B4S_SHADER_INVARIANT=1` | Position decorated Invariant; NoContraction on the translator's own position fix-ups (all translated arithmetic already has it) |
+| part (bit) | default | what changes |
+|---|---|---|
+| legacy (0x01) | on | v_mac/v_mad_legacy multiply as v_mul_legacy (0·x = 0) |
+| rsq (0x40) | on | v_rsq/v_rcp/v_log_clamp give ±max_float instead of ±Inf (a normalized zero vector stays 0); v_rsq/v_rcp_legacy ±0 |
+| minmax (0x08) | on | v_min/max(3)/med3 return the non-NaN operand (IEEE_MODE 0): NMin/NMax |
+| clamp (0x10) | on | the clamp modifier maps NaN to 0 (DX10_CLAMP) |
+| cvt (0x20) | off | f32 → i32/u32 give 0 for NaN and saturate |
+| NANVIS (0x02) | off | diagnostic: magenta in MRT0 when a float colour export is NaN or Inf |
+| INVARIANT (0x04) | off | Position decorated Invariant; NoContraction on the translator's position fix-ups |
+
+**Env values:**
+- `B4S_SHADER_NANSAFE`: unset or `1` = default; `0` = none (the pre-toggle translation, byte for byte); `all` = every part (the dev8 set, 0x79); or a list such as `rsq,minmax,clamp`.
+- `B4S_SHADER_NANVIS=1` and `B4S_SHADER_INVARIANT=1` add to whatever set is selected.
+
+**Cost on the GPU:** Turnip's ir3 for the Adreno 710 (chip id 0x07010000), Mesa main built on rn4qsla, run over the freedreno drm-shim. Each translated module was compiled into a pipeline with a generated partner stage, and the VK_KHR_pipeline_executable_properties statistics were read.
+
+| set | all 2,326 recipe FS | all 252 recipe VS | 126 Osaka dump FS | 136 Osaka dump VS |
+|---|---|---|---|---|
+| minmax | ±0 | ±0 | ±0 | ±0 |
+| clamp | −9 instructions | ±0 | ±0 | ±0 |
+| cvt | +0.29 % (3 shaders, +27 % each) | ±0 | +8.7 % | ±0 |
+| rsq | +6.7 % | +3.1 % | +1.4 % | +3.4 % |
+| legacy | +12.6 % | +5.5 % | +3.0 % | +6.4 % |
+| **default 0x59** | **+19.2 %** | **+8.9 %** | **+4.5 %** | **+10.4 %** |
+| all 0x79 | +19.5 % | +8.9 % | +13.2 % | +10.4 % |
+
+- **Occupancy:** with 0x59, 714 of the 2,326 recipe FS and 16 of the 126 Osaka FS lose waves.
+- **minmax and clamp cost nothing on Turnip.** NMin/NMax lower to the same min.f/max.f as FMin/FMax; they only keep NIR from NaN-unsafe rewrites.
+- **cvt is left out of the default:** it cannot make a colour NaN, and it is the costliest part in the Osaka set.
+- **Not yet known:** whether legacy is needed for the hair. rsq alone covers the normalize-of-zero NaN. A phone A/B at Hanbei, `B4S_SHADER_NANSAFE=rsq,minmax,clamp` against the default, decides whether legacy can leave the default too.
 
 **Verified:**
 - **Shader modes:** every shader in the Osaka pass dump has DX10_CLAMP=1, IEEE_MODE=0 and FLOAT_MODE 0xc0, read from SPI_SHADER_PGM_RSRC1 in the Gnmx structs.
-- **Default translation:**
+- **Translation without the NaN rules** (`B4S_SHADER_NANSAFE=0`, and every build before 2026-12-03):
   - `v_mac_legacy_f32` and `v_mad_legacy_f32` are translated as IEEE multiply-adds.
   - `v_rsq_clamp_f32` is a plain rsq, which gives Inf at 0.
   - min/max use FMin/FMax and the clamp modifier uses FClamp. Both leave NaN undefined.
@@ -345,12 +373,13 @@ All are off by default. They sit in `Profile::b4s_shader_flags` (the struct's la
   - `v_max_f32`: 43,113 uses.
   - The clamp modifier: 1,126 uses.
   - Not used: the rcp/rsq legacy forms, `v_log_clamp`, med3 and min3/max3.
-- **Why it matters:** with rsq_clamp, GCN normalizes a zero vector to 0. The default translation gives 0·Inf = NaN, and FMax/FClamp do not remove it.
+- **Why it matters:** with rsq_clamp, GCN normalizes a zero vector to 0. Without the rules the translation gives 0·Inf = NaN, and FMax/FClamp do not remove it.
 - **SPIR-V output:**
-  - With all toggles off, all 2,578 SPIR-V files are byte-identical.
-  - Files that differ: NANSAFE 2,368, NANVIS 2,324, INVARIANT 252 (the VS).
+  - With `B4S_SHADER_NANSAFE=0` (all toggles off), all 2,578 SPIR-V files are byte-identical to the translation before the toggles.
+  - The default, `NANSAFE=1`, `all` and lists give exactly the SPIR-V of the matching `--shader-flags`. The Prepare path (helper → recipe.zip + subset pack → b4s-shaderc) gives byte-identical SPIR-V to the full pack + PC recipe.
+  - Files that differ from the pre-toggle translation: the full set 2,368, NANVIS 2,324, INVARIANT 252 (the VS).
   - spirv-val is clean with each toggle on and with all three, including the slot layout.
-  - NANSAFE grows the SPIR-V by about 8% (78.6 → 84.6 MB).
+  - The full set and the default grow the SPIR-V by about 8% (78.6 → 84.6 MB; SPIR-V instructions +10.5%).
 
 ## Next
 1. **Prepare helper** (launcher / libmain; owner to assign):

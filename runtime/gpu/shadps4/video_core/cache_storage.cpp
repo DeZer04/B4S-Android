@@ -90,11 +90,10 @@ void DataBase::Open() {
     }
 
     const auto& game_info = Common::ElfInfo::Instance();
-    // B4S: shaders translated with B4S_SHADER_* toggles get a cache of their own (b4s_shader_flags.h)
-    const u8 shader_flags = Shader::B4sShaderFlagsFromEnv();
-    const std::string cache_name =
-        std::string{game_info.GameSerial()} +
-        (shader_flags ? "-sf" + std::to_string(unsigned{shader_flags}) : std::string{});
+    // B4S: the default shader translation set uses <serial>, any other set (B4S_SHADER_*) a folder of
+    // its own (b4s_shader_flags.h)
+    const std::string cache_name = std::string{game_info.GameSerial()} +
+                                   Shader::B4sShaderCacheSuffix(Shader::B4sShaderFlagsFromEnv());
 
     using namespace Common::FS;
     if (EmulatorSettings.IsPipelineCacheArchived()) {

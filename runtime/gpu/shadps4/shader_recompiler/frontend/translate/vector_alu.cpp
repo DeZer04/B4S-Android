@@ -26,7 +26,7 @@ void Translator::EmitVectorAlu(const GcnInst& inst) {
     case Opcode::V_SUBREV_F32:
         return V_SUBREV_F32(inst);
     case Opcode::V_MAC_LEGACY_F32:
-        return NanSafe() ? V_MAD_LEGACY_F32(inst, true) : V_MAC_F32(inst);
+        return NanLegacy() ? V_MAD_LEGACY_F32(inst, true) : V_MAC_F32(inst);
     case Opcode::V_MUL_LEGACY_F32:
         return V_MUL_LEGACY_F32(inst);
     case Opcode::V_MUL_F32:
@@ -170,23 +170,23 @@ void Translator::EmitVectorAlu(const GcnInst& inst) {
     case Opcode::V_EXP_F32:
         return V_EXP_F32(inst);
     case Opcode::V_LOG_CLAMP_F32:
-        return NanSafe() ? V_CLAMPED_F32(inst) : V_LOG_F32(inst);
+        return NanRsq() ? V_CLAMPED_F32(inst) : V_LOG_F32(inst);
     case Opcode::V_LOG_F32:
         return V_LOG_F32(inst);
     case Opcode::V_RCP_F32:
         return V_RCP_F32(inst);
     case Opcode::V_RCP_LEGACY_F32:
-        return NanSafe() ? V_CLAMPED_F32(inst) : V_RCP_LEGACY_F32(inst);
+        return NanRsq() ? V_CLAMPED_F32(inst) : V_RCP_LEGACY_F32(inst);
     case Opcode::V_RCP_F64:
         return V_RCP_F64(inst);
     case Opcode::V_RCP_IFLAG_F32:
         return V_RCP_F32(inst);
     case Opcode::V_RCP_CLAMP_F32:
-        return NanSafe() ? V_CLAMPED_F32(inst) : V_RCP_F32(inst);
+        return NanRsq() ? V_CLAMPED_F32(inst) : V_RCP_F32(inst);
     case Opcode::V_RSQ_CLAMP_F32:
-        return NanSafe() ? V_CLAMPED_F32(inst) : V_RSQ_F32(inst);
+        return NanRsq() ? V_CLAMPED_F32(inst) : V_RSQ_F32(inst);
     case Opcode::V_RSQ_LEGACY_F32:
-        return NanSafe() ? V_CLAMPED_F32(inst) : V_RSQ_F32(inst);
+        return NanRsq() ? V_CLAMPED_F32(inst) : V_RSQ_F32(inst);
     case Opcode::V_RSQ_F32:
         return V_RSQ_F32(inst);
     case Opcode::V_SQRT_F32:
@@ -416,7 +416,7 @@ void Translator::EmitVectorAlu(const GcnInst& inst) {
 
         // VOP3a
     case Opcode::V_MAD_LEGACY_F32:
-        return NanSafe() ? V_MAD_LEGACY_F32(inst, false) : V_MAD_F32(inst);
+        return NanLegacy() ? V_MAD_LEGACY_F32(inst, false) : V_MAD_F32(inst);
     case Opcode::V_MAD_F32:
         return V_MAD_F32(inst);
     case Opcode::V_MAD_I32_I24:
@@ -618,11 +618,15 @@ void Translator::V_MUL_LEGACY_F32(const GcnInst& inst) {
     SetDst(inst.dst[0], IR::F32{ir.Select(either_zero, zero, ir.FPMul(src0, src1))});
 }
 
-bool Translator::NanSafe() const {
-    return (profile.b4s_shader_flags & B4sNanSafe) != 0;
+bool Translator::NanLegacy() const {
+    return (profile.b4s_shader_flags & B4sNanLegacy) != 0;
 }
 
-// B4S_SHADER_NANSAFE: v_mad_legacy_f32 / v_mac_legacy_f32 multiply with DX9 rules, as v_mul_legacy_f32
+bool Translator::NanRsq() const {
+    return (profile.b4s_shader_flags & B4sNanRsq) != 0;
+}
+
+// B4S NaN rules, legacy part: v_mad_legacy_f32 / v_mac_legacy_f32 multiply with DX9 rules, as v_mul_legacy_f32
 // (0 * x = 0, also for x = Inf or NaN), then add; unrounded-product fusion as V_MAD_F32 (none).
 void Translator::V_MAD_LEGACY_F32(const GcnInst& inst, bool mac) {
     const IR::F32 src0{GetSrc<IR::F32>(inst.src[0])};
@@ -634,7 +638,7 @@ void Translator::V_MAD_LEGACY_F32(const GcnInst& inst, bool mac) {
     SetDst(inst.dst[0], ir.FPAdd(product, addend));
 }
 
-// B4S_SHADER_NANSAFE: v_rcp/v_rsq/v_log _clamp give ±max_float where the plain form gives ±Inf;
+// B4S NaN rules, rsq part: v_rcp/v_rsq/v_log _clamp give ±max_float where the plain form gives ±Inf;
 // v_rcp/v_rsq _legacy give ±0 there. NaN stays NaN.
 void Translator::V_CLAMPED_F32(const GcnInst& inst) {
     const IR::F32 src0{GetSrc<IR::F32>(inst.src[0])};

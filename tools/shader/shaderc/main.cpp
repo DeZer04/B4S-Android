@@ -17,8 +17,9 @@
 // bound in each pass. --slot-out: that SPIR-V and the binding tables (<pgm>_<perm>.spv / .slots), and
 // features.tsv (per permutation: stage, params written, discard, FragCoord read, depth written).
 //
-// --shader-flags N: Profile::b4s_shader_flags (shader_recompiler/b4s_shader_flags.h; 1 NANSAFE, 2 NANVIS,
-// 4 INVARIANT). --opstats: GCN opcode use (and the clamp modifier) over the recipe's and the dump's programs.
+// --shader-flags N: Profile::b4s_shader_flags (shader_recompiler/b4s_shader_flags.h: 0x01 legacy, 0x02 NANVIS,
+// 0x04 INVARIANT, 0x08 minmax, 0x10 clamp, 0x20 cvt, 0x40 rsq). Without it, the runtime's set from the same
+// B4S_SHADER_* environment (B4sShaderFlagsFromEnv): the default is the GCN NaN rules but cvt, 0x59. --opstats: GCN opcode use (and the clamp modifier) over the recipe's and the dump's programs.
 
 #include <algorithm>
 #include <atomic>
@@ -42,6 +43,7 @@
 
 #include "common/hash.h"
 #include "common/serdes.h"
+#include "shader_recompiler/b4s_shader_flags.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/frontend/decode.h"
 #include "shader_recompiler/ir/attribute.h"
@@ -446,7 +448,7 @@ int main(int argc, char** argv) {
     std::string gcn_path, recipe_path, out_dir, profile_name = "turnip-a710", passes_dir, slot_out_dir;
     unsigned jobs = std::max(1u, std::thread::hardware_concurrency() / 2);
     int repeat = 1;
-    unsigned shader_flags = 0;
+    long shader_flags = -1;   // -1: B4sShaderFlagsFromEnv(), as the runtime
     bool opstats = false;
     for (int i = 1; i < argc; ++i) {
         if (std::string(argv[i]) == "--opstats") {
@@ -466,7 +468,7 @@ int main(int argc, char** argv) {
         else if (k == "--repeat") repeat = std::max(1, std::atoi(argv[i + 1]));
         else if (k == "--passes") passes_dir = argv[i + 1];
         else if (k == "--slot-out") slot_out_dir = argv[i + 1];
-        else if (k == "--shader-flags") shader_flags = unsigned(std::strtoul(argv[i + 1], nullptr, 0));
+        else if (k == "--shader-flags") shader_flags = std::strtol(argv[i + 1], nullptr, 0);
     }
     if (gcn_path.empty() || recipe_path.empty()) {
         std::fprintf(stderr, "usage: b4s-shaderc --gcn pack --recipe recipe.zip [--out dir] [--profile "
@@ -523,10 +525,11 @@ int main(int argc, char** argv) {
 
     const Shader::Profile profile = [&] {
         auto p = MakeProfile(profile_name);
-        p.b4s_shader_flags = u8(shader_flags);
+        p.b4s_shader_flags = shader_flags < 0 ? Shader::B4sShaderFlagsFromEnv() : u8(shader_flags);
         return p;
     }();
-    if (shader_flags) std::printf("shader flags: %#x\n", shader_flags);
+    std::printf("shader flags: %#x (default %#x)\n", unsigned{profile.b4s_shader_flags},
+                unsigned{Shader::B4sDefaultShaderFlags});
 
     if (opstats) {
         // GCN opcodes of the recipe's programs and the dump's, as TranslateProgram decodes them

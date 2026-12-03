@@ -163,8 +163,9 @@ public:
     void V_SUBREV_F32(const GcnInst& inst);
     void V_MUL_F32(const GcnInst& inst);
     void V_MUL_LEGACY_F32(const GcnInst& inst);
-    // B4S_SHADER_NANSAFE (b4s_shader_flags.h): GCN's legacy and clamped forms
-    bool NanSafe() const;
+    // B4S NaN rules (b4s_shader_flags.h): GCN's legacy and clamped forms
+    bool NanLegacy() const;
+    bool NanRsq() const;
     void V_MAD_LEGACY_F32(const GcnInst& inst, bool mac);
     void V_CLAMPED_F32(const GcnInst& inst);
     void V_MUL_I32_I24(const GcnInst& inst, bool is_signed);

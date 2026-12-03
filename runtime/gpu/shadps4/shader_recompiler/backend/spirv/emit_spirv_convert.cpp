@@ -33,8 +33,8 @@ Id EmitConvertS16F64(EmitContext& ctx, Id value) {
 }
 
 Id EmitConvertS32F32(EmitContext& ctx, Id value) {
-    if (ctx.profile.b4s_shader_flags & B4sNanSafe) {
-        // B4S_SHADER_NANSAFE: GCN gives 0 for NaN and saturates; OpConvertFToS leaves both undefined
+    if (ctx.profile.b4s_shader_flags & B4sNanCvt) {
+        // B4S NaN rules (b4s_shader_flags.h, cvt): GCN gives 0 for NaN and saturates; OpConvertFToS leaves both undefined
         const Id f{ctx.F32[1]};
         const Id clamped{ctx.OpFClamp(f, value, ctx.ConstF32(-2147483648.0f), ctx.ConstF32(2147483520.0f))};
         const Id converted{ctx.OpSelect(
@@ -66,8 +66,8 @@ Id EmitConvertU16F64(EmitContext& ctx, Id value) {
 }
 
 Id EmitConvertU32F32(EmitContext& ctx, Id value) {
-    if (ctx.profile.b4s_shader_flags & B4sNanSafe) {
-        // B4S_SHADER_NANSAFE: GCN gives 0 for NaN and saturates; OpConvertFToU leaves both undefined
+    if (ctx.profile.b4s_shader_flags & B4sNanCvt) {
+        // B4S NaN rules (b4s_shader_flags.h, cvt): GCN gives 0 for NaN and saturates; OpConvertFToU leaves both undefined
         const Id f{ctx.F32[1]};
         const Id clamped{ctx.OpFClamp(f, value, ctx.ConstF32(0.0f), ctx.ConstF32(4294967040.0f))};
         const Id converted{ctx.OpSelect(

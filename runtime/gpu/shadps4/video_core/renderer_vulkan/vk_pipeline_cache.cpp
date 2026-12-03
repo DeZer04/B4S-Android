@@ -416,11 +416,13 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
         .needs_clip_distance_emulation = instance.GetDriverID() == vk::DriverId::eNvidiaProprietary,
         .supports_shader_stencil_export = instance_.IsShaderStencilExportSupported(),
     };
-    // B4S: B4S_SHADER_NANSAFE / NANVIS / INVARIANT (shader_recompiler/b4s_shader_flags.h)
+    // B4S: GCN NaN rules by default; B4S_SHADER_NANSAFE / NANVIS / INVARIANT change the set
+    // (shader_recompiler/b4s_shader_flags.h). The same function sets b4s-shaderc's.
     profile.b4s_shader_flags = Shader::B4sShaderFlagsFromEnv();
-    if (profile.b4s_shader_flags) {
-        LOG_INFO(Render_Vulkan, "Shader translation toggles {:#x} (B4S_SHADER_*): own pipeline cache",
-                 profile.b4s_shader_flags);
+    if (profile.b4s_shader_flags != Shader::B4sDefaultShaderFlags) {
+        LOG_INFO(Render_Vulkan, "Shader translation set {:#x} (B4S_SHADER_*; default {:#x}): cache folder {}",
+                 profile.b4s_shader_flags, Shader::B4sDefaultShaderFlags,
+                 Shader::B4sShaderCacheSuffix(profile.b4s_shader_flags));
     }
     WarmUp();
 
