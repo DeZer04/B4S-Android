@@ -21,6 +21,9 @@ enum class Attribute : u64 {
     RenderTarget7 = 7,
     Depth = 8,
     Null = 9,
+    /// B4S_A2M: MRT0's exported alpha for the alpha-to-mask test (fragment stage, written only;
+    /// b4s_shader_flags.h B4sA2m). Not a GCN export target.
+    B4sAlphaToMask = 10,
     Position0 = 12,
     Position1 = 13,
     Position2 = 14,

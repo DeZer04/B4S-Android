@@ -338,6 +338,7 @@ The NaN rules are **on by default** (set 0x59) since the dev8 phone run with `B4
 | cvt (0x20) | off | f32 → i32/u32 give 0 for NaN and saturate |
 | NANVIS (0x02) | off | diagnostic: magenta in MRT0 when a float colour export is NaN or Inf |
 | INVARIANT (0x04) | off | Position decorated Invariant; NoContraction on the translator's position fix-ups |
+| A2M (0x80) | off | `B4S_A2M=1\|msaa\|dither`: GCN alpha-to-mask as a test in the pixel shader (section "Alpha-to-mask" below) |
 
 **Env values:**
 - `B4S_SHADER_NANSAFE`: unset or `1` = default; `0` = none (the pre-toggle translation, byte for byte); `all` = every part (the dev8 set, 0x79); or a list such as `rsq,minmax,clamp`.
@@ -380,6 +381,152 @@ The NaN rules are **on by default** (set 0x59) since the dev8 phone run with `B4
   - Files that differ from the pre-toggle translation: the full set 2,368, NANVIS 2,324, INVARIANT 252 (the VS).
   - spirv-val is clean with each toggle on and with all three, including the slot layout.
   - The full set and the default grow the SPIR-V by about 8% (78.6 → 84.6 MB; SPIR-V instructions +10.5%).
+
+## Alpha-to-mask (B4S_A2M; agent A2M, 2026-12-03)
+The grass looks "a bit odd" on the phone: harsh edges. Until now the renderer did not decode DB_ALPHA_TO_MASK
+(context register 0x2DC) and never set `alphaToCoverageEnable`, so a draw that relies on alpha-to-mask wrote
+every pixel its shader did not kill itself.
+
+### Does the game use it?
+**Verified in the eboot** (disassembly of `build/out/boot-linked.bin`; image offsets):
+- **One writer.** The only SET_CONTEXT_REG of 0x2DC in the image is Gnm's `setAlphaToMaskControl` at 0xee78f0
+  (`c0016900, 2dc, value`). Its only callers are the two sites in the nDraw state-set helper 0xdc0b10 (0xdc0b75,
+  0xdc0d77). Both write the raw dword at `BlendState+0x2c` when the BlendState changes (ndraw-native-feasibility.md
+  §11). No other packet (1-5 registers starting at 0x2DC) is built anywhere. Our HLE default state (`gnmdriver_init.h`)
+  and `Regs::SetDefaults` leave it 0.
+- **How the value is made.** The BlendState constructor 0xd0dcd0 builds `+0x2c` with Gnm's AlphaToMaskControl helpers:
+  `init` (0xeead90) stores 0xaa00, `setEnabled` (0xeeada0) takes bit 0 of the blend description's first dword,
+  the threshold setter (0xeeadb0) is called with 2,2,2,2, and the round setter (0xeeade0) with 0.
+  - So every BlendState has DB_ALPHA_TO_MASK = **0xaa00 (off) or 0xaa01 (on)**: offsets 2,2,2,2, OFFSET_ROUND 0.
+  - That is AMD's **non-dithered** setting (the same pair radeonsi uses without dithering; `si_state.c`). The game
+    never asks for the dithered screen-door.
+- **Which BlendStates turn it on.**
+  - Six are built in code (0xa99940, 0xacebc0, four in 0xb3e500). Their description dwords are 0xa0802 / 0x8020202:
+    bit 0 clear.
+  - The rest come from `nativePS4/BasaraShader/BasaraShaderPackage.mfx`, loaded by 0xdd78c0. Its record type 4 is a
+    BlendState; 5, 6, 3/10 and 9 are depth-stencil, rasterizer, sampler and input layout, per the loader's jump table.
+  - Of the mfx's 140 BlendStates exactly one has bit 0 set: **`BSAlphaToCoverage`** (record 761, description
+    `01 02 00 00 01 00 00 0f ...`): alpha-to-mask on, blending off, all channels written.
+  - The mfx also has the shader fragments `FAlphaToCoverage` and `FAlphaToCoverageROP` next to the `FAlphaTest*` family.
+- **DB_EQAA (0x201) and PA_SC_AA_CONFIG (0x2F8):** the same scan finds no packet of the game's code that writes
+  them. So DB_EQAA.ALPHA_TO_MASK_NUM_SAMPLES likely stays at its clear-state value (0 in this renderer: one
+  sample). The counter prints both, to confirm.
+
+**Inferred, not verified:**
+- `sGrass` has a bool property `mUseAlphaToCoverage` at +0x10c. It is registered at 0xda60f1 and set to false
+  by the constructor 0xda4ae0.
+- No instruction reads +0x10c of the grass system directly, so how the flag reaches a BlendState (data, or a
+  technique choice) is not traced.
+- How a technique's pass names `BSAlphaToCoverage` is not traced either:
+  - neither its name, its mfx hash (0xf3bd9025) nor any CRC form appears in the eboot or the shader packages;
+  - the mfx itself holds no index reference to the record.
+- So grass is the likely user, but whether any battle draw has the bit on is for the counter below to settle.
+
+**Counter (BB_FRAME_STATS=1, always on, with or without the toggle).** Every 5 s it prints one line, counted at
+`Rasterizer::Draw` on the GPU command thread:
+
+```
+A2M: <n> draws/frame with DB_ALPHA_TO_MASK on (<n>/frame without a float COL0 alpha), <n>/frame disabled by
+DB_SHADER_CONTROL; B4S_A2M=<mode> (<how>); seen: 0x<value> (offsets a,b,c,d round r, EQAA a2m samples n,
+AA_CONFIG samples n, COL0 <format>, target samples n) <n>/frame; ...
+```
+
+- The first number answers "does the game use it" per scene.
+- The values confirm 0xaa01.
+- The sample counts show whether the PS4 would have run the mask at 2 samples: the target is the game's 2x MSAA
+  surface, which `BB_NO_MSAA` draws with one host sample.
+
+### The register model used
+- **Field meanings.** These come from the AMD Southern Islands 3D register reference (rev. 1.0, Nov. 2011), ch. 14,
+  DB_ALPHA_TO_MASK. Evergreen's reference is the same.
+  - ENABLE bit 0: "the sample mask is ANDed with a mask produced from the alpha value".
+  - ALPHA_TO_MASK_OFFSET0-3 (bits 9:8 … 15:14) are the "dither threshold for pixel (0,0), (0,1), (1,0), (1,1) in
+    each quad". Use "2 for non-dithered, or a unique 0-3 value for dithered".
+  - OFFSET_ROUND (bit 16): "0 for a non-dithered look, 1 for a dithered look".
+  - Overridden by DB_SHADER_CONTROL.ALPHA_TO_MASK_DISABLE.
+  - SPI_SHADER_COL_FORMAT.COL0 must have a non-integer alpha (32_AR, FP16_ABGR, UNORM16_ABGR, SNORM16_ABGR,
+    32_ABGR).
+  - DB_EQAA.ALPHA_TO_MASK_NUM_SAMPLES (bits 14:12) is "how many samples of quality are generated for A2M".
+- **Threshold.** With N mask samples, sample s is covered when `alpha >= (s + 1 - offset/4 - round/8) / N`.
+  - The `offset/4/N` term is the model Xenia uses for the same fields on Xenos. Its comment in `registers.h`
+    (`RB_COLORCONTROL`) is based on hardware tests on an Adreno 200: "the offsets lower the thresholds by
+    (offset / 4 / sample count)". It notes that this makes 2,2,2,2 symmetric, matching AMD's "2 = non-dithered".
+  - **Inferred:** the `round/8` term (half an offset step). With it, AMD's documented dithered set (3,1,0,2 with
+    round 1, used by radeonsi and RADV) is also unbiased over a quad.
+  - Quad position: pixel (x, y) with OFFSET1 = (0,1) and OFFSET2 = (1,0), as Xenia reads the Evergreen reference
+    (inferred; all four offsets are equal in this game).
+  - NaN alpha is not covered.
+- **For the game's 0xaa01 at one sample:** a pixel is kept when alpha >= 0.5, a plain cut. GCN gives no
+  screen-door here.
+
+### The emulation (off by default)
+`B4S_A2M` selects the mode. The test is only translated when the toggle is on.
+
+| B4S_A2M | mask | one host sample (BB_NO_MSAA, default) |
+|---|---|---|
+| unset / 0 | none | as before, byte for byte |
+| 1 | the game's register: 2,2,2,2, round 0, DB_EQAA's sample count (1) | alpha < 0.5 is discarded |
+| msaa | the game's register, with the target's sample count (the PS4's 2x surface) | alpha < 0.25 discarded, 0.25-0.75 kept on a checkerboard, ≥ 0.75 kept: the 2x resolve's average, spread over pixels |
+| dither | enable bit only; offsets 3,1,0,2 and round 1 (radeonsi/RADV dithered) | thresholds 0.125/0.875/0.625/0.375 over each 2x2 quad: a 5-level screen-door |
+
+- **One host sample** (`BB_NO_MSAA`, the default):
+  - `PipelineCache::BuildRuntimeInfo` puts the draw's state in `RuntimeInfo::hw.fs.b4s_a2m`. This is a u16 holding
+    the offsets, round bit, log2 of the mask samples and COL0 format, from `video_core/renderer_vulkan/b4s_a2m.h`.
+    It fills the struct's 2 bytes of tail padding (offset 214 of 216), so the `.meta` bytes and the PC recipe's
+    layout are unchanged; checked on x86-64 and arm64.
+  - The translator (`frontend/translate/export.cpp`) takes MRT0's exported alpha before the colour buffer's
+    conversion and swizzle, as the DB does. It reads it in the COL0 format the state holds, so this also works
+    with no colour buffer 0 (depth only). It stores the alpha to a new IR attribute `B4sAlphaToMask` (value 10,
+    unused until now).
+  - The SPIR-V backend (`EmitB4sAlphaToMask` in `emit_spirv_context_get_set.cpp`) computes the threshold and
+    demotes the invocation when alpha is below it.
+    - With equal offsets and one mask sample (the game's case) it is one compare against a constant.
+    - Otherwise it reads the host `gl_FragCoord` (not the attribute path, which scales reduced targets) for the
+      quad offset and, for N > 1, a 4x4 Bayer index (s = its top log2 N bits).
+- **The game's MSAA on** (`BB_NO_MSAA=0`): no shader change. `GraphicsPipelineKey::b4s_alpha_to_coverage` sets
+  Vulkan's `alphaToCoverageEnable`, only when the fragment shader writes MRT0. It is a bit in the key's existing
+  depth bitfield, 0 unless the toggle is on.
+- **Cache:** the toggle adds `B4sA2m` (0x80) to `Profile::b4s_shader_flags`, so its cache folder is `<serial>-shd9`
+  (`-sh80` with `NANSAFE=0`). All three modes share it: the offsets and sample count are part of each permutation's
+  runtime info. The first start with the toggle recompiles, as with NANSAFE.
+- **Cost on the GPU:** the default case adds one compare and a demote, but only for draws with alpha-to-mask. A
+  demote turns off early depth (LRZ on Turnip) for those pipelines. GCN's DB does the same for A2M unless
+  DEPTH_BEFORE_SHADER. Not measured with ir3.
+
+### Validation (b4s-shaderc on rn4qsla, PC recipe + full GCN pack, `~/ag/a2m`)
+`b4s-shaderc --a2m VALUE[:LOG2]` (test only) gives every pixel shader the state a draw with that register would
+get. It is applied to 2,390 of the recipe's 2,403 FS permutations; 13 have no float COL0 alpha.
+
+| check | result |
+|---|---|
+| default flags (0x59), translator before vs after | 2,578 SPIR-V + failures.txt byte-identical |
+| `--shader-flags 0` before vs after | byte-identical |
+| flag 0xd9 without state; state without flag (`--a2m 0xaa01`, 0x59) | byte-identical to the default |
+| `--a2m 0xaa01` (the game), `0xaa01:1` (N=2, msaa), `0x18701` (dither), `0x18701:2` (dither, N=4), and with flags 0x80 | `spirv-val --target-env vulkan1.3`: 2,655 of 2,655 valid each |
+
+- With the state on, the 77 permutations that fail the "same resources" check by default pass.
+  - Their exported alpha is computed from a buffer read, but this translation never stores it to the host target
+    (checked on one: RT0's swizzle does not take export component 3). So by default the read is dead and the
+    buffer is missing.
+  - The alpha-to-mask test keeps the read alive, as the PC build that recorded them did, for whatever reason.
+  - The state changes nothing else, so this holds for all 77.
+  - Their alpha reaches no host target: a candidate set of alpha-to-mask users (inferred).
+- libmain with these changes: sha256 `0be2c876bc0ddb24c671c296b4e0d6363298ac359b8e4dce99fa01b0025f9d4f`
+  (`~/ag/a2m/out/libmain.so`, the merged tree with the other agents' work of the moment, built 2026-12-03 16:08).
+
+### Phone test
+1. **Counter only (no visual change):** `BB_FRAME_STATS=1`.
+   - Play a battle on a grassy stage and read the `A2M:` lines.
+   - Expect draws/frame > 0 with `0xaa01 (offsets 2,2,2,2 round 0 …)` if the grass uses it.
+   - Note the AA_CONFIG and target sample counts.
+   - A 0 in every scene means the game never turns it on, and the harsh grass has another cause.
+2. **Emulation:** add one of `B4S_A2M=1`, `B4S_A2M=msaa`, `B4S_A2M=dither` (first start recompiles).
+   - Same spot, screenshot each, and look at the grass blade edges and tree leaves.
+   - `1` should cut the cards' transparent parts at alpha 0.5 (hard edges, no fringe).
+   - `msaa` should give a checkerboard fringe, the PS4's 2x look at one sample.
+   - `dither` should give a finer 2x2 screen-door.
+   - Check that the `A2M:` line says `test in the shader`, and that nothing else got holes.
+3. If one looks right, keep it in env.txt until it is made a default.
 
 ## Next
 1. **Prepare helper** (launcher / libmain; owner to assign):

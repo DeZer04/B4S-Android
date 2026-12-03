@@ -36,7 +36,52 @@ enum B4sShaderFlag : u8 {
     /// v_rsq/v_rcp/v_log _clamp give ±max_float instead of ±Inf (v_rsq_clamp(0) is max_float, so a
     /// normalized zero vector stays 0); v_rsq/v_rcp _legacy give ±0. NaN stays NaN.
     B4sNanRsq = 1u << 6,
+    /// B4S_A2M=1|msaa|dither: GCN alpha-to-mask (DB_ALPHA_TO_MASK) emulated in the pixel shader, from the
+    /// state in RuntimeInfo::hw.fs.b4s_a2m (B4sA2mPack below). Without the bit that state is ignored.
+    B4sA2m = 1u << 7,
 };
+
+/// B4S_A2M: unset/0 = off (the translation as before), 1 = the game's DB_ALPHA_TO_MASK as written,
+/// dither = its enable bit with the dithered offsets 3,1,0,2 and OFFSET_ROUND 1 (radeonsi's and RADV's
+/// dithered alpha-to-coverage) in place of the game's, msaa = the game's register with as many mask
+/// samples as the target has on the PS4 (its 2x MSAA, which BB_NO_MSAA draws with one host sample).
+enum class B4sA2mMode : u8 { Off = 0, Game = 1, Dither = 2, Msaa = 3 };
+inline B4sA2mMode B4sA2mModeFromEnv() {
+    const char* value = std::getenv("B4S_A2M");
+    if (!value || !*value || !std::strcmp(value, "0")) {
+        return B4sA2mMode::Off;
+    }
+    return !std::strcmp(value, "dither") ? B4sA2mMode::Dither
+           : !std::strcmp(value, "msaa") ? B4sA2mMode::Msaa
+                                         : B4sA2mMode::Game;
+}
+
+/// RuntimeInfo::hw.fs.b4s_a2m, 0 = off: bits 0-7 ALPHA_TO_MASK_OFFSET0-3, bit 8 OFFSET_ROUND, bits 9-11
+/// log2 of the mask's samples (DB_EQAA.ALPHA_TO_MASK_NUM_SAMPLES; with msaa at least the target's; at
+/// most 4), bits 12-15 SPI_SHADER_COL_FORMAT.COL0 (the export format MRT0's alpha is read in; never 0
+/// when on). `db_alpha_to_mask` is the register's value; the caller has checked its enable bit and
+/// DB_SHADER_CONTROL.ALPHA_TO_MASK_DISABLE.
+/// The register reference requires a COL0 format with a non-integer alpha: 32_AR (3), FP16_ABGR (4),
+/// UNORM16_ABGR (5), SNORM16_ABGR (6) or 32_ABGR (9); with any other there is no alpha-to-mask.
+inline u16 B4sA2mPack(B4sA2mMode mode, u32 db_alpha_to_mask, u32 log2_samples, u32 col0_export_format) {
+    if (mode == B4sA2mMode::Off || !(col0_export_format == 3 || col0_export_format == 4 ||
+                                     col0_export_format == 5 || col0_export_format == 6 ||
+                                     col0_export_format == 9)) {
+        return 0;
+    }
+    u32 offsets = (db_alpha_to_mask >> 8) & 0xff;
+    u32 round = (db_alpha_to_mask >> 16) & 1;
+    if (mode == B4sA2mMode::Dither) {
+        offsets = 3u | 1u << 2 | 0u << 4 | 2u << 6;
+        round = 1;
+    }
+    return u16(offsets | round << 8 | std::min(log2_samples, 4u) << 9 | col0_export_format << 12);
+}
+/// The translated test reads the pixel position unless every quad pixel has the same offset and the mask
+/// has one sample.
+constexpr bool B4sA2mUsesPosition(u16 a2m) {
+    return (a2m & 0xff) != (a2m & 3) * 0x55u || ((a2m >> 9) & 7) != 0;
+}
 
 /// Every NaN part: B4S_SHADER_NANSAFE=1 as tested on the Poco (dev8, 2026-12-03; Hanbei's hair fixed).
 constexpr u8 B4sNanSafeAll = B4sNanLegacy | B4sNanRsq | B4sNanMinMax | B4sNanClamp | B4sNanCvt;
@@ -48,7 +93,9 @@ constexpr u8 B4sDefaultShaderFlags = B4sNanLegacy | B4sNanRsq | B4sNanMinMax | B
 
 /// The set from the environment. B4S_SHADER_NANSAFE: unset or 1 = the default parts, 0 = none, all = every
 /// part, or a comma list of legacy, rsq, minmax, clamp, cvt (e.g. "rsq,minmax,clamp"). B4S_SHADER_NANVIS=1 and
-/// B4S_SHADER_INVARIANT=1 add the diagnostic and the position invariance.
+/// B4S_SHADER_INVARIANT=1 add the diagnostic and the position invariance, B4S_A2M=1|msaa|dither the
+/// alpha-to-mask test (its own cache folder, shared by the three modes: the offsets and sample count are part
+/// of each permutation's state).
 inline u8 B4sShaderFlagsFromEnv() {
     const auto on = [](const char* name) {
         const char* value = std::getenv(name);
@@ -77,7 +124,8 @@ inline u8 B4sShaderFlagsFromEnv() {
         }
     }
     return u8(flags | (on("B4S_SHADER_NANVIS") ? B4sNanVis : 0) |
-              (on("B4S_SHADER_INVARIANT") ? B4sInvariant : 0));
+              (on("B4S_SHADER_INVARIANT") ? B4sInvariant : 0) |
+              (B4sA2mModeFromEnv() != B4sA2mMode::Off ? B4sA2m : 0));
 }
 
 /// The pipeline cache folder's suffix for a set: none for the default set.

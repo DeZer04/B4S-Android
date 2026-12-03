@@ -355,7 +355,9 @@ void EmitContext::DefineInputs() {
     case SwStage::Fragment: {
         if (FragmentMotion() || info.loads.GetAny(IR::Attribute::FragCoord) ||
             (info.loads.GetAny(IR::Attribute::BaryCoordPullModel) &&
-             !profile.supports_amd_shader_explicit_vertex_parameter)) {
+             !profile.supports_amd_shader_explicit_vertex_parameter) ||
+            (info.stores.Get(IR::Attribute::B4sAlphaToMask) && // B4S_A2M: the pixel's quad place
+             B4sA2mUsesPosition(runtime_info.hw.fs.b4s_a2m))) {
             frag_coord = DefineVariable(F32[4], spv::BuiltIn::FragCoord, spv::StorageClass::Input);
         }
         if (info.loads.Get(IR::Attribute::IsFrontFace)) {

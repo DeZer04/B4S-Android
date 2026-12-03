@@ -6,6 +6,7 @@
 //
 //   b4s-shaderc --gcn gcn_shaders.bin --recipe recipe.zip [--out dir] [--profile turnip-a710|lavapipe]
 //               [--jobs N] [--repeat N] [--passes dir [--slot-out dir]] [--shader-flags N] [--opstats]
+//               [--a2m VALUE[:LOG2]]
 //
 // Output (--out): <pgm>_<perm>.spv per translated permutation, failures.txt. Derived from the game: keep
 // it on the player's device or under build/, never in git or the APK.
@@ -20,6 +21,11 @@
 // --shader-flags N: Profile::b4s_shader_flags (shader_recompiler/b4s_shader_flags.h: 0x01 legacy, 0x02 NANVIS,
 // 0x04 INVARIANT, 0x08 minmax, 0x10 clamp, 0x20 cvt, 0x40 rsq). Without it, the runtime's set from the same
 // B4S_SHADER_* environment (B4sShaderFlagsFromEnv): the default is the GCN NaN rules but cvt, 0x59. --opstats: GCN opcode use (and the clamp modifier) over the recipe's and the dump's programs.
+//
+// --a2m VALUE[:LOG2] (test only): every pixel shader translated as if its draw had DB_ALPHA_TO_MASK = VALUE
+// (and DB_EQAA.ALPHA_TO_MASK_NUM_SAMPLES = LOG2), in its colour buffer 0's export format, the way the
+// renderer fills RuntimeInfo::hw.fs.b4s_a2m with B4S_A2M=1 (video_core/renderer_vulkan/b4s_a2m.h). The
+// test is only emitted with the B4sA2m shader flag (0x80: --shader-flags, or B4S_A2M in the environment).
 
 #include <algorithm>
 #include <atomic>
@@ -449,6 +455,7 @@ int main(int argc, char** argv) {
     unsigned jobs = std::max(1u, std::thread::hardware_concurrency() / 2);
     int repeat = 1;
     long shader_flags = -1;   // -1: B4sShaderFlagsFromEnv(), as the runtime
+    u32 a2m_value = 0, a2m_log2 = 0; // --a2m
     bool opstats = false;
     for (int i = 1; i < argc; ++i) {
         if (std::string(argv[i]) == "--opstats") {
@@ -469,6 +476,11 @@ int main(int argc, char** argv) {
         else if (k == "--passes") passes_dir = argv[i + 1];
         else if (k == "--slot-out") slot_out_dir = argv[i + 1];
         else if (k == "--shader-flags") shader_flags = std::strtol(argv[i + 1], nullptr, 0);
+        else if (k == "--a2m") {
+            char* end = nullptr;
+            a2m_value = u32(std::strtoul(argv[i + 1], &end, 0));
+            a2m_log2 = end && *end == ':' ? u32(std::strtoul(end + 1, nullptr, 0)) : 0;
+        }
     }
     if (gcn_path.empty() || recipe_path.empty()) {
         std::fprintf(stderr, "usage: b4s-shaderc --gcn pack --recipe recipe.zip [--out dir] [--profile "
@@ -581,6 +593,7 @@ int main(int argc, char** argv) {
     std::vector<Result> results(metas.size());
     std::vector<std::vector<u32>> spirv(out_dir.empty() ? 0 : metas.size());
     std::atomic<size_t> next{0};
+    std::atomic<u32> a2m_states{0};
     const auto t0 = std::chrono::steady_clock::now();
     auto worker = [&] {
         Shader::Pools pools;
@@ -599,6 +612,12 @@ int main(int argc, char** argv) {
             std::copy_n(rec.info.flattened_ud_buf.begin(), user_data.size(), user_data.begin());
             const Shader::ShaderParams params{.user_data = user_data, .code = code->second, .hash = pgm};
             auto runtime_info = rec.spec.runtime_info;
+            if ((a2m_value & 1) && rec.info.hw_stage == Shader::HwStage::Fragment) {
+                runtime_info.hw.fs.b4s_a2m = Shader::B4sA2mPack(
+                    Shader::B4sA2mMode::Game, a2m_value, a2m_log2,
+                    static_cast<u32>(runtime_info.hw.fs.color_buffers[0].export_format));
+                a2m_states += runtime_info.hw.fs.b4s_a2m != 0;
+            }
             if (rec.info.hw_stage == Shader::HwStage::Geometry) {
                 const auto copy = pack.copy_code.find(runtime_info.hw.gs.vs_copy_hash);
                 if (copy == pack.copy_code.end()) { res.status = "missing:copy"; continue; }
@@ -745,6 +764,10 @@ int main(int argc, char** argv) {
                     sum / v.size(), v[v.size() / 2], v[v.size() * 95 / 100], v.back());
     }
     std::printf("SPIR-V: %.1f MB\n", spv_bytes / 1e6);
+    if (a2m_value & 1) {
+        std::printf("--a2m %#x:%u: %u pixel shader permutations with an alpha-to-mask state (shader flag 0x80 %s)\n",
+                    a2m_value, a2m_log2, a2m_states.load(), (profile.b4s_shader_flags & Shader::B4sA2m) ? "on" : "off");
+    }
 
     // permutations per program, and what differs from the first permutation
     std::map<u64, std::vector<size_t>> by_pgm;

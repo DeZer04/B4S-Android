@@ -3,6 +3,7 @@
 
 #include "common/assert.h"
 #include "core/emulator_settings.h"
+#include "shader_recompiler/b4s_shader_flags.h"
 #include "shader_recompiler/backend/spirv/emit_spirv_instructions.h"
 #include "shader_recompiler/backend/spirv/spirv_emit_context.h"
 #include "shader_recompiler/ir/attribute.h"
@@ -286,7 +287,69 @@ Id EmitGetAttributeU32(EmitContext& ctx, IR::Attribute attr, u32 comp) {
     }
 }
 
+// B4S_A2M (b4s_shader_flags.h B4sA2m): GCN alpha-to-mask (DB_ALPHA_TO_MASK) for a host that draws one
+// sample: the invocation is demoted when MRT0's exported alpha is below its pixel's threshold. Model
+// (docs/research/shader-offline.md, "Alpha-to-mask"): with N mask samples, sample s (0..N-1) is covered when
+// alpha >= (s + 1 - offset / 4 - OFFSET_ROUND / 8) / N, where offset is the ALPHA_TO_MASK_OFFSET of the
+// pixel's place (x, y) in its quad: (0,0) OFFSET0, (0,1) OFFSET1, (1,0) OFFSET2, (1,1) OFFSET3. The offset
+// term follows Xenia's hardware tests of the same fields on Xenos-class GPUs; the OFFSET_ROUND term is
+// inferred. N > 1 on one host sample: each pixel stands for one of the N samples, s from a 4x4 ordered
+// (Bayer) pattern. NaN alpha is not covered.
+static void EmitB4sAlphaToMask(EmitContext& ctx, Id alpha) {
+    const u32 a2m = ctx.runtime_info.hw.fs.b4s_a2m;
+    const u32 offsets = a2m & 0xff;
+    const float round_term = ((a2m >> 8) & 1) ? 0.125f : 0.0f;
+    const u32 log2_samples = (a2m >> 9) & 7;
+    const Id f32_type = ctx.F32[1];
+    const Id u32_type = ctx.U32[1];
+    Id x{}, y{};
+    if (B4sA2mUsesPosition(u16(a2m))) {
+        // Host pixels: the FragCoord attribute would scale a reduced target to the game's coordinates.
+        const auto coord = [&](u32 comp) {
+            return ctx.OpConvertFToU(u32_type, ctx.OpLoad(f32_type, ctx.OpAccessChain(
+                                                   ctx.input_f32, ctx.frag_coord, ctx.ConstU32(comp))));
+        };
+        x = coord(0);
+        y = coord(1);
+    }
+    // 1 - offset / 4 - OFFSET_ROUND / 8, a constant when the four offsets are equal.
+    Id base;
+    if (offsets == (offsets & 3) * 0x55u) {
+        base = ctx.ConstF32(1.0f - float(offsets & 3) * 0.25f - round_term);
+    } else {
+        const Id one = ctx.ConstU32(1u);
+        const Id quad = ctx.OpBitwiseOr(
+            u32_type, ctx.OpShiftLeftLogical(u32_type, ctx.OpBitwiseAnd(u32_type, x, one), one),
+            ctx.OpBitwiseAnd(u32_type, y, one));
+        const Id offset = ctx.OpBitFieldUExtract(u32_type, ctx.ConstU32(offsets),
+                                                 ctx.OpShiftLeftLogical(u32_type, quad, one),
+                                                 ctx.ConstU32(2u));
+        base = ctx.OpFSub(f32_type, ctx.ConstF32(1.0f - round_term),
+                          ctx.OpFMul(f32_type, ctx.OpConvertUToF(f32_type, offset), ctx.ConstF32(0.25f)));
+    }
+    Id threshold = base;
+    if (log2_samples != 0) {
+        // 4x4 Bayer value, from its top bit: (x^y)&1, y&1, (x^y)>>1&1, y>>1&1; s is its top log2(N) bits.
+        const Id xy = ctx.OpBitwiseXor(u32_type, x, y);
+        const auto bit = [&](Id v, u32 from, u32 to) {
+            const Id b = ctx.OpBitwiseAnd(u32_type, ctx.OpShiftRightLogical(u32_type, v, ctx.ConstU32(from)),
+                                          ctx.ConstU32(1u));
+            return to ? ctx.OpShiftLeftLogical(u32_type, b, ctx.ConstU32(to)) : b;
+        };
+        const Id bayer = ctx.OpBitwiseOr(u32_type, ctx.OpBitwiseOr(u32_type, bit(xy, 0, 3), bit(y, 0, 2)),
+                                         ctx.OpBitwiseOr(u32_type, bit(xy, 1, 1), bit(y, 1, 0)));
+        const Id sample = ctx.OpShiftRightLogical(u32_type, bayer, ctx.ConstU32(4u - log2_samples));
+        threshold = ctx.OpFMul(f32_type, ctx.OpFAdd(f32_type, ctx.OpConvertUToF(f32_type, sample), base),
+                               ctx.ConstF32(1.0f / float(1u << log2_samples)));
+    }
+    const Id covered = ctx.OpFOrdGreaterThanEqual(ctx.U1[1], alpha, threshold);
+    EmitDiscardCond(ctx, ctx.OpLogicalNot(ctx.U1[1], covered));
+}
+
 void EmitSetAttribute(EmitContext& ctx, IR::Attribute attr, Id value, u32 element) {
+    if (attr == IR::Attribute::B4sAlphaToMask) {
+        return EmitB4sAlphaToMask(ctx, value);
+    }
     const auto op_store = [&](Id pointer) {
         const auto [component_type, is_integer] = OutputAttrComponentType(ctx, attr);
         if (is_integer) {

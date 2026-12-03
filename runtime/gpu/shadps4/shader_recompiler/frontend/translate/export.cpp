@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "shader_recompiler/b4s_shader_flags.h"
 #include "shader_recompiler/frontend/translate/translate.h"
 #include "shader_recompiler/ir/position.h"
 #include "shader_recompiler/ir/reinterpret.h"
@@ -58,6 +59,26 @@ void Translator::ExportRenderTarget(const GcnInst& inst) {
     u32 color_buffer_idx = static_cast<u32>(mrt) - static_cast<u32>(IR::Attribute::RenderTarget0);
     if (runtime_info.hw.fs.dual_source_blending && mrt == IR::Attribute::RenderTarget1) {
         color_buffer_idx = 0;
+    }
+
+    // B4S_A2M: the alpha-to-mask test takes MRT0's exported alpha as the DB gets it, before the colour
+    // buffer's conversion and swizzle, in the COL0 export format the A2M state holds. That also covers a
+    // pass without colour buffer 0 (depth only), which returns just below.
+    if (const u32 a2m = runtime_info.hw.fs.b4s_a2m;
+        a2m != 0 && (profile.b4s_shader_flags & B4sA2m) && mrt == IR::Attribute::RenderTarget0) {
+        const auto col0 = static_cast<AmdGpu::ShaderExportFormat>(a2m >> 12);
+        const bool packed = col0 == AmdGpu::ShaderExportFormat::ABGR_FP16 ||
+                            col0 == AmdGpu::ShaderExportFormat::ABGR_UNORM16 ||
+                            col0 == AmdGpu::ShaderExportFormat::ABGR_SNORM16;
+        if (exp.compr && packed && (exp.en & 0xc)) {
+            const IR::Value blue_alpha = ir.Unpack2x16(
+                NumberFormatCompressed(col0), ir.GetVectorReg(IR::VectorReg(inst.src[1].code)));
+            ir.SetAttribute(IR::Attribute::B4sAlphaToMask,
+                            IR::F32{ir.CompositeExtract(blue_alpha, 1)}, 0);
+        } else if (!exp.compr && !packed && (exp.en & 8)) {
+            ir.SetAttribute(IR::Attribute::B4sAlphaToMask,
+                            ir.GetVectorReg<IR::F32>(IR::VectorReg(inst.src[3].code)), 0);
+        }
     }
 
     const auto color_buffer = runtime_info.hw.fs.color_buffers[color_buffer_idx];

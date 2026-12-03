@@ -27,6 +27,7 @@
 #include "shader_recompiler/runtime_info.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/cache_storage.h"
+#include "video_core/renderer_vulkan/b4s_a2m.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/motion_history.h"
 #include "video_core/renderer_vulkan/vk_draw_prep.h"
@@ -195,6 +196,11 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(PipelineSelection& se
                 : 1;
         info.hw.fs.z_export_format = regs.z_export_format;
         info.hw.fs.motion_vectors = sel.motion;
+        // B4S_A2M (b4s_a2m.h): alpha-to-mask as a test in the shader when the host draws one sample;
+        // with the game's MSAA on, RefreshGraphicsKey asks for Vulkan's alpha-to-coverage instead.
+        if (AmdGpu::BbNoMsaa()) {
+            info.hw.fs.b4s_a2m = B4sA2m::State(regs, profile.b4s_shader_flags);
+        }
         u8 stencil_ref_export_enable = regs.depth_shader_control.stencil_op_val_export_enable |
                                        regs.depth_shader_control.stencil_test_val_export_enable;
         info.hw.fs.mrtz_mask = regs.depth_shader_control.z_export_enable |
@@ -1030,6 +1036,14 @@ bool PipelineCache::RefreshGraphicsKey(PipelineSelection& sel) {
         key.write_masks[mv] = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG |
                               vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA;
         key.color_samples[mv] = 1;
+    }
+
+    // B4S_A2M with the game's MSAA on (b4s_a2m.h): Vulkan's alpha-to-coverage, which reads location 0's
+    // alpha, so only when the fragment shader writes MRT0.
+    if (!AmdGpu::BbNoMsaa()) {
+        const auto* fs = sel.infos[static_cast<u32>(Shader::SwStage::Fragment)];
+        key.b4s_alpha_to_coverage = fs && fs->stores.GetAny(Shader::IR::Attribute::RenderTarget0) &&
+                                    B4sA2m::State(regs, profile.b4s_shader_flags) != 0;
     }
 
     // Force all color samples to match depth samples to avoid unsupported MSAA configuration

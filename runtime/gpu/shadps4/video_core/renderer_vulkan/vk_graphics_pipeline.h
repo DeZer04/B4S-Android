@@ -48,6 +48,7 @@ struct GraphicsPipelineKey {
         AmdGpu::DepthBuffer::ZFormat z_format : 2;
         AmdGpu::DepthBuffer::StencilFormat stencil_format : 1;
         u32 depth_clamp_enable : 1;
+        u32 b4s_alpha_to_coverage : 1; ///< B4S_A2M with the game's MSAA on (b4s_a2m.h); 0 otherwise
     };
     struct {
         AmdGpu::PrimitiveType prim_type : 5;

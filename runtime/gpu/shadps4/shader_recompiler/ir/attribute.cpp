@@ -28,6 +28,8 @@ std::string NameOf(Attribute attribute) {
         return "Depth";
     case Attribute::Null:
         return "Null";
+    case Attribute::B4sAlphaToMask:
+        return "B4sAlphaToMask";
     case Attribute::Position0:
         return "Position0";
     case Attribute::Position1:

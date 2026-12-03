@@ -253,6 +253,9 @@ struct HwFragmentRuntimeInfo {
     bool clip_distance_emulation{false};
     /// engine: writes the object motion vector to MotionVectors::Output.
     bool motion_vectors{false};
+    /// B4S_A2M: GCN alpha-to-mask state for the shader's test (b4s_shader_flags.h B4sA2mPack), 0 = off.
+    /// It fills the struct's tail padding: the bytes cache metas store are unchanged while it is 0.
+    u16 b4s_a2m{};
 
     bool operator==(const HwFragmentRuntimeInfo& other) const noexcept {
         return std::ranges::equal(color_buffers, other.color_buffers) &&
@@ -262,7 +265,7 @@ struct HwFragmentRuntimeInfo {
                front_face_all_bits == other.front_face_all_bits &&
                dual_source_blending == other.dual_source_blending &&
                clip_distance_emulation == other.clip_distance_emulation &&
-               motion_vectors == other.motion_vectors &&
+               motion_vectors == other.motion_vectors && b4s_a2m == other.b4s_a2m &&
                std::ranges::equal(inputs.begin(), inputs.begin() + num_inputs, other.inputs.begin(),
                                   other.inputs.begin() + num_inputs);
     }

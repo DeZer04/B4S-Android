@@ -22,6 +22,7 @@
 #include "bbport_heap_sites.h"
 #include "bbport_wait_trace.h"
 #include "video_core/renderer_vulkan/vk_frame_capture.h"
+#include "video_core/renderer_vulkan/b4s_a2m.h"
 #include "common/debug.h"
 #include "common/thread.h"
 #include "core/debug_state.h"
@@ -633,6 +634,7 @@ void VideoOutDriver::Flip(const Request& req) {
                         frames ? double(BbStats::scene_draws.exchange(0)) / frames : 0.0);
             BbFrameMemory::Report(frames, window); // B4S BB_EARLY_LABEL
             BbNdraw::Report(frames, window);       // B4S B4S_NDRAW_NATIVE=shadow
+            B4sA2m::Report(frames);                // B4S alpha-to-mask (b4s_a2m.h)
             VideoCore::PageManager::ReportFaultSites();
             if (const u64 notes = BbStats::cpu_write_notes.exchange(0)) {
                 std::printf("Write notices: %.0f/s, %.2f MB/s (libc copies over pages the GPU side "

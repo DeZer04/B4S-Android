@@ -183,6 +183,20 @@ struct Eqaa {
     u32 enable_postz_overrasterization : 1;
 };
 
+// B4S: DB_ALPHA_TO_MASK (0xA2DC), from the AMD Southern Islands 3D register reference (rev. 1.0, Nov. 2011),
+// ch. 14. When enabled, the sample mask is ANDed with a mask made from MRT0's exported alpha. The offsets are
+// the dither thresholds of the quad's pixels (0,0), (0,1), (1,0), (1,1): 2 for a non-dithered look, unique
+// 0-3 values for a dithered one. OFFSET_ROUND: 0 for non-dithered, 1 for dithered (b4s_a2m.h).
+union AlphaToMask {
+    u32 raw;
+    struct {
+        u32 enable : 1;
+        u32 : 7;
+        u32 offsets : 8; ///< ALPHA_TO_MASK_OFFSET0-3, 2 bits each
+        u32 offset_round : 1;
+    };
+};
+
 struct DepthBuffer {
     enum class ZFormat : u32 {
         Invalid = 0,

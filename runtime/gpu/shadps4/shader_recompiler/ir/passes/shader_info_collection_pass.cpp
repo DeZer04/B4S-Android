@@ -17,6 +17,10 @@ void Visit(Info& info, const IR::Inst& inst) {
         break;
     case IR::Opcode::SetAttribute:
         info.stores.Set(inst.Arg(0).Attribute(), inst.Arg(2).U32());
+        // B4S_A2M: the alpha-to-mask test demotes the invocation (emit_spirv_context_get_set.cpp).
+        if (inst.Arg(0).Attribute() == IR::Attribute::B4sAlphaToMask) {
+            info.has_discard = true;
+        }
         break;
     case IR::Opcode::GetUserData:
         info.ud_mask.Set(inst.Arg(0).ScalarReg());
