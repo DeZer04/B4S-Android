@@ -81,6 +81,11 @@ clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -DB4S_NDRA
   -I"$ROOT/runtime/b4s" -I"$ROOT/runtime/recomp/include" \
   "$ROOT/runtime/b4s/ndraw_stats.cpp" "$HERE/test_marker.cpp" -o "$OUT/test_marker" -lpthread
 "$OUT/test_marker"
+echo "== M2: the descriptor-set cache"
+clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -I"$ROOT/runtime/gpu/shim" \
+  -I"$ROOT/third_party/deps/Vulkan-Headers/include" \
+  "$ROOT/runtime/gpu/shim/bbport_desc_cache.cpp" "$HERE/test_desc_cache.cpp" -o "$OUT/test_desc_cache"
+"$OUT/test_desc_cache"
 echo "== B4S_NDRAW_NATIVE=1: the run splitting"
 clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -DB4S_NDRAW_TEST \
   -I"$ROOT/runtime/b4s" -I"$ROOT/runtime/recomp/include" \
