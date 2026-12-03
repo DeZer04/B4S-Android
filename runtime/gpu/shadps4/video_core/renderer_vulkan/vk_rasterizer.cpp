@@ -1584,12 +1584,13 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const PreparedDraw* pre
             pipeline = SelectSlotPipeline(*slot);
         }
     }
+    const bool slot_pipeline = pipeline != nullptr; // B4S M2/mesh: not the prepared pipeline (Count below)
     if (!pipeline) {
         pipeline = pipeline_cache.GetGraphicsPipeline({}, prepared);
     }
     const PreparedDraw* used_prepared = pipeline_cache.UsedPrepared();
     if (prepared) {
-        draw_prep->Count(pipeline != nullptr &&
+        draw_prep->Count(pipeline != nullptr && !slot_pipeline &&
                          prepared->state.load(std::memory_order_acquire) == PreparedDraw::Ready &&
                          prepared->reg_checksum == liverpool->gfx_reg_checksum);
     }

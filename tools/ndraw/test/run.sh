@@ -5,7 +5,10 @@
 # frame" counts excepted: the decoder has no frame before it) and the counts test_ndraw.cpp expects.
 # Then BB_EARLY_LABEL: runtime/gpu/shim/bbport_frame_memory.cpp on a fake image and sRender
 # (test_frame_memory.cpp), and the model of the early labels against the game's frame protocol
-# (early_label_sim.py). With GAME_CODE set (a blob of game_code.py), test_viewport.cpp and test_lcue.cpp also run.
+# (early_label_sim.py). Then B4S_NDRAW_NATIVE=1/m2/mesh on the guest side (test_marker.cpp, test_native.cpp), the
+# descriptor-set cache (test_desc_cache.cpp) and the walk's native runs (test_walk.cpp, B4S_NDRAW_NATIVE=mesh). With
+# GAME_CODE set (a blob of game_code.py), test_viewport.cpp, test_lcue.cpp and test_walk.cpp against the game's own
+# executor 0xdbf170 also run.
 # OUT (default /tmp/b4s-ndraw-test) holds the build and the capture.
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -93,6 +96,13 @@ clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -DB4S_NDRA
 "$OUT/test_native"
 echo "== B4S_NDRAW_NATIVE=m2: the run splitting, passes the renderer refused"
 "$OUT/test_native" m2
+echo "== B4S_NDRAW_NATIVE=mesh: the run splitting, version-4 markers, runs the walk does not build"
+"$OUT/test_native" mesh
+"$OUT/test_native" mesh-compare
+echo "== B4S_NDRAW_NATIVE=mesh: the walk's native runs decoded against its own expectations"
+clang++ -std=c++20 -O2 -g -Wall -Wextra -Werror -Wno-unused-parameter -I"$ROOT/runtime/gpu/shim" \
+  "$HERE/test_walk.cpp" -o "$OUT/test_walk"
+"$OUT/test_walk" - 400 1
 
 echo "== B4S_NDRAW_NATIVE: viewports and scissors against the game's own 0xdc02a0"
 if [ -n "${GAME_CODE:-}" ]; then
@@ -103,6 +113,10 @@ if [ -n "${GAME_CODE:-}" ]; then
   clang++ -std=c++20 -O2 -g -Wall -Wextra -Werror -Wno-unused-parameter -I"$ROOT/runtime/gpu/shim" \
     "$HERE/test_lcue.cpp" -o "$OUT/test_lcue"
   "$OUT/test_lcue" "$GAME_CODE"
+  echo "== B4S_NDRAW_NATIVE: the walk (the compare's expectations, the native runs' PM4) against the game's own executor"
+  "$OUT/test_walk" "$GAME_CODE" 1500 1
+  "$OUT/test_walk" "$GAME_CODE" 1500 2
+  "$OUT/test_walk" "$GAME_CODE" 60 3 long
 else
   echo "skipped: set GAME_CODE to the blob tools/ndraw/test/game_code.py writes"
 fi

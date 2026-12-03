@@ -482,7 +482,9 @@ State record (offsets verified, slot counts inferred):
 - DepthStencilState: +0x1c DB_DEPTH_CONTROL; +0x21 stencil masks (u16), giving DB_STENCILREFMASK(_BF) =
   ref | masks << 8 | ref << 24; +0x24 DB_STENCIL_CONTROL.
 - RasterizerState, variant v at +0x24 + 0x20·v: PA_SU_SC_MODE_CNTL, PA_SC_MODE_CNTL_0/1 (+0x28/+0x2c),
-  front scale/offset +0x30/+0x34, back +0x38/+0x3c, clamp +0x40; POLY_OFFSET_DB_FMT_CNTL is written as 3.
+  front scale/offset +0x30/+0x34, back +0x38/+0x3c, clamp +0x40; POLY_OFFSET_DB_FMT_CNTL is written through
+  0xee96b0(3), which takes entry 3 of the table at 0x1115240: the register gets 0x1e9 (corrected 2026-12-03, design
+  doc §18.2; checked by running the executor natively).
 
 **Binding** (0x10 + 8·n B; helper 0xdc1060, no early-out).
 - Header dword bits 21..28: the primitive type index (table 0x1097ee0: 0..4 → point list, line list, line

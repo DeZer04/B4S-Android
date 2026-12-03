@@ -738,3 +738,249 @@ The renderer side needs the phone.
   back for another layout. This does not happen today: pipelines live until exit.
 - One-shot sets are as costly as the push path. Draws that sample scene proxies or the upscaler's output stay
   one-shots, because those creators have no serials.
+
+## 18. The mesh class (`B4S_NDRAW_NATIVE=mesh`, 2026-12-03): built, checked against the game's executor, not run on the phone
+
+`=mesh` makes the indexed meshes native, and the post passes with them: about 95 % of a battle frame's draws. `=1`,
+`=m2` and the default PM4 path are unchanged.
+
+### 18.1 Why M1 and M2 cannot move fps (measured)
+
+| Phone run | Draws/frame | GPU thread µs/draw | Prepared pipelines used / not, per 5 s |
+|---|---|---|---|
+| `20261203-t5-base` (default) | ~1,570 | 13.5-14.9 | 115-122 K / 31-37 K |
+| `20261203-t5-shadow` (`=shadow`) | ~1,570 | 18.3-18.7 | 134-138 K / 16-21 K |
+| `20261203-d7-native` (`=1`) | 505-724 | 26.6-28.7 | **0** / 57-87 K |
+
+There are two causes:
+- **The compare:** `=shadow`, `=1` and `=m2` walk and compare every executor run on the GPU command thread. That costs
+  about 4 µs/draw.
+- **Draw preparation is lost for good:**
+  - The workers (vk_draw_prep.h) prepare each draw ahead of the GPU command thread. The thread uses a prepared draw
+    only when a running checksum of the register writes matches.
+  - A version-3 run's registers are applied on the GPU command thread only, so the scanner's checksum chain never
+    matches again. While the scanner keeps up it is never rebased.
+  - From the first native run on, no draw of any kind is prepared: about +8 µs/draw.
+
+A third finding, a latent bug:
+- The version-3 runs write the CB/DB registers one register per packet. The game's target packets are each followed
+  by a NOP carrying the target's size (0xee7e40, 0xee7f40), and those NOPs are not written.
+- The texture cache sizes render targets by these hints (`last_cb_extent`, `last_db_extent`). After a native run that
+  changes targets, the hints are stale.
+- `=1` and `=m2` keep this behaviour. The compare's new `extent` field reports it on their native draws.
+
+### 18.2 The class and its state
+
+**Eligibility** (`runtime/gpu/shim/bbport_ndraw_class.h` `ClassOf`, shared by the guest side and the walk):
+- Every entry needs an RT set, a state set, a binding, a VS object without an ES (GS pipelines are not modelled), and
+  a PS object.
+- **post** (M1's class): type 0, at most 6 vertices, no index buffer.
+- **mesh:** type 1 or type 3 (instanced), a geometry with an index buffer, and the pass's InputLayout.
+- These stay with the executor:
+  - a sampler with border colour type 3 (`UsesBorderColorTable`: TA_BC_BASE_ADDR is not modelled);
+  - a pass the renderer refused (the slot layout);
+  - a CUE that mirrors draws for dispatch;
+  - the first 60 chunks after a pause of the executor (a scene change).
+- Runs are the maximal runs of eligible entries (`NativeSplit`, as for M1). Each run starts from a fresh state record,
+  as each executor call does.
+
+**State per draw**, in the game's own packet forms (`Walk::game_form`, `runtime/gpu/shim/bbport_ndraw_walk.h`):
+
+| From | Registers and packets |
+|---|---|
+| RT set | CB_COLORn_* as one 11-dword SET_CONTEXT_REG plus the size-hint NOP (0xee7e40), after the Gnmx setRenderTarget FMASK patch (0xeed180); DB_* as 0xee7f40 writes them, with its hint; null targets the game's way; viewports, scissors, guard band |
+| state set | blend, depth-stencil and raster registers; POLY_OFFSET_DB_FMT_CNTL = 0x1e9 |
+| binding | VGT_PRIMITIVE_TYPE; VGT_SHADER_STAGES_EN (and VGT_GS_MODE after a GS); the shader registers the HLE `sceGnmSetVsShader`/`SetPsShader` write; textures, samplers and CBs into the CUE model |
+| geometry | INDEX_BASE, INDEX_BUFFER_SIZE, INDEX_TYPE when the IB changes (0xee8720, 0xee8780, 0xee86d0); a VB V# per InputLayout element into the CUE model (0xee5e80) |
+| preDraw | the user data (table pointers into the context's table ring); the PS input table |
+| context 0 | VGT_MULTI_PRIM_IB_RESET_EN, VGT_MULTI_PRIM_IB_RESET_INDX, PA_CL_CLIP_CNTL at the run's start |
+| draw | DRAW_INDEX_OFFSET_2 (max size = count, start, count, initiator 0); NUM_INSTANCES n before and 1 after a type-3 draw; DRAW_INDEX_AUTO for post |
+| private | a NOP `'NDSL'` before each draw: the pass, and host copies of the VS and PS objects' InputResourceOffsets tables |
+
+Notes on the state:
+- **Registers** are sent only when changed within the run. Consecutive ones go into one SET_*_REG packet. The CB and
+  DB target registers only come in their game-form blocks, so no other packet starts where the decoder looks for a
+  size hint.
+- **Vertex layout:** as in the PM4 path. The VS reads its V#s through the table the CUE model builds (the same words
+  0xee5e80 builds). The renderer's fetch-shader parse and dynamic vertex input are used unchanged, and the workers
+  prepare them.
+- **Pipeline key:** the renderer's own, from the registers and the specialization. With the slot layout, M2's
+  permutation.
+
+### 18.3 Transport: built on the render threads, applied in the marker's place by everyone
+
+1. **Guest side (render thread).** `NativeSplit` calls the renderer's `b4s_ndraw_build_run` for each native run, at
+   the moment the executor would have run.
+   - The walk runs in game form: PM4 into the context's stream ring, tables and IRO copies into its table ring (4 MB
+     each, `bbport_ndraw.cpp` `MeshRings`).
+   - A version-4 marker (12 dwords: magic, 4, sRender, the PM4's address, its dwords, context, frame, GfxContext) goes
+     into the DCB.
+   - The CUE's VS and PS are marked dirty, as for M1.
+   - If the build fails, the run goes to the executor.
+   - The objects read are the ones the executor would read at that moment, so there are no stale pointers at decode
+     time.
+2. **Submit.**
+   - The draw-preparation `Build` counts the run's draws.
+   - The scanner and the workers apply the run's packets in the marker's place (`ForEachPacketNative`,
+     vk_draw_prep.cpp). The checksums and the register state stay the GPU thread's.
+   - The workers prepare the native draws like any other draw.
+3. **GPU command thread** (liverpool.cpp, marker case).
+   - `NativeStream` checks the pointer against the rings.
+   - Each packet is applied with `ApplyGraphicsRegisterPacket`. The CB/DB size hints are taken exactly as the
+     SetContextReg case takes them.
+   - `'NDSL'` NOPs go to `NativeSlot`.
+   - Each draw goes to `Rasterizer::Draw(indexed, offset, draw_prep->NextDraw())`.
+4. **No compare by default:** no version-2 markers, and no walk on the GPU command thread. `B4S_NDRAW_COMPARE=1`
+   brings back the compare of the executor's runs.
+
+### 18.4 Reuse of M2
+
+- `=mesh` binds native draws in the slot layout by default:
+  - The `'NDSL'` NOP gives the pass and the IRO copies.
+  - `NativeSlot` turns them into a `SlotDraw`, rebuilt only when the pass or its tables change.
+  - `SelectSlotPipeline` then picks the pipeline; set 0 comes from the cache and set 1 is pushed (§17).
+  - Fallbacks and refused passes work as in §17. The guest side asks `b4s_ndraw_pass_refused` for every native
+    entry.
+- **Cost:** a slot-layout pipeline is selected the unprepared way, because the workers prepare the PM4-layout one.
+  `B4S_NDRAW_SLOT=0` binds the native draws the PM4 way, with their prepared state. The phone A/B decides (§18.8).
+- `Rasterizer::Draw` no longer counts a slot-layout draw as a prepared draw used (one delimited line).
+
+### 18.5 Fallback to PM4
+
+| Case | Where | Effect |
+|---|---|---|
+| entry not of the classes, border colour table, refused pass | guest `NativeEligible` | the entry is in an executor run |
+| null object (`Walk::Invalid`), draw type other than 0/1/3, draw without the CUE's user data, GS, fault on an object pointer, ring full | `b4s_ndraw_build_run` returns 0 | the run goes to the executor (counted) |
+| no room in the DCB for the marker | `WriteMeshMarker` | the run goes to the executor |
+| executor paused over 250 ms (scene change) | `NativeSplit` | the next 60 chunks of the context go to the executor whole |
+| a marker whose pointer is not in a ring | `NativeStream` | the run is lost (counted as "bad markers"; expected 0) |
+| slot layout: no pipeline yet, or a stage that does not fit | `Rasterizer::Draw` | drawn the PM4 way / pass refused |
+
+### 18.6 Verified and inferred
+
+**Verified offline** (rn4qsla, x86-64; `tools/ndraw/test/test_walk.cpp`):
+- `game_code.py` now also extracts the executor 0xdbf170 with its whole static call closure: 113 functions, 27 KB,
+  found by a capstone sweep. Its imports are host memcpy/memset, `sceGnmSetVsShader`/`SetPsShader` written as
+  gnmdriver.cpp writes them, and `IsUserPaEnabled` = 0.
+- The game's own executor runs natively on random synthetic chunks. They contain:
+  - command types 0, 1, 3, 4 and 5;
+  - RT sets with repeating targets;
+  - state objects with repeating ids;
+  - Gnmx shaders and InputResourceOffsets tables laid out as a compiler would;
+  - samplers, textures and CBs;
+  - geometries with VBs and IBs.
+- **(a) Whole chunks.** Every draw of every class is checked against the compare walk: registers, user data and table
+  contents, size hints, draw parameters.
+- **(b) Each native run alone.** The executor's PM4 and the game-form PM4, decoded as liverpool.cpp applies them, give
+  the same state at every draw:
+  - all 1,024 context registers;
+  - 256 SH registers, with user-data tables compared by content;
+  - VGT_PRIMITIVE_TYPE, the size hints, the index state, NUM_INSTANCES and the draw packet;
+  - plus the `'NDSL'` NOPs.
+- **Result:**
+  - 2 seeds × 1,500 chunks, plus 60 battle-like chunks of 100-360 entries;
+  - 73 K whole-chunk draws (mesh 50 K, post 6 K, clear 5.8 K, other 11.6 K);
+  - 55 K native-run draws;
+  - 86 M register compares;
+  - 0 differences.
+- **Battle-like chunks:** per draw, the native PM4 has 122 dwords in 28 packets; the executor's has 176 dwords in 44
+  packets.
+- **Fixed on the way.** These were wrong or missing in the model, and are now also in the shadow compare:
+  - POLY_OFFSET_DB_FMT_CNTL is 0x1e9, not 3 (feasibility doc §11.3 corrected);
+  - the Gnmx setRenderTarget FMASK patch;
+  - VGT_SHADER_STAGES_EN = 0 at a chunk's first binding, and VGT_GS_MODE after a GS;
+  - the context-0 entry registers;
+  - NUM_INSTANCES of a type-3 draw with 0 instances;
+  - the size hints.
+- **Guest side:** `test_native mesh` and `mesh-compare` cover:
+  - the run splitting with version-4 markers;
+  - builds that fail;
+  - refused passes;
+  - border-colour entries;
+  - the dispatch mirror.
+- All earlier tests still pass (`run.sh`, with `GAME_CODE`).
+
+**Read, not tested offline:**
+- the draw-preparation integration (vk_draw_prep.cpp): its workers need the renderer;
+- the liverpool.cpp replay loop: it mirrors the decoder's own register and hint code.
+
+**Inferred (needs the phone):**
+- the renderer side at run time: the replay, the hints, prepared draws used by native draws, and M2's slot layout for
+  mesh passes (M2 itself has not run yet);
+- the rings' lifetime;
+- fault recovery on the render threads;
+- the coverage and costs below.
+
+### 18.7 Coverage and cost (estimates, not measured)
+
+- **Coverage per battle frame:**
+  - mesh: t1 931 + t3 3, about 87 % of draws;
+  - post: 60-120 draws;
+  - together about 93-97 % of draws, less draws with border colour tables (counted by the new line).
+  - Clears, type-5 references and auto draws over 6 vertices stay PM4: about 20-40 draws in 20-40 executor runs.
+- **Render threads:**
+  - The build replaces the executor for those draws. Estimate: 1.5-3 µs/draw for the walk with the CUE model and the
+    table copies. The executor costs about 2.4 µs/draw (feasibility §4: about 2.9 ms of CPU per frame).
+  - The render threads are not the limit (the main thread waits on the label). The new line measures the build.
+- **GPU command thread, against the default PM4 path:** about the same, ±1 µs/draw.
+  - It is the same `Rasterizer::Draw` with the same prepared state.
+  - The PM4 is about 30 % smaller.
+- **Against `=1`/`=m2`:** about −4 µs/draw (no compare) and −8 µs/draw (draw preparation kept), on every draw.
+- **Conclusion:** `=mesh` alone is about even with the default path. It is the transport the fps work builds on, since
+  every native draw now arrives with its objects. The gains come from fast paths keyed by object identity (estimates,
+  per native draw):
+  1. **Pipeline by object** (§16): key the selection on (pass, blend/depth-stencil/raster objects and variant,
+     primitive type, target format words, plus a hash of the specialization-relevant T#/V# words). This skips
+     `TryPreparedPipeline` and the key refresh: 1.5-2.5 µs. It also makes slot-layout draws as cheap as prepared ones.
+  2. **Bind skipping:** reuse the previous native draw's resolved image views and samplers when its texture and sampler
+     objects and T#/S# words are the same (about 61 % of draws; set 0 is already cached by M2): 1-2 µs on those draws.
+  3. **Vertex and index buffer identity:** VB/IB objects are 96 % persistent and the same as the previous draw's in
+     about 50 % of draws. Skip their buffer-cache lookups: 0.5-1 µs.
+  - Together: 3-5 µs of ~14.5 µs/draw, i.e. 20-35 % less GPU command thread time. The GPU itself (~37 ms/frame at
+    540p, feasibility §0) then becomes the cap.
+
+### 18.8 Phone test plan
+
+All runs: `B4S_RECOMP` as usual, `BB_FRAME_STATS=1`, draw pipe off, Osaka battle, 3 minutes. libmain `55d84bb7…`
+or later.
+
+1. **`B4S_NDRAW_NATIVE=shadow`:** the compare with the new fields (`extent`, `stages`, `entry`, `poly_offset` 0x2de)
+   and the `mesh` class.
+   - Expect 100 % matched in post, clear, mesh and other, and "mismatches per frame by field: none".
+2. **`B4S_NDRAW_NATIVE=mesh B4S_NDRAW_SLOT=0`:** the transport alone, every draw bound the PM4 way.
+   - Compare with a default run on the same APK: FPS and GPU thread µs/draw in "Frame stats".
+   - Check the "Draw preparation:" line: used should stay about as high as in the default run.
+   - Screenshots: shadows, G-buffer, post passes and HUD must look the same.
+3. **`B4S_NDRAW_NATIVE=mesh`** (slot layout): as run 2, plus the "M2 (B4S_NDRAW_NATIVE=mesh)" line.
+4. **`B4S_NDRAW_NATIVE=mesh B4S_NDRAW_COMPARE=1`:** the executor's runs that follow native runs must still match 100 %.
+   This checks the CUE hand-over.
+
+### 18.9 Stats lines to read
+
+- `Native mesh (B4S_NDRAW_NATIVE=mesh): built on the render threads R runs/frame, D draws/frame (post P, mesh M),
+  U us/draw (T ms a frame); left to the executor: E runs/frame (X draws), of them F runs (G draws) the walk did not
+  build, and B entries/frame with a border colour table; GPU thread: R' runs/frame, D' draws/frame replayed, Q % with a
+  prepared pipeline ready, V us/draw (the draws included); N bad markers; rings wrapped W times (Z within 4 frames of
+  the previous wrap: memory reused too early)`. What to look for:
+  - D close to the frame's draws (about 95 %), and D' = D.
+  - With `B4S_NDRAW_SLOT=0`, Q about as high as the default run's prepared share.
+  - V close to the default run's GPU thread µs/draw.
+  - F and G low. B tells whether border-colour tables are worth modelling.
+  - N = 0 and Z = 0.
+- `M2 (B4S_NDRAW_NATIVE=mesh): …` (§17): slot-layout draws, set-0 hits and the fallbacks.
+- `Draw preparation: … prepared pipelines used, … not`.
+- `Native shadow (B4S_NDRAW_NATIVE): …` with `B4S_NDRAW_COMPARE=1` or `=shadow`: the classes now read post, clear,
+  mesh, other; the fields gain `extent`, `stages`, `entry`.
+
+### 18.10 Remaining
+
+1. The phone runs of §18.8.
+2. If `=mesh B4S_NDRAW_SLOT=0` holds up (visuals and µs/draw), build the identity fast paths of §18.7 for native
+   draws, pipeline by object first.
+3. Let the workers prepare slot-layout draws, by handing the `'NDSL'` slot request to `PrepareGraphicsPipeline`.
+4. Type-4 clears natively (DB_RENDER_CONTROL and the clear values around the draw, then back to the default), and
+   type-5 references (a type-0 draw).
+5. Border colour tables natively, only if the stats line shows many: the 16-byte colours in 256-aligned blocks inside
+   the marker's DCB space, TA_BC_BASE_ADDR pointing there.
+6. `=1`/`=m2`: retire them (`=mesh` covers the post class with draw preparation kept and the size hints), or port both
+   fixes to them.

@@ -6,6 +6,11 @@
 // A chunk without eligible entries and one whose CUE mirrors draws for dispatch go to the executor whole.
 // Run with the argument m2 (B4S_NDRAW_NATIVE=m2) the same holds, and a pass the renderer refused
 // (b4s_ndraw_pass_refused) goes to the executor; with =1 the refusal is not asked.
+// Run with mesh (B4S_NDRAW_NATIVE=mesh, design doc §18): the indexed entries are native too, so the same chunk is
+// [native 0-3, executor 4, native 5]; each native run is built by the renderer's walk (b4s_ndraw_build_run, a fake
+// here) and gets a version-4 marker with the PM4's address and size; the executor's runs get no version-2 marker
+// (with mesh-compare, B4S_NDRAW_COMPARE=1, they do). A run the walk does not build, a pass the renderer refused and an
+// entry whose sampler has a border colour table go to the executor.
 #include "recomp_bridge.h"
 
 #include "b4s_recomp.h"
@@ -87,10 +92,34 @@ std::uint64_t g_refused_pass; // the pass the "renderer" refused (0: none)
 extern "C" int b4s_ndraw_pass_refused(std::uint64_t pass) {
   return pass && pass == g_refused_pass;
 }
+// B4S_NDRAW_NATIVE=mesh: the renderer's walk, faked: each call gets a distinct "PM4" address and size; g_build_fail
+// makes it refuse.
+struct Build {
+  std::uint64_t srender, gfx, entries;
+  std::uint32_t count, context;
+};
+std::vector<Build> g_builds;
+bool g_build_fail;
+extern "C" int b4s_ndraw_build_run(std::uint64_t srender, std::uint64_t gfx, std::uint64_t entries, std::uint32_t count,
+                                   std::uint32_t context, std::uint64_t* stream, std::uint32_t* dwords) {
+  g_builds.push_back({srender, gfx, entries, count, context});
+  if (g_build_fail) {
+    return 0;
+  }
+  *stream = 0x5000000000ull + 0x1000 * g_builds.size();
+  *dwords = 100 + std::uint32_t(g_builds.size());
+  return int(count);
+}
 
 int main(int argc, char** argv) {
   const bool m2 = argc > 1 && !strcmp(argv[1], "m2");
-  setenv("B4S_NDRAW_NATIVE", m2 ? "m2" : "1", 1);
+  const bool mesh = argc > 1 && !strncmp(argv[1], "mesh", 4), compare = argc > 1 && !strcmp(argv[1], "mesh-compare");
+  setenv("B4S_NDRAW_NATIVE", m2 ? "m2" : mesh ? "mesh" : "1", 1);
+  if (compare) {
+    setenv("B4S_NDRAW_COMPARE", "1", 1);
+  } else {
+    unsetenv("B4S_NDRAW_COMPARE");
+  }
   unsetenv("B4S_NDRAW_STATS");
   unsetenv("B4S_NDRAW_DUMP");
   unsetenv("B4S_NDRAW_PASSES");
@@ -119,6 +148,8 @@ int main(int argc, char** argv) {
   W64(pass + 0x28, vso), W64(pass + 0x30, pso);
   W64(pass_es + 0x28, vso_es), W64(pass_es + 0x30, pso);
   W64(pass2 + 0x28, vso), W64(pass2 + 0x30, pso);
+  const std::uint64_t layout = alloc(0x10); // an InputLayout: the indexed entries are of the mesh class (=mesh)
+  W64(pass + 0x58, layout), W64(pass_es + 0x58, layout), W64(pass2 + 0x58, layout);
   const std::uint64_t binding = alloc(0x20), binding_es = alloc(0x20), binding2 = alloc(0x20);
   W64(binding + 8, pass), W64(binding_es + 8, pass_es), W64(binding2 + 8, pass2);
   const std::uint64_t geometry_ib = alloc(0x40);
@@ -154,6 +185,79 @@ int main(int argc, char** argv) {
     g_wrapper(&c);
     return c.gpr[B4S_RSP];
   };
+
+  if (mesh) {
+    // The mixed chunk: [native 0-3, executor 4, native 5], each native run built by the "walk" on context 0.
+    CHECK(run(list, 6) == g_rsp0 + 8);
+    CHECK(g_calls.size() == 1 && g_calls[0].entries == list + 16 * 4 && g_calls[0].count == 1 && g_calls[0].rsp_ok);
+    CHECK(g_builds.size() == 2);
+    if (g_builds.size() == 2) {
+      CHECK(g_builds[0].entries == list && g_builds[0].count == 4 && g_builds[0].srender == g_sr &&
+            g_builds[0].gfx == g_gfx && g_builds[0].context == 0);
+      CHECK(g_builds[1].entries == list + 16 * 5 && g_builds[1].count == 1);
+    }
+    CHECK(R64(desc + 0x10) == list && R32(desc + 0x18) == 6);
+    CHECK(gfx_mem[0x2c8 + 0xc199] == 1 && gfx_mem[0x2c8 + 0xc19a] == 1);
+    std::uint32_t* p = dcb;
+    for (int k = 0; k < 2; ++k) { // version-4 marker [0,4); (compare: version-2 marker) the executor's PM4; marker [5,6)
+      CHECK(p[0] == (0xC0001000u | (10u << 16)) && p[1] == 0x4E445257u && p[2] == 4);
+      CHECK((p[3] | std::uint64_t(p[4]) << 32) == g_sr);
+      CHECK((p[5] | std::uint64_t(p[6]) << 32) == 0x5000000000ull + 0x1000 * (k + 1) && p[7] == 101u + k);
+      CHECK(p[8] == 0 && p[9] == 77 && (p[10] | std::uint64_t(p[11]) << 32) == g_gfx);
+      p += 12;
+      if (k == 0) {
+        if (compare) {
+          CHECK(p[0] == (0xC0001000u | (10u << 16)) && p[1] == 0x4E445257u && p[2] == 2 && p[7] == 1);
+          p += 12;
+        }
+        CHECK(*p == 0xE0E0u);
+        ++p;
+      }
+    }
+    CHECK(*p == 0);
+
+    // The walk does not build: the native runs go to the executor (no version-2 marker unless comparing).
+    g_build_fail = true;
+    g_builds.clear();
+    CHECK(run(list, 6) == g_rsp0 + 8);
+    CHECK(g_builds.size() == 2 && g_calls.size() == 3);
+    if (g_calls.size() == 3) {
+      CHECK(g_calls[0].entries == list && g_calls[0].count == 4 && g_calls[1].count == 1 && g_calls[2].count == 1);
+    }
+    CHECK(compare ? dcb[2] == 2 && dcb[12] == 0xE0E0u : dcb[0] == 0xE0E0u && dcb[1] == 0xE0E1u && dcb[2] == 0xE0E2u);
+    g_build_fail = false;
+
+    // A pass the renderer refused, and a sampler with a border colour table: those entries go to the executor.
+    g_refused_pass = pass2;
+    const std::uint64_t pass_b = alloc(0x60), binding_b = alloc(0x20), smp = alloc(0x60), blist = alloc(16);
+    W64(pass_b + 0x28, vso), W64(pass_b + 0x30, pso), W64(pass_b + 0x58, layout);
+    W64(pass_b + 8, blist);
+    W32(pass_b + 0x14, 1 | (1u << 8)); // the PS group: one sampler
+    W32(blist, 3);                     // API slot 3, resource 0
+    W32(smp + 0x5c, 0xc0000000u);      // S# dword 3: border colour type 3
+    W64(binding_b + 8, pass_b), W64(binding_b + 0x10, smp);
+    const std::uint64_t list4 = alloc(16 * 4);
+    W64(list4 + 8, cmds[0]), W64(list4 + 24, command(1, binding2, geometry_ib, 30));
+    W64(list4 + 40, command(1, binding_b, geometry_ib, 30)), W64(list4 + 56, cmds[3]);
+    g_builds.clear();
+    CHECK(run(list4, 4) == g_rsp0 + 8);
+    CHECK(g_builds.size() == 2 && g_calls.size() == 1);
+    if (g_builds.size() == 2 && g_calls.size() == 1) {
+      CHECK(g_builds[0].entries == list4 && g_builds[0].count == 1);
+      CHECK(g_calls[0].entries == list4 + 16 && g_calls[0].count == 2);
+      CHECK(g_builds[1].entries == list4 + 48 && g_builds[1].count == 1);
+    }
+    g_refused_pass = 0;
+
+    // The CUE mirrors draws for dispatch: not modelled, the executor whole.
+    gfx_mem[0x2c8 + 0xc58c] = 1;
+    g_builds.clear();
+    CHECK(run(list, 6) == g_rsp0 + 8);
+    CHECK(g_calls.size() == 1 && g_calls[0].count == 6 && g_builds.empty());
+    printf("%s: %d checks, %d failed (B4S_NDRAW_NATIVE=mesh run splitting%s)\n", failures ? "FAILED" : "passed", checks,
+           failures, compare ? ", B4S_NDRAW_COMPARE=1" : "");
+    return failures ? 1 : 0;
+  }
 
   // The mixed chunk: four runs.
   CHECK(run(list, 6) == g_rsp0 + 8);

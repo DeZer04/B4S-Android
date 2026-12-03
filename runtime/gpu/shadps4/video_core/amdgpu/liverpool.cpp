@@ -1300,7 +1300,81 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                 }
                 case BbNdraw::MarkerMagic: // B4S B4S_NDRAW_NATIVE: a chunk of the game's executor
                     if (BbNdraw::Active()) {
-                        const auto* run = BbNdraw::OnMarker(nop->data_block, nop->header.count.Value() + 1);
+                        const u32 marker_dwords = nop->header.count.Value() + 1;
+                        BbNdraw::SetExtentSource(reinterpret_cast<const u32*>(last_cb_extent.data()),
+                                                 &last_db_extent.raw);
+                        // B4S_NDRAW_NATIVE=mesh: a run the game's render thread built from its objects instead of
+                        // the executor (b4s_ndraw_build_run), in the game's own packet forms. Applied as the
+                        // stream's packets are, with the target size hints the SetContextReg case below takes;
+                        // the draw-preparation workers applied the same packets here (vk_draw_prep.cpp), so each
+                        // draw comes with its prepared state and later prepared draws stay valid.
+                        if (const auto stream = BbNdraw::NativeStream(nop->data_block, marker_dwords);
+                            !stream.empty()) {
+                            const auto start = std::chrono::steady_clock::now();
+                            u32 drawn = 0, ready = 0;
+                            for (std::size_t at = 0; rasterizer && at < stream.size();) {
+                                const auto* packet = reinterpret_cast<const PM4Header*>(stream.data() + at);
+                                const std::size_t words = packet->type3.NumWords() + 1;
+                                const u32* body = stream.data() + at + 1;
+                                ApplyGraphicsRegisterPacket(regs, packet, gfx_reg_checksum, &pipe_dirty);
+                                switch (packet->type3.opcode) {
+                                case PM4ItOpcode::SetContextReg: {
+                                    const u32 reg = Regs::ContextRegWordOffset + body[0];
+                                    const u32 n = packet->type3.count;
+                                    const u32* payload = body + 1;
+                                    const u32 step = ContextRegs::CbColor1Base - ContextRegs::CbColor0Base;
+                                    const bool room = at + words + 2 <= stream.size();
+                                    if (reg >= ContextRegs::CbColor0Base && reg <= ContextRegs::CbColor7Base &&
+                                        (reg - ContextRegs::CbColor0Base) % step == 0) {
+                                        last_cb_extent[(reg - ContextRegs::CbColor0Base) / step].raw =
+                                            room && (n == 0x0e || n == 0x0d || n == 0x0b) &&
+                                                    payload[n] == 0xc0001000
+                                                ? payload[n + 1]
+                                                : 0;
+                                    } else if (reg == ContextRegs::DbZInfo) {
+                                        last_db_extent.raw = n == 8 && at + 24 <= stream.size() &&
+                                                                     payload[20] == 0xc0001000
+                                                                 ? payload[21]
+                                                                 : 0;
+                                    }
+                                    break;
+                                }
+                                case PM4ItOpcode::Nop:
+                                    BbNdraw::NativeSlot(body, u32(words - 1));
+                                    break;
+                                case PM4ItOpcode::DrawIndexAuto:
+                                case PM4ItOpcode::DrawIndexOffset2: {
+                                    const auto* prepared = draw_prep ? draw_prep->NextDraw() : nullptr;
+                                    ready += prepared &&
+                                             prepared->state.load(std::memory_order_acquire) ==
+                                                 Vulkan::PreparedDraw::Ready &&
+                                             prepared->reg_checksum == gfx_reg_checksum;
+                                    BbNdraw::BeginNativeDraw();
+                                    if (packet->type3.opcode == PM4ItOpcode::DrawIndexAuto) {
+                                        rasterizer->Draw(false, 0, prepared);
+                                    } else {
+                                        rasterizer->Draw(
+                                            true,
+                                            reinterpret_cast<const PM4CmdDrawIndexOffset2*>(packet)->index_offset,
+                                            prepared);
+                                    }
+                                    BbNdraw::EndNativeDraw();
+                                    ++drawn;
+                                    break;
+                                }
+                                default:
+                                    break;
+                                }
+                                at += words;
+                            }
+                            BbNdraw::NativeRunDone(
+                                drawn, ready,
+                                u64(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                        std::chrono::steady_clock::now() - start)
+                                        .count()));
+                            break;
+                        }
+                        const auto* run = BbNdraw::OnMarker(nop->data_block, marker_dwords);
                         // B4S_NDRAW_NATIVE=1, a run the guest wrote no PM4 for: the PM4 its objects imply, applied
                         // through the same register path as the stream's own packets (registers, the checksum the
                         // draw-preparation workers check: theirs no longer match after it, so later prepared

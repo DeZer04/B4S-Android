@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "bbport_ndraw.h"
 #include "bbport_threads.h"
 #include "bbport_toggles.h"
 #include "common/thread.h"
@@ -45,6 +46,24 @@ void ForEachPacket(std::span<const u32> commands, Func&& func) {
         func(header);
         at += words;
     }
+}
+
+/// ForEachPacket, with the PM4 of each B4S_NDRAW_NATIVE=mesh run (a version-4 marker NOP: packets the game's
+/// render thread built in place of the executor's, kept outside the command buffer) at its marker's place, as the
+/// GPU thread applies them (liverpool.cpp): the scanner's checksums, the workers' register state and the draw
+/// ordinals stay those of the GPU thread.
+template <typename Func>
+void ForEachPacketNative(std::span<const u32> commands, Func&& func) {
+    ForEachPacket(commands, [&](const AmdGpu::PM4Header* header) {
+        if (header->type3.opcode == AmdGpu::PM4ItOpcode::Nop) {
+            const auto* data = reinterpret_cast<const u32*>(header) + 1;
+            if (const auto stream = BbNdraw::NativeStream(data, header->type3.NumWords()); !stream.empty()) {
+                ForEachPacket(stream, func);
+                return;
+            }
+        }
+        func(header);
+    });
 }
 
 u32 DefaultWorkerCount() {
@@ -228,7 +247,7 @@ std::shared_ptr<DrawPreparation::Submission> DrawPreparation::Build(
     }
     auto submission = std::make_shared<Submission>();
     submission->commands.assign(commands.begin(), commands.end());
-    ForEachPacket(submission->commands, [&](const AmdGpu::PM4Header* header) {
+    ForEachPacketNative(submission->commands, [&](const AmdGpu::PM4Header* header) {
         submission->num_draws += IsDirectDraw(header->type3.opcode);
     });
     submission->draws = std::make_unique<PreparedDraw[]>(submission->num_draws);
@@ -364,7 +383,7 @@ void DrawPreparation::ScannerLoop(std::stop_token stop) {
         }
         submission->start_checksum = checksum;
         dirty.Clear();
-        ForEachPacket(submission->commands, [&](const AmdGpu::PM4Header* header) {
+        ForEachPacketNative(submission->commands, [&](const AmdGpu::PM4Header* header) {
             AmdGpu::Liverpool::ApplyGraphicsRegisterPacket(*regs, header, checksum, &dirty);
         });
         submission->delta.Capture(*regs, dirty);
@@ -436,7 +455,7 @@ void DrawPreparation::WorkerLoop(std::stop_token stop, u32 index) {
         u64 checksum = target->start_checksum;
         u32 ordinal = 0;
         arena = FlatArena{};
-        ForEachPacket(target->commands, [&](const AmdGpu::PM4Header* header) {
+        ForEachPacketNative(target->commands, [&](const AmdGpu::PM4Header* header) {
             AmdGpu::Liverpool::ApplyGraphicsRegisterPacket(*regs, header, checksum);
             if (!IsDirectDraw(header->type3.opcode)) {
                 return;

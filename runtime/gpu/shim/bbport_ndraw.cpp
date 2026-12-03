@@ -1,46 +1,30 @@
-// B4S nDraw native front end, renderer side: the shadow compare (bbport_ndraw.h,
-// docs/research/ndraw-native-design.md §7.1).
+// B4S nDraw native front end, renderer side: the shadow compare, the native runs of B4S_NDRAW_NATIVE=1/m2 and the
+// render-thread builds of B4S_NDRAW_NATIVE=mesh (bbport_ndraw.h, docs/research/ndraw-native-design.md §7.1, §15-§18).
 //
-// The expected state follows the game's executor 0xdbf170 and its helpers exactly (verified in the disassembly;
-// docs/research/ndraw-native-feasibility.md §11.2-11.3): a cleared state record per chunk, the binding, RT-set,
-// state-set and geometry helpers in that order, their pointer and id compares deciding which registers are
-// written, the Gnm methods' register numbers and value masks:
-//   CB_COLORn_* 0x318 + 15n.. (11 dwords of the RenderTarget, or only CB_COLORn_INFO = 0 when its base is 0),
-//   DB 0x10..0x17 (DepthRenderTarget dwords 0-7), 0x0f (+0x2c), 0x02 (+0x20), 0x05 (+0x24), 0x2af (+0x28) when
-//   the Z or stencil read base is set, else DB_Z_INFO = DB_STENCIL_INFO = 0;
-//   CB_BLEND0_CONTROL 0x1e0 (& 0xffff1fff), CB_TARGET_MASK 0x8e, DB_ALPHA_TO_MASK 0x2dc, CB_BLEND_RED..ALPHA
-//   0x105-0x108 (byte / 255 as the x86 code computes it);
-//   DB_DEPTH_CONTROL 0x200 (& 0xc07007ff), DB_STENCILREFMASK(_BF) 0x10c/0x10d (ref | masks << 8 | ref << 24),
-//   DB_STENCIL_CONTROL 0x10b (& 0xffffff);
-//   PA_SU_SC_MODE_CNTL 0x205 (& 0x393fff), PA_SC_MODE_CNTL_0 0x292, POLY_OFFSET clamp 0x2df, front 0x2e0/0x2e1,
-//   back 0x2e2/0x2e3 (the raster variant's words);
-//   VGT_INDX_OFFSET 0x102, VGT_PRIMITIVE_TYPE (uconfig 0x242); the shader registers the HLE sceGnmSetVsShader /
-//   sceGnmSetPsShader write from the VsShader/PsShader register blocks at +8 (SPI_SHADER_PGM_*_VS/PS, RSRC,
-//   PA_CL_VS_OUT_CNTL, SPI_VS_OUT_CONFIG, SPI_SHADER_POS_FORMAT, SPI_SHADER_Z/COL_FORMAT, SPI_PS_INPUT_ENA/ADDR,
-//   SPI_PS_IN_CONTROL, SPI_BARYC_CNTL, DB_SHADER_CONTROL, CB_SHADER_MASK) when preDraw sets a dirty shader;
-//   type 4: DB_RENDER_CONTROL bits 0-1, DB_DEPTH_CLEAR 0x0b, DB_STENCIL_CLEAR 0x0a;
-//   the RT set's viewports (0xb4.., 0x10f.., 0x206, 0x8d, the guard band 0x2fa-0x2fd) and scissors (0x94..)
-//   as bbport_ndraw_viewport.h computes them (checked against the game's code by tools/ndraw/test);
-//   the Gnmx LCUE's user data (SPI_SHADER_USER_DATA_PS/VS_0..15, sh 0x0c/0x4c) and resource tables and the PS
-//   input table (SPI_PS_INPUT_CNTL_0.., 0x191) as bbport_ndraw_lcue.h computes them (checked the same way): a
-//   user-data dword is compared as a value, a pointer into one of the CUE's tables by the table's content (the
-//   dwords this chunk's setters wrote; the address in the game's resource buffer is not known here).
-// A register the chunk has not written yet keeps whatever earlier work left in it: not compared.
+// The walk of a chunk (the executor's state record and the state each draw implies: registers, user data, tables,
+// size hints, draw parameters, and for native runs the PM4) is bbport_ndraw_walk.h, which also lists what it models
+// and how each part was verified. Here:
+//   - OnMarker / OnDraw / OnPipeline: the compare of the executor's PM4 draws with the walk's expectations (GPU
+//     command thread), and the version-3 runs of =1/=m2;
+//   - b4s_ndraw_build_run: a native run of =mesh built on the game's render thread that is about to skip the
+//     executor (b4s/ndraw_stats.cpp NativeSplit), in the game's own packet forms (Walk::game_form), into a ring of
+//     the context; the version-4 marker points at it (NativeStream);
+//   - NativeSlot / Begin- / EndNativeDraw / NativeRunDone: the decoder's replay of a version-4 run (liverpool.cpp);
+//   - the M2 hooks (CurrentSlotDraw, the fallbacks and the descriptor-set cache's counts) and the stats line.
 #include "bbport_ndraw.h"
-#include "bbport_ndraw_lcue.h"
-#include "bbport_ndraw_viewport.h"
+#include "bbport_ndraw_walk.h"
 #include "bbport_toggles.h"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <mutex>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 #include "common/types.h"
@@ -50,719 +34,15 @@
 namespace BbNdraw {
 namespace {
 
-template <typename T>
-T Rd(u64 address) {
-    T v;
-    std::memcpy(&v, reinterpret_cast<const void*>(address), sizeof v);
-    return v;
-}
-
-constexpr u32 Ctx = AmdGpu::Regs::ContextRegWordOffset;
-constexpr u32 Sh = AmdGpu::Regs::ShRegWordOffset;
-constexpr u32 Uc = AmdGpu::Regs::UconfigRegWordOffset;
-
-enum Field : u8 {
-    FKind, FCount, FStart, FBaseVertex, FInstances, FIndexBase, FIndexType, FPrim, FVs, FPs, FColor, FDepthTarget,
-    FBlend, FTargetMask, FAlphaToMask, FBlendColor, FDepthControl, FStencilControl, FStencilRef, FRaster, FScMode,
-    FPolyOffset, FViewport, FScissor, FPsInputs, FUserData, FTable, FClear, FTex, FSmp, FBuf, NumFields
-};
-const char* const kFieldName[NumFields] = {
-    "kind", "count", "start", "base_vertex", "instances", "index_base", "index_type", "prim", "vs", "ps", "color",
-    "depth_target", "blend", "target_mask", "alpha_to_mask", "blend_color", "depth_control", "stencil_control",
-    "stencil_ref", "raster", "sc_mode", "poly_offset", "viewport", "scissor", "ps_inputs", "user_data", "table",
-    "clear", "tex", "smp", "buf"};
-
-enum Class : u8 { Post = 0, Clear = 1, Other = 2, NumClasses = 3 };
-const char* const kClassName[NumClasses] = {"post", "clear", "other"};
-
-struct RegCheck {
-    u32 index; // into Regs::reg_array
-    u32 value;
-    u32 mask;
-    u8 field;
-};
-struct Sharp {
-    u8 kind; // 0 T#, 1 S#, 2 CB V#
-    u32 w[8];
-};
-struct Expected {
-    u8 cls, type;
-    bool indexed, instances_known;
-    u32 count, start, instances;
-    u64 index_base;
-    u32 checks_begin, checks_end;
-    u32 sharps_begin, sharps_end;
-    u32 vb_begin, vb_end; // vertex buffer ranges (a buffer the VS reads there is explained)
-    s32 user_data;        // index into g_user_data, -1 when the CUE was not modelled (ES/GS)
-    s32 slot;             // B4S_NDRAW_NATIVE=m2, a native draw: index into g_slot_draws (-1: none)
-};
-
-// The user data the CUE writes, per stage (0 PS, 1 VS) and user SGPR, as a draw expects it.
-struct UserDataSlot {
-    u8 kind;    // 0 not written in this chunk, 1 a dword (value), 2/3 the low/high half of a table pointer
-    u32 value;  // the dword, or the pointer's table (index into g_tables)
-    u32 offset; // a pointer's dword offset into its table
-};
-struct UserData {
-    UserDataSlot slot[2][16];
-};
-// A table the CUE copied (bbport_ndraw_lcue.h Out::Table): in g_arena, which dwords this chunk's setters wrote.
-struct TableCopy {
-    u32 begin, count;
-};
-
-// The registers the executor writes and the field each counts under.
-struct Tracked {
-    u32 index;
-    u8 field;
-};
-std::vector<Tracked> MakeTracked() {
-    std::vector<Tracked> t;
-    for (u32 slot = 0; slot < 4; ++slot) {
-        for (u32 k = 0; k < 11; ++k) {
-            t.push_back({Ctx + 0x318 + 15 * slot + k, FColor});
-        }
-    }
-    for (u32 r : {0x02u, 0x05u, 0x0fu, 0x10u, 0x11u, 0x12u, 0x13u, 0x14u, 0x15u, 0x16u, 0x17u, 0x2afu}) {
-        t.push_back({Ctx + r, FDepthTarget});
-    }
-    t.push_back({Ctx + 0x1e0, FBlend});
-    t.push_back({Ctx + 0x8e, FTargetMask});
-    t.push_back({Ctx + 0x2dc, FAlphaToMask});
-    for (u32 r = 0x105; r <= 0x108; ++r) {
-        t.push_back({Ctx + r, FBlendColor});
-    }
-    t.push_back({Ctx + 0x200, FDepthControl});
-    t.push_back({Ctx + 0x10b, FStencilControl});
-    t.push_back({Ctx + 0x10c, FStencilRef});
-    t.push_back({Ctx + 0x10d, FStencilRef});
-    t.push_back({Ctx + 0x205, FRaster});
-    t.push_back({Ctx + 0x292, FScMode});
-    for (u32 r = 0x2df; r <= 0x2e3; ++r) {
-        t.push_back({Ctx + r, FPolyOffset});
-    }
-    for (u32 i = 0; i < 4; ++i) {
-        t.push_back({Ctx + 0xb4 + 2 * i, FViewport});
-        t.push_back({Ctx + 0xb5 + 2 * i, FViewport});
-        for (u32 k = 0; k < 6; ++k) {
-            t.push_back({Ctx + 0x10f + 6 * i + k, FViewport});
-        }
-        t.push_back({Ctx + 0x94 + 2 * i, FScissor});
-        t.push_back({Ctx + 0x95 + 2 * i, FScissor});
-    }
-    for (u32 r : {0x206u, 0x8du, 0x2fau, 0x2fbu, 0x2fcu, 0x2fdu}) {
-        t.push_back({Ctx + r, FViewport});
-    }
-    for (u32 r = 0x191; r < 0x191 + 32; ++r) {
-        t.push_back({Ctx + r, FPsInputs});
-    }
-    t.push_back({Ctx + 0x102, FBaseVertex});
-    t.push_back({Uc + 0x242, FPrim});
-    // what the HLE sceGnmSetVsShader / sceGnmSetPsShader write (core/libraries/gnmdriver/gnmdriver.cpp)
-    for (u32 r = 0x48; r <= 0x4b; ++r) {
-        t.push_back({Sh + r, FVs});
-    }
-    for (u32 r : {0x207u, 0x1b1u, 0x1c3u}) {
-        t.push_back({Ctx + r, FVs});
-    }
-    for (u32 r = 0x08; r <= 0x0b; ++r) {
-        t.push_back({Sh + r, FPs});
-    }
-    for (u32 r : {0x1c4u, 0x1c5u, 0x1b3u, 0x1b4u, 0x1b6u, 0x1b8u, 0x203u, 0x8fu}) {
-        t.push_back({Ctx + r, FPs});
-    }
-    return t;
-}
-const std::vector<Tracked> kTracked = MakeTracked();
-const std::unordered_map<u32, int> kSlots = [] {
-    std::unordered_map<u32, int> slots;
-    for (std::size_t i = 0; i < kTracked.size(); ++i) {
-        slots.emplace(kTracked[i].index, int(i));
-    }
-    return slots;
-}();
+static_assert(kCtx == AmdGpu::Regs::ContextRegWordOffset && kSh == AmdGpu::Regs::ShRegWordOffset &&
+                  kUc == AmdGpu::Regs::UconfigRegWordOffset,
+              "bbport_ndraw_walk.h register word offsets");
 static_assert(sizeof(AmdGpu::Image) == 32 && sizeof(AmdGpu::Sampler) == 16 && sizeof(AmdGpu::Buffer) == 16,
               "T#, S#, V# sizes");
+constexpr u32 Ctx = kCtx, Sh = kSh, Uc = kUc;
 
-u64 NativeTable(const u32* dwords, u32 n); // B4S_NDRAW_NATIVE=1 (below)
-extern std::atomic<u64> walks_invalid;
-
-// The executor's state record for one chunk, and the expected state it implies.
-struct Walk {
-    std::vector<Expected>& draws;
-    std::vector<RegCheck>& checks;
-    std::vector<Sharp>& sharps;
-    std::vector<std::pair<u64, u64>>& vbs;
-    std::vector<UserData>& user_data;
-    std::vector<u32>& arena;
-    std::vector<u8>& arena_written;
-    std::vector<TableCopy>& tables;
-    u64 cue; // the GfxContext's CUE (+0x2c8), for the fields the executor does not set; 0 unknown
-    // B4S_NDRAW_NATIVE=1, a native run: the PM4 the executor would have written (null: compare only), the real
-    // addresses of the tables (by index), and what was emitted so far.
-    std::vector<u32>* stream = nullptr;
-    std::vector<u64>* table_addresses = nullptr;
-    std::vector<u32> value = std::vector<u32>(kTracked.size());
-    std::vector<bool> known = std::vector<bool>(kTracked.size());
-    u64 rtset = 0, stateset = 0, binding = 0, rtv[4] = {}, dsv = 0, blend = 0, dss = 0, rs = 0, ib = 0;
-    u32 index_size = 0;
-    bool ib_known = false, instances_one = false;
-    RectState rects; // the state record's viewport and scissor rects
-    std::vector<Sharp> draw_sharps;
-    Lcue lcue;           // the CUE as this chunk's setters leave it (a fresh one: only what the chunk wrote)
-    Lcue::Globals lcue_globals;
-    UserData ud{};       // the user data the chunk's CUE calls wrote so far
-    bool lcue_ok = true; // false once a GS pipeline was bound (not modelled)
-    u64 layout = 0;      // the pass's InputLayout (the executor's record +0x58)
-    // B4S_NDRAW_NATIVE=m2, a native run: per post-class draw its pass and slot layouts (null: not asked for), and
-    // the bound pass's objects (VS + PS; 0 when the binding is not one the slot layout covers).
-    std::vector<SlotDraw>* slot_draws = nullptr;
-    u64 slot_pass = 0, slot_vso = 0, slot_pso = 0;
-
-    // bbport_ndraw_lcue.h's Out: user data into ud, tables into the arena (pointers to them carry bit 63, the
-    // table's index in bits 32..62 and 4 · the dword offset below).
-    struct LcueOut {
-        Walk& w;
-        // The HLE's register writes (gnmdriver.cpp sceGnmSetVsShader / sceGnmSetPsShader), regs = the Gnmx
-        // struct's register block (+8).
-        void VsShader(u64 regs, u32 modifier) {
-            const auto r = [&](u32 i) { return Rd<u32>(regs + 4 * i); };
-            w.Set(Sh + 0x48, r(0));
-            w.Set(Sh + 0x49, 0);
-            w.Set(Sh + 0x4a, modifier == 0 ? r(2) : (r(2) & 0xfcfffc3f) | modifier);
-            w.Set(Sh + 0x4b, r(3));
-            w.Set(Ctx + 0x207, r(6));
-            w.Set(Ctx + 0x1b1, r(4));
-            w.Set(Ctx + 0x1c3, r(5));
-        }
-        void PsShader(u64 regs) {
-            const auto r = [&](u32 i) { return Rd<u32>(regs + 4 * i); };
-            w.Set(Sh + 0x08, regs ? r(0) : 0);
-            w.Set(Sh + 0x09, 0);
-            w.Set(Ctx + 0x203, regs ? r(10) : 0);
-            if (!regs) {
-                return;
-            }
-            w.Set(Sh + 0x0a, r(2));
-            w.Set(Sh + 0x0b, r(3));
-            w.Set(Ctx + 0x1c4, r(4));
-            w.Set(Ctx + 0x1c5, r(5));
-            w.Set(Ctx + 0x1b3, r(6));
-            w.Set(Ctx + 0x1b4, r(7));
-            w.Set(Ctx + 0x1b6, r(8));
-            w.Set(Ctx + 0x1b8, r(9));
-            w.Set(Ctx + 0x8f, r(11));
-        }
-        void Prefetch(u64, u32) {}
-        void UserData(u32 stage, u32 sgpr, const u32* v, u32 n, bool region) {
-            if (stage != Lcue::kPs && stage != Lcue::kVs) {
-                return;
-            }
-            UserDataSlot* slots = w.ud.slot[stage == Lcue::kVs];
-            const u64 pointer = n == 2 ? (v[0] | u64(v[1]) << 32) : 0;
-            if (!region && (pointer >> 63)) {
-                const u32 table = u32(pointer >> 32) & 0x7fffffff, offset = u32(pointer) / 4;
-                if (sgpr < 16) {
-                    slots[sgpr] = {2, table, offset};
-                }
-                if (sgpr + 1 < 16) {
-                    slots[sgpr + 1] = {3, table, offset};
-                }
-                return;
-            }
-            for (u32 i = 0; i < n && sgpr + i < 16; ++i) {
-                slots[sgpr + i] = {1, v[i], 0};
-            }
-        }
-        u64 Table(u32 stage, const u32* dwords, u32 n) {
-            if (w.table_addresses) { // a native run: the table the user data points at, in host memory
-                w.table_addresses->push_back(NativeTable(dwords, n));
-            }
-            const u32 index = u32(w.tables.size());
-            w.tables.push_back({u32(w.arena.size()), n});
-            const auto& written = w.lcue.Written(stage);
-            for (u32 i = 0; i < n; ++i) {
-                w.arena.push_back(dwords[i]);
-                w.arena_written.push_back(i < Lcue::kTableDwords && written[i]);
-            }
-            return (u64(1) << 63) | (u64(index) << 32);
-        }
-        void PsInputs(const u32* v, u32 n) {
-            for (u32 i = 0; i < n && i < 32; ++i) {
-                w.Set(Ctx + 0x191 + i, v[i]);
-            }
-        }
-    };
-
-    void Set(u32 index, u32 v) {
-        if (const auto it = kSlots.find(index); it != kSlots.end()) {
-            value[it->second] = v;
-            known[it->second] = true;
-        }
-    }
-
-    // An object chain the model cannot follow (a null pass, shader object or state object): what the executor
-    // wrote is no longer known, so nothing more is compared in this chunk (registers set again later are).
-    bool invalid = false;
-    void Invalid() {
-        invalid = true;
-        lcue_ok = false;
-        std::fill(known.begin(), known.end(), false);
-        walks_invalid.fetch_add(1, std::memory_order_relaxed);
-    }
-
-    // A native run's PM4: every register the executor has written by now whose value changed since it was last
-    // emitted (SET_CONTEXT_REG / SET_SH_REG / SET_UCONFIG_REG, one each), the user data (table pointers as host
-    // addresses), NUM_INSTANCES = 1 once, then DRAW_INDEX_AUTO (draw initiator 2, as 0xee8240 writes it).
-    std::vector<u32> emitted_value = std::vector<u32>(kTracked.size());
-    std::vector<bool> emitted = std::vector<bool>(kTracked.size());
-    u32 ud_value[2][16] = {};
-    bool ud_emitted[2][16] = {}, instances_emitted = false;
-    void Packet(u32 index, u32 v) {
-        const u32 opcode = index >= Uc ? 0x79 : index >= Ctx ? 0x69 : 0x76;
-        const u32 offset = index >= Uc ? index - Uc : index >= Ctx ? index - Ctx : index - Sh;
-        stream->insert(stream->end(), {0xC0016000u | (opcode << 8), offset, v});
-    }
-    void Emit(u32 count) {
-        for (std::size_t i = 0; i < kTracked.size(); ++i) {
-            if (known[i] && (!emitted[i] || emitted_value[i] != value[i])) {
-                Packet(kTracked[i].index, value[i]);
-                emitted[i] = true;
-                emitted_value[i] = value[i];
-            }
-        }
-        for (u32 st = 0; st < 2; ++st) {
-            for (u32 i = 0; i < 16; ++i) {
-                const UserDataSlot& slot = ud.slot[st][i];
-                if (!slot.kind) {
-                    continue;
-                }
-                u32 v = slot.value;
-                if (slot.kind >= 2) {
-                    const u64 address = (*table_addresses)[slot.value] + 4ull * slot.offset;
-                    v = slot.kind == 2 ? u32(address) : u32(address >> 32);
-                }
-                if (!ud_emitted[st][i] || ud_value[st][i] != v) {
-                    Packet(Sh + (st ? 0x4c : 0x0c) + i, v);
-                    ud_emitted[st][i] = true;
-                    ud_value[st][i] = v;
-                }
-            }
-        }
-        if (!instances_emitted) {
-            stream->insert(stream->end(), {0xC0002F00u, 1u}); // NUM_INSTANCES
-            instances_emitted = true;
-        }
-        stream->insert(stream->end(), {0xC0012D00u, count, 2u}); // DRAW_INDEX_AUTO
-    }
-
-    void Binding(u64 B) {
-        draw_sharps.clear();
-        slot_pass = 0;
-        if (!B) {
-            return;
-        }
-        const u64 P = Rd<u64>(B + 8);
-        const u64 vso = P ? Rd<u64>(P + 0x28) : 0, pso = P ? Rd<u64>(P + 0x30) : 0;
-        if (!vso || !pso) { // an object the executor would not draw (or one still being built): not modelled
-            Invalid();
-            return;
-        }
-        const u64 es = Rd<u64>(vso + 0x20);
-        LcueOut out{*this};
-        layout = Rd<u64>(P + 0x58);
-        if (!es) { // a GS pipeline binds the ES there: not compared (none in battle)
-            const u64 vs = Rd<u64>(vso + 0x18);
-            if (!vs) {
-                Invalid();
-                return;
-            }
-            lcue.SetVsShader(vs, Rd<u32>(vso + 0x30), Rd<u64>(vso + 0x28), vso + 0x34); // 0xeef550
-            if (slot_draws) {
-                slot_pass = P, slot_vso = vso, slot_pso = pso;
-            }
-        } else {
-            lcue_ok = false;
-        }
-        const u64 ps = Rd<u64>(pso + 0x18);
-        lcue.SetPsShader(ps, pso + 0x20); // 0xeef5a0 (the shader registers: preDraw, LcueOut::VsShader/PsShader)
-        const u64 list = Rd<u64>(P + 8);
-        const u32 g0 = Rd<u32>(P + 0x10), g1 = Rd<u32>(P + 0x14), g2 = Rd<u32>(P + 0x18);
-        const u32 bases[3] = {0, g0 & 0xff, (g0 & 0xff) + (g1 & 0xff)};
-        const u32 groups[3] = {g0, g1, g2};
-        for (int s = 0; s < 3; ++s) {
-            const u32 ns = (groups[s] >> 8) & 0xff, nt = (groups[s] >> 16) & 0xff, nc = groups[s] >> 24;
-            const u32 stage = s == 0 ? (es ? 4 : Lcue::kVs) : s == 1 ? Lcue::kPs : 3; // VS (or ES), PS, GS
-            const bool modelled = stage == Lcue::kVs || stage == Lcue::kPs;
-            u32 k = bases[s];
-            const auto resource = [&](u32 w) { return Rd<u64>(B + 0x10 + 8ull * ((w >> 6) & 0x3ff)); };
-            for (u32 i = 0; i < ns; ++i) {
-                const u32 w = Rd<u32>(list + 4ull * k++);
-                const u64 smp = resource(w);
-                Sharp sh{1, {}};
-                std::memcpy(sh.w, reinterpret_cast<const void*>(smp + 0x50), 16);
-                draw_sharps.push_back(sh);
-                if (modelled) {
-                    lcue.SetSamplers(out, stage, w & 0x3f, 1, sh.w); // 0xeef9f0
-                }
-            }
-            for (u32 i = 0; i < nt; ++i) {
-                const u32 w = Rd<u32>(list + 4ull * k++);
-                const u64 tex = resource(w);
-                Sharp sh{0, {}};
-                std::memcpy(sh.w, reinterpret_cast<const void*>(Rd<u64>(tex + 0x40)), 32);
-                draw_sharps.push_back(sh);
-                if (modelled) {
-                    lcue.SetTextures(out, stage, w & 0x3f, 1, sh.w); // 0xeef880
-                }
-            }
-            for (u32 i = 0; i < nc; ++i) {
-                const u32 w = Rd<u32>(list + 4ull * k++);
-                const u64 address = resource(w) & ~u64(0xf);
-                const u32 size = w >> 16;
-                u32 v[4];
-                CbSharp(v, address, size); // 0xee5fa0: stride 16
-                Sharp sh{2, {}};
-                std::memcpy(sh.w, v, sizeof v);
-                draw_sharps.push_back(sh);
-                if (modelled) {
-                    lcue.SetConstantBuffers(out, stage, w & 0x3f, 1, v); // 0xeef620
-                }
-            }
-        }
-        // VGT_PRIMITIVE_TYPE: written when the header's bits 21..28 differ from the previous binding's
-        const u32 header = Rd<u32>(B);
-        if (!binding || ((Rd<u32>(binding) ^ header) & 0x1fe00000)) {
-            static constexpr u32 kPrim[5] = {1, 2, 3, 4, 6};
-            const u32 index = (header >> 21) & 0xff;
-            Set(Uc + 0x242, (index <= 4 ? kPrim[index] : 1) & 0x3f);
-        }
-        binding = B;
-    }
-
-    void RtSet(u64 R) {
-        if (R == rtset || !R) {
-            return;
-        }
-        for (u32 i = 0; i < 4; ++i) {
-            const u64 v = Rd<u64>(R + 8 * i);
-            if (!v || v == rtv[i]) {
-                continue;
-            }
-            rtv[i] = v;
-            const u64 rt = Rd<u64>(v + 0x20);
-            if (rt && Rd<u32>(rt) != 0) {
-                for (u32 k = 0; k < 11; ++k) {
-                    Set(Ctx + 0x318 + 15 * i + k, Rd<u32>(rt + 4 * k));
-                }
-            } else {
-                Set(Ctx + 0x31c + 15 * i, 0); // CB_COLORn_INFO: the slot is off
-            }
-        }
-        const u64 d = Rd<u64>(R + 0x20);
-        if (d != dsv) {
-            dsv = d;
-            const u64 drt = d ? Rd<u64>(d + 0x20) : 0;
-            if (drt && (Rd<u32>(drt + 8) || Rd<u32>(drt + 0xc))) {
-                for (u32 k = 0; k < 8; ++k) {
-                    Set(Ctx + 0x10 + k, Rd<u32>(drt + 4 * k));
-                }
-                Set(Ctx + 0x0f, Rd<u32>(drt + 0x2c));
-                Set(Ctx + 0x02, Rd<u32>(drt + 0x20));
-                Set(Ctx + 0x05, Rd<u32>(drt + 0x24));
-                Set(Ctx + 0x2af, Rd<u32>(drt + 0x28));
-            } else {
-                Set(Ctx + 0x10, 0);
-                Set(Ctx + 0x11, 0);
-            }
-        }
-        RtSetRects r;
-        std::memcpy(&r, reinterpret_cast<const void*>(R + RtSetRectsOffset), sizeof r);
-        rects.Apply(r, [this](u32 reg, u32 v) { Set(Ctx + reg, v); });
-        rtset = R;
-    }
-
-    void StateSet(u64 S) {
-        if (S == stateset || !S) {
-            return;
-        }
-        const u64 prev = stateset;
-        const u64 bl = Rd<u64>(S + 8), ds = Rd<u64>(S + 0x10), r = Rd<u64>(S + 0x18);
-        if (!bl || !ds || !r) {
-            Invalid();
-            return;
-        }
-        const u32 word = Rd<u32>(S + 4);
-        if (bl != blend) {
-            const bool fresh = !prev || !blend;
-            if (fresh || Rd<u32>(blend + 0x10) != Rd<u32>(bl + 0x10)) {
-                Set(Ctx + 0x1e0, Rd<u32>(bl + 0x24) & 0xffff1fff);
-                Set(Ctx + 0x8e, Rd<u32>(bl + 0x28));
-                Set(Ctx + 0x2dc, Rd<u32>(bl + 0x2c));
-            }
-            if (fresh || Rd<u32>(S) != Rd<u32>(prev)) {
-                u32 scale_bits = 0x3b808081; // 1 / 255, as the x86 code multiplies
-                float scale;
-                std::memcpy(&scale, &scale_bits, 4);
-                const u32 color = Rd<u32>(S);
-                for (u32 c = 0; c < 4; ++c) {
-                    const float f = float((color >> (8 * c)) & 0xff) * scale;
-                    u32 bits;
-                    std::memcpy(&bits, &f, 4);
-                    Set(Ctx + 0x105 + c, bits);
-                }
-            }
-            blend = bl;
-        }
-        const bool ref_differs = prev && (word & 0xff) != (Rd<u32>(prev + 4) & 0xff);
-        if (ds != dss || ref_differs) {
-            if (!prev || !dss || ref_differs || Rd<u32>(dss + 0x10) != Rd<u32>(ds + 0x10)) {
-                Set(Ctx + 0x200, Rd<u32>(ds + 0x1c) & 0xc07007ff);
-                const u32 ref = (word & 0xff) | (u32(Rd<u16>(ds + 0x21)) << 8) | (word << 24);
-                Set(Ctx + 0x10c, ref);
-                Set(Ctx + 0x10d, ref);
-                Set(Ctx + 0x10b, Rd<u32>(ds + 0x24) & 0xffffff);
-            }
-            dss = ds;
-        }
-        const bool variant_differs = prev && ((word ^ Rd<u32>(prev + 4)) & 0x100);
-        if (r != rs || variant_differs) {
-            if (!prev || !rs || variant_differs || Rd<u32>(rs + 0x10) != Rd<u32>(r + 0x10)) {
-                const u64 v = r + ((word >> 8) & 1) * 0x20;
-                Set(Ctx + 0x205, Rd<u32>(v + 0x24) & 0x393fff);
-                Set(Ctx + 0x292, (Rd<u32>(v + 0x2c) & 1) | ((Rd<u32>(v + 0x28) << 1) & 2));
-                Set(Ctx + 0x2e0, Rd<u32>(v + 0x30));
-                Set(Ctx + 0x2e1, Rd<u32>(v + 0x34));
-                Set(Ctx + 0x2e2, Rd<u32>(v + 0x38));
-                Set(Ctx + 0x2e3, Rd<u32>(v + 0x3c));
-                Set(Ctx + 0x2df, Rd<u32>(v + 0x40));
-            }
-            rs = r;
-        }
-        stateset = S;
-    }
-
-    void Geometry(u64 G, Expected& e, u32 step) {
-        e.vb_begin = u32(vbs.size());
-        if (G && layout) { // 0xdc0dd0: a V# per InputLayout element (0xee5e80), then setVertexBuffers(VS, 0, n)
-            u32 records[4];
-            for (u32 s = 0; s < 4; ++s) {
-                const u64 vb = Rd<u64>(G + 8 * s);
-                const u32 stride = Rd<u8>(G + 0x20 + s);
-                records[s] = vb && stride ? (Rd<u32>(vb + 0x18) - Rd<u32>(G + 0x24 + 4 * s)) / stride : 0;
-            }
-            const u32 n = std::min<u32>(Rd<u32>(layout), 16);
-            const u64 elements = Rd<u64>(layout + 8);
-            u32 v[16][4] = {};
-            bool ok = true;
-            for (u32 i = 0; i < n; ++i) {
-                const u64 el = elements + 16ull * i;
-                const u32 stream = Rd<u32>(el) & 3;
-                const u64 vb = Rd<u64>(G + 8 * stream);
-                const u32 stride = Rd<u8>(G + 0x20 + stream);
-                if (!vb) {
-                    ok = false; // the executor would read through a null VB: not modelled
-                    break;
-                }
-                const u64 address = Rd<u64>(vb + 0x20) + Rd<u32>(G + 0x24 + 4 * stream) + Rd<u32>(el + 4) +
-                                    (Rd<u8>(el + 8) ? u64(stride) * step : 0);
-                VertexSharp(v[i], address, Rd<u32>(el + 0xc), stride, records[stream]);
-            }
-            if (!ok) {
-                lcue_ok = false;
-            } else if (lcue_ok) { // the VS stage (the ES with a GS pipeline: not modelled)
-                LcueOut out{*this};
-                lcue.SetVertexBuffers(out, Lcue::kVs, 0, n, v[0]);
-            }
-        }
-        if (G) {
-            const u64 ibo = Rd<u64>(G + 0x38);
-            const u64 address = ibo ? Rd<u64>(ibo + 0x20) : 0;
-            if (address != ib) {
-                ib = address;
-                if (address) {
-                    ib_known = true;
-                    index_size = Rd<u32>(ibo + 0x18) >> 1;
-                }
-            }
-            for (int s = 0; s < 4; ++s) {
-                if (const u64 vb = Rd<u64>(G + 8 * s)) {
-                    const u64 base = Rd<u64>(vb + 0x20);
-                    vbs.push_back({base, base + Rd<u32>(vb + 0x18)});
-                }
-            }
-        }
-        e.vb_end = u32(vbs.size());
-    }
-
-    // B4S_NDRAW_NATIVE=m2: the slot layouts of the bound pass from its objects' InputResourceOffsets tables (the
-    // previous draw's again when it is the same pass with the same tables: runs repeat their pass).
-    s32 SlotFor() {
-        constexpr u32 bytes = Shader::SlotLayout::IroBytes;
-        const u64 tables[2] = {slot_vso + 0x34, slot_pso + 0x20};
-        if (!slot_draws->empty()) {
-            const SlotDraw& last = slot_draws->back();
-            if (last.pass == slot_pass &&
-                !std::memcmp(last.layouts[0].iro.data(), reinterpret_cast<const void*>(tables[0]), bytes) &&
-                !std::memcmp(last.layouts[1].iro.data(), reinterpret_cast<const void*>(tables[1]), bytes)) {
-                return s32(slot_draws->size() - 1);
-            }
-        }
-        SlotDraw& d = slot_draws->emplace_back();
-        d.pass = slot_pass;
-        for (u32 stage = 0; stage < 2; ++stage) { // Shader::SlotStage: 0 the VS object, 1 PS
-            d.layouts[stage].Set(reinterpret_cast<const u8*>(tables[stage]), bytes, stage);
-        }
-        return s32(slot_draws->size() - 1);
-    }
-
-    // One draw packet: binding, RT set, state set, geometry, VGT_INDX_OFFSET, the packet.
-    void Draw(u64 c, u8 type, bool indexed, u32 count, u32 start, u32 base_vertex, u32 instances, u32 clear_flags,
-              u64 clear_cmd, u32 step = 0) {
-        Expected e{};
-        e.type = type;
-        Binding(Rd<u64>(c + 0x18));
-        RtSet(Rd<u64>(c + 8));
-        StateSet(Rd<u64>(c + 0x10));
-        const u64 G = Rd<u64>(c + 0x20);
-        Geometry(G, e, step);
-        Set(Ctx + 0x102, base_vertex);
-        e.user_data = -1;
-        if (lcue_ok && cue) { // preDraw 0xeee100, called right before the draw packet
-            LcueOut out{*this};
-            lcue.PreDraw(out, lcue_globals);
-            e.user_data = s32(user_data.size());
-            user_data.push_back(ud);
-        }
-        e.indexed = indexed;
-        e.count = count;
-        e.start = start;
-        e.index_base = indexed && ib_known ? ib : 0;
-        if (instances) {
-            e.instances = instances;
-            e.instances_known = true;
-        } else {
-            e.instances = 1;
-            e.instances_known = instances_one;
-        }
-        e.cls = type == 4 ? Clear : (type == 0 && count <= 6 && (!G || !Rd<u64>(G + 0x38))) ? Post : Other;
-        e.slot = slot_draws && slot_pass && e.cls == Post ? SlotFor() : -1;
-        e.checks_begin = u32(checks.size());
-        for (std::size_t i = 0; i < kTracked.size(); ++i) {
-            if (known[i]) {
-                checks.push_back({kTracked[i].index, value[i], ~0u, kTracked[i].field});
-            }
-        }
-        if (clear_flags & 0x30) { // type 4: DB_RENDER_CONTROL clear enables and the clear values
-            checks.push_back({Ctx + 0x0, ((clear_flags >> 4) & 1) | ((clear_flags >> 4) & 2), 3, FClear});
-            if (clear_flags & 0x10) {
-                checks.push_back({Ctx + 0x0b, Rd<u32>(clear_cmd + 8), ~0u, FClear});
-            }
-            if (clear_flags & 0x20) {
-                checks.push_back({Ctx + 0x0a, Rd<u8>(clear_cmd + 0xc), 0xff, FClear});
-            }
-        }
-        e.checks_end = u32(checks.size());
-        e.sharps_begin = u32(sharps.size());
-        sharps.insert(sharps.end(), draw_sharps.begin(), draw_sharps.end());
-        e.sharps_end = u32(sharps.size());
-        draws.push_back(e);
-        if (stream) {
-            Emit(count);
-        }
-        if (instances) {
-            instances_one = true; // the executor resets NUM_INSTANCES to 1 after an instanced draw
-        }
-    }
-
-    // 0xdbf170's loop.
-    void Run(u64 entries, u32 count) {
-        struct {
-            u64 cur, end;
-        } st[80];
-        int d = 0;
-        st[0] = {entries, entries + 16ull * count};
-        Set(Ctx + 0x102, 0); // VGT_INDX_OFFSET = 0 at the executor's entry
-        if (cue) {
-            lcue_globals.global_table = Rd<u64>(cue + 0x58);
-            lcue_globals.vs_d = Rd<u32>(cue + 0xc0c0), lcue_globals.vs_e = Rd<u32>(cue + 0xc0e0);
-            lcue_globals.ps_d = Rd<u32>(cue + 0xc0bc), lcue_globals.ps_e = Rd<u32>(cue + 0xc0dc);
-            lcue_globals.f0 = Rd<u16>(cue + 0xc558), lcue_globals.f1 = Rd<u16>(cue + 0xc55a);
-            lcue_globals.prefetch = Rd<u8>(cue + 0x50) != 0;
-            if (Rd<u32>(cue + 0xc58c) & 0xff) {
-                lcue_ok = false; // the dispatch-draw mirror: not modelled
-            }
-        }
-        for (;;) {
-            u64 e = st[d].cur;
-            st[d].cur += 16;
-            if (e >= st[d].end) {
-                for (;;) {
-                    if (d <= 0) {
-                        return;
-                    }
-                    --d;
-                    e = st[d].cur;
-                    if (e < st[d].end) {
-                        st[d].cur = e + 16;
-                        break;
-                    }
-                }
-            }
-            const u64 cmd = Rd<u64>(e + 8);
-            const u32 type = (Rd<u32>(cmd) >> 16) & 0xf;
-            switch (type) {
-            case 0: Draw(cmd, 0, false, Rd<u32>(cmd + 0x28), 0, Rd<u32>(cmd + 0x2c), 0, 0, 0); break;
-            case 1:
-                Draw(cmd, 1, true, Rd<u32>(cmd + 0x28), Rd<u32>(cmd + 0x2c), Rd<u32>(cmd + 0x30), 0, 0, 0);
-                break;
-            case 2:
-                Draw(cmd, 2, false, Rd<u32>(cmd + 0x28), 0, Rd<u32>(cmd + 0x2c), Rd<u32>(cmd + 0x30), 0, 0,
-                     Rd<u32>(cmd + 0x34));
-                break;
-            case 3:
-                Draw(cmd, 3, true, Rd<u32>(cmd + 0x28), Rd<u32>(cmd + 0x2c), Rd<u32>(cmd + 0x30), Rd<u32>(cmd + 0x34),
-                     0, 0, Rd<u32>(cmd + 0x38));
-                break;
-            case 4: {
-                const u64 inner = Rd<u64>(cmd + 0x20);
-                if (!inner) {
-                    Invalid();
-                    break;
-                }
-                Draw(inner, 4, false, Rd<u32>(inner + 0x28), 0, Rd<u32>(inner + 0x2c), 0, Rd<u32>(cmd + 4), cmd);
-                break;
-            }
-            case 5: {
-                const u64 ref = Rd<u64>(cmd + 0x30);
-                if (st[d].cur < st[d].end) {
-                    const u64 next = Rd<u64>(st[d].cur + 8);
-                    if ((Rd<u32>(next) & 0xf0000) == 0x50000 && Rd<u64>(next + 0x28) == Rd<u64>(cmd + 0x28) &&
-                        Rd<u32>(next + 0x14) == Rd<u32>(cmd + 0x14) && Rd<u32>(next + 0x20) == Rd<u32>(cmd + 0x20) &&
-                        Rd<u32>(next + 0x1c) == Rd<u32>(cmd + 0x1c) && Rd<u32>(next + 0x18) == Rd<u32>(cmd + 0x18) &&
-                        Rd<u32>(next + 0x24) == Rd<u32>(cmd + 0x24) && Rd<u64>(next + 8) == Rd<u64>(cmd + 8)) {
-                        st[d].cur += 16;
-                    }
-                }
-                if (!ref) {
-                    Invalid();
-                    break;
-                }
-                Draw(ref, 5, false, Rd<u32>(ref + 0x28), 0, Rd<u32>(ref + 0x2c), 0, 0, 0);
-                break;
-            }
-            case 6:
-                if (d + 1 < 80) {
-                    const u64 list = Rd<u64>(cmd + 0x10);
-                    ++d;
-                    st[d] = {list, list + 16ull * Rd<u32>(cmd + 0x18)};
-                }
-                break;
-            default: break;
-            }
-        }
-    }
-};
+std::atomic<u64> walks_invalid; // chunks whose objects the model could not follow (Walk::Invalid)
+std::atomic<u64> walks_faulted; // walks a fault on a stale object pointer ended (OnMarker)
 
 // The current chunk's expected draws (GPU command thread).
 std::vector<Expected> g_draws;
@@ -778,11 +58,13 @@ std::vector<TableCopy> g_tables;
 // the user data when it draws).
 std::vector<u32> g_native_stream;
 std::vector<u64> g_table_addresses;
-std::unique_ptr<u32[]> g_native_ring;
-std::size_t g_native_at;
+std::unique_ptr<u32[]> g_native_ring_memory;
+NativeRing g_native_ring;
 constexpr std::size_t kNativeRingDwords = 1u << 20;
 std::atomic<u64> native_runs, native_draws;
-// B4S_NDRAW_NATIVE=m2: the current native run's slot layouts (Expected::slot), and the window's counts.
+// B4S_NDRAW_NATIVE=m2: the current native run's passes (Expected::slot) and their slot layouts, and the window's
+// counts.
+std::vector<SlotRef> g_slot_refs;
 std::vector<SlotDraw> g_slot_draws;
 std::atomic<u64> slot_draws_bound, fallbacks[int(Fallback::Count)];
 std::atomic<u64> cache_counts[8]; // CacheCounts, in order (alive: the latest value)
@@ -823,22 +105,61 @@ void Refuse(u64 pass) {
         }
     }
 }
-std::atomic<u64> walks_invalid; // chunks whose objects the model could not follow (Walk::Invalid)
-std::atomic<u64> walks_faulted; // walks a fault on a stale object pointer ended (OnMarker)
 
-u64 NativeTable(const u32* dwords, u32 n) {
-    if (!g_native_ring) {
-        g_native_ring.reset(new u32[kNativeRingDwords]);
-    }
-    const std::size_t size = (std::size_t(n) + 3) & ~std::size_t(3);
-    if (g_native_at + size > kNativeRingDwords) {
-        g_native_at = 0;
-    }
-    u32* table = g_native_ring.get() + g_native_at;
-    std::memcpy(table, dwords, 4ull * n);
-    g_native_at += size;
-    return reinterpret_cast<u64>(table);
+// B4S_NDRAW_NATIVE=mesh: per context (the render thread that builds its runs) a ring for the runs' PM4 and one for
+// their tables and InputResourceOffsets copies, 4 MB each. A battle frame takes some 0.1-0.3 MB of each per
+// context, so a run's memory is used again some 15-40 frames later; it is read until its command buffer has been
+// decoded (the game keeps one frame in flight). A run that does not fit in an eighth of a ring goes to the executor.
+constexpr std::size_t kMeshRingDwords = 1u << 20;
+struct MeshRings {
+    std::once_flag once;
+    std::unique_ptr<u32[]> stream_memory, table_memory;
+    NativeRing stream, tables;
+    u32 wraps_seen = 0, wrap_frame = 0; // the last wrap of either ring and the frame number it happened in
+};
+// A ring that wraps within this many frames of its previous wrap reuses memory a run may still be read from (the
+// stats line counts it; expected never: a battle frame takes a small part of a ring).
+constexpr u32 kMinWrapFrames = 4;
+MeshRings g_mesh[4];
+// The rings' bounds, set once per context before its first marker: NativeStream (any thread) checks a marker's
+// pointer against them; NativeSlot its InputResourceOffsets copies.
+std::atomic<u64> g_mesh_stream_lo[4], g_mesh_stream_hi[4], g_mesh_table_lo[4], g_mesh_table_hi[4];
+MeshRings& MeshRingsFor(u32 context) {
+    MeshRings& r = g_mesh[context & 3];
+    std::call_once(r.once, [&] {
+        r.stream_memory.reset(new u32[kMeshRingDwords]);
+        r.table_memory.reset(new u32[kMeshRingDwords]);
+        r.stream = {r.stream_memory.get(), kMeshRingDwords, 0};
+        r.tables = {r.table_memory.get(), kMeshRingDwords, 0};
+        const u64 s = reinterpret_cast<u64>(r.stream_memory.get()), t = reinterpret_cast<u64>(r.table_memory.get());
+        g_mesh_stream_hi[context & 3].store(s + 4 * kMeshRingDwords, std::memory_order_relaxed);
+        g_mesh_stream_lo[context & 3].store(s, std::memory_order_release);
+        g_mesh_table_hi[context & 3].store(t + 4 * kMeshRingDwords, std::memory_order_relaxed);
+        g_mesh_table_lo[context & 3].store(t, std::memory_order_release);
+    });
+    return r;
 }
+bool InMeshTables(u64 address, u64 bytes) {
+    for (u32 c = 0; c < 4; ++c) {
+        const u64 lo = g_mesh_table_lo[c].load(std::memory_order_acquire);
+        if (lo && address >= lo && address + bytes <= g_mesh_table_hi[c].load(std::memory_order_relaxed)) {
+            return true;
+        }
+    }
+    return false;
+}
+// The render threads' builds (b4s_ndraw_build_run) and the decoder's replays: counts for the stats line.
+std::atomic<u64> mesh_built_runs, mesh_built_post, mesh_built_mesh, mesh_build_ns, mesh_build_failed,
+    mesh_build_failed_draws, mesh_replayed_runs, mesh_replayed_draws, mesh_prepared, mesh_replay_ns, mesh_bad_markers,
+    mesh_ring_wraps, mesh_ring_early_wraps;
+// The replay of a version-4 run (GPU command thread): inside a draw, and the draw's pass for the slot layout.
+bool g_in_native;
+SlotDraw g_native_slot{};
+bool g_native_slot_set;
+// The decoder's target size hints (SetExtentSource).
+const u32* g_cb_extent;
+const u32* g_db_extent;
+
 std::size_t g_next = 0;
 const Expected* g_current = nullptr;
 
@@ -862,9 +183,21 @@ void Example(u8 field, const char* what, u32 reg, u64 want, u64 got, const Expec
     examples.emplace_back(text);
 }
 
+const char* NativeEnv() {
+    const char* env = std::getenv("B4S_NDRAW_NATIVE");
+    return env ? env : "";
+}
+bool EnvOn(const char* name, bool fallback) {
+    const char* env = std::getenv(name);
+    return env && *env ? env[0] != '0' : fallback;
+}
+
 } // namespace
 
 } // namespace BbNdraw
+
+/// B4S_NDRAW_NATIVE=mesh: the guest side's counts for the stats line (b4s/ndraw_stats.cpp; absent without it).
+extern "C" void b4s_ndraw_guest_counts(std::uint64_t out[6]) __attribute__((weak));
 
 /// B4S_NDRAW_NATIVE=1: whether the renderer draws native runs (b4s/ndraw_stats.cpp asks before it skips the
 /// executor). Not with the draw pipe (BB_DRAW_PIPE=1): its registers run ahead of the decoder.
@@ -873,17 +206,104 @@ extern "C" int b4s_ndraw_native_ready(void) {
         const char* pipe = std::getenv("BB_DRAW_PIPE");
         const bool on = BbNdraw::GetMode() == BbNdraw::Mode::Native && !(pipe && pipe[0] && pipe[0] != '0');
         if (BbNdraw::GetMode() == BbNdraw::Mode::Native && !on) {
-            std::printf("GPU: B4S_NDRAW_NATIVE=1 needs the draw pipe off (BB_DRAW_PIPE): shadow compare only\n");
+            std::printf("GPU: B4S_NDRAW_NATIVE=%s needs the draw pipe off (BB_DRAW_PIPE): shadow compare only\n",
+                        BbNdraw::NativeEnv());
         }
         return on;
     }();
     return ready ? 1 : 0;
 }
 
-/// B4S_NDRAW_NATIVE=m2: whether the renderer refused a pass (b4s/ndraw_stats.cpp NativeEligible asks: its draws then
-/// go to the executor). Any thread.
+/// B4S_NDRAW_NATIVE=m2/mesh: whether the renderer refused a pass (b4s/ndraw_stats.cpp NativeEligible asks: its draws
+/// then go to the executor). Any thread.
 extern "C" int b4s_ndraw_pass_refused(std::uint64_t pass) {
     return BbNdraw::Refused(pass) ? 1 : 0;
+}
+
+/// B4S_NDRAW_NATIVE=mesh: a run of post-pass and indexed-mesh draws, built on the game's render thread that is about
+/// to skip the executor for it (b4s/ndraw_stats.cpp NativeSplit): the walk in the game's packet forms, into the
+/// context's ring. Returns the run's draws and sets its PM4 (address, dwords), or 0: the run goes to the executor
+/// (something the walk does not model, a fault on an object pointer, a ring the run does not fit).
+extern "C" int b4s_ndraw_build_run(std::uint64_t srender, std::uint64_t gfx, std::uint64_t entries, std::uint32_t count,
+                                   std::uint32_t context, std::uint64_t* stream_out, std::uint32_t* dwords_out) {
+    using namespace BbNdraw;
+    if (!Mesh() || !gfx || !entries || !count) {
+        return 0;
+    }
+    const auto start = std::chrono::steady_clock::now();
+    MeshRings& rings = MeshRingsFor(context);
+    struct Buffers {
+        std::vector<Expected> draws;
+        std::vector<RegCheck> checks;
+        std::vector<Sharp> sharps;
+        std::vector<std::pair<u64, u64>> vbs;
+        std::vector<UserData> user_data;
+        std::vector<u32> arena;
+        std::vector<u8> arena_written;
+        std::vector<TableCopy> tables;
+        std::vector<u32> stream;
+        std::vector<u64> table_addresses;
+        std::vector<SlotRef> slots;
+    };
+    thread_local Buffers b;
+    b.draws.clear(), b.stream.clear(), b.table_addresses.clear(), b.slots.clear();
+    const std::unique_ptr<Walk> walk(new Walk{b.draws, b.checks, b.sharps, b.vbs, b.user_data, b.arena,
+                                              b.arena_written, b.tables, gfx + 0x2c8});
+    walk->record = false;
+    walk->stream = &b.stream;
+    walk->table_addresses = &b.table_addresses;
+    walk->table_ring = &rings.tables;
+    walk->game_form = true;
+    walk->invalid_counter = &walks_invalid;
+    walk->srender = srender;
+    walk->context = context;
+    if (M2()) {
+        walk->slot_refs = &b.slots;
+    }
+    // The objects are the ones the executor would read right now; a fault ends the build (the run goes to it).
+    sigjmp_buf recover;
+    sigjmp_buf* const outer = runtime_fault_recover;
+    volatile bool faulted = false;
+    if (sigsetjmp(recover, 0)) {
+        faulted = true;
+    } else {
+        runtime_fault_recover = &recover;
+        walk->Run(entries, count);
+    }
+    runtime_fault_recover = outer;
+    u32* out = nullptr;
+    if (!faulted && !walk->invalid && !walk->unsupported && b.draws.size() == count) {
+        out = rings.stream.Alloc(b.stream.size());
+    }
+    if (!out) {
+        mesh_build_failed.fetch_add(1, std::memory_order_relaxed);
+        mesh_build_failed_draws.fetch_add(count, std::memory_order_relaxed);
+        return 0;
+    }
+    std::memcpy(out, b.stream.data(), 4 * b.stream.size());
+    if (const u32 wraps = rings.stream.wraps + rings.tables.wraps; wraps != rings.wraps_seen) {
+        const u32 frame = Rd<u32>(srender + 0x6789c); // sRender's frame number
+        mesh_ring_wraps.fetch_add(1, std::memory_order_relaxed);
+        if (rings.wraps_seen && frame - rings.wrap_frame < kMinWrapFrames) {
+            mesh_ring_early_wraps.fetch_add(1, std::memory_order_relaxed);
+        }
+        rings.wraps_seen = wraps;
+        rings.wrap_frame = frame;
+    }
+    *stream_out = reinterpret_cast<std::uint64_t>(out);
+    *dwords_out = std::uint32_t(b.stream.size());
+    u64 post = 0;
+    for (const Expected& e : b.draws) {
+        post += e.cls == ClassPost;
+    }
+    mesh_built_runs.fetch_add(1, std::memory_order_relaxed);
+    mesh_built_post.fetch_add(post, std::memory_order_relaxed);
+    mesh_built_mesh.fetch_add(b.draws.size() - post, std::memory_order_relaxed);
+    mesh_build_ns.fetch_add(u64(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                    std::chrono::steady_clock::now() - start)
+                                    .count()),
+                            std::memory_order_relaxed);
+    return int(b.draws.size());
 }
 
 namespace BbNdraw {
@@ -894,35 +314,119 @@ Mode GetMode() {
         if (!env || !*env || env[0] == '0') {
             return Mode::Off;
         }
-        const bool m2 = std::strcmp(env, "m2") == 0;
-        const Mode m = std::strcmp(env, "1") == 0 || m2   ? Mode::Native
-                       : std::strcmp(env, "compare") == 0 ? Mode::Compare
-                                                          : Mode::Shadow;
-        std::printf("GPU: nDraw native front end (B4S_NDRAW_NATIVE=%s): %s; each draw the executor writes is "
-                    "compared with the state its nDraw objects imply\n",
-                    env,
-                    m2 ? "runs of post-pass draws drawn from their objects (no executor PM4) in the API-slot layout, "
-                         "set 0 from the descriptor-set cache (M2; a pass that does not fit goes back to PM4), the "
-                         "rest compared"
-                    : m == Mode::Native ? "runs of post-pass draws drawn from their objects (no executor PM4), the "
-                                          "rest compared"
+        const bool m2 = std::strcmp(env, "m2") == 0, mesh = std::strcmp(env, "mesh") == 0;
+        const Mode m = std::strcmp(env, "1") == 0 || m2 || mesh ? Mode::Native
+                       : std::strcmp(env, "compare") == 0       ? Mode::Compare
+                                                                : Mode::Shadow;
+        std::printf("GPU: nDraw native front end (B4S_NDRAW_NATIVE=%s): %s\n", env,
+                    mesh ? "runs of post-pass and indexed-mesh draws built from their objects on the game's render "
+                           "threads (no executor PM4), applied by the decoder and the draw-preparation workers in the "
+                           "marker's place (design doc §18)"
+                    : m2 ? "runs of post-pass draws drawn from their objects (no executor PM4) in the API-slot layout, "
+                           "set 0 from the descriptor-set cache (M2; a pass that does not fit goes back to PM4); each "
+                           "draw the executor writes is compared with the state its nDraw objects imply"
+                    : m == Mode::Native ? "runs of post-pass draws drawn from their objects (no executor PM4); each "
+                                          "draw the executor writes is compared with the state its nDraw objects imply"
                     : m == Mode::Compare
                         ? "the image compare is not built yet (TODO, design doc §15.4): shadow compare only"
-                        : "shadow compare");
+                        : "shadow compare: each draw the executor writes is compared with the state its nDraw objects "
+                          "imply");
+        if (mesh) {
+            std::printf("GPU: B4S_NDRAW_NATIVE=mesh: native draws bound %s; the executor's runs %s\n",
+                        EnvOn("B4S_NDRAW_SLOT", true) ? "in the API-slot layout (M2; B4S_NDRAW_SLOT=0: the PM4 way)"
+                                                      : "the PM4 way (B4S_NDRAW_SLOT=0)",
+                        EnvOn("B4S_NDRAW_COMPARE", false) ? "compared (B4S_NDRAW_COMPARE=1)"
+                                                          : "not compared (B4S_NDRAW_COMPARE=1 to compare them)");
+        }
         return m;
     }();
     return mode;
 }
 
+bool Mesh() {
+    static const bool mesh = std::strcmp(NativeEnv(), "mesh") == 0 && GetMode() == Mode::Native;
+    return mesh;
+}
+
+bool Comparing() {
+    static const bool comparing = !Mesh() || EnvOn("B4S_NDRAW_COMPARE", false);
+    return comparing;
+}
+
 bool M2() {
-    static const bool m2 = [] {
-        const char* env = std::getenv("B4S_NDRAW_NATIVE");
-        return env && std::strcmp(env, "m2") == 0;
-    }();
+    static const bool m2 = std::strcmp(NativeEnv(), "m2") == 0 || (Mesh() && EnvOn("B4S_NDRAW_SLOT", true));
     return m2;
 }
 
+void SetExtentSource(const u32* cb_extents, const u32* db_extent) {
+    g_cb_extent = cb_extents;
+    g_db_extent = db_extent;
+}
+
+std::span<const u32> NativeStream(const u32* payload, u32 dwords) {
+    if (dwords < MarkerDwords || payload[0] != MarkerMagic || payload[1] != MarkerMeshVersion) {
+        return {};
+    }
+    const u64 address = payload[4] | u64(payload[5]) << 32;
+    const u32 n = payload[6], context = payload[7] & 3;
+    const u64 lo = g_mesh_stream_lo[context].load(std::memory_order_acquire);
+    if (!lo || !n || (address & 3) || address < lo ||
+        address + 4ull * n > g_mesh_stream_hi[context].load(std::memory_order_relaxed)) {
+        return {}; // counted by OnMarker (the GPU command thread)
+    }
+    return {reinterpret_cast<const u32*>(address), n};
+}
+
+void NativeSlot(const u32* data, u32 dwords) {
+    constexpr u32 bytes = Shader::SlotLayout::IroBytes;
+    if (dwords < Walk::kSlotNopDwords - 1 || data[0] != Walk::kSlotNopMagic) {
+        return;
+    }
+    const u64 pass = data[1] | u64(data[2]) << 32;
+    const u64 iro[2] = {data[3] | u64(data[4]) << 32, data[5] | u64(data[6]) << 32};
+    if (!InMeshTables(iro[0], bytes) || !InMeshTables(iro[1], bytes)) {
+        g_native_slot_set = false;
+        return;
+    }
+    // Runs repeat their pass: the layouts are built again only when the pass or its tables change.
+    if (g_native_slot.pass != pass ||
+        std::memcmp(g_native_slot.layouts[0].iro.data(), reinterpret_cast<const void*>(iro[0]), bytes) ||
+        std::memcmp(g_native_slot.layouts[1].iro.data(), reinterpret_cast<const void*>(iro[1]), bytes)) {
+        g_native_slot.pass = pass;
+        for (u32 stage = 0; stage < 2; ++stage) { // Shader::SlotStage: 0 the VS object, 1 PS
+            g_native_slot.layouts[stage].Set(reinterpret_cast<const u8*>(iro[stage]), bytes, stage);
+        }
+    }
+    g_native_slot_set = true;
+}
+
+void BeginNativeDraw() {
+    g_in_native = true;
+}
+
+void EndNativeDraw() {
+    g_in_native = false;
+    g_native_slot_set = false;
+}
+
+void NativeRunDone(u32 draws, u32 prepared, u64 ns) {
+    mesh_replayed_runs.fetch_add(1, std::memory_order_relaxed);
+    mesh_replayed_draws.fetch_add(draws, std::memory_order_relaxed);
+    mesh_prepared.fetch_add(prepared, std::memory_order_relaxed);
+    mesh_replay_ns.fetch_add(ns, std::memory_order_relaxed);
+}
+
 const SlotDraw* CurrentSlotDraw() {
+    if (Mesh()) {
+        if (!g_in_native || !g_native_slot_set) {
+            return nullptr;
+        }
+        if (Refused(g_native_slot.pass)) {
+            fallbacks[int(Fallback::Refused)].fetch_add(1, std::memory_order_relaxed);
+            return nullptr;
+        }
+        return &g_native_slot;
+    }
     if (!g_current || g_current->slot < 0 || std::size_t(g_current->slot) >= g_slot_draws.size()) {
         return nullptr;
     }
@@ -957,6 +461,10 @@ void AddCacheCounts(const CacheCounts& c) {
 }
 
 const std::vector<u32>* OnMarker(const u32* payload, u32 dwords) {
+    if (dwords >= MarkerDwords && payload[0] == MarkerMagic && payload[1] == MarkerMeshVersion) {
+        mesh_bad_markers.fetch_add(1, std::memory_order_relaxed); // NativeStream did not take it: its run is lost
+        return nullptr;
+    }
     const bool native = dwords >= MarkerDwords && payload[1] == MarkerNativeVersion;
     if (dwords < MarkerDwords || payload[0] != MarkerMagic || (payload[1] != MarkerVersion && !native)) {
         return nullptr;
@@ -981,15 +489,25 @@ const std::vector<u32>* OnMarker(const u32* payload, u32 dwords) {
         return nullptr;
     }
     const u64 gfx = payload[9] | u64(payload[10]) << 32;
-    Walk walk{g_draws, g_checks, g_sharps, g_vbs, g_user_data, g_arena, g_arena_written, g_tables, gfx ? gfx + 0x2c8 : 0};
+    const std::unique_ptr<Walk> walk(new Walk{g_draws, g_checks, g_sharps, g_vbs, g_user_data, g_arena,
+                                              g_arena_written, g_tables, gfx ? gfx + 0x2c8 : 0});
+    walk->invalid_counter = &walks_invalid;
+    walk->srender = payload[2] | u64(payload[3]) << 32;
+    walk->context = payload[7];
+    g_slot_refs.clear();
     g_slot_draws.clear();
     if (native) { // the guest skipped the executor for this run (b4s/ndraw_stats.cpp NativeSplit): draw it here
         g_native_stream.clear();
         g_table_addresses.clear();
-        walk.stream = &g_native_stream;
-        walk.table_addresses = &g_table_addresses;
+        if (!g_native_ring_memory) {
+            g_native_ring_memory.reset(new u32[kNativeRingDwords]);
+            g_native_ring = {g_native_ring_memory.get(), kNativeRingDwords, 0};
+        }
+        walk->stream = &g_native_stream;
+        walk->table_addresses = &g_table_addresses;
+        walk->table_ring = &g_native_ring;
         if (M2()) {
-            walk.slot_draws = &g_slot_draws;
+            walk->slot_refs = &g_slot_refs;
         }
     }
     // The walk reads the game's objects when the decoder reaches the marker. A pointer there can be stale: an
@@ -997,13 +515,22 @@ const std::vector<u32>* OnMarker(const u32* payload, u32 dwords) {
     // pointer was 0x176fa). A fault in the walk returns here (runtime_fault_recover, as the draw-preparation
     // workers do); the chunk keeps the draws walked so far, the rest are not compared (or not drawn, in a native
     // run: the guest side does not make runs native right after a long pause, see b4s/ndraw_stats.cpp).
+    // =m2: the slot layouts of the run's passes, from their objects' InputResourceOffsets tables (0xdc bytes each),
+    // under the same fault recovery (a fault leaves the later draws without one: those go the M1 way).
+    constexpr u32 bytes = Shader::SlotLayout::IroBytes;
     sigjmp_buf recover;
     if (sigsetjmp(recover, 0)) {
         runtime_fault_recover = nullptr;
         walks_faulted.fetch_add(1, std::memory_order_relaxed);
     } else {
         runtime_fault_recover = &recover;
-        walk.Run(entries, count);
+        walk->Run(entries, count);
+        for (const SlotRef& ref : g_slot_refs) {
+            SlotDraw& d = g_slot_draws.emplace_back();
+            d.pass = ref.pass;
+            d.layouts[0].Set(reinterpret_cast<const u8*>(ref.vso + 0x34), bytes, 0);
+            d.layouts[1].Set(reinterpret_cast<const u8*>(ref.pso + 0x20), bytes, 1);
+        }
         runtime_fault_recover = nullptr;
     }
     if (!native) {
@@ -1016,6 +543,9 @@ const std::vector<u32>* OnMarker(const u32* payload, u32 dwords) {
 
 void OnDraw(const AmdGpu::Regs& regs, bool indexed, u32 index_offset) {
     g_current = nullptr;
+    if (g_in_native || !Comparing()) { // a draw of a version-4 run, or =mesh without the compare
+        return;
+    }
     if (g_next >= g_draws.size()) {
         unexpected_draws.fetch_add(1, std::memory_order_relaxed);
         return;
@@ -1045,6 +575,9 @@ void OnDraw(const AmdGpu::Regs& regs, bool indexed, u32 index_offset) {
         if (regs.index_buffer_type.index_type != AmdGpu::IndexType::Index16) {
             mismatch(FIndexType, "16-bit", 0, 0, u64(regs.index_buffer_type.index_type));
         }
+        if (regs.max_index_size != e.count) { // DRAW_INDEX_OFFSET_2's max size: the count (0xee8310)
+            mismatch(FCount, "max index size", 0, e.count, regs.max_index_size);
+        }
     }
     if (e.instances_known && regs.num_instances.NumInstances() != e.instances) {
         mismatch(FInstances, "", 0, e.instances, regs.num_instances.NumInstances());
@@ -1056,6 +589,16 @@ void OnDraw(const AmdGpu::Regs& regs, bool indexed, u32 index_offset) {
             const u32 reg = c.index >= Uc ? c.index - Uc : c.index >= Ctx ? c.index - Ctx : c.index - Sh;
             mismatch(c.field, c.index >= Uc ? "uconfig" : c.index >= Ctx ? "" : "sh", reg, c.value & c.mask,
                      got & c.mask);
+        }
+    }
+    // The target size hints the decoder took from the target packets (liverpool.cpp SetContextReg): the texture cache
+    // sizes render targets by them.
+    for (u32 i = 0; g_cb_extent && g_db_extent && i < 5; ++i) {
+        if (e.extent_known & (1u << i)) {
+            const u32 got = i < 4 ? g_cb_extent[i] : *g_db_extent;
+            if (got != e.extent[i]) {
+                mismatch(FExtent, i < 4 ? "CB size hint" : "DB size hint", i, e.extent[i], got);
+            }
         }
     }
     if (e.user_data >= 0) { // the CUE's user data: dwords by value, table pointers by the tables' content
@@ -1199,10 +742,35 @@ void Report(double frames, double seconds) {
     }
     if (const u64 n = walks_invalid.exchange(0)) {
         std::printf("Native shadow: %llu chunk walks stopped at a null pass, shader or state object (the rest of "
-                    "those chunks not compared)\n",
+                    "those chunks not compared or built)\n",
                     static_cast<unsigned long long>(n));
     }
-    if (GetMode() == Mode::Native) {
+    if (Mesh()) {
+        const u64 built = mesh_built_runs.exchange(0), post = mesh_built_post.exchange(0),
+                  mesh = mesh_built_mesh.exchange(0), build_ns = mesh_build_ns.exchange(0);
+        const u64 replayed = mesh_replayed_draws.exchange(0), prepared = mesh_prepared.exchange(0),
+                  replay_ns = mesh_replay_ns.exchange(0);
+        u64 guest[6] = {}; // b4s/ndraw_stats.cpp: native runs, draws; executor runs, draws; border-colour entries
+        if (b4s_ndraw_guest_counts) {
+            b4s_ndraw_guest_counts(guest);
+        }
+        std::printf("Native mesh (B4S_NDRAW_NATIVE=mesh): built on the render threads %.1f runs/frame, %.1f draws/frame "
+                    "(post %.1f, mesh %.1f), %.2f us/draw (%.2f ms a frame); left to the executor: %.1f runs/frame "
+                    "(%.1f draws), of them %.1f runs (%.1f draws) the walk did not build, and %.1f entries/frame with a "
+                    "border colour table; GPU thread: %.1f runs/frame, %.1f draws/frame replayed, %.1f %% with a "
+                    "prepared pipeline ready, %.2f us/draw (the draws included); %llu bad markers; rings wrapped %llu "
+                    "times (%llu within %u frames of the previous wrap: memory reused too early)\n",
+                    built / frames, (post + mesh) / frames, post / frames, mesh / frames,
+                    post + mesh ? 1e-3 * double(build_ns) / double(post + mesh) : 0.0, 1e-6 * double(build_ns) / frames,
+                    guest[2] / frames, guest[3] / frames, mesh_build_failed.exchange(0) / frames,
+                    mesh_build_failed_draws.exchange(0) / frames, guest[4] / frames,
+                    mesh_replayed_runs.exchange(0) / frames, replayed / frames,
+                    replayed ? 100.0 * double(prepared) / double(replayed) : 0.0,
+                    replayed ? 1e-3 * double(replay_ns) / double(replayed) : 0.0,
+                    static_cast<unsigned long long>(mesh_bad_markers.exchange(0)),
+                    static_cast<unsigned long long>(mesh_ring_wraps.exchange(0)),
+                    static_cast<unsigned long long>(mesh_ring_early_wraps.exchange(0)), kMinWrapFrames);
+    } else if (GetMode() == Mode::Native) {
         std::printf("Native runs (B4S_NDRAW_NATIVE=%s): %.1f runs/frame, %.1f draws/frame drawn from their objects "
                     "(compared below with the rest)\n",
                     M2() ? "m2" : "1", runs, drawn);
@@ -1216,16 +784,20 @@ void Report(double frames, double seconds) {
             f[i] = fallbacks[i].exchange(0);
         }
         const auto ull = [](u64 v) { return static_cast<unsigned long long>(v); };
-        std::printf("M2 (B4S_NDRAW_NATIVE=m2): %.1f draws/frame in the slot layout; set 0 per frame: %.1f cache hits, "
+        std::printf("M2 (B4S_NDRAW_NATIVE=%s): %.1f draws/frame in the slot layout; set 0 per frame: %.1f cache hits, "
                     "%.1f misses, %.1f one-shots, %.1f rebinds of the previous draw's; sets: %llu allocated, %llu "
                     "reused, %llu retired, %llu alive; fallbacks per frame: refused pass %.1f, no pipeline yet %.1f, "
                     "stage does not fit %.1f, unsupported table %.1f, bind %.1f (dropped), set 0 from the heap %.1f; "
                     "%u passes refused\n",
-                    slot_draws_bound.exchange(0) / frames, c[0] / frames, c[1] / frames, c[2] / frames, c[3] / frames,
-                    ull(c[5]), ull(c[6]), ull(c[7]), ull(c[4]), f[int(Fallback::Refused)] / frames,
-                    f[int(Fallback::NoPipeline)] / frames, f[int(Fallback::StageFailed)] / frames,
-                    f[int(Fallback::Unsupported)] / frames, f[int(Fallback::Bind)] / frames,
-                    f[int(Fallback::HeapSet0)] / frames, g_refused_count.load());
+                    Mesh() ? "mesh" : "m2", slot_draws_bound.exchange(0) / frames, c[0] / frames, c[1] / frames,
+                    c[2] / frames, c[3] / frames, ull(c[5]), ull(c[6]), ull(c[7]), ull(c[4]),
+                    f[int(Fallback::Refused)] / frames, f[int(Fallback::NoPipeline)] / frames,
+                    f[int(Fallback::StageFailed)] / frames, f[int(Fallback::Unsupported)] / frames,
+                    f[int(Fallback::Bind)] / frames, f[int(Fallback::HeapSet0)] / frames, g_refused_count.load());
+    }
+    if (!Comparing()) {
+        markers.exchange(0);
+        return;
     }
     std::printf("Native shadow (B4S_NDRAW_NATIVE): %.1f markers/frame; draws compared %.0f/frame, %.1f %% fully matched "
                 "(%s); PM4 draws without a marker %.1f/frame, expected draws not seen %.1f/frame; mismatches per "
