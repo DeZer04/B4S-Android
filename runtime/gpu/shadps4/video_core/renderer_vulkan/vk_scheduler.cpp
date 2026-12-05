@@ -1701,13 +1701,13 @@ void Scheduler::ReportSubmitStats() {
         const double prev_wait = ms(s.prev_wait_ns);
         static const bool keep_suboptimal = [] {
             const char* env = std::getenv("BB_PRESENT_SUBOPTIMAL");
-            return env && std::string{env} == "keep";
+            return !(env && std::string{env} == "recreate");
         }();
         std::printf("Present: acquire %.2f ms/frame (max %.2f); vkQueuePresentKHR %.2f ms/frame "
-                    "(max %.2f), VK_SUBOPTIMAL_KHR %.0f%% of them (%s, BB_PRESENT_SUBOPTIMAL=keep); "
+                    "(max %.2f), VK_SUBOPTIMAL_KHR %.0f%% of them (%s, BB_PRESENT_SUBOPTIMAL=recreate); "
                     "swapchain recreated %.2f/frame, %.2f ms/frame (device idle %.2f, "
                     "vkCreateSwapchainKHR %.2f, old one destroyed %.2f); waited outside the lock "
-                    "for the previous present's work %.2f ms/frame (BB_PRESENT_UNLOCKED=2); "
+                    "for the previous present's work %.2f ms/frame (BB_PRESENT_UNLOCKED=2, the default); "
                     "%.0f%% of presents began with the "
                     "game's submitted GPU work unfinished, %.0f%% of those returned after it "
                     "finished (a present took %.2f ms with work queued, %.2f ms without); frames shown (VK_GOOGLE_display_timing, paced) %.1f/frame: %.2f ms "

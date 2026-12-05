@@ -1176,9 +1176,11 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     // release submission inside vkQueuePresentKHR follows it). That work is waited for here,
     // outside the lock, instead of this frame's (=1): the present under the lock then finds it
     // done, and this frame's GPU work can still overlap the next frame's recording.
+    // =2 is the default since 2026-12-06 (Poco X6 battle with the kept swapchain: 25.2 -> 26.2 fps,
+    // worst frame 83-145 -> 52-57 ms); BB_PRESENT_UNLOCKED=0 turns it off.
     static const int unlocked_mode = [] {
         const char* env = std::getenv("BB_PRESENT_UNLOCKED");
-        return env && (env[0] == '1' || env[0] == '2') ? env[0] - '0' : 0;
+        return env && (env[0] == '0' || env[0] == '1') ? env[0] - '0' : 2;
     }();
     const bool unlocked = unlocked_mode != 0;
     static u64 prev_draw_tick = 0, prev_present_tick = 0, prev_flip_tick = 0;

@@ -98,13 +98,15 @@ u64 last_shown_ns = 0;
 // ROTATE_90 and ours is IDENTITY, so each present recreated the swapchain: device idle, a new
 // BufferQueue connection, new gralloc buffers imported by the driver (logcat 2026-12-01: one
 // BufferQueue disconnect per frame). The swapchain stays valid after it (the loader orphans it
-// only on errors; the compositor rotates). BB_PRESENT_SUBOPTIMAL=keep keeps it.
+// only on errors; the compositor rotates). The swapchain is kept by default since 2026-12-06 (Poco
+// X6: menu 15.9 -> ~30 fps, battle 21.6 -> 25.2 fps); BB_PRESENT_SUBOPTIMAL=recreate brings back the
+// recreation.
 vk::SurfaceTransformFlagBitsKHR surface_transform = vk::SurfaceTransformFlagBitsKHR::eIdentity;
 
 bool KeepSuboptimal() {
     static const bool keep = [] {
         const char* env = std::getenv("BB_PRESENT_SUBOPTIMAL");
-        return env && std::string{env} == "keep";
+        return !(env && std::string{env} == "recreate");
     }();
     return keep;
 }
@@ -538,9 +540,10 @@ bool Swapchain::Present(u64 present_id) {
                         "%s, window transform %s (Android answers it to every present until they "
                         "match); %s\n",
                         vk::to_string(transform).c_str(), vk::to_string(surface_transform).c_str(),
-                        KeepSuboptimal() ? "the swapchain is kept (BB_PRESENT_SUBOPTIMAL=keep)"
+                        KeepSuboptimal() ? "the swapchain is kept (BB_PRESENT_SUBOPTIMAL=recreate "
+                                           "recreates it)"
                                          : "the swapchain is recreated after every present "
-                                           "(BB_PRESENT_SUBOPTIMAL=keep keeps it)");
+                                           "(BB_PRESENT_SUBOPTIMAL=recreate)");
             std::fflush(stdout);
         }
         if (KeepSuboptimal()) {
