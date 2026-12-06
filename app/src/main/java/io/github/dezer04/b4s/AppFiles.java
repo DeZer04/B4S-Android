@@ -264,16 +264,58 @@ final class AppFiles {
     }
 
     /**
-     * The preset the launcher suggests for this GPU (a hint next to the choice, never set by itself), or -1. By
-     * the Adreno's model number only: below the 730 (the Snapdragon 8 Gen 1's) Seimbang, which the 710 of the
-     * 7s Gen 2 needs for 30 fps in battle (docs/research/gpu-time.md); below the 630, Ringan (Snapdragon 6xx
-     * class, about half a 710; not measured). Other GPUs and an unknown name: none.
+     * The preset the launcher suggests for this GPU (a hint next to the choice, and what "Setelan disarankan" on
+     * Beranda applies: applyRecommended), or -1. B4S, 2026-12-07, from the phone runs and the testers' logs:
+     * - a small Mali (DeviceInfo.smallMali: the Helio G99/G100's G57 MC2, 10-19 fps in battle, BC textures 5-9x
+     *   their size in PanVK) and an Adreno below the 630 (the Snapdragon 720G/732G's 618 and the 6xx class, about
+     *   half a 710): Super Ringan, shadows off (Poco X6 at a 60 fps limit: +28 % against Ringan);
+     * - a bigger Mali (G610/G615/G710 and later) and an Adreno 630-729 (the 7s Gen 2's 710 holds 30 fps on
+     *   Ringan): Ringan; shadows off on a Mali (its drivers are the least tested), on otherwise;
+     * - the Adreno 730 (Snapdragon 8 Gen 1: a tester's phone throttled to 1.0-1.4 GHz): Seimbang;
+     * - Adreno 740 and newer: Kualitas.
+     * Other GPUs and an unknown name: none.
      */
     static int recommendedPreset(String gpu) {
+        if (DeviceInfo.isMali(gpu)) return DeviceInfo.smallMali(gpu) ? PRESET_SUPER_LIGHT : PRESET_LIGHT;
         final int model = DeviceInfo.adrenoModel(gpu);
-        if (model >= 600 && model < 630) return PRESET_LIGHT;
-        if (model >= 600 && model < 730) return PRESET_BALANCED;
+        if (model >= 600 && model < 630) return PRESET_SUPER_LIGHT;
+        if (model >= 630 && model < 730) return PRESET_LIGHT;
+        if (model >= 730 && model < 740) return PRESET_BALANCED;
+        if (model >= 740) return 0;
         return -1;
+    }
+
+    /** Shadows in the suggested settings (recommendedPreset's notes): off on Super Ringan and on any Mali. */
+    static boolean recommendedShadows(String gpu) {
+        return recommendedPreset(gpu) != PRESET_SUPER_LIGHT && !DeviceInfo.isMali(gpu);
+    }
+
+    /**
+     * B4S, 2026-12-07: "Setelan disarankan" (HomePage.recommendedRow), one tap for this GPU: recommendedPreset and
+     * recommendedShadows, and on every phone Kualitas tekstur Otomatis, Batas FPS 30, the game's own 30 fps mode
+     * off (it plays slow below 30), Mode aman off, low latency on, the picture at the game's size, no GSR and no
+     * frame generation. The Helio G99 tester's logs showed what costs most when set otherwise: Mode aman (every
+     * function under FEX), a 60 fps limit, the game's 30 fps mode (slow motion).
+     */
+    static void applyRecommended(Context c, String gpu) {
+        final int preset = recommendedPreset(gpu);
+        if (preset < 0) return;
+        prefs(c).edit().putInt("preset", preset).putBoolean("shadows", recommendedShadows(gpu)).putInt("tex_mem", 0)
+                .putInt("fps", FPS_SAVED_30).putBoolean("game_fps30", false).putBoolean("safe_mode", false)
+                .putBoolean("low_latency", true).putInt("display", DISPLAY_GAME).putBoolean("gsr", false)
+                .putBoolean("framegen", false).apply();
+    }
+
+    /** Whether the saved settings already are applyRecommended's (false when nothing is suggested). */
+    static boolean recommendedApplied(Context c, String gpu) {
+        final int preset = recommendedPreset(gpu);
+        if (preset < 0) return false;
+        final SharedPreferences p = prefs(c);
+        return presetChoice(c) == preset && p.getBoolean("shadows", true) == recommendedShadows(gpu)
+                && texMemChoice(c) == 0 && fpsLimitChoice(c) == 0 && !p.getBoolean("game_fps30", false)
+                && !p.getBoolean("safe_mode", false) && p.getBoolean("low_latency", true)
+                && p.getInt("display", DISPLAY_GAME) == DISPLAY_GAME && !p.getBoolean("gsr", false)
+                && !p.getBoolean("framegen", false);
     }
 
     /** The patch file in force, a name in boot/ ("" = none): the preset's, or Kustom's resolution choice. */

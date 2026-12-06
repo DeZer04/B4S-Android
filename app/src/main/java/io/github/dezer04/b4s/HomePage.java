@@ -171,6 +171,7 @@ final class HomePage {
         infoRows.removeAllViews();
         gameRow(st);
         driverRow();
+        recommendedRow();
         presetRow();
         memoryRow();
         versionRow();
@@ -224,6 +225,32 @@ final class HomePage {
         final String sub = (AppFiles.DRIVER_AUTO.equals(choice) ? "Otomatis" : "Dipilih sendiri")
                 + (gpu != null && !gpu.isEmpty() ? " · " + gpu : "");
         infoRow(R.drawable.ic_gpu, "Driver GPU", value, sub, Ui.TEXT, () -> a.openSettings(SettingsMenu.DRIVER));
+    }
+
+    /**
+     * B4S, 2026-12-07: when this GPU has suggested settings (AppFiles.recommendedPreset) that are not the saved
+     * ones, a row that lists them in a sheet and applies them in one tap (AppFiles.applyRecommended).
+     */
+    private void recommendedRow() {
+        final String gpu = AppFiles.prefs(a).getString("gpu_name", null);
+        final int preset = AppFiles.recommendedPreset(gpu);
+        if (preset < 0 || AppFiles.recommendedApplied(a, gpu)) return;
+        final boolean shadows = AppFiles.recommendedShadows(gpu);
+        final String summary = AppFiles.PRESET_NAMES[preset] + (shadows ? "" : ", tanpa bayangan") + ", 30 FPS, Mode aman mati";
+        infoRow(R.drawable.ic_performance, "Setelan disarankan", "Untuk " + gpu + ": " + summary,
+                "Setelanmu sekarang berbeda. Ketuk untuk melihat dan menerapkan.", Ui.PENDING,
+                () -> new Sheet(a, "Setelan disarankan", "Untuk " + gpu + ": paling lancar tanpa stutter.")
+                        .paragraph("\u2022 Preset " + AppFiles.PRESET_NAMES[preset] + (shadows ? ", bayangan aktif" : ", bayangan mati")
+                                + "\n\u2022 Kualitas tekstur Otomatis (hemat memori di HP yang butuh)"
+                                + "\n\u2022 Batas FPS 30, Mode 30 fps bawaan game mati (tidak slow-mo)"
+                                + "\n\u2022 Mode aman mati (kode native, jauh lebih cepat)"
+                                + "\n\u2022 Mode latensi rendah aktif, gambar seukuran game, tanpa penajam dan frame generation")
+                        .paragraph("Sebelum main: restart HP atau tutup aplikasi lain supaya RAM lega.")
+                        .action("Terapkan", null, true, false, () -> {
+                            AppFiles.applyRecommended(a, gpu);
+                            refresh();
+                        })
+                        .action("Nanti", null, false, false, null).show());
     }
 
     private void presetRow() {

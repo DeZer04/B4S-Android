@@ -74,6 +74,25 @@ final class DeviceInfo {
         return gpu != null && gpu.toLowerCase(Locale.ROOT).contains("adreno");
     }
 
+    static boolean isMali(String gpu) {
+        return gpu != null && gpu.toLowerCase(Locale.ROOT).contains("mali");
+    }
+
+    /**
+     * B4S, 2026-12-07: a small Mali, the G31-G78 parts with 1-3 cores ("Mali-G57 MC2" in the Helio G99/G100;
+     * "MC" gives the core count), or any Mali with 1-2 cores. Bigger Malis (G610/G615/G710 and later, or the
+     * older ones with 4 cores and up) are not.
+     */
+    static boolean smallMali(String gpu) {
+        if (!isMali(gpu)) return false;
+        final String g = gpu.toLowerCase(Locale.ROOT);
+        final java.util.regex.Matcher mc = java.util.regex.Pattern.compile("mc(\\d+)").matcher(g);
+        final int cores = mc.find() ? Integer.parseInt(mc.group(1)) : 0;
+        final java.util.regex.Matcher model = java.util.regex.Pattern.compile("g(\\d{2,3})").matcher(g);
+        final int number = model.find() ? Integer.parseInt(model.group(1)) : 0;
+        return (number > 0 && number < 100 && cores <= 3) || (cores > 0 && cores <= 2);
+    }
+
     /**
      * The bundled Turnip is verified on this GPU: an Adreno 6xx or 7xx (the a6xx/a7xx generations; the
      * X6's 710 is the tested one). Adreno 8xx (Mesa's young a8xx support stalled on an 830), any other GPU
