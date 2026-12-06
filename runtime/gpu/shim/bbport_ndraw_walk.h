@@ -539,7 +539,7 @@ struct Walk {
                                            std::uint32_t(ps_iro), std::uint32_t(ps_iro >> 32),
                                            ring_only ? kSlotRingOnly : 0u});
         }
-        const std::uint32_t n = e.type == 3 ? instances : 1;
+        const std::uint32_t n = e.type == 3 || e.type == 2 ? instances : 1; // §20.3: type 2, the instanced auto draw
         if (!instances_emitted || instances_value != n) {
             stream->insert(stream->end(), {0xC0002F00u, n}); // NUM_INSTANCES
             instances_emitted = true;
@@ -964,7 +964,7 @@ struct Walk {
         e.sharps_end = std::uint32_t(sharps.size());
         draws.push_back(e);
         if (stream) {
-            if (game_form && type != 0 && type != 1 && type != 3) {
+            if (game_form && type > 3) { // §20.3: types 0-3 (clears and references stay with the executor)
                 unsupported = true;
             } else {
                 Emit(e, instances);

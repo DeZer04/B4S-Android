@@ -1565,6 +1565,7 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const PreparedDraw* pre
     }
     // B4S =mesh (design doc §19.5): a native draw's path through here and its time (the "Native draw paths" line).
     struct NativeDrawTimer {
+        Rasterizer* self;
         u64 start = 0;
         BbNdraw::NativePath path = BbNdraw::PathSkipped;
         BbNdraw::NativePrepMiss miss = BbNdraw::MissNone;
@@ -1573,11 +1574,22 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const PreparedDraw* pre
             if (start) {
                 BbNdraw::CountNativeDraw(path, __rdtsc() - start, slot_layout, miss);
             }
+            if (self->native_phases) { // B4S §20.2: the identity path's parts
+                if (path == BbNdraw::PathIdentity) {
+                    BbNdraw::AddPhases(self->native_phase_ticks.data());
+                }
+                self->native_phases = false;
+            }
         }
-    } native_timer;
+    } native_timer{this};
     const bool native = ndraw_shadow && BbNdraw::InNativeDraw();
     if (native) {
         native_timer.start = __rdtsc() | 1;
+        if (BbNdraw::Phases()) {
+            native_phase_ticks.fill(0);
+            native_phases = true;
+            MarkPhase(BbNdraw::PhaseStart);
+        }
     }
     if (pipelined && !FilterDrawPasses() &&
         !BbToggle::Disabled(BbToggle::PipelinedMemoryWrites)) {
@@ -1631,7 +1643,8 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const PreparedDraw* pre
             const u32 state = prepared ? prepared->state.load(std::memory_order_acquire) : 0;
             const u64 wanted_tag = slot_pipeline && slot ? slot->tag : 0;
             native_timer.miss = !prepared                                  ? BbNdraw::MissNone
-                                : state == PreparedDraw::Pending           ? BbNdraw::MissPending
+                                : state == PreparedDraw::Pending ||
+                                          state == PreparedDraw::Claimed   ? BbNdraw::MissPending
                                 : state == PreparedDraw::Unavailable       ? BbNdraw::MissUnavailable
                                 : prepared->reg_checksum != liverpool->gfx_reg_checksum ? BbNdraw::MissChecksum
                                 : prepared->slot_tag != wanted_tag         ? BbNdraw::MissSlot
@@ -1641,6 +1654,7 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const PreparedDraw* pre
     if (!pipeline) {
         return;
     }
+    MarkPhase(BbNdraw::PhaseSelect);
     if (ndraw_shadow) {
         BbNdraw::OnPipeline(pipeline);
     }
@@ -1746,6 +1760,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
                          cb_descs[0].first, db_desc.first,
                          UiComposition::NativeViewport(viewport.xscale * 2, viewport.yscale * 2));
     }
+    MarkPhase(BbNdraw::PhaseTargets);
     const PreparedDraw* draw_prepared = bind_prepared;
     // engine: vertex and index buffers are resolved while the helper binds textures (their
     // commands are recorded after BeginRendering, as before).
@@ -1767,7 +1782,9 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
         ResetBindings(false);
         return;
     }
+    MarkPhase(BbNdraw::PhaseBind);
     const auto state = BeginRendering(pipeline);
+    MarkPhase(BbNdraw::PhaseBegin);
 
     if (!inputs_resolved) {
         ResolveVertexBuffers(pipeline, draw_prepared);
@@ -1784,6 +1801,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     if (needs_barrier) {
         runtime.FlushBarriers();
     }
+    MarkPhase(BbNdraw::PhaseInputs);
 
     // engine: screen-space (clip disabled) draws into the upscaler's output-size images.
     push_data.xscale *= target_scale[0];
@@ -1880,6 +1898,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
         pipeline->BindResources(set_writes, push_data, {image_infos.data(), image_infos.size()},
                                 {buffer_infos.data(), buffer_infos.size()}, set0);
     }
+    MarkPhase(BbNdraw::PhaseDescriptors);
     // engine: jitter geometry drawn with the scene depth, not full-screen passes (a shifted
     // full-screen quad leaves an edge column unwritten).
     draw_jitter = {};
@@ -1892,6 +1911,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
             db_desc.first, regs.num_indices <= 6 && regs.num_instances.NumInstances() <= 1);
     }
     UpdateDynamicState(pipeline, is_indexed);
+    MarkPhase(BbNdraw::PhaseDynamic);
     // B4S (BB_TBR_STATS): a new pass on the images of the open one without a clear (a depth-write
     // or stencil toggle: another depth view and layout; BB_TBR_DEPTHRW keeps them).
     if (Tbr::stats_on && scheduler.WillBeginRendering(state)) {
@@ -1965,10 +1985,12 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
         }
     }
     DebugState.IncDrawCall();
+    MarkPhase(BbNdraw::PhaseRecord);
 
     BB_SECTION(Kick);
     ResetBindings(false);
     scheduler.KickRecording();
+    MarkPhase(BbNdraw::PhaseKick);
 }
 
 void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u32 stride,
@@ -2788,9 +2810,11 @@ vk::DescriptorSet Rasterizer::AcquireSlotSet0(const GraphicsPipeline* pipeline) 
         desc_cache = std::make_unique<BbDescCache::Cache>(*desc_backend);
     }
     const auto layout = static_cast<VkDescriptorSetLayout>(pipeline->Set0Layout());
-    if (desc_cache_layouts.insert(layout).second) {
+    // B4S §20.2: consecutive draws mostly keep their pipeline: the set lookup only when the layout changes
+    if (layout != desc_cache_last_layout && desc_cache_layouts.insert(layout).second) {
         desc_cache->RegisterLayout(layout, pipeline->Set0Images(), pipeline->Set0Samplers());
     }
+    desc_cache_last_layout = layout;
     const u64 tick = scheduler.CurrentTick();
     const auto same_images = [](const auto& a, const auto& b) {
         return std::ranges::equal(a, b, [](const BbDescCache::ImageSlot& x, const BbDescCache::ImageSlot& y) {

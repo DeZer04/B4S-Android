@@ -1047,6 +1047,19 @@ void PrintBufferStats() {
 std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 size,
                                                         bool is_written, bool is_texel_buffer) {
     BB_SECTION(ObtainBuffer);
+    // B4S =mesh (docs/research/ndraw-native-design.md §20.2): §19.7's reuse first. A read-only range this native run
+    // already copied into the stream ring is bound from that copy before the in-place and GPU-write lookups: inside
+    // a run neither answer changes for such a range (it was copied because both said "stream"; the only GPU writes
+    // in a run are written bindings, and one of those ends the reuse).
+    if (stream_reuse && !is_written && size <= STREAM_THRESHOLD) [[unlikely]] {
+        const StreamReuse& memo = stream_reuse_memo[StreamReuseSlot(device_addr, size)];
+        if (memo.epoch == stream_reuse_epoch && memo.addr == device_addr && memo.size == size &&
+            memo.tick == scheduler.CurrentTick()) {
+            ++stream_reused;
+            stream_reused_bytes += size;
+            return {&stream_buffer, memo.offset};
+        }
+    }
     const bool stats = BufferStatsEnabled();
     if (stats) {
         PrintBufferStats();
@@ -1119,17 +1132,9 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
             !BbToggle::Disabled(BbToggle::DeferredStreamCopies)) {
             // B4S §19.7: inside a native run, a range copied earlier in the run (same submission: the ring keeps
             // its space until the GPU finished it) is bound from that copy.
-            StreamReuse* memo = nullptr;
-            if (stream_reuse) [[unlikely]] {
-                memo = &stream_reuse_memo[((device_addr >> 4) ^ (device_addr >> 13) ^ (u64(size) << 3)) %
-                                          stream_reuse_memo.size()];
-                if (memo->epoch == stream_reuse_epoch && memo->addr == device_addr && memo->size == size &&
-                    memo->tick == scheduler.CurrentTick()) {
-                    ++stream_reused;
-                    stream_reused_bytes += size;
-                    return {&stream_buffer, memo->offset};
-                }
-            }
+            // (hits return at the top of ObtainBuffer, §20.2; here the copy is remembered)
+            StreamReuse* memo =
+                stream_reuse ? &stream_reuse_memo[StreamReuseSlot(device_addr, size)] : nullptr;
             if (const auto offset = stream_buffer.Reserve(size, instance.UniformMinAlignment())) {
                 SmallGuestCopy({
                     .run = &RunGuestCopy,

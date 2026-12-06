@@ -30,13 +30,10 @@
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/texture_cache/texture_cache.h"
 #include "bbport_desc_cache.h"
+#include "bbport_ndraw.h" // B4S: NativePhase (design doc §20.2)
 
 namespace AmdGpu {
 struct Liverpool;
-}
-
-namespace BbNdraw {
-struct SlotDraw;
 }
 
 namespace Core {
@@ -409,6 +406,18 @@ public:
     void NativeRunEnd();
 
 private:
+    /// B4S =mesh B4S_NDRAW_PHASES (design doc §20.2): the marks of the native draw in Rasterizer::Draw.
+    std::array<u64, BbNdraw::NumPhases> native_phase_ticks{};
+    bool native_phases = false;
+    void MarkPhase(BbNdraw::NativePhase phase) {
+        if (native_phases) [[unlikely]] {
+            native_phase_ticks[phase] = BbNdraw::PhaseTicks();
+        }
+    }
+
+public:
+
+private:
     bool PrepareSlotSets(const GraphicsPipeline* pipeline);
     vk::DescriptorSet AcquireSlotSet0(const GraphicsPipeline* pipeline);
     void ForceAnisotropy(AmdGpu::Sampler& sharp, bool is_depth) const;
@@ -542,6 +551,7 @@ private:
     std::unique_ptr<BbDescCache::Backend> desc_backend;
     std::unique_ptr<BbDescCache::Cache> desc_cache; ///< GPU command thread only (no draw pipe with =m2)
     std::unordered_set<VkDescriptorSetLayout> desc_cache_layouts; ///< registered with desc_cache
+    VkDescriptorSetLayout desc_cache_last_layout = VK_NULL_HANDLE; ///< B4S §20.2: registered, checked first
     /// The previous slot draw's set 0 (Touch instead of Get when this one's is the same); cleared at each
     /// Retire (a retired set may have been reused for another key since).
     struct SlotMemo {

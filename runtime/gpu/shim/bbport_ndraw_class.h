@@ -17,19 +17,22 @@ T Rd(std::uint64_t address) {
     return v;
 }
 
-/// The classes the native front end draws (design doc §15.5, §18), decided from a top-level list entry's command
-/// before the executor runs (b4s/ndraw_stats.cpp NativeEligible). Both need an RT set, a state set and a binding
-/// whose pass has a VS object without an ES (GS pipelines are not modelled) and a PS object:
+/// The classes the native front end draws (design doc §15.5, §18, §20.3), decided from a top-level list entry's
+/// command before the executor runs (b4s/ndraw_stats.cpp NativeEligible, =mesh only). All need an RT set, a state
+/// set and a binding whose pass has a VS object without an ES (GS pipelines are not modelled) and a PS object:
 ///   Post  an auto draw (type 0) of at most 6 vertices without an index buffer (M1);
 ///   Mesh  an indexed draw (type 1) or an instanced indexed draw (type 3) with a geometry, its index buffer and the
-///         pass's InputLayout (§18).
-enum class NativeClass : std::uint8_t { None = 0, Post = 1, Mesh = 2 };
+///         pass's InputLayout (§18);
+///   Auto  an auto draw of more than 6 vertices (type 0) or an instanced auto draw (type 2), without an index
+///         buffer (§20.3: the walk models both as the executor writes them; tools/ndraw/test/test_walk.cpp checks
+///         them against it).
+enum class NativeClass : std::uint8_t { None = 0, Post = 1, Mesh = 2, Auto = 3 };
 inline NativeClass ClassOf(std::uint64_t cmd) {
     if (!cmd) {
         return NativeClass::None;
     }
     const std::uint32_t type = (Rd<std::uint32_t>(cmd) >> 16) & 0xf;
-    if (type != 0 && type != 1 && type != 3) {
+    if (type > 3) {
         return NativeClass::None;
     }
     const std::uint64_t binding = Rd<std::uint64_t>(cmd + 0x18), geometry = Rd<std::uint64_t>(cmd + 0x20);
@@ -37,7 +40,8 @@ inline NativeClass ClassOf(std::uint64_t cmd) {
         return NativeClass::None;
     }
     const std::uint64_t ib = geometry ? Rd<std::uint64_t>(geometry + 0x38) : 0;
-    if (type == 0 && (Rd<std::uint32_t>(cmd + 0x28) > 6 || ib)) {
+    const bool indexed = type == 1 || type == 3;
+    if (!indexed && ib) {
         return NativeClass::None;
     }
     const std::uint64_t pass = Rd<std::uint64_t>(binding + 8);
@@ -45,8 +49,8 @@ inline NativeClass ClassOf(std::uint64_t cmd) {
     if (!vso || Rd<std::uint64_t>(vso + 0x20) || !Rd<std::uint64_t>(pass + 0x30)) {
         return NativeClass::None;
     }
-    if (type == 0) {
-        return NativeClass::Post;
+    if (!indexed) {
+        return type == 0 && Rd<std::uint32_t>(cmd + 0x28) <= 6 ? NativeClass::Post : NativeClass::Auto;
     }
     return ib && Rd<std::uint64_t>(pass + 0x58) ? NativeClass::Mesh : NativeClass::None;
 }

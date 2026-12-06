@@ -182,6 +182,8 @@ std::atomic<u64> native_path_draws[NumNativePaths], native_path_ns[NumNativePath
     native_slot_layout_draws, slot_texture_sets[2];
 // §19.7: stream copies of the native runs: reused, their bytes, made.
 std::atomic<u64> stream_reused, stream_reused_bytes, stream_copied;
+// §20.2: the identity-path draws' parts (raw timer ticks) and how many draws were timed.
+std::atomic<u64> phase_ticks[NumPhases], phase_draws;
 // The replay of a version-4 run (GPU command thread): inside a draw, and the draw's pass for the slot layout.
 bool g_in_native;
 SlotDraw g_native_slot{};
@@ -480,6 +482,25 @@ void CountNativeDraw(NativePath path, u64 ns, bool slot_layout, NativePrepMiss m
 
 void CountSlotTextureSet(bool hit) {
     slot_texture_sets[hit ? 1 : 0].fetch_add(1, std::memory_order_relaxed);
+}
+
+bool Phases() {
+    static const bool on = Mesh() && EnvOn("B4S_NDRAW_PHASES", false);
+    return on;
+}
+
+void AddPhases(const u64* ticks) {
+    u64 previous = ticks[PhaseStart];
+    if (!previous) {
+        return;
+    }
+    for (int p = PhaseStart + 1; p < NumPhases; ++p) {
+        if (ticks[p]) {
+            phase_ticks[p].fetch_add(ticks[p] - previous, std::memory_order_relaxed);
+            previous = ticks[p];
+        }
+    }
+    phase_draws.fetch_add(1, std::memory_order_relaxed);
 }
 
 void AddStreamReuse(u64 reused, u64 bytes, u64 copied) {
@@ -900,6 +921,29 @@ void Report(double frames, double seconds) {
                     miss[MissSlot] / frames, miss[MissVerify] / frames, sets_hit / frames,
                     (sets_hit + sets_missed) / frames, stream_reused.exchange(0) / frames,
                     stream_reused_bytes.exchange(0) / frames / 1024.0, stream_copied.exchange(0) / frames);
+        if (Phases()) {
+#if defined(__aarch64__)
+            u64 frequency;
+            __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frequency));
+            const double ticks_per_us = double(frequency) / 1e6;
+#else
+            const double ticks_per_us = 1000.0; // not measured off arm64
+#endif
+            static const char* const kPhaseName[NumPhases] = {
+                "", "select", "targets", "bind", "begin", "inputs", "descriptors", "dynamic", "record", "kick"};
+            const u64 timed = phase_draws.exchange(0);
+            std::string parts;
+            double total = 0;
+            for (int p = PhaseStart + 1; p < NumPhases; ++p) {
+                const double us = timed ? double(phase_ticks[p].exchange(0)) / ticks_per_us / double(timed) : 0.0;
+                total += us;
+                char item[48];
+                std::snprintf(item, sizeof item, "%s%s %.2f", p > PhaseStart + 1 ? ", " : "", kPhaseName[p], us);
+                parts += item;
+            }
+            std::printf("Identity draw parts (B4S_NDRAW_PHASES, us per draw, %.1f draws/frame timed): %s; sum %.2f\n",
+                        timed / frames, parts.c_str(), total);
+        }
     } else if (GetMode() == Mode::Native) {
         std::printf("Native runs (B4S_NDRAW_NATIVE=%s): %.1f runs/frame, %.1f draws/frame drawn from their objects "
                     "(compared below with the rest)\n",

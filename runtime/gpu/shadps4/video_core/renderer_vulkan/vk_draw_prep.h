@@ -77,7 +77,8 @@ struct PreparedVertexInputs {
 };
 
 struct PreparedDraw {
-    enum : u32 { Pending = 0, Ready = 1, Unavailable = 2 };
+    /// B4S Claimed (design doc §20.1): a worker of a buffer with several lanes is preparing it (the others skip it).
+    enum : u32 { Pending = 0, Ready = 1, Unavailable = 2, Claimed = 3 };
     std::atomic<u32> state{Pending};
     u64 reg_checksum{};
     GraphicsPipelineKey key{};
@@ -129,12 +130,21 @@ public:
         std::vector<u32> commands;
         std::unique_ptr<PreparedDraw[]> draws;
         u32 num_draws{};
-        std::vector<std::unique_ptr<u32[]>> flat_chunks; ///< from the claiming worker
+        std::vector<std::unique_ptr<u32[]>> flat_chunks; ///< from the claiming workers
+        std::mutex flat_mutex;                           ///< B4S: lanes hand their chunks over (§20.1)
         u64 start_checksum{}, end_checksum{}; ///< set by the scanner
         AmdGpu::RegDelta delta;                ///< registers written, values at the end
         std::atomic<bool> scanned{false};
-        std::atomic<bool> claimed{false};
         std::atomic<bool> gpu_done{false};
+        /// B4S B4S_NDRAW_NATIVE=mesh (docs/research/ndraw-native-design.md §20.1): the scanner has started it
+        /// (start_checksum is set; every earlier buffer is scanned), so a worker may take it before the scan ends;
+        /// the workers that took it (up to `lanes`: each applies every packet and prepares the draws no other
+        /// worker has claimed yet, PreparedDraw::Claimed); the GPU thread's next draw in it (NextDraw), so a worker
+        /// behind it skips ahead instead of preparing draws the GPU thread has passed.
+        std::atomic<bool> started{false};
+        std::atomic<u32> claims{0};
+        u32 lanes = 1;
+        std::atomic<u32> gpu_draw{0};
     };
 
 private:
@@ -170,6 +180,13 @@ private:
     u32 current_draw = 0;
     u64 used = 0, unused = 0;
     u32 worker_count = 0; ///< fixed before the worker threads start
+    /// B4S §20.1 (B4S_NDRAW_NATIVE=mesh with the fast paths): buffers taken once their scan has started, lanes per
+    /// buffer of at least kLaneMinDraws draws (B4S_NDRAW_PREP_LANES, default 2), workers skipping draws the GPU
+    /// thread has passed. Off: the PM4 path's behaviour, unchanged. Fixed before the threads start.
+    bool early = false;
+    u32 lanes = 1;
+    static constexpr u32 kLaneMinDraws = 64;
+    std::atomic<u64> skipped_draws{0}; ///< draws a worker skipped because the GPU thread had passed them
     std::jthread scanner;
     std::vector<std::jthread> workers;
 };

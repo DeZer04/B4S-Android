@@ -249,6 +249,20 @@ int main(int argc, char** argv) {
     }
     g_refused_pass = 0;
 
+    // §20.3: an auto draw of more than 6 vertices and an instanced auto draw (type 2) are native too; one with an
+    // index buffer is not.
+    const std::uint64_t list5 = alloc(16 * 4);
+    W64(list5 + 8, command(0, binding, 0, 300)), W64(list5 + 24, command(2, binding, 0, 36));
+    W64(list5 + 40, command(0, binding, geometry_ib, 30)), W64(list5 + 56, cmds[1]);
+    g_builds.clear();
+    CHECK(run(list5, 4) == g_rsp0 + 8);
+    CHECK(g_builds.size() == 2 && g_calls.size() == 1);
+    if (g_builds.size() == 2 && g_calls.size() == 1) {
+      CHECK(g_builds[0].entries == list5 && g_builds[0].count == 2);
+      CHECK(g_calls[0].entries == list5 + 32 && g_calls[0].count == 1);
+      CHECK(g_builds[1].entries == list5 + 48 && g_builds[1].count == 1);
+    }
+
     // The CUE mirrors draws for dispatch: not modelled, the executor whole.
     gfx_mem[0x2c8 + 0xc58c] = 1;
     g_builds.clear();

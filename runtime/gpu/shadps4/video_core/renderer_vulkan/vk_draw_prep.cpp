@@ -219,6 +219,17 @@ void PrepareVertexInputs(const Shader::Info& vs, const Shader::Gcn::FetchShaderD
 DrawPreparation::DrawPreparation(PipelineCache& pipeline_cache_)
     : pipeline_cache{pipeline_cache_} {
     worker_count = DefaultWorkerCount();
+    // B4S B4S_NDRAW_NATIVE=mesh (design doc §20.1): the workers reach the native draws before the GPU thread.
+    early = worker_count != 0 && BbNdraw::Mesh() && BbNdraw::FastPaths();
+    if (early) {
+        const char* env = std::getenv("B4S_NDRAW_PREP_LANES");
+        lanes = std::clamp<u32>(env && *env ? u32(std::strtoul(env, nullptr, 10)) : 2u, 1u,
+                                std::max<u32>(worker_count, 1u));
+        std::printf("GPU: B4S_NDRAW_NATIVE=mesh: draw preparation takes a buffer once its scan starts, %u lanes per "
+                    "buffer of %u draws or more (B4S_NDRAW_PREP_LANES), workers skip draws the GPU thread passed "
+                    "(design doc §20.1)\n",
+                    lanes, kLaneMinDraws);
+    }
     if (worker_count) {
         scanner = std::jthread([this](std::stop_token stop) { ScannerLoop(stop); });
     }
@@ -252,6 +263,7 @@ std::shared_ptr<DrawPreparation::Submission> DrawPreparation::Build(
         submission->num_draws += IsDirectDraw(header->type3.opcode);
     });
     submission->draws = std::make_unique<PreparedDraw[]>(submission->num_draws);
+    submission->lanes = early && submission->num_draws >= kLaneMinDraws ? lanes : 1;
     return submission;
 }
 
@@ -318,6 +330,9 @@ const PreparedDraw* DrawPreparation::NextDraw() {
         return nullptr;
     }
     const PreparedDraw* draw = &current->draws[current_draw++];
+    if (early) { // B4S §20.1: workers behind this skip ahead
+        current->gpu_draw.store(current_draw, std::memory_order_relaxed);
+    }
     if (BbToggle::Disabled(BbToggle::DrawPreparation)) {
         return nullptr;
     }
@@ -383,6 +398,15 @@ void DrawPreparation::ScannerLoop(std::stop_token stop) {
             submission = submissions[next_seq - submissions.front()->seq];
         }
         submission->start_checksum = checksum;
+        if (early) {
+            // B4S §20.1: workers may take it now (they apply its packets themselves; the earlier buffers' deltas
+            // are complete).
+            {
+                std::scoped_lock lk{mutex};
+                submission->started.store(true, std::memory_order_release);
+            }
+            cv.notify_all();
+        }
         dirty.Clear();
         ForEachPacketNative(submission->commands, [&](const AmdGpu::PM4Header* header) {
             AmdGpu::Liverpool::ApplyGraphicsRegisterPacket(*regs, header, checksum, &dirty);
@@ -420,12 +444,14 @@ void DrawPreparation::WorkerLoop(std::stop_token stop, u32 index) {
     bool slot_set = false;
 
     // The nearest scanned buffer the GPU thread has not reached and no worker has claimed.
+    // B4S §20.1 (early): or one whose scan has started; and up to `lanes` workers take it.
     const auto claimable = [&]() -> std::shared_ptr<Submission> {
         const u64 gpu = gpu_seq.load(std::memory_order_acquire);
         for (const auto& submission : submissions) {
             if (submission->seq >= gpu && submission->seq >= tail_seq &&
-                submission->scanned.load(std::memory_order_acquire) &&
-                !submission->claimed.load(std::memory_order_relaxed)) {
+                (submission->scanned.load(std::memory_order_acquire) ||
+                 (early && submission->started.load(std::memory_order_acquire))) &&
+                submission->claims.load(std::memory_order_relaxed) < submission->lanes) {
                 return submission;
             }
         }
@@ -444,7 +470,7 @@ void DrawPreparation::WorkerLoop(std::stop_token stop, u32 index) {
             if (stop.stop_requested() || !target) {
                 return;
             }
-            target->claimed.store(true, std::memory_order_relaxed);
+            target->claims.fetch_add(1, std::memory_order_relaxed); // under the mutex
             // Buffers between this worker's state and the target: their deltas. A position
             // already collected (or past the target) restarts from the queue's tail state.
             if (position == NoPosition || position < tail_seq || position > target->seq) {
@@ -463,6 +489,8 @@ void DrawPreparation::WorkerLoop(std::stop_token stop, u32 index) {
         path.clear();
         u64 checksum = target->start_checksum;
         u32 ordinal = 0;
+        const u32 num_lanes = target->lanes;
+        u64 skipped = 0;
         arena = FlatArena{};
         slot_set = false;
         ForEachPacketNative(target->commands, [&](const AmdGpu::PM4Header* header) {
@@ -481,6 +509,23 @@ void DrawPreparation::WorkerLoop(std::stop_token stop, u32 index) {
             // A native draw's 'NDSL' is for this draw only (the GPU command thread's EndNativeDraw).
             const bool slot_layout = slot_set && BbNdraw::SlotWanted(slot);
             slot_set = false;
+            // B4S §20.1: a draw the GPU thread has passed in this buffer is skipped (its registers are applied
+            // above), so a worker behind catches up instead of preparing for nobody; with several workers on the
+            // buffer, each prepares the draws no other one has claimed (they leapfrog, and one alone covers all).
+            if (early && target->seq == gpu_seq.load(std::memory_order_acquire) &&
+                ordinal < target->gpu_draw.load(std::memory_order_relaxed)) {
+                ++skipped;
+                ++ordinal;
+                return;
+            }
+            if (num_lanes > 1 && ordinal < target->num_draws) {
+                u32 expected = PreparedDraw::Pending;
+                if (!target->draws[ordinal].state.compare_exchange_strong(expected, PreparedDraw::Claimed,
+                                                                          std::memory_order_acq_rel)) {
+                    ++ordinal;
+                    return;
+                }
+            }
             // Past the GPU thread the draws are no longer worth preparing.
             if (ordinal < target->num_draws &&
                 target->seq >= gpu_seq.load(std::memory_order_acquire)) {
@@ -524,8 +569,17 @@ void DrawPreparation::WorkerLoop(std::stop_token stop, u32 index) {
             }
             ++ordinal;
         });
-        // The arena's chunks live as long as the submission.
-        target->flat_chunks = std::move(arena.chunks);
+        // The arena's chunks live as long as the submission (B4S §20.1: each lane hands its own over).
+        {
+            std::scoped_lock lk{target->flat_mutex};
+            for (auto& chunk : arena.chunks) {
+                target->flat_chunks.push_back(std::move(chunk));
+            }
+        }
+        arena.chunks.clear();
+        if (skipped) {
+            skipped_draws.fetch_add(skipped, std::memory_order_relaxed);
+        }
         position = target->seq + 1;
     }
 }
@@ -547,6 +601,11 @@ void DrawPreparation::Count(bool was_used) {
                 "%llu scanner rebases)\n",
                 static_cast<unsigned long long>(used), static_cast<unsigned long long>(unused),
                 worker_count, static_cast<unsigned long long>(rebases));
+    if (early) { // B4S §20.1
+        std::printf("Draw preparation (B4S_NDRAW_NATIVE=mesh): buffers taken once their scan starts, %u lanes; "
+                    "%llu draws skipped by workers the GPU thread had passed\n",
+                    lanes, static_cast<unsigned long long>(skipped_draws.exchange(0)));
+    }
     used = unused = 0;
 }
 

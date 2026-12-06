@@ -1309,3 +1309,180 @@ Logs: `build/phone-logs/20261206-f17-*` and `20261206-d18-*` (not in git).
 - **Conclusion:** `=mesh` now costs the same as the PM4 path, not less (estimate was 11-12.5). The next step is
   §19.11's: let the workers reach the draws before the GPU thread does, so the 17 % "worker not there yet" draws
   (21 µs) get the identity path too.
+
+## 20. Stage 2b (2026-12-06, agent FAST): workers ahead of the GPU thread, the identity path measured, auto draws native; built, not run on the phone
+
+Starting point: §19.12 (`20261206-d18-mesh`).
+- GPU thread 14.6-14.8 µs/draw, the same as the PM4 path (14.5-15.7).
+- Identity path: 1,249 draws/frame at 13.5 µs/draw.
+- 251/frame "not prepared" at 21.3 µs/draw, all "worker not there yet".
+
+Everything below is behind `B4S_NDRAW_NATIVE=mesh`. §20.1 and the cut in §20.2 are off with `B4S_NDRAW_FAST=0`; §20.3
+is not.
+
+### 20.1 Workers reach the native draws first (task 1)
+
+Why they were late (read in `vk_draw_prep.cpp`; the cause is inferred):
+- A worker could take a buffer only once the scanner had scanned **all** of it. Meanwhile the GPU thread, which
+  starts on a buffer as soon as it is submitted, was already decoding its first draws.
+- One worker prepared a whole buffer alone. The helpers are SCHED_IDLE and mostly run on the A55 cores, so a worker
+  preparing every draw can be slower than the GPU thread's 13.5 µs.
+- A worker the GPU thread had overtaken went on preparing draws nobody would use.
+
+Now (`DrawPreparation::early`):
+- **Claimed when the scan starts.** The scanner marks a buffer `started` (with its start checksum) before it scans
+  it, and workers may take it from then on. They apply its packets themselves; they only need the earlier buffers'
+  deltas, which are complete, because the scanner works in order.
+- **Lanes.** A buffer of 64 draws or more takes up to `B4S_NDRAW_PREP_LANES` workers (default 2, at most the worker
+  count).
+  - Each of them applies every packet.
+  - Each prepares only the draws no other worker has claimed: a CAS from `Pending` to `Claimed` on
+    `PreparedDraw::state`.
+  - Two workers leapfrog through the buffer, and one alone still covers every draw.
+  - The GPU thread counts `Claimed` as "worker not there yet".
+- **Skip-ahead.** The GPU thread publishes its next draw in the buffer (`Submission::gpu_draw`, set in `NextDraw`). A
+  worker skips the draws below it, applying their registers only, so it catches up instead of preparing for nobody.
+- **Stats:** the extra line `Draw preparation (B4S_NDRAW_NATIVE=mesh): … N lanes; D draws skipped by workers the GPU
+  thread had passed`. Read it with "Native draw paths … worker not there yet".
+- Without the fast paths (the PM4 path, or `B4S_NDRAW_FAST=0`) none of this runs: one worker per scanned buffer, as
+  before.
+
+### 20.2 The identity path's 13.5 µs (task 2)
+
+**Profile.** `B4S_NDRAW_PHASES=1` (default off) prints a new line,
+`Identity draw parts (B4S_NDRAW_PHASES, us per draw, N draws/frame timed): select, targets, bind, begin, inputs,
+descriptors, dynamic, record, kick; sum`. The parts, in the order they run in `Rasterizer::Draw` and `DrawRecord`:
+
+| Part | What it covers |
+|---|---|
+| select | FilterDraw and the pipeline: the identity check |
+| targets | DrawRecord's head and `PrepareRenderState` |
+| bind | `BindResources` (buffers, textures, samplers) and `PrepareSlotSets` |
+| begin | `BeginRendering` |
+| inputs | vertex and index buffers (resolve and emit), barriers |
+| descriptors | `AcquireSlotSet0`, `Pipeline::BindResources` (push constants, set 1) |
+| dynamic | `UpdateDynamicState` |
+| record | the pass and the draw's closure |
+| kick | `ResetBindings`, `KickRecording` |
+
+- The marks are raw `cntvct_el0` reads with no conversion per mark, about 0.1-0.2 µs per draw in all, and only on
+  identity-path draws.
+- `BB_SECTIONS=1` still gives the finer inclusive breakdown (`Sections …` with the Submit line).
+- The 2026-12-02 PM4 profile (`build/perf-app-20261202-gpuprof.data`, simpleperf on this PC; percentages of the
+  GpuComm thread's samples) gives a first guess at where the time goes:
+  - `BindResources` 27.5 %, of which `BindBuffers` 15 % and `BindTextures` 10 %;
+  - `ResolveVertexBuffers` 8.5 %, `TryPreparedPipeline` 8 %, `Pipeline::BindResources` 3.3 %, `BeginRendering`
+    3.2 %, `UpdateDynamicState` 2.9 %, `EmitVertexBuffers` 2.2 %;
+  - about 19 % was the old spinning wait.
+  - The identity path no longer pays `TryPreparedPipeline`'s walk, the texture resolution (98 % from the memo) or
+    most guest copies (§19.7), but this profile is older than all three. **The phone line is what decides the next
+    cut.**
+
+**Cuts made now** (both exact, under `B4S_NDRAW_FAST`):
+- **Stream reuse checked first.** `BufferCache::ObtainBuffer` looks up §19.7's run memo before anything else: the
+  stats, the in-place branch and `IsRegionGpuModified`, a page-tracker walk per binding.
+  - Why it is exact: inside a run, a read-only range the run copied keeps both answers. The only GPU-modified marking
+    is a written binding (`SynchronizeMemory` with `is_written`), and that ends the reuse.
+  - About 14,800 reused bindings a frame skip the lookups: about -0.2 to -0.5 µs/draw (estimate).
+- **Set-0 layout registration.** `AcquireSlotSet0` registered the layout through an `unordered_set` insert on every
+  draw. It now does so only when the layout differs from the previous draw's, so about −0.05 µs.
+
+**Not done without the profile.** Reusing the whole previous binding for consecutive draws with identical user data
+was weighed. Each image would still need its validity checks and layout transition, so it saves only the buffer
+loop and the slot sets (about 1-3 µs on maybe 20-30 % of draws), and it is easy to get wrong. It waits for the
+phases line.
+
+**A lever outside the front end (not built, a phone arm).**
+- GPU breadcrumbs are on by default (`vk_breadcrumbs.cpp` `DefaultOn`): two `vkCmdWriteBufferMarkerAMD` (bottom of
+  pipe) per draw, about 3,100 per frame in battle.
+- The battle is GPU-bound (about 37 ms of Adreno work a frame), and on Turnip each marker is an event write in the
+  draw stream, replayed per bin (adreno-tbr-audit.md).
+- `BB_BREADCRUMBS=0` may give back GPU time. Inferred, never measured; the arm below measures it.
+
+### 20.3 Auto draws native (task 3, part)
+
+- `ClassOf` (`bbport_ndraw_class.h`, used only by `=mesh` and the tests) now also takes:
+  - auto draws of more than 6 vertices (type 0);
+  - instanced auto draws (type 2);
+  - both without an index buffer, as class `Auto`.
+- The walk already modelled both as the executor writes them; the game-form emission now accepts type 2 and gives it
+  `NUM_INSTANCES` like type 3.
+- Clears (type 4) and references (type 5) stay with the executor. A reference merges with the next identical entry,
+  so splitting such a pair across a run boundary would change the draw count, and a clear's state after the draw would
+  need a check at the end of each run.
+- **Offline:** `test_walk` against the game's executor now makes these entries native as well. Results:
+
+| Seed | Native draws | Native runs | Differences |
+|---|---|---|---|
+| 1 | 22,667 (was 20,821) | 5,928 (was 6,710) | 0 |
+| 2 | 22,806 (was 20,880) | 6,085 | 0 |
+| 3 (battle-like) | 14,347, every draw of every chunk | one per chunk | 0 |
+
+- `test_native` checks the run splitting with them (34 / 35 checks).
+- **On the phone:** part of the 54 "other" draws per frame become native. Native runs get longer, fewer executor runs
+  split them, and the stream reuse of §19.7 spans more draws. The "Native mesh" line counts them under "mesh".
+
+### 20.4 Expected numbers (estimates, not measured)
+
+| Change | Effect |
+|---|---|
+| §20.1 | "worker not there yet" from 251 to about 0-40/frame. Those draws move from 21.3 to about 13.5 µs, about 1.8 ms a frame, so about −1.2 µs per native draw |
+| §20.2 cuts | −0.2 to −0.6 µs/draw |
+| §20.3 | about −0.1 µs/draw (longer runs) |
+| **`=mesh` in all** | **GPU thread about 13.0-13.4 µs/draw**, against 14.5-15.7 for PM4: 10-15 % less |
+| if `B4S_NDRAW_SLOT=0` with the fast paths is cheaper (§20.5 arm 3) | a further −1 to −2 µs (inferred from §19.12: the identity draws in the slot layout cost about what prepared draws in the sequential layout cost on 2026-12-06) |
+
+- Frames stay capped by the GPU unless `BB_BREADCRUMBS=0` gives back GPU time.
+- The workers use more CPU: each extra lane applies every packet again, about 1.5 µs per draw on an A55.
+
+### 20.5 Phone test plan
+
+All runs use the dev18 defaults, `BB_FRAME_STATS=1`, Osaka battle, 3 minutes, with the libmain of §20.6.
+
+1. **`B4S_NDRAW_NATIVE=mesh`:**
+   - Native draw paths: "worker not there yet" near 0, and identity close to all the native draws.
+   - Draw preparation lines: used versus not, and draws skipped.
+   - Native mesh line: built draws/frame (with the auto draws, up from 1,500) and executor runs/frame (down from 20).
+   - GPU thread µs/draw.
+   - Screenshot.
+2. **`=mesh B4S_NDRAW_PHASES=1`:** the identity parts line. It decides the next cut.
+3. **`=mesh B4S_NDRAW_SLOT=0`:** the sequential layout with all fast paths. If its GPU thread µs/draw is lower than
+   arm 1's, `=mesh` should default to it.
+4. **`=mesh B4S_NDRAW_PREP_LANES=1`, then `=4`:** whether a second, or fourth, worker per buffer pays.
+5. **Default, no native env:** the PM4 reference.
+6. **`BB_BREADCRUMBS=0`, with `=mesh` and with the default:** GPU time. Read FPS and the frame time with the GPU busy;
+   the GPU thread µs/draw also loses the breadcrumb notes.
+7. **`=mesh B4S_NDRAW_COMPARE=1`:** the remaining executor runs (clears, references, GS and border-colour draws) match
+   100 %.
+8. **`=mesh B4S_NDRAW_FAST=0`:** baseline. Note that the auto draws of §20.3 stay native here.
+
+### 20.6 Build and files
+
+- **libmain (rn4qsla):** `~/ag/fast/out/libmain.so`, sha256 `010e16ba…deee4c`, md5 `0ee24230…9e8`
+  (NDK r28c, 0 warnings; base HEAD 3f92b97).
+- **Changed files:**
+  - `runtime/gpu/shadps4/video_core/renderer_vulkan/vk_draw_prep.{h,cpp}` (§20.1)
+  - `runtime/gpu/shadps4/video_core/renderer_vulkan/vk_rasterizer.{h,cpp}` (phases, the `Claimed` count, the layout check)
+  - `runtime/gpu/shadps4/video_core/buffer_cache/buffer_cache.{h,cpp}` (stream reuse first)
+  - `runtime/gpu/shim/bbport_ndraw.{h,cpp}` (phases, the stats line)
+  - `runtime/gpu/shim/bbport_ndraw_class.h` and `bbport_ndraw_walk.h` (§20.3)
+  - `tools/ndraw/test/test_native.cpp`
+- **Offline tests:** `tools/ndraw/test/run.sh` passed with `GAME_CODE`.
+- **Read, not tested** (they need the renderer): §20.1's claims, lanes and skip-ahead; the phases; the early memo.
+
+### 20.7 Phone results (2026-12-06, Poco X6, dev19 = libmain f4553c07, Osaka battle)
+
+Logs: `build/phone-logs/20261206-s19-mesh`, `20261206-q19-mesh` (not in git). Both runs were disturbed by other apps
+(s19: lmkd killed 10 apps and 7 restarted; q19: Telegram up to 1.7 cores, Facebook restarting), so their fps is
+not the comparison; the per-draw numbers are.
+- "worker not there yet": 251 → 62-91 draws/frame; "Draw preparation (B4S_NDRAW_NATIVE=mesh)": 2 lanes, ~34,000
+  draws skipped by workers the GPU thread had passed (per 5 s).
+- Identity path 13.5-14.0 µs/draw (1,420-1,449 draws/frame); not prepared 22-26 µs. Rasterizer::Draw over all native
+  draws 14.0-14.5 µs; GPU thread overall 14.1-14.3 µs/draw against 15.9-16.2 on the PM4 path in the same session
+  (q19-base, q19-nice): about 10 % less.
+- FPS in the undisturbed intervals: `=mesh` 27.0, PM4 27.7. The battle is GPU-bound (the PM4 GPU thread idles
+  22-23 %), and the extra lane adds CPU on the four big cores.
+- 100-185 shader/pipeline compiles in the first battle of a `=mesh` session (slot permutations are no longer stored,
+  §19.1): a hitch at the battle start.
+- Not run: `B4S_NDRAW_PHASES=1`, `SLOT=0`, `COMPARE=1`, `PREP_LANES=1/4` (the owner paused the phone tests).
+- Next: store slot pipelines with what they need to be rebuilt (removes the hitch), the lanes A/B, the phases run.

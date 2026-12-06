@@ -243,6 +243,9 @@ private:
         u64 offset = 0;
     };
     std::array<StreamReuse, 256> stream_reuse_memo{};
+    static std::size_t StreamReuseSlot(VAddr addr, u32 size) noexcept {
+        return ((addr >> 4) ^ (addr >> 13) ^ (u64(size) << 3)) % 256;
+    }
     u64 stream_reuse_epoch = 1;
     bool stream_reuse = false;
     u64 stream_reused = 0, stream_reused_bytes = 0, stream_copied_in_runs = 0;

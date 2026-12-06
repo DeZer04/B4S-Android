@@ -127,6 +127,34 @@ void CountSlotTextureSet(bool hit);
 /// §19.7: stream copies the native runs reused (and their bytes), and those they made (the GPU command thread, per
 /// submission).
 void AddStreamReuse(std::uint64_t reused, std::uint64_t bytes, std::uint64_t copied);
+
+/// §20.2 B4S_NDRAW_PHASES=1 (with =mesh): where an identity-path native draw's time goes in Rasterizer::Draw and
+/// DrawRecord, from marks taken with the generic timer's raw count (no conversion per mark).
+enum NativePhase : int {
+    PhaseStart,       ///< Rasterizer::Draw entered
+    PhaseSelect,      ///< FilterDraw, the pipeline (TryPreparedPipeline)
+    PhaseTargets,     ///< DrawRecord's head, PrepareRenderState
+    PhaseBind,        ///< BindResources (buffers, textures, samplers), PrepareSlotSets
+    PhaseBegin,       ///< BeginRendering
+    PhaseInputs,      ///< vertex and index buffers (resolve, emit), barriers
+    PhaseDescriptors, ///< set 0 (AcquireSlotSet0), Pipeline::BindResources (push constants, set 1)
+    PhaseDynamic,     ///< UpdateDynamicState
+    PhaseRecord,      ///< the pass (MarkPass, BeginRendering on the scheduler), the draw's closure
+    PhaseKick,        ///< ResetBindings, KickRecording
+    NumPhases
+};
+bool Phases();
+inline std::uint64_t PhaseTicks() {
+#if defined(__aarch64__)
+    std::uint64_t t;
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(t));
+    return t;
+#else
+    return std::uint64_t(__builtin_ia32_rdtsc());
+#endif
+}
+/// One identity-path draw's marks (0: not reached); each part is the time since the previous mark reached.
+void AddPhases(const std::uint64_t* ticks);
 /// The current draw's (after OnDraw), when it is a native draw of =m2/=mesh whose pass has not been refused; else
 /// null.
 const SlotDraw* CurrentSlotDraw();
