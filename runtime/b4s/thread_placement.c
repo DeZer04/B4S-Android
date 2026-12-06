@@ -28,7 +28,11 @@
  * listed threads (sched_setattr); Android kernels refuse it to apps (EPERM), the log says so.
  *
  * B4S, 2026-12-06: thread roles for the "CPU contention" line, and B4S_THREAD_BUDGET (below, before
- * b4s_thread_placed; docs/research/thread-budget.md). */
+ * b4s_thread_placed; docs/research/thread-budget.md).
+ *
+ * B4S, 2026-12-07 (docs/research/thread-budget.md §9): the fast cores come from b4s/cpu_cores.c (cpu_capacity
+ * when the kernel gives it, B4S_CORE_CLASS=freq: the clock only, as before), shared with the perf and memory
+ * monitors. With few fast cores (below, narrow_init) the helpers are kept off them. */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -44,10 +48,11 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "cpu_cores.h"
 #include "log.h"
 
 #define DEFAULT_THREADS "shadPS4:GpuComm,bb:VkRecorder,main,rendering"
-#define MAX_PLACED 16
+#define MAX_PLACED 48
 
 static pthread_once_t once = PTHREAD_ONCE_INIT;
 static cpu_set_t big;
@@ -55,27 +60,28 @@ static int big_count;
 static char list[512];
 static int nice_value, recheck, uclamp_min = -1;
 
-/* The listed threads seen so far, for the monitor's checks. */
+/* The listed threads seen so far, for the monitor's checks (kept on the big cores, or with few fast cores
+ * the helpers kept on the other ones). */
 enum { WAITING, PLACED, FAILED };
 static struct {
     pid_t tid;
     char name[16];
-    int state, error, placements;
+    int state, error, placements, other;
     char cpuset[48];
 } placed[MAX_PLACED];
 static int placed_count;
 static pthread_mutex_t placed_lock = PTHREAD_MUTEX_INITIALIZER;
 
-static long max_freq(int cpu) {
-    char path[96];
-    snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", cpu);
-    FILE *f = fopen(path, "r");
-    long khz = 0;
-    if (f) {
-        if (fscanf(f, "%ld", &khz) != 1) khz = 0;
-        fclose(f);
-    }
-    return khz;
+static int env_int(const char *name, int fallback) {
+    const char *v = getenv(name);
+    return v && *v ? atoi(v) : fallback;
+}
+
+/* A CPU mask of b4s/cpu_cores.c as a cpu_set_t. */
+static void mask_set(uint64_t mask, cpu_set_t *set) {
+    CPU_ZERO(set);
+    for (int c = 0; c < B4S_CORES_MAX && c < CPU_SETSIZE; ++c)
+        if (mask >> c & 1) CPU_SET(c, set);
 }
 
 /* "0-3,6" for a CPU set. */
@@ -129,6 +135,50 @@ static int cpuset_cpus(const char *group, cpu_set_t *out) {
     return 0;
 }
 
+/* B4S, 2026-12-07 (docs/research/thread-budget.md §9): few fast cores. Helio G99/G100, Snapdragon 732G/695,
+ * Dimensity 6xxx/7xxx and the like pair 2 big cores (Cortex-A76/A78) with 6 in-order A55s. The kept threads
+ * (in a Poco X6 battle, % of one of its big cores: GPU command processor 74, the game's main thread 46, the
+ * Vulkan recorder 46: 1.66 cores, more on slower big cores) about fill two such cores; the helpers the scheduler
+ * may put next to them (guest copies 2x 16, job threads 4x 13, sound 22, draw preparation 4x 11-12, render
+ * workers 2x 7-8: ~1.7 cores) then queue there too. With at most 2 fast cores and the slowest cluster
+ * efficiency-class (at most B4S_BUDGET_SLOW_MHZ, default 2200, MHz: not the 8 Elite's 3.5 GHz cores), the
+ * threads named in B4S_NARROW_OTHER (default below; "none": off) are kept on the cores that are not fast, the
+ * same way as the kept ones (within the cpuset, placed again every second, logged once per change);
+ * B4S_NARROW_PLACE=0 turns that off. Either way the guest-copy and draw-preparation pools get the size the
+ * unpinned CPUs give them (BB_COPY_THREADS = CPUs/4, BB_PREP_WORKERS = CPUs/2: 2 and 4 on 8 cores) unless set,
+ * or sized by B4S_THREAD_BUDGET=1: they size themselves from their creating thread's affinity, 2 CPUs on a
+ * kept thread. 3 fast cores or more: unchanged. */
+#define NARROW_OTHER "bb:Copy*,bb:DrawPrep*,bb:DrawScan,JobThread,AudioOutThread,renderingSub"
+static int narrow;
+static cpu_set_t others;
+static char other_list[256];
+static void pool_default(const char *var, const char *budget_var, int fallback, char *text, size_t size);
+
+static void narrow_init(const B4sCores *cores) {
+    const long slow_limit_khz = (long)env_int("B4S_BUDGET_SLOW_MHZ", 2200) * 1000;
+    if (cores->fast_count > 2 || !cores->slow_count || !cores->slow_khz || cores->slow_khz > slow_limit_khz) return;
+    const char *names = getenv("B4S_NARROW_OTHER");
+    snprintf(other_list, sizeof other_list, "%s", names && *names ? names : NARROW_OTHER);
+    narrow = env_int("B4S_NARROW_PLACE", 1) != 0 && strcmp(other_list, "none") != 0;
+    mask_set(cores->others, &others);
+    char pools[160] = "pools sized by B4S_THREAD_BUDGET", others_text[64];
+    const char *budget = getenv("B4S_THREAD_BUDGET");
+    if (!(budget && budget[0] == '1')) {
+        char copy[48], prep[48];
+        const int cpus = cores->count;
+        pool_default("BB_COPY_THREADS", NULL, cpus / 4 < 1 ? 1 : cpus / 4 > 4 ? 4 : cpus / 4, copy, sizeof copy);
+        pool_default("BB_PREP_WORKERS", NULL, cpus / 2 < 1 ? 1 : cpus / 2 > 8 ? 8 : cpus / 2, prep, sizeof prep);
+        snprintf(pools, sizeof pools, "pools as on %d unpinned CPUs: %s, %s", cpus, copy, prep);
+    }
+    format_cpus(&others, others_text, sizeof others_text);
+    if (narrow)
+        LOG_INFO("threads", "few fast cores (%d; the slowest at %ld MHz): kept on the other cores (cpus %s): %s "
+                 "(B4S_NARROW_PLACE=0: off); %s", cores->fast_count, cores->slow_khz / 1000, others_text, other_list, pools);
+    else
+        LOG_INFO("threads", "few fast cores (%d; the slowest at %ld MHz): helpers left to the scheduler (B4S_NARROW_PLACE=0 "
+                 "or B4S_NARROW_OTHER=none); %s", cores->fast_count, cores->slow_khz / 1000, pools);
+}
+
 static void init(void) {
     const char *nice_env = getenv("B4S_BIG_NICE");
     nice_value = nice_env ? atoi(nice_env) : 0;
@@ -142,28 +192,19 @@ static void init(void) {
     const char *env = getenv("B4S_BIG_THREADS");
     snprintf(list, sizeof list, "%s", env ? env : DEFAULT_THREADS);
     if (!strcmp(list, "none")) return;
-    const int cpus = (int)sysconf(_SC_NPROCESSORS_CONF);
-    long top = 0, low = 0;
-    for (int c = 0; c < cpus && c < CPU_SETSIZE; ++c) {
-        const long khz = max_freq(c);
-        if (khz > top) top = khz;
-        if (khz && (!low || khz < low)) low = khz;
-    }
-    if (!top || top == low) return; /* one cluster (or unknown): nothing to choose */
-    /* The fast cores: within 85 % of the fastest, so a prime core and the big ones together
-     * (Poco X7 Pro: 3.25 + 3x 3.0 GHz; Poco X6: 4x 2.4 GHz, not the 1.96 GHz ones). */
-    CPU_ZERO(&big);
-    for (int c = 0; c < cpus && c < CPU_SETSIZE; ++c)
-        if (max_freq(c) * 100 >= top * 85) {
-            CPU_SET(c, &big);
-            ++big_count;
-        }
+    const B4sCores *cores = b4s_cores();
+    if (cores->uniform) return; /* one class (or unknown): nothing to choose */
+    /* The fast cores: within 85 % of the largest (b4s/cpu_cores.c), so a prime core and the big ones together
+     * (Poco X7 Pro: 3.25 + 3x 3.0 GHz; Poco X6: 4x 2.4 GHz, not the 1.96 GHz ones; Helio G99: the 2 A76s). */
+    mask_set(cores->fast, &big);
+    big_count = cores->fast_count;
     char cpus_text[64], group[48];
     format_cpus(&big, cpus_text, sizeof cpus_text);
     thread_cpuset(gettid(), group, sizeof group);
-    LOG_INFO("threads", "fast cores: %d (cpus %s, fastest %ld MHz); kept on them: %s; process cpuset %s%s",
-             big_count, cpus_text, top / 1000, list, group[0] ? group : "(unreadable)",
-             recheck ? "" : " (B4S_PLACE_RECHECK=0: placed once)");
+    LOG_INFO("threads", "fast cores: %d (cpus %s, fastest %ld MHz, by %s); kept on them: %s; process cpuset %s%s",
+             big_count, cpus_text, cores->fast_khz / 1000, cores->by_capacity ? "cpu_capacity" : "cpuinfo_max_freq", list,
+             group[0] ? group : "(unreadable)", recheck ? "" : " (B4S_PLACE_RECHECK=0: placed once)");
+    narrow_init(cores);
 }
 
 static int listed_in(const char *p, const char *name) {
@@ -204,12 +245,14 @@ static void ask_uclamp(int index) {
 #endif
 }
 
-/* Keeps placed[index] on the big cores its cpuset allows; logs only changes. placed_lock held. */
+/* Keeps placed[index] on the big cores (a helper with few fast cores: on the other ones) its cpuset allows;
+ * logs only changes. placed_lock held. */
 static void place(int index) {
     const pid_t tid = placed[index].tid;
     const char *name = placed[index].name;
+    const char *where = placed[index].other ? "the other cores" : "the big cores";
     char group[48], allowed_text[64], want_text[64];
-    cpu_set_t want = big, allowed;
+    cpu_set_t want = placed[index].other ? others : big, allowed;
     thread_cpuset(tid, group, sizeof group);
     const int have_allowed = group[0] && cpuset_cpus(group, &allowed) == 0;
     if (have_allowed) CPU_AND(&want, &want, &allowed);
@@ -220,7 +263,7 @@ static void place(int index) {
     snprintf(placed[index].cpuset, sizeof placed[index].cpuset, "%s", group);
     if (CPU_COUNT(&want) == 0) { /* the cpuset has no big core now (background): wait */
         if (placed[index].state != WAITING || moved)
-            LOG_INFO("threads", "'%s' waits for the big cores: cpuset %s allows cpus %s", name,
+            LOG_INFO("threads", "'%s' waits for %s: cpuset %s allows cpus %s", name, where,
                      group[0] ? group : "(unreadable)", allowed_text);
         placed[index].state = WAITING;
         return;
@@ -232,20 +275,20 @@ static void place(int index) {
     if (sched_setaffinity(tid, sizeof want, &want) == 0) {
         ++placed[index].placements;
         if (placed[index].placements == 1 || placed[index].state != PLACED || moved)
-            LOG_INFO("threads", "'%s' kept on the big cores (cpus %s, cpuset %s)%s", name, want_text,
+            LOG_INFO("threads", "'%s' kept on %s (cpus %s, cpuset %s)%s", name, where, want_text,
                      group[0] ? group : "(unreadable)", placed[index].placements > 1 ? ", again" : "");
         else if (placed[index].placements <= 8 || placed[index].placements % 64 == 0)
             LOG_INFO("threads", "'%s' placed again (%d times; its affinity was reset, cpuset %s)", name,
                      placed[index].placements, group[0] ? group : "(unreadable)");
         placed[index].state = PLACED;
         placed[index].error = 0;
-        if (placed[index].placements == 1 && uclamp_min >= 0) ask_uclamp(index);
+        if (placed[index].placements == 1 && uclamp_min >= 0 && !placed[index].other) ask_uclamp(index);
         return;
     }
     const int error = errno;
     if (placed[index].state != FAILED || placed[index].error != error || moved)
-        LOG_INFO("threads", "'%s' not kept on the big cores: sched_setaffinity(%s): %s (cpuset %s allows cpus %s)%s",
-                 name, want_text, strerror(error), group[0] ? group : "(unreadable)", allowed_text,
+        LOG_INFO("threads", "'%s' not kept on %s: sched_setaffinity(%s): %s (cpuset %s allows cpus %s)%s",
+                 name, where, want_text, strerror(error), group[0] ? group : "(unreadable)", allowed_text,
                  recheck ? "; tried again every second" : "");
     placed[index].state = FAILED;
     placed[index].error = error;
@@ -269,8 +312,9 @@ void b4s_perf_thread(int32_t tid); /* b4s/perf_android.c: the ADPF hint session'
  *    threads such as bb:Uffd). Threads that never call it (Java, binder, Android's audio, the feeders unnamed) are
  *    "unnamed" (looked up by their Linux name in the lists above, else unnamed).
  *
- * B4S_THREAD_BUDGET=1 (default off) acts on the roles, sized from the cores read at start (cpuinfo_max_freq; fast:
- * within 85 % of the fastest, as above; slow: the slowest cluster):
+ * B4S_THREAD_BUDGET=1 (default off) acts on the roles, sized from the cores read at start (b4s/cpu_cores.c since
+ * 2026-12-07: cpu_capacity, else cpuinfo_max_freq; fast: within 85 % of the largest, as above; slow: the slowest
+ * cluster):
  *  - GPU path at nice B4S_BUDGET_NICE_GPU (default -8, Android's URGENT_DISPLAY; the app's threads inherit -4,
  *    SDLThread's THREAD_PRIORITY_DISPLAY), and kept on the fast cores like B4S_BIG_THREADS;
  *  - game main at nice B4S_BUDGET_NICE_MAIN (default 0: unchanged), on the fast cores as before;
@@ -365,19 +409,15 @@ static cpu_set_t fast_set, slow_set;
 static char prep_text[64], copy_text[64];
 static _Atomic int applied_nice[ROLE_COUNT], refused_nice, slow_ok, slow_refused, slow_error;
 
-static int env_int(const char *name, int fallback) {
-    const char *v = getenv(name);
-    return v && *v ? atoi(v) : fallback;
-}
-
-/* A pool's size for the tight plan: its own variable wins; else the budget's value goes into the environment. */
+/* A pool's size for the tight plan (or few fast cores: budget_var NULL): its own variable wins; else the budget's
+ * value goes into the environment. */
 static void pool_default(const char *var, const char *budget_var, int fallback, char *text, size_t size) {
     const char *own = getenv(var);
     if (own && *own) {
         snprintf(text, size, "%s=%s (set)", var, own);
         return;
     }
-    const int value = env_int(budget_var, fallback);
+    const int value = budget_var ? env_int(budget_var, fallback) : fallback;
     if (value < 0) {
         snprintf(text, size, "%s: the pool's default", var);
         return;
@@ -395,37 +435,25 @@ static void budget_init(void) {
     nice_gpu = env_int("B4S_BUDGET_NICE_GPU", -8);
     nice_main = env_int("B4S_BUDGET_NICE_MAIN", 0);
     nice_bg = env_int("B4S_BUDGET_NICE_BG", 10);
-    /* The cores, as init() reads them; the slow ones are the slowest cluster. */
-    cpu_total = (int)sysconf(_SC_NPROCESSORS_CONF);
-    long top = 0, low = 0;
-    for (int c = 0; c < cpu_total && c < CPU_SETSIZE; ++c) {
-        const long khz = max_freq(c);
-        if (khz > top) top = khz;
-        if (khz && (!low || khz < low)) low = khz;
-    }
-    CPU_ZERO(&fast_set);
-    CPU_ZERO(&slow_set);
-    for (int c = 0; top && c < cpu_total && c < CPU_SETSIZE; ++c) {
-        const long khz = max_freq(c);
-        if (khz * 100 >= top * 85) {
-            CPU_SET(c, &fast_set);
-            ++fast_count;
-        } else if (khz == low) {
-            CPU_SET(c, &slow_set);
-            ++slow_count;
-        }
-    }
-    fast_khz = top;
-    slow_khz = slow_count ? low : 0;
+    /* The cores, as init() has them (b4s/cpu_cores.c); the slow ones are the slowest cluster. */
+    const B4sCores *cores = b4s_cores();
+    cpu_total = cores->count;
+    mask_set(cores->fast, &fast_set);
+    mask_set(cores->slow, &slow_set);
+    fast_count = cores->fast_count;
+    slow_count = cores->slow_count;
+    fast_khz = cores->fast_khz;
+    slow_khz = cores->slow_khz;
     const long slow_limit_khz = (long)env_int("B4S_BUDGET_SLOW_MHZ", 2200) * 1000;
     budget_tight = fast_count > 0 && fast_count <= 4 && slow_count > 0 && slow_khz <= slow_limit_khz;
     char fast_text[64], slow_text[64];
     format_cpus(&fast_set, fast_text, sizeof fast_text);
     format_cpus(&slow_set, slow_text, sizeof slow_text);
     if (!budget_on) {
-        LOG_INFO("threads", "thread budget off (B4S_THREAD_BUDGET=1: docs/research/thread-budget.md); %d cores: fast %d "
-                 "(cpus %s, %ld MHz), slow %d (cpus %s, %ld MHz)",
-                 cpu_total, fast_count, fast_text, fast_khz / 1000, slow_count, slow_text, slow_khz / 1000);
+        LOG_INFO("threads", "thread budget off (B4S_THREAD_BUDGET=1: docs/research/thread-budget.md); %d cores by %s: fast "
+                 "%d (cpus %s, %ld MHz), slow %d (cpus %s, %ld MHz)",
+                 cpu_total, cores->by_capacity ? "cpu_capacity" : "cpuinfo_max_freq", fast_count, fast_text,
+                 fast_khz / 1000, slow_count, slow_text, slow_khz / 1000);
         return;
     }
     if (budget_tight) {
@@ -446,10 +474,17 @@ static void budget_init(void) {
              nice_main ? (nice_main < 0 ? "raised" : "lowered") : "unchanged", audio_list, nice_audio, prep_text,
              copy_text, bg_list, nice_bg);
     if (nice_main) LOG_INFO("threads", "thread budget: game main at nice %d (B4S_BUDGET_NICE_MAIN)", nice_main);
+    if (narrow)
+        LOG_INFO("threads", "thread budget with few fast cores: only the kept threads (%s) on the fast cores; the GPU path's "
+                 "others keep their nice value, those in B4S_NARROW_OTHER go to the other cores", list);
 }
 
-/* SDL_main (b4s/app_android.c), before the loader starts the GPU: the pools read their sizes once, at creation. */
-void b4s_thread_budget_init(void) { pthread_once(&budget_once, budget_init); }
+/* SDL_main (b4s/app_android.c), before the loader starts the GPU: the pools read their sizes once, at creation
+ * (the budget's when tight; with few fast cores, init's). */
+void b4s_thread_budget_init(void) {
+    pthread_once(&once, init);
+    pthread_once(&budget_once, budget_init);
+}
 
 /* The calling thread's budget: its nice value, and the slow cores for background threads. */
 static void budget_apply(const char *name, int role) {
@@ -477,19 +512,25 @@ static void budget_apply(const char *name, int role) {
 
 /* Once, 20 s after the monitor started: what the budget did. */
 static void budget_report(void) {
-    int fast_ok = 0, fast_failed = 0, fast_waiting = 0;
+    int fast_ok = 0, fast_failed = 0, fast_waiting = 0, other_ok = 0, other_failed = 0;
     pthread_mutex_lock(&placed_lock);
     for (int i = 0; i < placed_count; ++i) {
-        if (placed[i].state == PLACED) ++fast_ok;
+        if (placed[i].other) {
+            if (placed[i].state == PLACED) ++other_ok;
+            else ++other_failed;
+        } else if (placed[i].state == PLACED) ++fast_ok;
         else if (placed[i].state == WAITING) ++fast_waiting;
         else ++fast_failed;
     }
     pthread_mutex_unlock(&placed_lock);
+    char other_text[64] = "";
+    if (narrow) snprintf(other_text, sizeof other_text, "; helpers on the other cores %d kept, %d not", other_ok, other_failed);
     LOG_INFO("threads", "thread budget applied: nice %d on %d GPU-path threads, %d on %d background threads%s (%d "
-             "refused); fast-core placement %d kept, %d refused, %d waiting (GPU path and B4S_BIG_THREADS); slow cores "
+             "refused); fast-core placement %d kept, %d refused, %d waiting (%s)%s; slow cores "
              "for background %d, refused %d%s%s; %s, %s",
              nice_gpu, atomic_load(&applied_nice[ROLE_GPU]), nice_bg, atomic_load(&applied_nice[ROLE_BACKGROUND]),
              nice_main ? ", main changed" : "", atomic_load(&refused_nice), fast_ok, fast_failed, fast_waiting,
+             narrow ? "B4S_BIG_THREADS" : "GPU path and B4S_BIG_THREADS", other_text,
              atomic_load(&slow_ok), atomic_load(&slow_refused), atomic_load(&slow_refused) ? ": " : "",
              atomic_load(&slow_refused) ? strerror(slow_error) : "", prep_text, copy_text);
 }
@@ -545,8 +586,13 @@ void b4s_thread_placed(const char *name) {
     if (name) audio_priority(name, role);
     if (name) crit_priority(name);
     if (name && budget_on) budget_apply(name, role); /* after B4S_CRIT_NICE: the budget's value wins */
-    if (!big_count || !name || !(listed_in(list, name) || (budget_on && role == ROLE_GPU))) return;
-    b4s_perf_thread((int32_t)gettid());
+    if (!big_count || !name) return;
+    /* With few fast cores only the kept list goes on them (not the budget's whole GPU path), and the helpers
+     * named in B4S_NARROW_OTHER on the other cores (narrow_init). */
+    const int keep = listed_in(list, name) || (budget_on && role == ROLE_GPU && !narrow);
+    const int other = !keep && narrow && listed_in(other_list, name);
+    if (!keep && !other) return;
+    if (keep) b4s_perf_thread((int32_t)gettid());
     pthread_mutex_lock(&placed_lock);
     int index = -1;
     for (int i = 0; i < placed_count; ++i)
@@ -561,10 +607,12 @@ void b4s_thread_placed(const char *name) {
     }
     if (index >= 0) {
         snprintf(placed[index].name, sizeof placed[index].name, "%s", name);
+        if (placed[index].other != other) placed[index].state = FAILED; /* renamed into the other list: place anew */
+        placed[index].other = other;
         place(index);
     }
     pthread_mutex_unlock(&placed_lock);
-    if (nice_value && setpriority(PRIO_PROCESS, (id_t)gettid(), nice_value) == 0)
+    if (keep && nice_value && setpriority(PRIO_PROCESS, (id_t)gettid(), nice_value) == 0)
         LOG_INFO("threads", "'%s' at nice %d", name, nice_value);
 }
 

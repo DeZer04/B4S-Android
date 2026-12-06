@@ -303,3 +303,106 @@ The defaults change only after a longer play session (performance-plan.md rules)
     `740133591b7cf4799cf9bbb3b80862a1`, 0 warnings.
   - Copied to `build/threads/libmain.so`. It is built from the shared tree, so it includes the other agents' applied
     changes as of 23:12.
+
+## 9. Core classes by `cpu_capacity`, and few fast cores (2026-12-07, agent CORECLASS, offline)
+
+**The problem (verified in a tester's `game.log`, Infinix X6837, Helio G99 / MT6789: 2x Cortex-A76 at 2.2 GHz, 6x A55
+at 2.0 GHz).** The log said `8 cores: fast 8 (cpus 0-7, 2200 MHz), slow 0` and `fast cores: 8 (cpus 0-7, ...)`. The
+fast-core rule takes `cpuinfo_max_freq` within 85 % of the fastest, and 2.0/2.2 GHz is 91 %. So the in-order A55s
+counted as fast, and the kept threads could run anywhere: nothing was placed. The Helio G85/G88/G96/G100, the
+Dimensity 700 and the Snapdragon 4 Gen 2 have the same shape. The Snapdragon 732G (1.8/2.3 GHz = 78 %) and the X6
+(1.96/2.4 GHz = 82 %) pass the rule only by their clocks.
+
+**Core classes (`runtime/b4s/cpu_cores.c`, one helper for every caller).**
+- The measure is `/sys/devices/system/cpu/cpuN/cpu_capacity`: the scheduler's per-core performance, work per clock
+  times the top clock, 1024 for the largest core.
+- It is used when it can be read for every CPU and the values are not all equal. Otherwise the code falls back to
+  `cpuinfo_max_freq`, as before.
+- Fast cores are those within 85 % of the largest. Slow cores are the slowest cluster.
+- `B4S_CORE_CLASS=freq` uses the clock only, as before 2026-12-07. The default is `capacity`.
+- The callers are the placement and the budget (`thread_placement.c`), the cluster whose clock the perf monitor logs
+  (`perf_android.c`), and the `CPUs busy` big/little split and the headroom helper's cores (`mem_pressure.c`). Their
+  logs now agree.
+- One line at start gives the source, the capacities and the clocks per run of CPUs, and the sets:
+  `cores: 8, classified by cpu_capacity: cpu_capacity cpus 0-5 448, 6-7 1024; top clock cpus 0-5 2000, 6-7 2200 MHz;
+  fast (within 85 % of the largest) 2: cpus 6-7; slow (the slowest cluster) 6: cpus 0-5`.
+- Other files that read `cpuinfo_max_freq` already pick the right sets on these phones, because they look for the
+  highest or the lowest clock rather than the 85 % rule. They are left as they are: `pkgfs.c core_set`, the warm-up
+  workers, and nDraw's `PlaceHelper`.
+
+**The Poco X6 places exactly as before (reasoned, and checked on fake trees).**
+- Without `cpu_capacity`, or with all values equal: the clock decides, so cpus 4-7, as before.
+- With `cpu_capacity`: an A55's work per clock is below an A78's, so its capacity is at most 1958/2400 = 82 % of the
+  largest, and cpus 4-7 again.
+- It has 4 fast cores, so the few-fast-cores plan below does not apply and no pool size is set.
+
+**Few fast cores (`thread_placement.c`, `narrow_init`).** This applies with at most 2 fast cores when the slowest
+cluster is efficiency-class (at most `B4S_BUDGET_SLOW_MHZ`, default 2200, MHz).
+- The kept list stays as it is (`B4S_BIG_THREADS`, default `shadPS4:GpuComm,bb:VkRecorder,main,rendering`) on the two
+  fast cores. `main` is the loader's thread that runs the game's main (Linux name `SDLThread`, 46 %). `rendering` is
+  the game's render thread, matched by its exact name (~0.7 %); `renderingSub` is not matched.
+- The helpers in `B4S_NARROW_OTHER` (default `bb:Copy*,bb:DrawPrep*,bb:DrawScan,JobThread,AudioOutThread,renderingSub`)
+  are kept on the cores that are not fast (cpus 0-5 on the G99). They are placed the same way as the kept threads:
+  within the cpuset, again every second, with a log line per change.
+- With `B4S_THREAD_BUDGET=1`, only the kept list goes onto the fast cores, not the budget's whole GPU path.
+- Either way, `BB_COPY_THREADS` and `BB_PREP_WORKERS` are set to the sizes the pools get from all CPUs (2 and 4 on 8
+  cores), unless they are already set or the budget sizes them. Each pool sizes itself from the affinity of the thread
+  that creates it, and a kept thread now has only 2 CPUs: that would give 1 copy thread and 1 worker.
+- `B4S_NARROW_PLACE=0` turns off the helpers' placement but keeps the pool sizes, so an A/B compares the placement
+  only.
+- Phones with 3 or more fast cores are unchanged. So is the 8 Elite: it has 2 fast cores, but the other 6 run at
+  3.5 GHz.
+
+**Why this split (from the X6 battle's `threads.txt`, % of one A78).**
+- The three heavy render-path threads (GpuComm 74, SDLThread 46, VkRecorder 46) need 1.66 X6 big cores.
+- On the G99's A76s (lower IPC, 2.2 instead of 2.4 GHz) that is roughly 2 cores at the X6's frame rate. They fill
+  both A76s, and none of them can run on an A55: in order at 2.0 GHz, an A55 is ~2.5-3x slower, so GpuComm alone
+  would need about two of them.
+- The helpers add ~1.7 X6 cores: copies 2x 16, jobs 4x 13, sound 22, draw preparation 4x 11-12, render workers
+  2x 7-8. On the A55s that is ~4.5-5 of the 6 cores. Left free, they queue in front of the heavy threads on the two
+  A76s.
+- The scheduler's own placement goes by utilisation. A heavy thread that slept on a label wakes with a decayed
+  utilisation and can run on an A55 until it ramps up again. Keeping it on the A76s removes that.
+
+**Expected effect (inferred; nothing has run on a G99).**
+- The kept threads stop running on the A55s after a sleep, and the helpers stop taking A76 time. Frame pacing in
+  CPU-bound phases should improve, and so might a few % of fps.
+- **This is not the main cause of the tester's stutter.** The dev27 log (native on) shows ~545 major page faults/s
+  in battle (the X6: 0.5/s), ~6 GB of 7.7 GB swap used, and ~750 MB available.
+  - Each major fault blocks the faulting thread for a storage or zram read, on whatever core it runs.
+  - With native code on, `librecomp.so` (~111 MB of code) adds pages that reclaim evicts and that fault back in.
+    This fits "more stutter with native on" better than placement does (inferred). The `Memory split` and `Reclaim`
+    lines should tell whether the faults are file pages (code, game data) or swap.
+- **Risks:**
+  - The job threads on the A55s lengthen main's waits for its jobs (fork-join). The arm without them checks that.
+  - The copies on the A55s may hold GpuComm's fences longer (`blocked: copy threads` in `Frame stats`).
+  - The vendor may refuse `sched_setaffinity` (HyperOS does). The log then says `not kept on ...: Operation not
+    permitted` and nothing changes.
+- If the G99's kernel gives no `cpu_capacity`, or gives all 1024, the `cores:` line says so and the behaviour is as
+  before. A follow-up would classify by MIDR (`CPU part` 0xd05 = A55).
+- **Known gap:** phones with 1 fast core next to a middle cluster (Snapdragon 870 and 8 Gen 1, Tensor G3) keep all
+  kept threads on that one core, as before. The helpers do move off it.
+
+**A/B through `env.txt` (the defaults need no line):**
+```
+B4S_CORE_CLASS=freq            # as before: on the G99 all 8 cores fast, nothing placed
+B4S_NARROW_PLACE=0             # capacity classes, kept threads on the A76s, helpers left to the scheduler
+B4S_NARROW_OTHER=bb:Copy*,bb:DrawPrep*,bb:DrawScan,AudioOutThread,renderingSub   # job threads left free
+```
+Read in `game.log`:
+- the `cores:`, `fast cores:` and `few fast cores` lines, and per thread `kept on the big/other cores` or
+  `not kept`;
+- `CPU contention ... by role`, and `CPUs busy: big x of 2, little y of 6`;
+- `Frame stats`;
+- the memory lines alongside.
+
+**Host test (measured on rn4qsla, x86-64):** `tools/bench/core_class_test.sh` builds `cpu_cores.c` and
+`thread_placement.c` against fake sysfs trees. Threads named like the game's register and report their CPUs. 13
+cases cover the X6 (with and without capacities, both switches), the G99 (capacity, placement on/off, freq, no
+capacity), the 732G (both sources), an all-equal 8-core phone and the 8 Elite. Result: `PASSED: 0 of 13 cases
+failed`, 16 checks each. `tools/bench/game_speed_test.sh` now links `cpu_cores.c` and still passes.
+
+**Build:** rn4qsla, the shared tree under the build lock (HEAD 035c010's runtime plus this change; every swapped file
+restored and the added ones removed). libmain md5 `8af63c28852e45a6065d1a645d064d23`, sha256
+`91a883a1df8eb4302de461546b2c3e87398f9ce812acd75e239e911bf20f38fd`, 0 warnings. It is copied to
+`build/coreclass/libmain.so` and is in the dev28 APK.

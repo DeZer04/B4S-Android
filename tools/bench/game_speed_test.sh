@@ -8,8 +8,9 @@ set -euo pipefail
 SRC=${SRC:-$(cd "$(dirname "$0")/../.." && pwd)}
 OUT=${OUT:-$(mktemp -d)}
 CC=${CC:-cc}
-"$CC" -O1 -Wall -Wextra -Wno-unused-parameter -pthread -I"$SRC/runtime/pcport" \
-  -DPERF_C="\"$SRC/runtime/b4s/perf_android.c\"" "$SRC/tools/bench/game_speed_test.c" -o "$OUT/game_speed_test" -ldl -lm
+"$CC" -O1 -Wall -Wextra -Wno-unused-parameter -pthread -I"$SRC/runtime/pcport" -I"$SRC/runtime/b4s" \
+  -DPERF_C="\"$SRC/runtime/b4s/perf_android.c\"" "$SRC/tools/bench/game_speed_test.c" "$SRC/runtime/b4s/cpu_cores.c" \
+  -o "$OUT/game_speed_test" -ldl -lm
 export B4S_SPEED_SAMPLED=1 B4S_ADPF=0
 status=0
 for scenario in fast30 slow30 cap60 tooslow; do

@@ -53,6 +53,7 @@ target_link_libraries(fexcore INTERFACE
 add_library(b4s_core STATIC
   b4s/cpu_fex.cpp b4s/host_call.S b4s/compat_posix.c b4s/log_android.c b4s/thread_placement.c
   b4s/perf_android.c b4s/label_wait.c b4s/mem_pressure.c # memory pressure stats, B4S_MEM_HEADROOM_MB (docs/research/battle-stutter.md)
+  b4s/cpu_cores.c # the core classes (cpu_capacity, else the clock) for the placement and the monitors (thread-budget.md §9)
   b4s/recomp_bridge.cpp b4s/recomp_bridge.S # static recompilation: B4S_RECOMP (docs/research/recomp-bridge.md)
   b4s/ndraw_stats.cpp # B4S_NDRAW_STATS (docs/research/ndraw-native-feasibility.md, Phase 1)
   b4s/diag_22690.cpp # B4S_DIAG_22690: near-miss telemetry for the all7d crash (LIFT, 2026-12-03)

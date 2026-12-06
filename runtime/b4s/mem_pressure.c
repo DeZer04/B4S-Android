@@ -60,6 +60,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "cpu_cores.h"
 #include "log.h"
 
 /* Guest file reads so far (pcport/runtime_file.c); absent in builds without the PC runtime. */
@@ -233,25 +234,18 @@ static int scan_tasks(double *wait_sum, double *run_sum, Task top[3], uint64_t t
     return counted;
 }
 
-/* /proc/stat: busy and total ticks of the big and the little cores (big: cpuinfo_max_freq at the top). */
+/* /proc/stat: busy and total ticks of the big and the little cores (big: the fast cores of b4s/cpu_cores.c, as the
+ * thread placement has them: cpu_capacity, else cpuinfo_max_freq, within 85 % of the largest; the X6: cpu4-7 at
+ * 2.4 GHz, not cpu0-3 at 1.96; the Helio G99: the two A76s, cpu6-7). */
 static int big_mask_ready;
 static unsigned long long big_mask;
 static int cpu_count;
 static void init_big_mask(void) {
     if (big_mask_ready) return;
     big_mask_ready = 1;
-    cpu_count = (int)sysconf(_SC_NPROCESSORS_CONF);
-    if (cpu_count > 64) cpu_count = 64;
-    long khz[64] = {0}, top = 0;
-    for (int c = 0; c < cpu_count; ++c) {
-        char path[96], buf[32];
-        snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", c);
-        if (read_file(path, buf, sizeof buf) > 0) khz[c] = atol(buf);
-        if (khz[c] > top) top = khz[c];
-    }
-    /* The big cluster: within 15 % of the fastest core (the X6: cpu4-7 at 2.4 GHz, cpu0-3 at 1.96). */
-    for (int c = 0; c < cpu_count; ++c)
-        if (top && khz[c] * 100 >= top * 85 && khz[c] * 100 > 0) big_mask |= 1ull << c;
+    const B4sCores *cores = b4s_cores();
+    cpu_count = cores->count;
+    big_mask = cores->uniform ? 0 : cores->fast;
     if (big_mask == (cpu_count >= 64 ? ~0ull : (1ull << cpu_count) - 1)) big_mask = 0; /* one cluster */
 }
 

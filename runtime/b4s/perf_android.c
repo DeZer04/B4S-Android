@@ -31,6 +31,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "cpu_cores.h"
 #include "log.h"
 
 /* The renderer's frame cap (gpu/shadps4/core/libraries/videoout/driver.cpp); absent in the
@@ -199,22 +200,9 @@ static long read_long(const char *path) {
     return value;
 }
 
-/* The fastest core (its cpufreq policy speaks for its cluster): cpu4 on the Poco X6. */
-static int big_cpu(void) {
-    const int cpus = (int)sysconf(_SC_NPROCESSORS_CONF);
-    int best = -1;
-    long top = 0;
-    for (int c = 0; c < cpus; ++c) {
-        char path[96];
-        snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", c);
-        const long khz = read_long(path);
-        if (khz > top) {
-            top = khz;
-            best = c;
-        }
-    }
-    return best;
-}
+/* The fastest core (its cpufreq policy speaks for its cluster): cpu4 on the Poco X6, cpu6 on the Helio G99.
+ * B4S, 2026-12-07: from b4s/cpu_cores.c (the largest cpu_capacity, else the highest clock), as the placement. */
+static int big_cpu(void) { return b4s_cores()->top_cpu; }
 
 static int64_t frame_target_ns(void) {
     const double ms = env_double("B4S_ADPF_TARGET_MS", 0.0);
