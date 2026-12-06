@@ -19,11 +19,13 @@ generator (launcher/basara4_patches.py in the read-only PC port clone, GPL-2.0-o
   - B4S (2026-12-07, agent SHADOW): --no-shadows, the shadow units neither drawn nor handed to the receivers
     (vtable slots only, no code changed; docs/research/shadows-60fps-720p.md). The launcher layers
     patches-noshadow.bin (--no-canary --shadow-size 512 --no-shadows) on top of any preset's file
+  - B4S (2026-12-07, agent MENURES, opt-in, untested on the phone): --menu-res, the menus' (title, main menu, character select)
+    1920x1080 3D scene texture at the render size (docs/research/menu-resolution.md)
 The eboot image comes from game/eboot.bin through prepare.parse_self (fake-signed SELF or ELF).
 
     python tools/bbprobe/make_patches.py <game dir> <out patches.bin> [--resolution 540p]
         [--scene-views] [--shadow-size 1024] [--shadow-bias-scale depth|both] [--no-shadow-cache]
-        [--no-shadows] [--no-canary] [--no-e2d] [--unlimited-fps]
+        [--no-shadows] [--menu-res] [--no-canary] [--no-e2d] [--unlimited-fps]
         [--no-water-reflection] [--motion-blur full|simple|off] [--skip-filters dof,bokeh,...]
         [--pc-repo F:/basara_work/Basara-4-Sumeragi-Native-PC]
 """
@@ -265,6 +267,40 @@ def no_shadow_patches(bp, image, game):
     return writes, note
 
 
+# B4S (2026-12-07, agent MENURES; docs/research/menu-resolution.md): --menu-res. The title, main menu and character select
+# draw their 3D background (nebula, brush strokes; 33-55 draws) through sCamera's viewport 0 into a scene texture,
+# the rSceneTexture "ui\scene\scene_tex" of ui\title.arc (requested at 0x162404 and 0x162b9a, put on the viewport by
+# 0xd90060, shown on the screen by a uImagePlaneFilter). Its data asks for an absolute 1920x1080 (mAttributes 0x10,
+# mWidth 1920, mHeight 1080, rates 1.0), so its nDraw::Scene (colour, D32S8 depth, R32F linear depth, the scene's
+# filters) stays 1920x1080 under every resolution patch: 34-48 ms of the Poco X6's 49-67 ms menu frame
+# (20261206-t23-kq-gp). rSceneTexture's load (0xd522b0, reached only through its vtable +0x58) takes the size from
+# the screen (sRender +0xb8, the size the resolution patch writes) times mWidthRate/mHeightRate only with mAttributes
+# 0x100, which no stex of v1.02 has (15 in the arcs: the title's and 14 demo images of 512x256 to 1024x512, none
+# 1920 wide). The patch puts
+# "mWidth == 1920" in place of that test: a full-HD scene texture follows the render size, as it matched the screen
+# on the PS4 (the rtex loader already fits render target textures to the screen the same way, 0xd51700). 19 bytes:
+#   cmp dword [rbx+0x10c], 1920; jne <keep the size>; mov rax, [rip+sRender]
+#   (was: test byte [rbx+0x109], 1; je <keep>; lea rax, [rip+sRender]; mov rax, [rax])
+# Code: 0xd522b0 has no variant in the all6c module, so it runs under FEX (once per stex load; check_patches.py
+# --module reports it). Nothing calls it directly (vtable only), so the bridge's FEX routing covers every call.
+STEX_SIZE_PAT = ("f6 83 09 01 00 00 01 74 ?? 48 8d 05 ?? ?? ?? ?? 48 8b 00 48 8b 80 b8 00 00 00 "
+                 "c5 fa 2a c0 c5 fa 59 83 14 01 00 00")  # test mAttributes 0x100; size = sRender screen x rate
+STEX_SIZE_LEN = 19
+STEX_FULL_HD_WIDTH = 1920
+
+
+def menu_res_patch(bp, image):
+    """[(image offset, bytes)] and a note: rSceneTexture's 1920-wide scene textures sized from the screen (above)."""
+    at = one_site(bp, image, STEX_SIZE_PAT, 'scene texture size code')
+    keep = at + 9 + struct.unpack_from('<b', image, at + 8)[0]     # the je's target: create the scene as sized
+    srender = _rip_target(image, at + 12, at + 16)                  # lea rax, [rip+sRender pointer]
+    code = (bytes.fromhex('81 bb 0c 01 00 00') + struct.pack('<I', STEX_FULL_HD_WIDTH) +  # cmp dword [rbx+0x10c], 1920
+            b'\x75' + struct.pack('<b', keep - (at + 12)) +                                 # jne keep
+            bytes.fromhex('48 8b 05') + struct.pack('<i', srender - (at + STEX_SIZE_LEN)))  # mov rax, [rip+sRender]
+    assert len(code) == STEX_SIZE_LEN
+    return [(at, code)], f'menu scene texture at the render size (code {at:#x}, sRender pointer {srender:#x})'
+
+
 def one_site(bp, image, pattern, what):
     """The single image offset of pattern; SystemExit unless there is exactly one."""
     sites = bp.find(image, pattern)
@@ -418,6 +454,9 @@ def main():
     ap.add_argument('--no-shadows', action='store_true',
                     help='no shadow maps drawn, receivers lit (vtable slots only; '
                          'docs/research/shadows-60fps-720p.md); add --shadow-size 512 to keep the unused maps small')
+    ap.add_argument('--menu-res', action='store_true',
+                    help='with --resolution: the menus\' 1920x1080 3D scene texture (ui\\scene\\scene_tex) at the '
+                         'render size (code in a load-time function, under FEX; docs/research/menu-resolution.md)')
     ap.add_argument('--no-water-reflection', action='store_true',
                     help='water without its dynamic reflection pass (experimental, mobile preset)')
     ap.add_argument('--motion-blur', choices=['full', 'simple', 'off'], default='full',
@@ -464,6 +503,12 @@ def main():
                 writes.append((off + 6, w.to_bytes(4, 'little')))
                 writes.append((off + 16, h.to_bytes(4, 'little')))
             notes.append(f'scene views at {", ".join(hex(o) for o in sites)}')
+        if a.menu_res:
+            mw, mn = menu_res_patch(bp, image)
+            writes += mw
+            notes.append(mn)
+    elif a.menu_res:
+        raise SystemExit('--menu-res needs --resolution (the scene texture follows the render size it sets)')
     if a.shadow_size != 2048:
         ctor, setter = bp.find(image, SHADOW_CTOR_PAT), bp.find(image, SHADOW_SETTER_PAT)
         if len(ctor) != 1 or len(setter) != 1:

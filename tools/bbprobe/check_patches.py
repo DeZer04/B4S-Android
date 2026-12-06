@@ -14,6 +14,9 @@ docs/research/graphics-presets.md):
     A function whose patched bytes branch into patch code outside it (a code cave, as the font canary's jump
     from 0xc32cf2 to 0x1063e20) runs under FEX whatever its hash: the bridge's rule, mirrored here
     (docs/research/crash-evm014.md).
+    For a function without variants the failure line also counts the module's direct B/BL to its lift: the bridge
+    runs such a function under FEX (with the patch) from its entry and from b4s_recomp_call, so with none every
+    call takes the patch (docs/research/menu-resolution.md); the check still fails until the module has a variant.
 
     python -I tools/bbprobe/check_patches.py <boot-linked.bin> <patches.bin...> [--module librecomp.so]
 
@@ -149,6 +152,54 @@ def module_tables(path):
     return originals, variants
 
 
+def direct_branches(path, offsets):
+    """{offset: [module addresses]} of the arm64 B/BL instructions in the module's .text that branch straight to the
+    lift of each image offset (b4s_recomp_table's function, resolved through .rela.dyn). B4S, 2026-12-07 (agent
+    MENURES): a patched function without variants is unmapped by the bridge (recomp_bridge.cpp Unmap: its entry and
+    b4s_recomp_call run it under FEX, with the patch), so only these direct branches would still reach the unpatched
+    lift; none means every call runs the patched bytes, under FEX. Informational: the check still fails."""
+    d = Path(path).read_bytes()
+    shoff, = struct.unpack_from('<Q', d, 0x28)
+    shentsize, shnum, shstrndx = struct.unpack_from('<HHH', d, 0x3a)
+    sections = [struct.unpack_from('<IIQQQQIIQQ', d, shoff + k * shentsize) for k in range(shnum)]
+    names = sections[shstrndx][4]
+
+    def name(s):
+        return d[names + s[0]:d.index(b'\0', names + s[0])]
+    table = None
+    for s in sections:
+        if s[1] in (2, 11):
+            strings = sections[s[6]][4]
+            for k in range(s[5] // 24):
+                n, _, _, _, value, length = struct.unpack_from('<IBBHQQ', d, s[4] + 24 * k)
+                if d[strings + n:d.index(b'\0', strings + n)] == b'b4s_recomp_table':
+                    table = (value, length)
+    text = next(s for s in sections if name(s) == b'.text')
+    slots = {}  # table slot address of the function pointer -> image offset
+    for s in sections:
+        if s[1] == 1 and s[3] <= table[0] < s[3] + s[5]:  # SHT_PROGBITS holding the table
+            for k in range(table[1] // 16):
+                off, = struct.unpack_from('<Q', d, s[4] + table[0] - s[3] + 16 * k)
+                if off in offsets:
+                    slots[table[0] + 16 * k + 8] = off
+    lifts = {}
+    for s in sections:
+        if s[1] == 4:  # SHT_RELA: R_AARCH64_RELATIVE's addend is the lift's address
+            for k in range(s[5] // 24):
+                where, _, addend = struct.unpack_from('<QQq', d, s[4] + 24 * k)
+                if where in slots:
+                    lifts[addend] = slots[where]
+    found = {off: [] for off in offsets}
+    words = memoryview(d)[text[4]:text[4] + text[5] - text[5] % 4].cast('I')
+    for k, w in enumerate(words):
+        if w & 0x7C000000 == 0x14000000:  # B, BL
+            imm = w & 0x03FFFFFF
+            target = text[3] + 4 * k + 4 * (imm - (1 << 26) if imm & 0x02000000 else imm)
+            if target in lifts:
+                found[lifts[target]].append(text[3] + 4 * k)
+    return found
+
+
 def cave_jumps(originals, variants, patched, writes):
     """{function: (site, target)}: module functions whose patched bytes branch into patch code outside them (bytes
     a write puts outside that function, not at a function entry), as runtime/b4s/recomp_bridge.cpp
@@ -230,7 +281,12 @@ def main():
             for f, (site, target) in sorted(caves.items()):
                 line += f'; {f:#x} jumps into patch code outside it ({site:#x} -> {target:#x}): FEX'
             if bypass:
-                problems.append(f'module functions without a variant: {", ".join(hex(f) for f in bypass)}')
+                direct = direct_branches(a.module, set(bypass))
+                problems.append(f'module functions without a variant: {", ".join(hex(f) for f in bypass)} ('
+                                + '; '.join(f'{f:#x}: {len(direct[f])} direct B/BL to its lift in the module'
+                                            + (f' at {", ".join(hex(x) for x in direct[f][:4])}' if direct[f]
+                                               else ', so every call runs the patch under FEX') for f in bypass)
+                                + ')')
         print(line + ('' if problems else ': OK'))
         for problem in problems:
             print(f'  FAIL {problem}')
