@@ -265,6 +265,10 @@ as planned: a module variant for `0xd522b0`, then the presets regenerated with `
 DEVELOPMENT.md (`0a2bf574…`) are all6c. A fresh clone would therefore bundle all6c with these presets. That runs
 `0xd522b0` under FEX: correct, just not native. Upload all6c-menu as the module asset and update both.
 
+**Since `0.1.3-dev27` the APK ships all6c-sr** (graphics-presets.md §10): all6c-menu plus three variants of the
+sRender init functions for the 360p Super Ringan file (`0xdbc2e0`, `0xdbcad0`, `0xdbd080`). It was built the same way
+in `~/ag/superringan`, and the `0xd522b0` variant is unchanged. Upload all6c-sr, not all6c-menu, as the module asset.
+
 ## 7. Phone test plan (for the main session; no taps)
 
 Run on 2026-12-07 with the test files (result: status at the top). From dev26 on, the presets carry the fix: no push

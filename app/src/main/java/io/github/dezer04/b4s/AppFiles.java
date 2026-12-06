@@ -71,22 +71,27 @@ final class AppFiles {
      * B4S, 2026-12-07 (agent SHADOW, docs/research/shadows-60fps-720p.md): Tinggi, index 4 (after Kustom, as the
      * index is saved) but listed first: 1280x720 with the game's own 2048² shadows (patches-720p.bin, the file the
      * Kustom "720p" choice already used), for the strongest phones.
+     * B4S, 2026-12-07 (agent SUPERRINGAN, docs/research/graphics-presets.md): Super Ringan, index 5, listed after
+     * Ringan: Ringan's switches at 640x360 (krixsan's 360p, whole motion blur tiles, the same below-540p fixes), for
+     * Snapdragon 7xx (732G) / Helio G99 class phones. Its resolution functions have native variants from all6c-sr on.
      */
-    static final String[] PRESET_NAMES = {"Kualitas", "Seimbang", "Ringan", "Kustom", "Tinggi"};
+    static final String[] PRESET_NAMES = {"Kualitas", "Seimbang", "Ringan", "Kustom", "Tinggi", "Super Ringan"};
     static final String[] PRESET_ABOUT = {
             "540p, bayangan 512, semua efek (tampilan bawaan). Untuk HP kelas atas (Snapdragon 8 Gen 1 ke atas).",
             "Kualitas tanpa pantulan air langsung, motion blur sederhana. Untuk Snapdragon 7s Gen 2 (Poco X6) dan sekelasnya.",
             "Seimbang di 480p, tanpa motion blur, depth of field, bloom dan god rays. Untuk HP yang lebih lemah atau cepat panas. "
                     + "Nyalakan Penajam gambar (GSR) supaya 480p tidak terlalu buram; biayanya kecil.",
             "Pilih sendiri resolusi game dan patch-nya (untuk penguji).",
-            "720p, bayangan penuh 2048 seperti di PS4, semua efek. Untuk HP paling kuat (Snapdragon 8 Gen 2 ke atas)."};
+            "720p, bayangan penuh 2048 seperti di PS4, semua efek. Untuk HP paling kuat (Snapdragon 8 Gen 2 ke atas).",
+            "Ringan di 360p: gambar lebih lembut (kurang tajam), tapi GPU jauh lebih ringan. Untuk HP kelas Snapdragon 7xx "
+                    + "lama (mis. 732G) / Helio G99. Penajam gambar (GSR) membantu supaya tidak terlalu buram."};
     static final String[] PRESET_FILES = {"patches-540p-shadow512.bin", "patches-540p-shadow512-mobile.bin",
-            "patches-480p-shadow512-mobile-max.bin", null, "patches-720p.bin"};
+            "patches-480p-shadow512-mobile-max.bin", null, "patches-720p.bin", "patches-360p-shadow512-mobile-max.bin"};
     /** env.txt's B4S_PRESET values (scripted tests choose a preset without the screen). */
-    static final String[] PRESET_KEYS = {"kualitas", "seimbang", "ringan", "kustom", "tinggi"};
-    static final int PRESET_BALANCED = 1, PRESET_LIGHT = 2, PRESET_CUSTOM = 3, PRESET_HIGH = 4;
+    static final String[] PRESET_KEYS = {"kualitas", "seimbang", "ringan", "kustom", "tinggi", "superringan"};
+    static final int PRESET_BALANCED = 1, PRESET_LIGHT = 2, PRESET_CUSTOM = 3, PRESET_HIGH = 4, PRESET_SUPER_LIGHT = 5;
     /** The order the launcher lists the presets in (heaviest first, Kustom last): indexes into PRESET_NAMES. */
-    static final int[] PRESET_ORDER = {PRESET_HIGH, 0, PRESET_BALANCED, PRESET_LIGHT, PRESET_CUSTOM};
+    static final int[] PRESET_ORDER = {PRESET_HIGH, 0, PRESET_BALANCED, PRESET_LIGHT, PRESET_SUPER_LIGHT, PRESET_CUSTOM};
 
     /**
      * B4S, 2026-12-07 (agent SHADOW, docs/research/shadows-60fps-720p.md): "Bayangan" ("shadows", on by default).
@@ -234,11 +239,14 @@ final class AppFiles {
         return clamp(p.getInt("preset", 0), PRESET_NAMES.length);
     }
 
-    /** env.txt's B4S_PRESET (kualitas, seimbang, ringan, kustom) as an index; -1 when unset or unknown. */
+    /**
+     * env.txt's B4S_PRESET (kualitas, seimbang, ringan, superringan, kustom, tinggi) as an index; -1 when unset or
+     * unknown. Spaces, '-' and '_' are ignored ("super-ringan" = "superringan").
+     */
     static int presetFromEnv() {
         final String value = readEnvFile().get("B4S_PRESET");
         if (value == null) return -1;
-        final String key = value.toLowerCase(Locale.ROOT);
+        final String key = value.toLowerCase(Locale.ROOT).replaceAll("[\\s_-]", "");
         for (int i = 0; i < PRESET_KEYS.length; i++) {
             if (PRESET_KEYS[i].equals(key)) return i;
         }
@@ -428,6 +436,7 @@ final class AppFiles {
     static int[] gameRenderSize(Context c) {
         final String name = patchName(c);
         if (patchFile(c) == null) return new int[] {1920, 1080};
+        if (name.contains("360p")) return new int[] {640, 360}; // Super Ringan (already whole 20 px tiles)
         if (name.contains("480p")) return new int[] {860, 480}; // whole 20 px motion blur tiles (make_patches.py)
         if (name.contains("540p")) return new int[] {960, 540};
         if (name.contains("720p")) return new int[] {1280, 720};

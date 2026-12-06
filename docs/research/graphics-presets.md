@@ -32,6 +32,8 @@ the 540p/480p files do. Shadows stay 512² in every preset (section 4).
   four presets carry it: Kualitas 17 writes (505 B), Seimbang 20 (565 B), Ringan 28 (712 B), Tinggi 15 (463 B).
   Kustom's 540p-shadow512 and 720p entries are the same files. These presets need the module **all6c-menu**, which
   adds a variant for `0xd522b0`; with all6c that function would run under FEX.
+- **Super Ringan** (`0.1.3-dev27`, saved index 5, listed after Ringan): Ringan at 640x360. It needs the module
+  **all6c-sr**. Section 10 below.
 
 **Exact writes** (image offsets, bytes; `check_patches.py` and the file itself list them):
 
@@ -125,7 +127,7 @@ the original or a lifted variant whose FNV-1a matches the patched image (recomp-
 - **432p.** krixsan's table has 360p, 480p, 540p and up. 432p would be a new size (780x440 after tile
   rounding). Its resolution functions would match no variant (under FEX; resolution setup, not per frame), and
   `AppFiles.gameRenderSize` would need it. 480p is the supported step. 360p exists but is too soft for a 6.7"
-  screen.
+  screen. (2026-12-07: 360p is now Super Ringan, for weak phones only; section 10.)
 - **SSAO off** (`--skip-filters ssao`): medium risk (a stale AO input may darken the shading,
   mobile-preset.md), not phone-tested. Not in any preset.
 - **Outline** (`--skip-filters outline`): changes the art style (character edges).
@@ -297,3 +299,96 @@ SERIAL=<ip:port> COOL=40 SYSSTAT=1 bash tools/phone/battle_bench.sh pr-ringan 12
 - Ringan was not measured: the owner used the phone during the run (the app was paused at start), not a crash.
 - Not yet checked: how Seimbang and Ringan look.
 
+
+## 10. Super Ringan: 360p for weak phones (2026-12-07, agent SUPERRINGAN, offline)
+
+**What it is.** Ringan's switches at **640x360**. That means mobile-max (no water reflection, no motion blur, no DOF,
+bokeh, bloom or god rays), `--menu-res`, 512² shadows (the smallest size make_patches offers) and the font canary fix.
+It is for Snapdragon 7xx (732G, Adreno 618) and Helio G99 (Mali-G57 MC2) class phones. Nothing else changes.
+
+- **Launcher:** saved index 5, listed after Ringan; `B4S_PRESET=superringan` in env.txt.
+- **Bayangan Mati** lays `patches-noshadow.bin` over it, as over every preset.
+
+**File:** `patches-360p-shadow512-mobile-max.bin`, 28 writes, 712 B, SHA-256
+`c4288ac7e0c07fb678f6bb7cd602bae30438cb046f7d4cfa1b13fe5214f84352`. It differs from Ringan's file only in the eight
+render-size writes, which carry 640/360 instead of 860/480.
+
+```sh
+python -I tools/bbprobe/make_patches.py $G build/out/patches-360p-shadow512-mobile-max.bin --resolution 360p --shadow-size 512 \
+    --no-water-reflection --motion-blur off --skip-filters dof,bokeh,bloom,godrays --menu-res
+```
+
+**Why 360p and not 432p** (verified in the code):
+
+- **360p is one of krixsan's own sizes.** 640x360 is whole 20 px motion blur tiles (32x18) and exactly 16:9.
+- **The same fixes as Ringan apply, all computed at run time:**
+  - the GUI scale unclamp (proportional to the screen rect);
+  - the HUD projection clamp (names and HP bars in 1920x1080 design space, scaled once by cGUI);
+  - the 2D effect fix (node / (W/1280, H/720));
+  - the rRenderTexture mip-loop fix, keyed on `w < 960 or h < 540`. krixsan's comment names 360p.
+  - `--menu-res` sizes the menu scene texture from the screen.
+  - The launcher's menu movie target becomes 640x360 (`gameRenderSize`).
+- **No written 360p-specific layout problem.** The docs list none, and every position fix above is computed from the
+  screen, not from a 480p constant.
+- **432p would be worse.** It is not in krixsan's table. Rounding to tiles makes it 780x440, which is not 16:9
+  (1.773). It would also need a new make_patches entry.
+- **Same scaling as Ringan for full-HD render targets.** The 1920x1080 rtex targets get the same treatment as at
+  480p: the fix stops the halving of mips=1 textures, and the menu movie target is set directly.
+
+**Module all6c-sr** (needed: with all6c-menu, `0xdbc2e0`, `0xdbcad0` and `0xdbd080` matched no variant and ran under
+FEX):
+
+- **What they are:** sRender initialisation, run once at start. `0xdbd080` (sRender init) calls `0xdbc2e0`, which
+  calls `0xdbcad0`. The calls are direct, and no pointers or relocations reach these functions. None runs per frame.
+- **Lift and build:** done as [menu-resolution.md](menu-resolution.md) §6, in `~/ag/superringan` on rn4qsla, under the
+  measure and build locks.
+  - The lift is all6c's command with menu-resolution's four `-menu` files and this file added to `--patches`.
+  - The build is src8's `build_module.sh` with `EXCLUDE="0xdbec30 0xdbed20"`, reusing all6c's objects. `RECOMP_INC`
+    must be the normalised include path, or flags.txt differs and everything recompiles.
+- **Result against all6c:** the 177 chunks are byte-identical. There are 71 variants (all6c-menu has 68). The new
+  ones are `g_dbc2e0_pbdfb7559`, `g_dbcad0_p538f4a1f` and `g_dbd080_p4e8889bd`, labelled with this file.
+- **Symbols:** 51,420 functions, every all6c symbol with all6c's size. 72 objects were compiled (`table.c` and the
+  variant files), with 0 warnings.
+- **`librecomp.so`:** 111,577,600 B, md5 `676542ab53db2c665e2d6f15f8b76ad5`, SHA-256
+  `a34e04d5de0ca6fee35c2df28e1d6d96b47d98a5be1777d556c4b9a8169b25e1`. The local copy is
+  `build/recomp/all6c-sr/recomp.so`.
+
+**Checks** (`check_patches.py --module` with all6c-sr):
+
+- All 21 bundled files pass, and so do all 18 of them with the noshadow layer (Python mirror of `layerPatches`).
+- Super Ringan: 18 functions native, only `0xc328e0` (the canary cave) under FEX, the same as Ringan.
+- Super Ringan with the noshadow layer: 42 writes, 18 native, the same one FEX function.
+- `check_bundled.py`: 57 B coincide with the original, longest run 3.
+
+**APK:** `build/apk-test/b4s-0.1.3-dev27.apk` (code 48), SHA-256
+`f17145434df9f9940f6cb8a04d36767d9d5c9dd6139c2766e4708c28734dd287`. It holds libmain md5 `1b190141…` (dev25/26) and
+all6c-sr.
+
+**Expected GPU saving (inferred, not measured).** The source is the Ringan profile `20261207-d24-ringan` (Poco X6,
+Osaka, 1,208 draws): 33.4 ms a frame with 11.1 ms idle, so 22.3 ms of GPU busy.
+
+- **What scales with the pixels:**
+  - the 860x480 scene passes with depth: 12.5 ms, 962 draws, partly geometry-bound;
+  - the full-screen 860x480 passes: 7.0 ms;
+  - the 430x240 and 215x120 passes: 0.3 ms;
+  - the presenter's post process: 0.6 ms.
+- **What does not:** the 512² shadow passes (1.75 ms) and the uploads.
+- **Estimate:** 360p has 56 % of 480p's pixels. Counting 55-80 % of the scene passes and 85-100 % of the full-screen
+  passes as pixel-bound gives **−6 to −8 ms, about −25 to −35 %** (~14.5-16.5 ms busy on the X6).
+- **With Bayangan Mati** as well: about **−34 to −43 %**. That takes out the 1.75 ms shadow passes and 118 draws a
+  frame from the GPU command thread.
+- **Not reached by resolution alone:** the ~40 % target needs Bayangan Mati too. A weaker GPU (Adreno 618, Mali-G57
+  MC2) may be more fill-bound, so it could gain a larger share (unverified).
+- **CPU-bound phones gain little.** A phone limited by the CPU (PM4 translation, or everything under FEX as in the
+  Helio G99 report) gains little from any preset.
+
+**What to check on screen** (owner and testers):
+
+- **HUD:** in place, at the screen corners, with the right size.
+- **Enemy names and HP bars:** over their owners.
+- **Lock-on marker:** on its target.
+- **2D effects:** menu cursor glows and highlights (pause menu, sub-menus, popups) on their items.
+- **Menu background:** the 3D nebula and brush strokes fill the screen (not a quarter, not offset).
+- **Menu movie:** the character-select background movie fills its area.
+- **Text:** names, dialogue and menus are readable, though softer than Ringan. Try Penajam gambar (GSR) on.
+- **Story stages:** no black or frozen frames, and the 512² ground known from Ringan.

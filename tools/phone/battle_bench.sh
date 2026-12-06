@@ -9,7 +9,7 @@
 # threads ran (from /proc/<pid>/task/*/stat).
 #   usage: [SERIAL=<serial or ip:port>] tools/phone/battle_bench.sh <label> [measure seconds=60] [KEY=VALUE...]
 # The KEY=VALUE arguments become /sdcard/B4S/env.txt, after the pad file and the GPU/frame stats lines.
-# B4S_PRESET=kualitas|seimbang|ringan among them picks the launcher's graphics preset for this start without the
+# B4S_PRESET=kualitas|seimbang|ringan|superringan|tinggi among them picks the launcher's graphics preset for this start without the
 # screen (the app reads it from env.txt; game.log's device line and "Patches:" line show the file; see
 # docs/research/graphics-presets.md).
 # SERIAL defaults to the owner's Poco X6 on USB; ADB to the owner's adb.exe. FORCE=1 runs although another
