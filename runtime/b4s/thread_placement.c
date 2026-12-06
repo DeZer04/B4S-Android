@@ -270,10 +270,38 @@ static void audio_priority(const char *name) {
         LOG_INFO("threads", "'%s': nice %d refused", name, nice_audio);
 }
 
+/* B4S, 2026-12-06 (docs/research/battle-stutter.md): in the battle phases where the kernel's memory
+ * reclaim had the big cores (27-28 fps down to 10-14 for up to a minute), the frame's threads were
+ * preempted twice as often and waited runnable for most of their frame. B4S_CRIT_NICE=<nice> (default 0:
+ * unchanged; the app's threads run at -4) puts the threads named in B4S_CRIT_THREADS (default below:
+ * the GPU command processor, the Vulkan recorder, the game's main, render and job threads, the guest-copy
+ * and draw-preparation helpers) at that nice, so a nice-0 competitor on their core gets ~10 % of it at -10
+ * instead of ~25 % at -4. B4S_BIG_NICE, when also set, wins for the threads it covers. */
+#define CRIT_THREADS "shadPS4:GpuComm,bb:VkRecorder,main,rendering*,JobThread,bb:Copy*,bb:DrawPrep*"
+static pthread_once_t crit_once = PTHREAD_ONCE_INIT;
+static int crit_nice;
+static char crit_list[256];
+static void crit_init(void) {
+    const char *n = getenv("B4S_CRIT_NICE");
+    crit_nice = n ? atoi(n) : 0;
+    const char *env = getenv("B4S_CRIT_THREADS");
+    snprintf(crit_list, sizeof crit_list, "%s", env && *env ? env : CRIT_THREADS);
+    if (crit_nice) LOG_INFO("threads", "B4S_CRIT_NICE=%d for %s", crit_nice, crit_list);
+}
+static void crit_priority(const char *name) {
+    pthread_once(&crit_once, crit_init);
+    if (!crit_nice || !listed_in(crit_list, name)) return;
+    if (setpriority(PRIO_PROCESS, (id_t)gettid(), crit_nice) == 0)
+        LOG_INFO("threads", "'%s' at nice %d (B4S_CRIT_NICE)", name, crit_nice);
+    else
+        LOG_INFO("threads", "'%s': nice %d refused (errno %d)", name, crit_nice, errno);
+}
+
 /* Called by the calling thread once it has its name. */
 void b4s_thread_placed(const char *name) {
     pthread_once(&once, init);
     if (name) audio_priority(name);
+    if (name) crit_priority(name);
     if (!big_count || !name || !listed_in(list, name)) return;
     b4s_perf_thread((int32_t)gettid());
     pthread_mutex_lock(&placed_lock);

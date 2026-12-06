@@ -37,6 +37,7 @@
 extern unsigned bbgpu_frame_cap(void) __attribute__((weak));
 extern void bbgpu_set_frame_cap(unsigned fps) __attribute__((weak));
 void b4s_thread_placement_tick(void); /* b4s/thread_placement.c */
+void b4s_mem_tick(unsigned tick);       /* b4s/mem_pressure.c: memory pressure stats, B4S_MEM_HEADROOM_MB */
 
 typedef struct APerformanceHintManager APerformanceHintManager;
 typedef struct APerformanceHintSession APerformanceHintSession;
@@ -202,6 +203,7 @@ static void *monitor_main(void *arg) {
     for (unsigned tick = 1;; ++tick) {
         sleep(1);
         b4s_thread_placement_tick(); /* B4S: places again what failed or a cpuset move reset */
+        b4s_mem_tick(tick);          /* B4S, 2026-12-06: docs/research/battle-stutter.md */
         const uint64_t frames = atomic_load(&frames_shown), total = atomic_load(&frame_ns_total);
         const uint64_t n = frames - last_frames;
         const double mean_ms = n ? (double)(total - last_total) / (double)n / 1e6 : 0.0;

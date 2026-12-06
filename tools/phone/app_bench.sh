@@ -7,6 +7,7 @@
 # board temperature, and on which cores the busiest threads ran (from /proc/<pid>/task/*/stat).
 #   usage: SERIAL=<ip:port> tools/phone/app_bench.sh <label> [measure seconds=60]
 # PROFILE=1 adds simpleperf -e cpu-clock:u over 20 s of the measurement; KEEP=1 leaves the game running.
+# SYSSTAT=1 samples the whole phone every 2 s (tools/phone/sysstat_phone.sh; report in <label>/sysstat-summary.txt).
 # COOL=<celsius> (default 40, 0 = no wait) waits for the board before starting. The run's game.log,
 # thread table and thermal samples go to build/phone-logs/<label>/.
 set -uo pipefail
@@ -135,6 +136,18 @@ pad circle; sleep 10                    # battle preparation
 pad circle; sleep 10                    # 進軍: the 出陣 screen
 press_until circle 1000 3 60            # 出陣: in battle
 echo "in battle; settling 15 s, measuring $MEASURE s"
+# B4S, 2026-12-06 (docs/research/battle-stutter.md): SYSSTAT=1 samples the whole phone every 2 s from here
+# to the end (tools/phone/sysstat_phone.sh: /proc/stat, meminfo, vmstat, pressure, every process's CPU) and
+# keeps the event log's lmkd kills and process starts; tools/phone/sysstat_summary.py then says what ran
+# besides the game while the frame rate was low.
+SYSSTAT_PID=
+if [ "${SYSSTAT:-0}" = 1 ]; then
+  $A shell mkdir -p /data/local/tmp/b4s
+  $A push "$B/tools/phone/sysstat_phone.sh" /data/local/tmp/b4s/sysstat_phone.sh > /dev/null
+  EVENTS_FROM=$($A shell "date '+%m-%d %H:%M:%S.000'" | tr -d '\r')
+  $A shell "sh /data/local/tmp/b4s/sysstat_phone.sh $((MEASURE + 20)) $LOG 2" > "$OUT/sysstat.txt" 2>&1 &
+  SYSSTAT_PID=$!
+fi
 sleep 15
 first=$($A shell "wc -l < $LOG" | tr -d '\r')
 ( while :; do # big-core cap (MHz), board temperature, GPU clock (Hz) every 5 s
@@ -158,9 +171,16 @@ rest=$((MEASURE - 20 - (${PROFILE:-0} == 1 ? 20 : 0)))
 kill $SAMPLER 2>/dev/null
 focused && $A exec-out screencap -p > "$OUT/battle.png"
 $A pull $LOG "$OUT/game.log" > /dev/null
+if [ -n "$SYSSTAT_PID" ]; then
+  kill $SYSSTAT_PID 2>/dev/null; wait $SYSSTAT_PID 2>/dev/null
+  $A shell "logcat -d -b events -T '$EVENTS_FROM'" 2>/dev/null \
+    | grep -E 'killinfo|am_kill|am_proc_start|am_proc_died|am_low_memory' > "$OUT/events.txt"
+  python -I "$B/tools/phone/sysstat_summary.py" "$OUT/sysstat.txt" "$OUT/game.log" --big 4-7 > "$OUT/sysstat-summary.txt"
+  sed -n '/^slow/,$p' "$OUT/sysstat-summary.txt"
+fi
 [ "${KEEP:-0}" = 1 ] || $A shell am force-stop $PKG
-tail -n +"$first" "$OUT/game.log" | awk '/^GPU stats/ {f += $3; d += $5; n++; if (!m || $3 < m) m = $3}
-  END {if (n) printf "fps %.1f (lowest %.1f, draws %.0f/frame, %d samples)\n", f / n, m, d / n, n; else print "no samples"}' \
+tail -n +"$first" "$OUT/game.log" | awk '/^GPU stats/ {f += $3; d += $5; n++; if (!m || $3 < m) m = $3; if ($3 < 18) slow++}
+  END {if (n) printf "fps %.1f (lowest %.1f, draws %.0f/frame, %d samples, %d under 18 fps)\n", f / n, m, d / n, n, slow; else print "no samples"}' \
   | sed "s/^/$LABEL: /"
 awk 'NF == 2 {c += $1 / 1000; if (!m || $1 / 1000 < m) m = $1 / 1000; t += $2; n++}
   END {if (n) printf "big-core cap %.0f MHz on average (lowest %.0f), board %.1f C\n", c / n, m, t / n}' \
