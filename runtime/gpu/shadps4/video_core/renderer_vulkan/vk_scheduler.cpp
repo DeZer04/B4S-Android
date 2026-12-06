@@ -196,6 +196,10 @@ Scheduler::Scheduler(const Instance& instance, bool threaded_recording)
     Tbr::MergeClears();
     Tbr::StoreNone();
     Tbr::ElideBarriers();
+    // B4S (BB_TBR_DISCARD): the game's passes only, like the statistics.
+    if (threaded_recording && Tbr::Discard()) {
+        tbr_discard = std::make_unique<Tbr::DiscardPredictor>();
+    }
     // B4S BB_REC_COPYFENCE: only with BB_REC_NOTIFY (the per-copy store it replaces).
     if (threaded_recording && Rec::BatchNotify()) {
         Rec::copy_fence = Rec::CopyFence();
@@ -296,6 +300,22 @@ void Scheduler::BeginRendering(const RenderState& new_state) {
         if (stencil_read_only && !db.stencil_clear) {
             stencil_store = vk::AttachmentStoreOp::eNone;
         }
+    }
+    // B4S (BB_TBR_DISCARD): an aspect whose stored contents this pass's key has seen cleared before
+    // anything read them, 60 frames in a row, is not stored (vk_tbr_discard.h). The decision also
+    // resolves what the image's last pass stored (cleared here: dead; loaded: read).
+    if (tbr_discard && (db.has_depth || db.has_stencil) && db.image_view) {
+        const u32 frame = BbStats::frame_number.load(std::memory_order_relaxed);
+        const auto discard =
+            tbr_discard->OnBegin(db.image_view, db.has_depth, db.has_stencil,
+                                 db.depth_clear && !resume, db.stencil_clear && !resume, frame);
+        if (discard.depth) {
+            depth_store = vk::AttachmentStoreOp::eDontCare;
+        }
+        if (discard.stencil) {
+            stencil_store = vk::AttachmentStoreOp::eDontCare;
+        }
+        tbr_discard->Report(frame);
     }
     const vk::RenderingAttachmentInfo depth_attachment = {
         .imageView = db.image_view,

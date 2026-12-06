@@ -3,6 +3,10 @@
 // written where each of them starts (and at the frame end); the time to the next timestamp is
 // charged to its label, barriers and copies recorded in between included. Results are read four
 // frames later and printed every 5 s: GPU ms per frame by label.
+// B4S 2026-12-06: draws per label, a summary by target set (size, formats, depth), and
+// BB_GPU_PROFILE=2: a pass begun again on the same attachments (after a buffer copy, a barrier, an
+// upload) gets no timestamp of its own; its time stays with the pass's label and the begin is counted
+// ("begins"), so the table is one row per pass and the profile serializes the GPU less often.
 
 #pragma once
 
@@ -28,6 +32,19 @@ public:
         return instance_ptr;
     }
     static void Init(const Instance& instance, Scheduler& scheduler);
+
+    /// B4S: BB_GPU_PROFILE=2 (passes begun again on the same attachments get no timestamp).
+    [[nodiscard]] bool Coarse() const noexcept {
+        return coarse;
+    }
+    /// B4S: a draw recorded in the open segment.
+    void NoteDraw() noexcept {
+        ++segment_draws;
+    }
+    /// B4S (BB_GPU_PROFILE=2): the open segment's pass was begun again without a timestamp.
+    void Continue() {
+        ++rebegins[current];
+    }
 
     /// Starts a segment labelled `key`; `describe` names it the first time the key is seen.
     template <typename Describe>
@@ -56,7 +73,9 @@ public:
         if (used[slice] + 1 >= SliceQueries) {
             return ~0u;
         }
+        CloseSegment();
         keys[slice].push_back(key);
+        draws[slice].push_back(0);
         current = key;
         return slice * SliceQueries + used[slice]++;
     }
@@ -78,6 +97,13 @@ public:
 private:
     GpuProfiler(const Instance& instance, Scheduler& scheduler);
     void WriteTimestamp(u64 key);
+    /// B4S: the draws counted since the last timestamp go to the segment it opened.
+    void CloseSegment() {
+        if (!draws[slice].empty()) {
+            draws[slice].back() += segment_draws;
+        }
+        segment_draws = 0;
+    }
     void Collect(u32 slice);
     void Print();
 
@@ -91,12 +117,17 @@ private:
     double period_ns = 1.0;
     u32 slice = 0;
     std::array<std::vector<u64>, NumSlices> keys; ///< label of each timestamp but the last
+    std::array<std::vector<u32>, NumSlices> draws; ///< B4S: draws in each segment
+    u32 segment_draws = 0;
+    bool coarse = false;
+    std::unordered_map<u64, u64> rebegins; ///< B4S: BB_GPU_PROFILE=2 begins without a timestamp
     std::array<u32, NumSlices> used{};
     std::array<bool, NumSlices> pending{};
     std::unordered_map<u64, std::string> described;
     struct Total {
         double ms = 0;
         u64 segments = 0;
+        u64 draws = 0;
     };
     std::unordered_map<u64, Total> totals;
     u64 frames = 0;

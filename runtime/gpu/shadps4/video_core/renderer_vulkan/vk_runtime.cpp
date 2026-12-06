@@ -246,6 +246,13 @@ bool Runtime::Transit(VideoCore::Image* image, vk::ImageLayout dst_layout,
                       std::optional<VideoCore::SubresourceRange> subres_range) {
     BeforeImageAccess();
     if (scene_targets) scene_targets->NativeAccess(*image, dst_access);
+    // B4S (BB_TBR_DISCARD): a depth image used other than as a depth attachment reads what its last
+    // pass stored (sampled, copied, cleared or downloaded).
+    if (scheduler.TbrDiscarding() && (image->info.props.is_depth || image->info.props.has_stencil) &&
+        (dst_access & ~(vk::AccessFlagBits2::eDepthStencilAttachmentRead |
+                        vk::AccessFlagBits2::eDepthStencilAttachmentWrite))) {
+        scheduler.TbrDepthRead(image->GetImage());
+    }
     const size_t prev_num_barriers = static_cast<size_t>(image_barriers.size());
     image->GetBarriers(image_barriers, dst_layout, dst_access, dst_stage, subres_range);
     return image_barriers.size() != prev_num_barriers;

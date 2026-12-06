@@ -21,6 +21,8 @@
 //   BB_TBR_CLEARATT=1 a clear of the open pass's attachments is vkCmdClearAttachments inside the pass
 //                     instead of ending it and beginning it again with LOAD_OP_CLEAR; the draws after it
 //                     continue the pass.
+//   BB_TBR_DISCARD=1  (2026-12-06) a depth/stencil aspect whose stored contents were dead (cleared before
+//                     anything read them) in 60 frames in a row is stored DONT_CARE (vk_tbr_discard.h).
 
 #pragma once
 
@@ -76,6 +78,14 @@ inline bool DepthWritable() {
 inline bool ClearAttachments() {
     static const bool on = Detail::Flag(
         "BB_TBR_CLEARATT", "clears of the open pass's attachments are recorded inside the pass");
+    return on;
+}
+
+/// B4S 2026-12-06 (vk_tbr_discard.h): depth/stencil stores learned to be dead are DONT_CARE.
+inline bool Discard() {
+    static const bool on = Detail::Flag(
+        "BB_TBR_DISCARD", "depth/stencil stores nothing read in the last 60 frames are DONT_CARE "
+                          "(learned per pass; a read after one blocks that pass)");
     return on;
 }
 

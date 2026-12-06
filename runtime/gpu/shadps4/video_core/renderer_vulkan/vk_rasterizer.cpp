@@ -4685,6 +4685,10 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
                 redirect = depth_redirect;
             }
         }
+        // B4S (BB_TBR_DISCARD): which image the pass's depth view is (proxies keep STORE).
+        if (scheduler.TbrDiscarding() && !reduced && !depth_redirected) {
+            scheduler.TbrDepthView(attachment.image_view, image.GetImage());
+        }
     } else {
         state.depth_stencil_attachment = {};
     }
@@ -5496,7 +5500,26 @@ namespace Vulkan {
 
 void Rasterizer::MarkPass(const GraphicsPipeline* pipeline, const RenderState& state) {
     auto* profiler = GpuProfiler::Get();
-    if (!profiler || !scheduler.WillBeginRendering(state)) {
+    if (!profiler) {
+        return;
+    }
+    if (!scheduler.WillBeginRendering(state)) {
+        profiler->NoteDraw();
+        return;
+    }
+    // B4S (BB_GPU_PROFILE=2): a pass begun again on the attachments of the open segment's pass
+    // (only the layouts or clears differ, or a copy or barrier ended it) keeps that segment.
+    static u64 last_targets = 0, last_key = 0;
+    std::array<u64, AmdGpu::NUM_COLOR_BUFFERS + 2> views{};
+    views[0] = state.width | u64(state.height) << 16 | u64(state.num_color_attachments) << 32;
+    views[1] = u64(VkImageView(state.depth_stencil_attachment.image_view));
+    for (u32 cb = 0; cb < state.num_color_attachments && cb < AmdGpu::NUM_COLOR_BUFFERS; ++cb) {
+        views[2 + cb] = u64(VkImageView(state.color_attachments[cb].image_view));
+    }
+    const u64 targets = XXH3_64bits(views.data(), sizeof(views));
+    if (profiler->Coarse() && targets == last_targets && profiler->Current() == last_key) {
+        profiler->Continue();
+        profiler->NoteDraw();
         return;
     }
     const auto& vs = pipeline->GetStage(Shader::SwStage::Vertex);
@@ -5527,6 +5550,9 @@ void Rasterizer::MarkPass(const GraphicsPipeline* pipeline, const RenderState& s
                                          : std::string{"-"},
                            vs.pgm_hash, ps ? ps->pgm_hash : 0);
     });
+    last_targets = targets;
+    last_key = key;
+    profiler->NoteDraw();
 }
 
 vk::ImageView Rasterizer::DisplayFsr(VideoCore::ImageId id, vk::ImageView game_view,

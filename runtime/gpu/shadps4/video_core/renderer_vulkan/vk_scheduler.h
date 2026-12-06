@@ -31,6 +31,7 @@
 #include "video_core/renderer_vulkan/vk_semaphore.h"
 #include "video_core/renderer_vulkan/vk_rec.h"
 #include "video_core/renderer_vulkan/vk_tbr.h"
+#include "video_core/renderer_vulkan/vk_tbr_discard.h"
 
 namespace tracy {
 class VkCtxScope;
@@ -820,6 +821,24 @@ public:
     /// state (a break: its attachments stored and loaded again), every 5 s.
     static void TracePassBreak(void* caller);
 
+    /// B4S (BB_TBR_DISCARD): the depth attachment view `view` is a view of `image` (the rasterizer
+    /// notes it before BeginRendering; passes on views it never noted keep STORE).
+    void TbrDepthView(vk::ImageView view, vk::Image image) {
+        if (tbr_discard) {
+            tbr_discard->NoteView(view, image);
+        }
+    }
+    /// B4S (BB_TBR_DISCARD): `image` is accessed other than as a depth attachment (Runtime::Transit):
+    /// what its last pass stored is read.
+    void TbrDepthRead(vk::Image image) {
+        if (tbr_discard) {
+            tbr_discard->OnRead(image);
+        }
+    }
+    [[nodiscard]] bool TbrDiscarding() const noexcept {
+        return tbr_discard != nullptr;
+    }
+
     /// Sets a function to be called on every scheduler submission.
     void SetSubmitCallback(SubmitFunc&& on_submit) {
         this->on_submit = std::move(on_submit);
@@ -1341,6 +1360,8 @@ private:
     void* last_end_caller = nullptr;
     struct TbrStats;
     std::unique_ptr<TbrStats> tbr_stats;
+    /// B4S (BB_TBR_DISCARD): the game's scheduler only.
+    std::unique_ptr<Tbr::DiscardPredictor> tbr_discard;
     void TbrNoteBegin(Tbr::PassEnd after, bool resume, u32 clears, u32 stores_skipped);
     void TbrNoteEnd(Tbr::PassEnd reason, void* caller) {
         last_end_reason = reason;

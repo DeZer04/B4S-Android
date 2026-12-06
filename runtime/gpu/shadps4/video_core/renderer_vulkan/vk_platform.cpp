@@ -23,6 +23,7 @@
 #include "sdl_window.h"
 #include "video_core/renderer_vulkan/vk_dlss_ngx.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
+#include "video_core/renderer_vulkan/vk_tu_trace.h"
 
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
@@ -282,6 +283,8 @@ std::vector<const char*> GetInstanceLayers(bool enable_validation, bool enable_c
 vk::UniqueInstance CreateInstance(Frontend::WindowSystemType window_type, bool enable_validation,
                                   bool enable_crash_diagnostic) {
     LOG_INFO(Render_Vulkan, "Creating vulkan instance");
+    // B4S (BB_TU_TRACE=1): Turnip reads its trace variables when the device is created.
+    TuTrace::Prepare();
 
 #if defined(__APPLE__)
     // Initialize the environment with the path to the included ICD, so that the loader will
