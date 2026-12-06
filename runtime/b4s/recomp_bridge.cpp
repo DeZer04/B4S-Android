@@ -86,6 +86,7 @@
 extern "C" __attribute__((weak)) uintptr_t runtime_probe_image(uint64_t* size); // b4s/loader.c: the guest image
 extern "C" __attribute__((weak)) void* runtime_low_map(size_t size, int prot);  // pcport/runtime_memory.c
 extern "C" __attribute__((weak)) const char* runtime_symbol(const char* nid);  // pcport/runtime.c: NID -> name
+extern "C" __attribute__((weak)) size_t runtime_patch_writes(const uint64_t (**writes)[2]); // b4s/loader.c: --patches
 
 __thread uint64_t b4s_recomp_native_fn;
 
@@ -407,6 +408,7 @@ struct Entry {
   uint32_t fnv1a;
   bool checked;   // the hash was compared with the loaded image already (variant choice)
   const char* variant; // the chosen variant's label, nullptr for the original
+  bool cave;           // left to FEX: its patched bytes jump into patch code outside it (LeaveCaveJumpersToFex)
   std::atomic<uint32_t> odd_returns;
 };
 
@@ -442,8 +444,9 @@ struct Module {
 // Per-thread counters for the 10 s report (one writer, read racily), never freed: the reporter may
 // still read a thread's counters after it ended.
 struct Counters {
-  std::atomic<uint64_t> entries, native_calls, hle_calls, fex_calls, max_depth, escapes;
+  std::atomic<uint64_t> entries, native_calls, hle_calls, fex_calls, max_depth, escapes, stranded;
 };
+std::atomic<uint32_t> g_stranded_logged; // "never returned" warnings so far (the first few are logged)
 constexpr size_t kCountedThreads = 1024;
 std::atomic<Counters*> g_counters[kCountedThreads];
 std::atomic<uint32_t> g_counted {0};
@@ -574,6 +577,10 @@ struct BridgeThread {
   Thread* T;          // this thread's guest CPU, set at every entry from FEX
   Counters* counters;
   uint32_t depth;     // native activations entered from FEX, nested
+  // The innermost native activation entered from FEX that has not returned: its guest rsp at the entry
+  // (0: none) and image offset; stranded_level: the depth of the last one found stranded (EnterFromGuest).
+  uint64_t live_sp, live_fn;
+  uint32_t stranded_level;
   CallCache cache[kCacheSize];
 };
 thread_local BridgeThread tl_bridge;
@@ -872,7 +879,7 @@ void EnterFromGuest(Thread* T, uint32_t k) {
 
   if (++bt.depth > kMaxDepth) [[unlikely]] {
     Fatal("recomp: %u nested native activations on one thread (image offset 0x%llx): runaway recursion between native "
-          "code and FEX",
+          "code and FEX, or native code FEX never returned to (see the \"never returned\" warnings)",
           bt.depth, (unsigned long long)(e.guest - g.image));
   }
   Counters& n = *bt.counters;
@@ -883,10 +890,34 @@ void EnterFromGuest(Thread* T, uint32_t k) {
   if (g_stats) {
     g_entry_counts[k].fetch_add(1, std::memory_order_relaxed);
   }
+  // A nested entry's return address is always below the entry rsp of the activation it nests in (one guest
+  // stack per thread). One at or above it means FEX runs code outside that activation's frames: its function
+  // left through guest code that never came back to the bridge, and its host frames and its depth stay until
+  // the thread ends (docs/research/crash-evm014.md). Counted once per such activation (its depth level stays
+  // taken), and the first few are named.
+  const uint64_t outer_sp = bt.live_sp, outer_live_fn = bt.live_fn;
+  if (outer_sp && entry_sp >= outer_sp && bt.depth - 1 != bt.stranded_level) [[unlikely]] {
+    bt.stranded_level = bt.depth - 1;
+    Bump(n.stranded);
+    if (g_stranded_logged.fetch_add(1, std::memory_order_relaxed) < 8) {
+      char thread[32] = "?";
+      pthread_getname_np(pthread_self(), thread, sizeof thread);
+      Warn("recomp: native code entered at image offset 0x%llx (guest rsp 0x%llx) never returned to the bridge: FEX "
+           "runs code at or above its frame (the next entry is image offset 0x%llx at rsp 0x%llx; thread %s, %u "
+           "activations deep). Its host frames stay until the thread ends; most likely guest code jumped out of that "
+           "function (a patch's code cave?)",
+           (unsigned long long)outer_live_fn, (unsigned long long)outer_sp, (unsigned long long)(e.guest - g.image),
+           (unsigned long long)entry_sp, thread, bt.depth);
+    }
+  }
+  bt.live_sp = entry_sp;
+  bt.live_fn = e.guest - g.image;
   const uint64_t outer_fn = b4s_recomp_native_fn;
   b4s_recomp_native_fn = e.guest - g.image;
   e.fn(&c);
   b4s_recomp_native_fn = outer_fn;
+  bt.live_sp = outer_sp;
+  bt.live_fn = outer_live_fn;
   --bt.depth;
 
   ToGuest(T, c);
@@ -1116,18 +1147,117 @@ struct Patch {
   uint8_t n;
 };
 
+// A function whose patched bytes branch into patch code outside it (a code cave: bytes a patch wrote that are
+// neither in that function nor a function's entry) cannot run recompiled. The lift takes the branch for a
+// tail call (b4s_recomp_call, FEX via CallGuest), but the cave jumps back into the middle of the function:
+// FEX then runs the rest of it and its callers' code and never returns to the bridge, so each run strands a
+// native activation for good, with its host frames. krixsan's font canary (every patch file: 0xc32cf2 in the
+// text parser 0xc328e0 jumps to 0x1063e20, which jumps back to 0xc32c30 or 0xc32cf8) did that once per text
+// with a tag, until the 2048-level limit stopped the game (docs/research/crash-evm014.md). Such a function
+// runs under FEX: no entry patch, and its lookup slot sends native callers to FEX (the lifter makes the
+// others call a patched offset through b4s_recomp_call). The branches are found in the bytes of the loader's
+// patch writes (runtime_patch_writes): jmp/call rel32, jcc rel32 and jmp/jcc rel8 that overlap a write.
+void LeaveCaveJumpersToFex() {
+  if (!runtime_patch_writes) {
+    return;
+  }
+  const uint64_t(*writes)[2] = nullptr;
+  const size_t nwrites = runtime_patch_writes(&writes);
+  if (!nwrites || !writes) {
+    return;
+  }
+  // The entry whose bytes hold a (its hashed size, else up to the next entry), or nullptr.
+  const auto containing = [](uint64_t a) -> Entry* {
+    uint32_t lo = 0, hi = g.count;
+    while (lo < hi) {
+      const uint32_t mid = (lo + hi) / 2;
+      if (g.entries[mid].guest <= a) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    if (!lo) {
+      return nullptr;
+    }
+    Entry& e = g.entries[lo - 1];
+    const uint64_t end = e.size ? e.guest + e.size : lo < g.count ? g.entries[lo].guest : e.guest;
+    return a < end ? &e : nullptr;
+  };
+  const auto is_entry = [&](uint64_t a) {
+    const Entry* e = containing(a);
+    return e && e->guest == a;
+  };
+  const auto patched = [&](uint64_t a) {
+    for (size_t w = 0; w < nwrites; ++w) {
+      if (a >= g.image + writes[w][0] && a - (g.image + writes[w][0]) < writes[w][1]) {
+        return true;
+      }
+    }
+    return false;
+  };
+  uint32_t found = 0;
+  std::string list;
+  for (size_t w = 0; w < nwrites; ++w) {
+    const uint64_t lo = g.image + writes[w][0], hi = lo + writes[w][1];
+    for (uint64_t p = lo >= g.image + 5 ? lo - 5 : g.image; p < hi; ++p) {
+      if (!Readable(p, 6)) {
+        continue;
+      }
+      const auto* b = reinterpret_cast<const uint8_t*>(p);
+      uint64_t length = 0;
+      int64_t rel = 0;
+      if (b[0] == 0xE9 || b[0] == 0xE8) { // jmp / call rel32
+        int32_t d;
+        memcpy(&d, b + 1, 4);
+        length = 5;
+        rel = d;
+      } else if (b[0] == 0x0F && (b[1] & 0xF0) == 0x80) { // jcc rel32
+        int32_t d;
+        memcpy(&d, b + 2, 4);
+        length = 6;
+        rel = d;
+      } else if (b[0] == 0xEB || (b[0] & 0xF0) == 0x70) { // jmp / jcc rel8
+        length = 2;
+        rel = int8_t(b[1]);
+      }
+      if (!length || p + length <= lo) { // no branch, or one that ends before the write
+        continue;
+      }
+      Entry* e = containing(p);
+      const uint64_t target = p + length + uint64_t(rel);
+      if (!e || !e->fn || e->cave || containing(target) == e || is_entry(target) || !patched(target)) {
+        continue;
+      }
+      e->fn = nullptr;
+      e->cave = true;
+      ++found;
+      if (list.size() < 400) {
+        char item[96];
+        snprintf(item, sizeof item, " 0x%llx (%s at 0x%llx to 0x%llx)", (unsigned long long)(e->guest - g.image),
+                 b[0] == 0xE8 ? "call" : "jump", (unsigned long long)(p - g.image), (unsigned long long)(target - g.image));
+        list += item;
+      }
+    }
+  }
+  if (found) {
+    Log("recomp: %u patched functions jump into patch code outside them (a code cave), so they run under FEX:%s", found,
+        list.c_str());
+  }
+}
+
 // Writes the entry patches and trampolines for the chosen functions; returns how many were patched.
 uint32_t PatchEntries(bool sized) {
   std::vector<uint64_t> selected;
   const bool filtered = Selection(selected);
-  uint32_t not_selected = 0, too_small = 0, differ = 0, unreadable = 0, trivial = 0, far = 0, none = 0;
+  uint32_t not_selected = 0, too_small = 0, differ = 0, unreadable = 0, trivial = 0, far = 0, none = 0, caves = 0;
   std::vector<uint32_t> chosen;
   std::string differ_list;
   for (uint32_t k = 0; k < g.count; ++k) {
     Entry& e = g.entries[k];
     const uint64_t offset = e.guest - g.image;
-    if (!e.fn) { // offset with variants, none of which matches the image: FEX
-      ++none;
+    if (!e.fn) { // offset with variants, none of which matches the image, or a jump into a code cave: FEX
+      ++(e.cave ? caves : none);
       continue;
     }
     if (filtered && !std::binary_search(selected.begin(), selected.end(), offset)) {
@@ -1191,8 +1321,8 @@ uint32_t PatchEntries(bool sized) {
   }
   const auto summary = [&](uint32_t patched) {
     Log("recomp: %u of %u entries patched (%u not selected, %u too small, %u start with ret, %u differ, %u unreadable, "
-        "%u out of jump range, %u without a matching variant)",
-        patched, g.count, not_selected, too_small, trivial, differ, unreadable, far, none);
+        "%u out of jump range, %u without a matching variant, %u jump into a code cave)",
+        patched, g.count, not_selected, too_small, trivial, differ, unreadable, far, none, caves);
   };
   if (chosen.empty()) {
     summary(0);
@@ -1289,7 +1419,7 @@ void Reporter() {
   std::vector<uint64_t> last_entries(g_stats ? g.count : 0);
   for (;;) {
     sleep(10);
-    uint64_t now[5] = {}, depth = 0;
+    uint64_t now[5] = {}, depth = 0, stranded = 0;
     const auto add = [&](const Counters& n) {
       now[0] += n.entries.load(std::memory_order_relaxed);
       now[1] += n.native_calls.load(std::memory_order_relaxed);
@@ -1297,6 +1427,7 @@ void Reporter() {
       now[3] += n.fex_calls.load(std::memory_order_relaxed);
       now[4] += n.escapes.load(std::memory_order_relaxed);
       depth = std::max(depth, n.max_depth.load(std::memory_order_relaxed));
+      stranded += n.stranded.load(std::memory_order_relaxed);
     };
     add(g_shared_counters);
     const uint32_t threads = std::min<uint32_t>(g_counted.load(std::memory_order_relaxed), kCountedThreads);
@@ -1308,10 +1439,15 @@ void Reporter() {
     if (!memcmp(now, last, sizeof now)) {
       continue;
     }
+    char never[96] = "";
+    if (stranded) {
+      snprintf(never, sizeof never, "; %llu native activations FEX never returned from (since start)",
+               (unsigned long long)stranded);
+    }
     Log("recomp: in 10 s: %llu entries from FEX, %llu native calls through b4s_recomp_call, %llu HLE calls from native "
-        "code, %llu calls into FEX, %llu escapes resumed under FEX; deepest nesting %llu",
+        "code, %llu calls into FEX, %llu escapes resumed under FEX; deepest nesting %llu%s",
         (unsigned long long)(now[0] - last[0]), (unsigned long long)(now[1] - last[1]), (unsigned long long)(now[2] - last[2]),
-        (unsigned long long)(now[3] - last[3]), (unsigned long long)(now[4] - last[4]), (unsigned long long)depth);
+        (unsigned long long)(now[3] - last[3]), (unsigned long long)(now[4] - last[4]), (unsigned long long)depth, never);
     memcpy(last, now, sizeof now);
     if (const uint64_t unaligned = g_unaligned.load(std::memory_order_relaxed); unaligned != last_unaligned) {
       const uintptr_t pc = g_unaligned_pc.load(std::memory_order_relaxed);
@@ -1736,6 +1872,7 @@ extern "C" int b4s_recomp_bridge_load_table(const B4SRecompEntry* table, unsigne
     e.fnv1a = from_table && src ? src[k].fnv1a : 0;
     e.checked = false;
     e.variant = nullptr;
+    e.cave = false;
     e.odd_returns.store(0, std::memory_order_relaxed);
     if (from_table) {
       ++k;
@@ -1778,6 +1915,8 @@ extern "C" int b4s_recomp_bridge_load_table(const B4SRecompEntry* table, unsigne
       ++chose_none;
     }
   }
+
+  LeaveCaveJumpersToFex();
 
   int bits = 6;
   while ((uint64_t(1) << bits) < uint64_t(total) * 2) {

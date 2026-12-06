@@ -11,6 +11,9 @@ docs/research/graphics-presets.md):
     bytes the patch changes is the danger: the bridge leaves its entry alone, but other native code still
     calls the unpatched lift, so the patch would not apply there. A new combination of existing switches is
     safe when every function it touches gets the same bytes as in a file the module was lifted with.
+    A function whose patched bytes branch into patch code outside it (a code cave, as the font canary's jump
+    from 0xc32cf2 to 0x1063e20) runs under FEX whatever its hash: the bridge's rule, mirrored here
+    (docs/research/crash-evm014.md).
 
     python -I tools/bbprobe/check_patches.py <boot-linked.bin> <patches.bin...> [--module librecomp.so]
 
@@ -146,25 +149,64 @@ def module_tables(path):
     return originals, variants
 
 
+def cave_jumps(originals, variants, patched, writes):
+    """{function: (site, target)}: module functions whose patched bytes branch into patch code outside them (bytes
+    a write puts outside that function, not at a function entry), as runtime/b4s/recomp_bridge.cpp
+    LeaveCaveJumpersToFex finds them: jmp/call rel32, jcc rel32 and jmp/jcc rel8 that overlap a write. The
+    bridge runs them under FEX (their lift would strand a native activation per run)."""
+    starts = sorted(set(originals) | set(variants))
+    size = {f: originals[f][0] if f in originals else max(s for s, _ in variants[f]) for f in starts}
+
+    def containing(a):
+        i = bisect.bisect_right(starts, a) - 1
+        return starts[i] if i >= 0 and a < starts[i] + size[starts[i]] else None
+
+    def in_write(a):
+        return any(o <= a < o + len(b) for o, b in writes)
+    found = {}
+    for o, b in writes:
+        for p in range(max(o - 5, 0), o + len(b)):
+            op = patched[p]
+            if op in (0xE8, 0xE9):
+                length, rel = 5, struct.unpack_from('<i', patched, p + 1)[0]
+            elif op == 0x0F and patched[p + 1] & 0xF0 == 0x80:
+                length, rel = 6, struct.unpack_from('<i', patched, p + 2)[0]
+            elif op == 0xEB or op & 0xF0 == 0x70:
+                length, rel = 2, struct.unpack_from('<b', patched, p + 1)[0]
+            else:
+                continue
+            if p + length <= o:
+                continue
+            f, target = containing(p), p + length + rel
+            if f is None or f in found or containing(target) == f or target in size or not in_write(target):
+                continue
+            found[f] = (p, target)
+    return found
+
+
 def module_check(originals, variants, image, writes):
-    """(native, fex, bypass): the module functions the writes change, by what will run them."""
+    """(native, fex, bypass, caves): the module functions the writes change, by what will run them; caves: those
+    of them left to FEX because they jump into a code cave ({function: (site, target)})."""
     starts = sorted(set(originals) | set(variants))
     patched = bytearray(image)
     for off, data in writes:
         patched[off:off + len(data)] = data
+    caves = cave_jumps(originals, variants, patched, writes)
     native, fex, bypass = [], [], []
     for f in sorted({starts[i] for i in (bisect.bisect_right(starts, o + len(b) - 1) - 1 for o, b in writes) if i >= 0}):
         candidates = ([originals[f]] if f in originals else []) + variants.get(f, [])
         span = max(s for s, _ in candidates)
         if not any(o < f + span and o + len(b) > f for o, b in writes):
             continue  # the write lies after this function's hashed bytes (another function, not in the module)
-        if any(fnv1a(patched[f:f + s]) == h for s, h in candidates):
+        if f in caves:
+            fex.append(f)
+        elif any(fnv1a(patched[f:f + s]) == h for s, h in candidates):
             native.append(f)
         elif f in variants:
             fex.append(f)
         else:
             bypass.append(f)
-    return native, fex, bypass
+    return native, fex, bypass, caves
 
 
 def main():
@@ -181,10 +223,12 @@ def main():
         problems += loader_check(segments, relocs, base, writes)
         line = f'{Path(p).name}: {len(writes)} writes, {sum(len(b) for _, b in writes)} B, base {base:#x}'
         if tables:
-            native, fex, bypass = module_check(*tables, image, writes)
+            native, fex, bypass, caves = module_check(*tables, image, writes)
             line += f'; module: {len(native)} functions native'
             if fex:
                 line += f', {len(fex)} under FEX ({", ".join(hex(f) for f in fex)})'
+            for f, (site, target) in sorted(caves.items()):
+                line += f'; {f:#x} jumps into patch code outside it ({site:#x} -> {target:#x}): FEX'
             if bypass:
                 problems.append(f'module functions without a variant: {", ".join(hex(f) for f in bypass)}')
         print(line + ('' if problems else ': OK'))

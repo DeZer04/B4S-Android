@@ -366,6 +366,24 @@ void runtime_restart(void) {
     _exit(0);
 }
 
+/* B4S, 2026-12-06 (docs/research/crash-evm014.md): the --patches writes as (image offset, length), for
+ * the recompiled module's bridge (b4s/recomp_bridge.cpp LeaveCaveJumpersToFex). A patched function that
+ * jumps into patch code outside itself (a code cave, such as the font canary's at 0x1063e20, which jumps
+ * back into 0xc328e0's loop) cannot run as recompiled code: the bridge leaves it to FEX. A loader patch
+ * that adds a cave of its own records its writes here too. */
+static uint64_t patch_writes[1024][2];
+static size_t patch_write_count;
+static void note_patch_write(uint64_t offset, uint64_t length) {
+    if (patch_write_count == sizeof patch_writes / sizeof patch_writes[0]) fail("more than 1024 patch writes");
+    patch_writes[patch_write_count][0] = offset;
+    patch_writes[patch_write_count][1] = length;
+    ++patch_write_count;
+}
+size_t runtime_patch_writes(const uint64_t (**writes)[2]) {
+    *writes = (const uint64_t (*)[2])patch_writes;
+    return patch_write_count;
+}
+
 /* --patches: G3PATCH2/BBPATCH2 (krixsan's launcher/basara4_patches.py, tools/bbprobe/make_patches.py):
  * the patches' image base, then byte writes at image offsets, applied after relocation, as probe.c
  * does. A write may replace a whole base-relative pointer slot: the patch holds the address at the
@@ -394,6 +412,7 @@ static void apply_patches(const char *path, Segment *segments, uint64_t ns, cons
             slots[nslots++] = target;
         }
         memcpy(image + offset, data, length);
+        note_patch_write(offset, length);
         for (size_t k = 0; k < nslots; ++k) {
             uint64_t value;
             memcpy(&value, image + slots[k], 8);

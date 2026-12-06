@@ -315,6 +315,14 @@ typedef struct B4SRecompVariant {
   an excluded offset's variants.
 - Log line: `recomp: N patched variants for M offsets: X use a variant: 0x... (label), Y the original, Z
   match none (FEX)`; the patch summary counts `without a matching variant`.
+- **Code caves (2026-12-06, [crash-evm014.md](crash-evm014.md)):** a function whose patched bytes branch into
+  patch code outside it runs under FEX whatever its hash (`LeaveCaveJumpersToFex`, from the loader's
+  `runtime_patch_writes`; `tools/bbprobe/check_patches.py --module` reports the same). Its lift would take
+  the branch for a tail call, and the cave jumps back into the function's middle, so FEX never returns to
+  the bridge: one native activation stranded per run. krixsan's font canary (`0xc32cf2` -> `0x1063e20` in
+  the text parser `0xc328e0`, in every patch file) stopped story mode at the 2048-level limit. Log lines:
+  `recomp: 1 patched functions jump into patch code outside them (a code cave), so they run under FEX:
+  0xc328e0 (jump at 0xc32cf2 to 0x1063e20)`, and `... 1 jump into a code cave` in the patch summary.
 
 Tests: unit test (an offset whose image has variant B's bytes: B via the FEX entry and via
 `b4s_recomp_call`; one matching nothing: FEX; one with the original bytes: the original).
@@ -453,6 +461,10 @@ estimates from the R2 smoke run's ratio).
   after R3) can still cost more than it saves. The whole-program module makes crossings rare; HLE calls from native code stay (~220k/s).
 - **Longjmp/exceptions across native frames** (host stack leaks / wrong returns); `scePthreadExit` does a
   host longjmp out of the whole guest call, which also unwinds native frames (fine: the thread ends).
+  Since 2026-12-06 such a leak is visible: an entry from FEX at or above the entry rsp of the innermost
+  live native activation means that activation never returned (`recomp: native code entered at image
+  offset 0x... never returned to the bridge`, the first 8; the 10 s line adds `N native activations FEX
+  never returned from`). Code caves were the first case found ([crash-evm014.md](crash-evm014.md)).
 - **Host stack**: native<->FEX alternation costs host stack per level (guest threads' host stacks are
   the runtime's pthread stacks); an escape's FEX run is one more level.
 - **Loader-patched functions** stay under FEX (label waits) or need variants (0x56060, 0xdabe40); patch

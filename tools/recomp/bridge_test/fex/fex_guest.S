@@ -88,5 +88,44 @@ native_x87: nop; nop; nop; nop; nop; nop; nop; ret
 native_escape_caller: nop; nop; nop; nop; nop; nop; nop; ret
     .org 0x4600
 native_vector: nop; nop; nop; nop; nop; nop; nop; ret
-    .org 0x4700
+
+    /* B4S, 2026-12-06 (docs/research/crash-evm014.md): the shape of krixsan's font canary in the text parser
+     * 0xc328e0. cave_fn is recompiled the way the lifter lifts a patched variant (g_5000): its patched bytes
+     * jump into a code cave outside every function, and the cave jumps back into its middle. cave_loop (FEX
+     * code) calls it rdi times. The harness reports both pieces as patch writes (runtime_patch_writes) in the
+     * "cave" scenario, not in "cave-old" (the bridge before the fix). */
+    .org 0x5000
+cave_fn:                    /* rax = rdi + 101: +100 in the cave, +1 in f_add */
+    push rbp
+    mov rbp, rsp
+    sub rsp, 32
+    mov rax, rdi
+cave_hook:                  /* 0x500b, the patch: out of the function (5 bytes) */
+    jmp cave
+cave_back:
+    mov rdi, rax
+    mov esi, 1
+    call f_add              /* native, entered from the FEX run after the cave: as 0xc332e0 from 0xc328e0 */
+    leave
+    ret
+
+    .org 0x5100
+cave_loop:                  /* FEX code: rax = 0, then rax = cave_fn(rax) rdi times */
+    push rbx
+    mov rbx, rdi
+    xor eax, eax
+    test rbx, rbx
+    jz 2f
+1:  mov rdi, rax
+    call cave_fn
+    dec rbx
+    jnz 1b
+2:  pop rbx
+    ret
+
+    .org 0x5400
+cave:                       /* the code cave (0x5400, 9 bytes): patch bytes outside every function */
+    add rax, 100
+    jmp cave_back
+    .org 0x5500
     .byte 0

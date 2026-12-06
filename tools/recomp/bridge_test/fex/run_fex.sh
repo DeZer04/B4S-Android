@@ -47,6 +47,26 @@ qemu-aarch64 -cpu max "$OUT/fex_harness" "$OUT/guest.bin" check 2>"$OUT/check.st
   exit 1
 }
 
+# B4S, 2026-12-06 (docs/research/crash-evm014.md): a recompiled function whose patched bytes jump into a code
+# cave, called 3000 times from FEX code. 64 MiB of host stack, as the game's main thread has on the phone.
+echo "== code cave: the bridge leaves the function to FEX"
+qemu-aarch64 -cpu max -s 67108864 "$OUT/fex_harness" "$OUT/guest.bin" cave 3000 2>"$OUT/cave.stderr" || {
+  tail -20 "$OUT/cave.stderr"
+  exit 1
+}
+grep -E "code cave|entries patched" "$OUT/cave.stderr"
+echo "== code cave, the bridge before the fix (no patch writes reported): it must stop at the nesting limit"
+if qemu-aarch64 -cpu max -s 67108864 "$OUT/fex_harness" "$OUT/guest.bin" cave-old 3000 2>"$OUT/cave-old.stderr"; then
+  echo "FAIL: cave-old ran to the end"
+  exit 1
+fi
+grep -m 2 "never returned" "$OUT/cave-old.stderr" | cut -c1-240
+grep "nested native activations" "$OUT/cave-old.stderr" || {
+  echo "FAIL: cave-old stopped without the nesting limit"
+  tail -20 "$OUT/cave-old.stderr"
+  exit 1
+}
+
 if [ "${1:-}" = count ]; then
   echo "== arm64 instructions per crossing (qemu -one-insn-per-tb -d exec; n1=${N1:=200}, n2=${N2:=1200})"
   count() { # <scenario> <n>: instructions the whole run executes

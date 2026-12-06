@@ -7,6 +7,11 @@
 // Scenarios: fexnative (FEX calls a native function), fexguest (FEX calls a guest function: the baseline),
 // nativefex (native code calls guest code), hle (native code calls an HLE import), dispatch (native code
 // calls native code through b4s_recomp_call), direct (the same as a direct C call: the baseline).
+// B4S, 2026-12-06 (docs/research/crash-evm014.md): cave (FEX calls cave_fn n times, a recompiled function whose
+// patched bytes jump into a code cave; the harness reports the patch writes as the loader does, so the bridge
+// leaves it to FEX) and cave-old (no patch writes reported: the bridge runs the lift, and every call strands a
+// native activation; with n > 2048 the bridge stops at its nesting limit, as on the tester's phone). Both load
+// the module with sizes and hashes (b4s_recomp_src) computed from the image.
 #include "b4s_cpu.h"
 #include "b4s_recomp.h"
 #include "recomp_bridge.h"
@@ -77,6 +82,15 @@ extern "C" uint64_t HostInc(uint64_t x) {
   return x + 1;
 }
 
+// What the loader reports of its --patches writes (b4s/loader.c runtime_patch_writes): fex_guest.S's cave_fn
+// hook (0x500b, 5 bytes) and its cave (0x5400, 9 bytes), in the "cave" scenario only.
+bool g_report_writes;
+extern "C" size_t runtime_patch_writes(const uint64_t (**writes)[2]) {
+  static const uint64_t cave_writes[2][2] = {{0x500b, 5}, {0x5400, 9}};
+  *writes = cave_writes;
+  return g_report_writes ? 2 : 0;
+}
+
 int main(int argc, char** argv) {
   setvbuf(stdout, nullptr, _IONBF, 0);
   if (argc < 3) {
@@ -96,12 +110,29 @@ int main(int argc, char** argv) {
     return 2;
   }
   const uint64_t stub = b4s_host_stub(reinterpret_cast<const void*>(HostInc), "HostInc");
-  if (b4s_recomp_bridge_load_table(b4s_recomp_table, b4s_recomp_abi, nullptr, nullptr, nullptr, "fex harness module")) {
+  const char* mode = argv[2];
+  // The cave scenarios load the module with sizes (each function up to the next one, at most 0x100 bytes) and
+  // hashes of the image, as a lifted module carries them: the bridge needs the sizes to tell a jump out of a
+  // function from one inside it.
+  const bool cave = !strcmp(mode, "cave") || !strcmp(mode, "cave-old");
+  g_report_writes = !strcmp(mode, "cave");
+  B4SRecompSrcInfo src[16] = {};
+  for (int k = 0; cave && b4s_recomp_table[k].fn && k < 16; ++k) {
+    const uint64_t at = b4s_recomp_table[k].image_offset;
+    const uint64_t next = b4s_recomp_table[k + 1].fn ? b4s_recomp_table[k + 1].image_offset : kImageSize;
+    src[k].size = uint32_t(next - at < 0x100 ? next - at : 0x100);
+    uint32_t h = 0x811C9DC5u;
+    for (uint32_t i = 0; i < src[k].size; ++i) {
+      h = (h ^ image[at + i]) * 0x01000193u;
+    }
+    src[k].fnv1a = h;
+  }
+  if (b4s_recomp_bridge_load_table(b4s_recomp_table, b4s_recomp_abi, cave ? src : nullptr, nullptr, nullptr,
+                                   "fex harness module")) {
     return 2;
   }
   b4s_cpu_set_guest_stack(nullptr, 1 << 20);
 
-  const char* mode = argv[2];
   if (!strcmp(mode, "check")) {
     Check(B4S_GUEST_CALL1(kBase + 0x2000, 10) == 10, "FEX -> native (patched entry) x10", B4S_GUEST_CALL1(kBase + 0x2000, 10), 10);
     Check(B4S_GUEST_CALL1(kBase + 0x2100, 10) == 10, "FEX -> guest x10 (no bridge)", B4S_GUEST_CALL1(kBase + 0x2100, 10), 10);
@@ -147,6 +178,9 @@ int main(int argc, char** argv) {
     r = B4S_GUEST_CALL1(kBase + 0x4200, n);
   } else if (!strcmp(mode, "direct")) {
     r = B4S_GUEST_CALL1(kBase + 0x4300, n);
+  } else if (cave) {
+    r = B4S_GUEST_CALL1(kBase + 0x5100, n);
+    want = 101 * n;
   } else {
     fprintf(stderr, "unknown scenario %s\n", mode);
     return 2;
