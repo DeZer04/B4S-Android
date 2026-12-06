@@ -1322,6 +1322,105 @@ int runtime_memory_is_mapped(uintptr_t address, uint64_t size) {
     read_unlock();
     return result;
 }
+/* B4S (docs/research/memory-footprint.md): the guest memory the game allocated against what it touched,
+ * as one line of text for b4s/mem_pressure.c's "Memory split" (the perf monitor thread, every 30 s):
+ *  - what the game holds: direct memory (its allocations) and flexible memory in use;
+ *  - the memfd's pages (fstat: every page it holds, in RAM or swapped out);
+ *  - per direct allocation and for the flexible span, the pages in RAM (mincore on the backing view: it
+ *    reports the memfd's page cache and faults nothing in);
+ *  - with zero_every=N, how many of them hold only zeros, estimated from every Nth page in RAM, read with
+ *    pread from the memfd (no mapping: the RSS figures do not change). A zero page is one touched (a read
+ *    of a hole allocates in a shared mapping too) but holding nothing.
+ * The process's RSS counts a page once per mapping: a page seen through both the guest's view and the
+ * backing view (host copies, uploads) is counted twice in RssShmem, once here. Returns the length. */
+#ifndef _WIN32
+#include <sys/stat.h>
+static size_t resident_in(uint64_t phys, uint64_t size, unsigned zero_every, uint64_t *zero_pages, int *gpu_chunk) {
+    static unsigned char *vec; static size_t vec_size;
+    static unsigned char *page_buf;
+    const long page=sysconf(_SC_PAGESIZE);
+    const size_t pages=(size_t)(size/(uint64_t)page);
+    *zero_pages=0; *gpu_chunk=0;
+    if (!pages) return 0;
+    if (pages>vec_size) {
+        unsigned char *next=realloc(vec,pages);
+        if (!next) return 0;
+        vec=next; vec_size=pages;
+    }
+    if (!page_buf && !(page_buf=malloc((size_t)page))) zero_every=0;
+    if (mincore(backing_base+phys,(size_t)size,vec)) return 0;
+    size_t resident=0;
+    for (size_t i=0;i<pages;++i) {
+        if (!(vec[i]&1)) continue;
+        ++resident;
+        if (!zero_every || resident%zero_every) continue;
+        const uint64_t at=phys+(uint64_t)i*(uint64_t)page;
+        /* A chunk the GPU library provides (dma-buf) holds the data, not the memfd: not sampled. */
+        if (chunk_fds && at<POOL_SIZE && !whole_chunks && chunk_fds[at/CHUNK]>=0) { *gpu_chunk=1; continue; }
+        if (pread(pool_fd,page_buf,(size_t)page,(off_t)at)!=(ssize_t)page) continue;
+        const uint64_t *w=(const uint64_t *)page_buf; uint64_t any=0;
+        for (size_t k=0;k<(size_t)page/8;++k) any|=w[k];
+        if (!any) *zero_pages+=zero_every;
+    }
+    return resident;
+}
+size_t runtime_memory_usage(char *out, size_t size, unsigned zero_every) {
+    if (!out || !size) return 0;
+    out[0]=0;
+    if (pool_fd<0 || !backing_base) return (size_t)snprintf(out,size,"guest memory not set up");
+    Block copy[64]; int n=0;
+    uint64_t direct=0, flexible=0;
+    read_lock();
+    for (int i=0;i<LIMIT && n<64;++i) if (blocks[i].used) copy[n++]=blocks[i];
+    direct=live_bytes; flexible=flexible_bytes;
+    read_unlock();
+    for (int i=1;i<n;++i) for (int j=i;j>0 && copy[j-1].start>copy[j].start;--j) { Block t=copy[j]; copy[j]=copy[j-1]; copy[j-1]=t; }
+    struct stat st;
+    const uint64_t held=fstat(pool_fd,&st)==0 ? (uint64_t)st.st_blocks*512 : 0;
+    const long page=sysconf(_SC_PAGESIZE);
+    uint64_t resident_total=0, zero_total=0;
+    char parts[1536]; size_t used=0; parts[0]=0;
+    for (int i=0;i<n;++i) {
+        uint64_t zeros; int gpu;
+        const uint64_t r=(uint64_t)resident_in(copy[i].start,copy[i].size,zero_every,&zeros,&gpu)*(uint64_t)page;
+        resident_total+=r; zero_total+=zeros*(uint64_t)page;
+        if (used<sizeof parts) {
+            int k=snprintf(parts+used,sizeof parts-used,"%s%#" PRIx64 "+%" PRIu64 " MiB type %d: %.0f",i ? ", " : "",
+                           copy[i].start,copy[i].size>>20,copy[i].type,(double)r/1048576.0);
+            if (k>0) used+=(size_t)k;
+            if (used<sizeof parts && zero_every) {
+                k=snprintf(parts+used,sizeof parts-used," (zeros ~%.0f%s)",(double)(zeros*(uint64_t)page)/1048576.0,gpu ? ", GPU chunks not read" : "");
+                if (k>0) used+=(size_t)k;
+            }
+        }
+    }
+    uint64_t zeros=0; int gpu=0;
+    const uint64_t flex_resident=(uint64_t)resident_in(POOL_SIZE,FLEX_SPAN,zero_every,&zeros,&gpu)*(uint64_t)page;
+    resident_total+=flex_resident; zero_total+=zeros*(uint64_t)page;
+    const double mib=1.0/1048576.0;
+    char zero_text[96]="";
+    if (zero_every)
+        snprintf(zero_text,sizeof zero_text,", zero-filled ~%.0f MiB of it (every %uth page in RAM read)",
+                 (double)zero_total*mib,zero_every);
+    const int k=snprintf(out,size,
+        "guest memory: the game holds %.0f MiB of direct memory in %d allocations and %.0f MiB of flexible memory; "
+        "the memfd holds %.0f MiB (in RAM %.0f%s; swapped out ~%.0f); in RAM by allocation (MiB): %s; flexible %.0f",
+        (double)direct*mib,n,(double)flexible*mib,(double)held*mib,(double)resident_total*mib,zero_text,
+        held>resident_total ? (double)(held-resident_total)*mib : 0.0,parts,(double)flex_resident*mib);
+    return k<0 ? 0 : (size_t)k<size ? (size_t)k : size-1;
+}
+/* The guest's views for the "Memory split" line's mapping groups: the guest window and the backing view. */
+void runtime_memory_views(uintptr_t *guest_lo, uintptr_t *guest_hi, uintptr_t *backing_lo, uintptr_t *backing_hi) {
+#ifdef B4S_ANDROID
+    *guest_lo=UINT64_C(0x0800000000);
+#else
+    *guest_lo=USER_MIN;
+#endif
+    *guest_hi=USER_MAX;
+    *backing_lo=(uintptr_t)backing_base;
+    *backing_hi=backing_base ? (uintptr_t)backing_base+POOL_SIZE+FLEX_SPAN : 0;
+}
+#endif
 void runtime_memory_report(void) {
     int used=0;
     for (int i=0;i<LIMIT;++i) if (blocks[i].used) ++used;

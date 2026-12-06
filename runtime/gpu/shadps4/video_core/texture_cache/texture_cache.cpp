@@ -1382,6 +1382,17 @@ void TextureCache::UntrackImageTail(ImageId image_id) {
     tracker.UpdatePageWatchers<false>(addr, size);
 }
 
+namespace {
+/// B4S: IdleImageStats, written by the collector every 5 s.
+std::atomic<u64> idle_clean_bytes{0}, idle_gpu_bytes{0}, idle_images{0};
+} // Anonymous namespace
+
+void IdleImageStats(u64& clean_bytes, u64& gpu_bytes, u64& images) {
+    clean_bytes = idle_clean_bytes.load(std::memory_order_relaxed);
+    gpu_bytes = idle_gpu_bytes.load(std::memory_order_relaxed);
+    images = idle_images.load(std::memory_order_relaxed);
+}
+
 void TextureCache::GarbageCollectImages() {
     if (instance.CanReportMemoryUsage()) {
         total_used_memory = instance.GetDeviceMemoryUsage();
@@ -1429,16 +1440,51 @@ void TextureCache::GarbageCollectImages() {
         BbStats::coarse_second.store(u32(second), std::memory_order_relaxed);
         gc_tick_at_second[second % gc_tick_at_second.size()] = gc_tick;
     }
+    static const u64 idle_seconds = [] {
+        const char* env = std::getenv("BB_GC_IDLE_SECONDS");
+        return std::clamp<u64>(env ? std::strtoull(env, nullptr, 10) : 20, 1, 63);
+    }();
+    // B4S (docs/research/memory-footprint.md): every 5 s, the images unused for that long ("Memory split":
+    // what the idle rule could free, and the GPU-written ones it keeps).
+    if (second != idle_count_second && second % 5 == 0) {
+        idle_count_second = second;
+        const u64 tick = gc_tick_at_second[(second - idle_seconds) % gc_tick_at_second.size()];
+        u64 clean = 0, gpu = 0, count = 0;
+        std::scoped_lock lock{mutex};
+        lru_cache.ForEachItemBelow(tick, [&](ImageId image_id) {
+            const auto& image = slot_images[image_id];
+            (image.SafeToDownload() ? gpu : clean) += image.GetHostImageSize();
+            ++count;
+            return false;
+        });
+        idle_clean_bytes.store(clean, std::memory_order_relaxed);
+        idle_gpu_bytes.store(gpu, std::memory_order_relaxed);
+        idle_images.store(count, std::memory_order_relaxed);
+    }
+    // B4S B4S_GC_IDLE_MB=<MiB> (default 0: off): the idle rule (images unused for BB_GC_IDLE_SECONDS, not
+    // GPU-written) from that much device memory in use on. On a phone the driver's budget put the trigger
+    // at ~3.4 GB, above everything the game uses (~1.3 GB), so nothing was ever collected; the pressure and
+    // critical marks stay the driver's.
+    static const u64 idle_trigger = [] {
+        const char* env = std::getenv("B4S_GC_IDLE_MB");
+        const u64 mb = env ? std::strtoull(env, nullptr, 10) : 0;
+        if (mb) {
+            std::printf("Texture cache: images unused for the idle time are freed from %llu MiB of device "
+                        "memory on (B4S_GC_IDLE_MB)\n",
+                        static_cast<unsigned long long>(mb));
+        }
+        return mb << 20;
+    }();
+    if (idle_trigger && idle_trigger < trigger_gc_memory) {
+        trigger_gc_memory = idle_trigger;
+        BbStats::gc_trigger_bytes.store(trigger_gc_memory, std::memory_order_relaxed);
+    }
     if (BbToggle::Disabled(BbToggle::TextureCollector)) {
         return;
     }
     if (total_used_memory < trigger_gc_memory) {
         return;
     }
-    static const u64 idle_seconds = [] {
-        const char* env = std::getenv("BB_GC_IDLE_SECONDS");
-        return std::clamp<u64>(env ? std::strtoull(env, nullptr, 10) : 20, 1, 63);
-    }();
     // Under pressure an image goes once unused for BB_GC_PRESSURE_IDLE_SECONDS (5), over the
     // critical mark for 1 s first, and only then by submissions as before (80/160 ticks, a
     // fraction of a second). On cards up to 8 GB the pressure mark is 40 % of the budget: the

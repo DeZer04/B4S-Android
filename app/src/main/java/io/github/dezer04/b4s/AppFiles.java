@@ -274,6 +274,11 @@ final class AppFiles {
         return prefs(c).getBoolean("gpu_stats", false);
     }
 
+    /** The notice before Main when little memory is free (LauncherActivity.launchChecked). On by default. */
+    static boolean memoryWarning(Context c) {
+        return prefs(c).getBoolean("memory_warn", true);
+    }
+
     static String driverChoice(Context c) {
         return prefs(c).getString("driver", DRIVER_AUTO);
     }

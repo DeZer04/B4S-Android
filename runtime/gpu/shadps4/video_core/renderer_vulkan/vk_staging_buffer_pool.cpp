@@ -47,8 +47,14 @@ StagingBufferPool::StagingBufferPool(const Instance& instance_, Scheduler& sched
     // burst of uploads at a stage load stayed in VRAM for good.
     const char* vram_env = std::getenv("BB_STAGING_KEEP_VRAM_MB");
     keep_vram_blocks = (vram_env ? std::strtoull(vram_env, nullptr, 10) : 32) * 1_MB / BLOCK_SIZE;
+    // B4S B4S_STAGING_PREWARM_MB=<MiB> (default 128; docs/research/memory-footprint.md): the upload ring made
+    // at startup. On the phone it never grew past these 8 blocks (Osaka battle: 128 MiB of upload staging for
+    // ~1-4 MB of uploads a frame); a smaller one grows when a load needs it.
+    const char* prewarm_env = std::getenv("B4S_STAGING_PREWARM_MB");
+    const u64 prewarm_blocks =
+        prewarm_env && prewarm_env[0] ? std::strtoull(prewarm_env, nullptr, 10) * 1_MB / BLOCK_SIZE : PREWARM_BLOCKS;
     Ring& ring = rings[u32(MemoryType::HostUncached)];
-    for (u64 i = 0; i < PREWARM_BLOCKS; ++i) {
+    for (u64 i = 0; i < prewarm_blocks; ++i) {
         auto& block = ring.blocks.emplace_back(Block{
             .buffer = std::make_unique<VideoCore::StreamBuffer>(
                 instance, scheduler, MemoryType::HostUncached, BLOCK_SIZE),

@@ -271,6 +271,9 @@ private:
     /// The BDA page table entries of the blocks in `ranges` point into `arena`.
     void WriteBdaEntries(const Buffer* arena, const IntervalList<>& ranges);
     bool dense_arenas = false;
+    /// B4S: the BDA page table at full size (BB_DIRECT_MEMORY_ACCESS=1 or B4S_BDA_TABLE=full): only shaders
+    /// with direct memory access read it; without them its entries are not written (docs/research/memory-footprint.md).
+    bool bda_table = true;
     /// B4S BB_COPY_INLINE=<bytes> (0: off): guest copies of at most this size run when decoded
     /// (SmallGuestCopy), not queued for the recording thread or the copy threads.
     u64 copy_inline_max = 0;

@@ -9,6 +9,7 @@
 #include <bit>
 #include <limits>
 #include <cstdlib>
+#include <cstring>
 #include <magic_enum/magic_enum.hpp>
 #include "bbport_copy.h"
 #include "bbport_frame_memory.h"
@@ -20,6 +21,7 @@
 #include "bbport_guest_memory.h"
 #include "bbport_guest_hooks.h"
 #include "common/alignment.h"
+#include "core/emulator_settings.h"
 #include "core/memory.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/buffer_cache/buffer.h"
@@ -449,7 +451,28 @@ bool Detail::ComputeGuestInPlace() {
 }
 
 static constexpr size_t GDS_BUFFER_SIZE = 64_KB;
-static constexpr size_t STREAM_BUFFER_SIZE = 128_MB;
+
+/// B4S B4S_STREAM_MB=<MiB> (32-128, default 128; docs/research/memory-footprint.md): the stream ring's size.
+/// Its use is in the "Memory split" line (MB/s, wraps, waits for the GPU when it came round).
+static u64 StreamBufferSize() {
+    static const u64 size = [] {
+        const char* env = std::getenv("B4S_STREAM_MB");
+        const u64 mb = env && env[0] ? std::clamp<u64>(std::strtoull(env, nullptr, 10), 32, 128) : 128;
+        return mb << 20;
+    }();
+    return size;
+}
+
+/// B4S B4S_RESIDENCY_MB=<MiB> (8-64, default 64): the chunks the arena residency (guest blocks in VRAM) comes
+/// out of, and the spare one allocated ahead. A chunk goes back to the driver only once empty.
+static u64 ResidencyChunkSize() {
+    static const u64 size = [] {
+        const char* env = std::getenv("B4S_RESIDENCY_MB");
+        const u64 mb = env && env[0] ? std::clamp<u64>(std::strtoull(env, nullptr, 10), 8, 64) : 64;
+        return mb << 20;
+    }();
+    return size;
+}
 
 static constexpr auto ARENA_USAGE =
     vk::BufferUsageFlagBits::eTransferSrc | vk::BufferUsageFlagBits::eTransferDst |
@@ -478,10 +501,12 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
       staging_pool{runtime_.GetStagingPool()}, liverpool{liverpool_},
       memory{Core::Memory::Instance()}, texture_cache{texture_cache_},
       memory_tracker{std::make_unique<MemoryTracker>(tracker)},
-      stream_buffer{instance, scheduler, MemoryType::Stream, STREAM_BUFFER_SIZE},
+      stream_buffer{instance, scheduler, MemoryType::Stream, StreamBufferSize()},
       gds_buffer{instance, 0, GDS_BUFFER_SIZE, MemoryType::Stream, "GDS Buffer"},
       memory_semaphore{instance} {
     integrated_gpu = instance.IsIntegrated();
+    stream_buffer.count_stats = true;
+    MemStats::stream_buffer_bytes.store(stream_buffer.SizeBytes(), std::memory_order_relaxed);
     if (const char* env = std::getenv("BB_COPY_INLINE"); env && env[0]) {
         copy_inline_max = std::strtoull(env, nullptr, 10);
         if (copy_inline_max) {
@@ -616,13 +641,42 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
                 .value();
     }
 
-    const u64 bda_pagetable_size =
-        (blocks_per_arena_page * num_arena_pages) * sizeof(vk::DeviceAddress);
-    fault_manager = std::make_unique<FaultManager>(instance, scheduler, *this, block_shift,
-                                                   blocks_per_arena_page * num_arena_pages);
+    // B4S, 2026-12-06 (docs/research/memory-footprint.md): the BDA page table (8 bytes per block of the
+    // 40-bit address space) and the fault buffer (a bit per block) are read only by shaders with direct
+    // memory access (get_bda_pointer: BB_DIRECT_MEMORY_ACCESS=1, off by default; the shader cache's profile
+    // has the setting, so no cached shader reads them either). At full size they are 2^40 / block size
+    // entries, filled with zeros and then only written (Turnip: see the startup line). Without direct
+    // memory access they are 64 KiB placeholders and their entries are not written; B4S_BDA_TABLE=full
+    // keeps them whole.
+    const u64 bda_entries = blocks_per_arena_page * num_arena_pages;
+    const bool dma = EmulatorSettings.IsDirectMemoryAccessEnabled();
+    const char* bda_env = std::getenv("B4S_BDA_TABLE");
+    bda_table = dma || (bda_env && std::strcmp(bda_env, "full") == 0);
+    const u64 bda_pagetable_size = bda_table ? bda_entries * sizeof(vk::DeviceAddress) : 64_KB;
+    const u64 fault_pages = bda_table ? bda_entries : 64_KB * 8;
+    fault_manager =
+        std::make_unique<FaultManager>(instance, scheduler, *this, block_shift, fault_pages);
     bda_pagetable_buffer = std::make_unique<Buffer>(
         instance, 0, bda_pagetable_size, MemoryType::DeviceLocal, "BDA Page Table Buffer");
     runtime.FillBuffer(bda_pagetable_buffer.get(), 0u, bda_pagetable_size, 0u);
+    MemStats::bda_table_bytes.store(bda_pagetable_size, std::memory_order_relaxed);
+    MemStats::fault_buffer_bytes.store(fault_pages / 8, std::memory_order_relaxed);
+    std::printf("GPU: BDA page table %llu MiB, fault buffer %llu KiB (blocks of %llu KiB; %llu MiB and %llu KiB "
+                "at full size): %s\n",
+                static_cast<unsigned long long>(bda_pagetable_size >> 20),
+                static_cast<unsigned long long>((fault_pages / 8) >> 10),
+                static_cast<unsigned long long>(block_size >> 10),
+                static_cast<unsigned long long>((bda_entries * sizeof(vk::DeviceAddress)) >> 20),
+                static_cast<unsigned long long>((bda_entries / 8) >> 10),
+                dma ? "full, shaders read them (BB_DIRECT_MEMORY_ACCESS=1)"
+                    : bda_table ? "full (B4S_BDA_TABLE=full)"
+                                : "placeholders, no shader reads them without BB_DIRECT_MEMORY_ACCESS "
+                                  "(B4S_BDA_TABLE=full: whole)");
+    if (StreamBufferSize() != 128_MB || ResidencyChunkSize() != 64_MB) {
+        std::printf("GPU: stream ring %llu MiB (B4S_STREAM_MB), residency chunks %llu MiB (B4S_RESIDENCY_MB)\n",
+                    static_cast<unsigned long long>(StreamBufferSize() >> 20),
+                    static_cast<unsigned long long>(ResidencyChunkSize() >> 20));
+    }
 }
 
 BufferCache::~BufferCache() = default;
@@ -1517,6 +1571,9 @@ const Buffer* BufferCache::GetDenseArena(u64 first_block, u64 last_block) {
 }
 
 void BufferCache::WriteBdaEntries(const Buffer* arena, const IntervalList<>& ranges) {
+    if (!bda_table) {
+        return; // B4S: nothing reads the entries (no direct memory access)
+    }
     u64 total_blocks = 0;
     for (const auto& range : ranges) {
         total_blocks += range.end - range.start;
@@ -1629,8 +1686,10 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
         total_blocks += bind.end - bind.start;
     }
     boost::container::small_vector<vk::BufferCopy, 8> copies;
-    const auto staging =
-        staging_pool.Request(total_blocks * sizeof(vk::DeviceAddress), MemoryType::HostUncached);
+    // B4S: the BDA entries only when shaders read them (bda_table).
+    const auto staging = bda_table ? staging_pool.Request(total_blocks * sizeof(vk::DeviceAddress),
+                                                          MemoryType::HostUncached)
+                                   : Vulkan::StagingBufferRef{};
     ArenaBinds* arena_binds = BindsForArena(arena);
     auto* bda_addrs = reinterpret_cast<vk::DeviceAddress*>(staging.mapped);
     u64 offset = staging.offset;
@@ -1648,6 +1707,9 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
             .memory = bind.memory,
             .memoryOffset = bind.offset,
         });
+        if (!bda_table) {
+            continue;
+        }
         for (u64 block = 0; block < sparse.size; block += block_size) {
             *(bda_addrs++) = arena->BufferDeviceAddress() + sparse.resourceOffset + block;
         }
@@ -1656,8 +1718,10 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
         offset += copy_size;
     }
 
-    staging.Flush();
-    runtime.CopyBuffer(staging.buffer, bda_pagetable_buffer.get(), copies);
+    if (bda_table) {
+        staging.Flush();
+        runtime.CopyBuffer(staging.buffer, bda_pagetable_buffer.get(), copies);
+    }
 }
 
 std::pair<vk::DeviceMemory, u64> BufferCache::AllocateResidency(u64 bytes) {
@@ -1684,7 +1748,7 @@ std::pair<vk::DeviceMemory, u64> BufferCache::AllocateResidency(u64 bytes) {
     // one block is partly unused. The next block is allocated in the background once half of the
     // current one is used: the kernel clears new memory, on a Steam Deck with the CPU (16-22 ms a
     // burst). At most one spare block.
-    constexpr u64 ResidencyBlock = 64_MB;
+    const u64 ResidencyBlock = ResidencyChunkSize(); // B4S: B4S_RESIDENCY_MB
     const auto allocate = [this](u64 size) {
         const auto memory = Vulkan::Check(instance.GetDevice().allocateMemory({
             .allocationSize = size,
@@ -1714,7 +1778,7 @@ std::pair<vk::DeviceMemory, u64> BufferCache::AllocateResidency(u64 bytes) {
 
 void BufferCache::NoteResidencyUnused() {
     const u64 unused = free_slot_count * block_size + (residency_size - residency_used) +
-                       (spare_residency.valid() ? 64_MB : 0);
+                       (spare_residency.valid() ? ResidencyChunkSize() : 0);
     BbStats::residency_unused_bytes.store(unused, std::memory_order_relaxed);
     BbStats::residency_chunk_count.store(residency_chunks.size(), std::memory_order_relaxed);
 }
@@ -3153,3 +3217,59 @@ void BufferCache::SubmitPendingArenaBinds(Vulkan::SubmitInfo& info) {
 }
 
 } // namespace VideoCore
+
+/// B4S (docs/research/memory-footprint.md): the GPU library's device memory by use, one line of text for
+/// b4s/mem_pressure.c's "Memory split" (the perf monitor thread; counters only, no locks). Returns the length.
+extern "C" size_t b4s_gpu_memory_split(char* out, size_t size) {
+    using namespace VideoCore;
+    if (!out || size == 0) {
+        return 0;
+    }
+    const auto mib = [](u64 bytes) { return static_cast<double>(bytes) / 1048576.0; };
+    u64 vma_blocks = 0, vma_used = 0;
+    Vulkan::VmaDeviceUsage(vma_blocks, vma_used);
+    const u64 device = BbStats::device_alloc_bytes.load() - BbStats::device_free_bytes.load();
+    u64 buffers[5];
+    u64 buffer_total = 0;
+    for (int i = 0; i < 5; ++i) {
+        buffers[i] = MemStats::buffer_bytes[i].load(std::memory_order_relaxed);
+        buffer_total += buffers[i];
+    }
+    const u64 images = BbStats::vk_image_bytes.load(std::memory_order_relaxed);
+    const u64 other = vma_blocks > buffer_total + images ? vma_blocks - buffer_total - images : 0;
+    u64 idle_clean = 0, idle_gpu = 0, idle_count = 0;
+    IdleImageStats(idle_clean, idle_gpu, idle_count);
+    // The stream ring over the time since the last call.
+    static auto last = std::chrono::steady_clock::now();
+    static u64 last_bytes = 0, last_wraps = 0, last_waits = 0, last_wait_ns = 0;
+    const auto now = std::chrono::steady_clock::now();
+    const double seconds = std::max(1e-3, std::chrono::duration<double>(now - last).count());
+    const u64 bytes = MemStats::stream_bytes.load(), wraps = MemStats::stream_wraps.load(),
+              waits = MemStats::stream_waits.load(), wait_ns = MemStats::stream_wait_ns.load();
+    const double ring_mbs = static_cast<double>(bytes - last_bytes) / 1e6 / seconds;
+    const u64 ring = MemStats::stream_buffer_bytes.load();
+    const int n = std::snprintf(
+        out, size,
+        "GPU memory %.0f MiB (VMA blocks %.0f, of them in use %.0f; residency %.0f, of it unused %.0f): images "
+        "%.0f MiB (%.0f MiB in %llu unused for the collector's idle time, %.0f of it GPU-written); buffers %.0f MiB: "
+        "device-local %.0f (BDA page table %.0f, fault buffer %.1f), stream %.0f (the stream ring %.0f), upload "
+        "staging %.0f, readback %.0f; other VMA memory %.0f MiB (presenter, swapchain-side, upscaler, null "
+        "resources, block slack); the stream ring: %.1f MB/s (%.1f s a round), %llu wraps, %llu waits for the GPU "
+        "(%.1f ms)",
+        mib(device), mib(vma_blocks), mib(vma_used), mib(BbStats::residency_alloc_bytes.load()),
+        mib(BbStats::residency_unused_bytes.load()), mib(images), mib(idle_clean + idle_gpu),
+        static_cast<unsigned long long>(idle_count), mib(idle_gpu), mib(buffer_total),
+        mib(buffers[static_cast<int>(MemoryType::DeviceLocal)]), mib(MemStats::bda_table_bytes.load()),
+        mib(MemStats::fault_buffer_bytes.load()), mib(buffers[static_cast<int>(MemoryType::Stream)]), mib(ring),
+        mib(buffers[static_cast<int>(MemoryType::HostUncached)]),
+        mib(buffers[static_cast<int>(MemoryType::HostCached)]), mib(other), ring_mbs,
+        ring_mbs > 0 ? static_cast<double>(ring) / 1e6 / ring_mbs : 0.0,
+        static_cast<unsigned long long>(wraps - last_wraps), static_cast<unsigned long long>(waits - last_waits),
+        static_cast<double>(wait_ns - last_wait_ns) / 1e6);
+    last = now;
+    last_bytes = bytes;
+    last_wraps = wraps;
+    last_waits = waits;
+    last_wait_ns = wait_ns;
+    return n < 0 ? 0 : static_cast<size_t>(n) < size ? static_cast<size_t>(n) : size - 1;
+}

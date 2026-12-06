@@ -853,17 +853,78 @@ public final class LauncherActivity extends Activity {
                 if (gpuProblem != null && !gpu.equals(prefs.getString("gpu_warned", null))) {
                     prefs.edit().putString("gpu_warned", gpu).apply();
                     new Sheet(this, "GPU ini mungkin tidak didukung", gpuProblem)
-                            .action("Tetap Main", null, true, false, this::launch)
+                            .action("Tetap Main", null, true, false, this::launchChecked)
                             .action("Batal", null, false, false, null).show();
                     return;
                 }
-                launch();
+                launchChecked();
             });
         }, "b4s:play").start();
     }
 
     private void launch() {
         startActivity(new Intent(this, GameActivity.class));
+    }
+
+    /** Available memory under which Main shows the memory notice first (decimal GB, as the notice says it). */
+    private static final long MEMORY_WARN_BYTES = 3_000_000_000L;
+
+    /**
+     * B4S, 2026-12-06 (docs/research/memory-footprint.md): with little memory free the phone reclaims it in the
+     * middle of battles (10-14 fps for up to a minute, other apps closed and started again); with the other apps
+     * closed it did not happen. Under 3 GB available (or the system's low-memory flag) a notice comes first:
+     * Lanjutkan starts the game anyway, Batal goes back; "Jangan tampilkan lagi" turns it off (Pengaturan has it
+     * too). It never stops the game from starting. Not asked when a running game is brought back, nor for the
+     * scripted tests (autostart).
+     */
+    private void launchChecked() {
+        if (!AppFiles.memoryWarning(this)) {
+            launch();
+            return;
+        }
+        final android.app.ActivityManager am = getSystemService(android.app.ActivityManager.class);
+        if (am == null) {
+            launch();
+            return;
+        }
+        final android.app.ActivityManager.MemoryInfo info = new android.app.ActivityManager.MemoryInfo();
+        am.getMemoryInfo(info);
+        if (!info.lowMemory && info.availMem >= MEMORY_WARN_BYTES) {
+            launch();
+            return;
+        }
+        android.util.Log.i("B4S/app", "memory notice: available " + (info.availMem >> 20) + " MB of " + (info.totalMem >> 20)
+                + " MB, low " + info.lowMemory + " (threshold " + (info.threshold >> 20) + " MB)");
+        final boolean[] never = {false};
+        final LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, dp(8), 0, dp(4));
+        final TextView rowText = Ui.text(this, "Jangan tampilkan lagi", 13.5f, Ui.SECONDARY);
+        final LinearLayout.LayoutParams textParams = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        textParams.rightMargin = dp(12);
+        row.addView(rowText, textParams);
+        row.addView(Ui.toggle(this, false));
+        row.setBackground(Ui.touchBox(this, 0, 0, Ui.RADIUS_CONTROL));
+        row.setOnClickListener(v -> {
+            never[0] = !never[0];
+            row.removeViewAt(1);
+            row.addView(Ui.toggle(this, never[0]));
+        });
+        final Runnable remember = () -> {
+            if (never[0]) AppFiles.prefs(this).edit().putBoolean("memory_warn", false).apply();
+        };
+        new Sheet(this, "Memori HP hampir penuh", "Tersedia " + GameSource.gb(info.availMem) + " dari "
+                + GameSource.gb(info.totalMem) + " RAM" + (info.lowMemory ? " (sistem sedang kekurangan memori)" : "") + ".")
+                .paragraph("Tutup aplikasi lain dulu (tombol Recent → Hapus semua) agar battle tidak patah-patah. Kalau memori "
+                        + "kurang, HP menutup dan membuka ulang aplikasi di tengah battle, dan frame rate turun.")
+                .view(row)
+                .action("Lanjutkan", null, true, false, () -> {
+                    remember.run();
+                    launch();
+                })
+                .action("Batal", null, false, false, remember)
+                .onCancel(remember)
+                .show();
     }
 
     /** Ends the game in the background (after asking) and starts a new one. */

@@ -43,6 +43,11 @@ namespace VideoCore {
 class BufferCache;
 class PageManager;
 
+/// B4S (memory accounting, docs/research/memory-footprint.md): the images unused for BB_GC_IDLE_SECONDS
+/// (20) s, counted every 5 s by the collector: bytes not GPU-written (what its idle rule may free), bytes
+/// GPU-written (kept without memory pressure), and how many images.
+void IdleImageStats(u64& clean_bytes, u64& gpu_bytes, u64& images);
+
 class TextureCache {
     // Default values for garbage collection
     static constexpr s64 DEFAULT_PRESSURE_GC_MEMORY = 1_GB + 512_MB;
@@ -506,6 +511,7 @@ private:
     /// engine: gc_tick at each of the last 64 seconds (GarbageCollectImages).
     std::array<u64, 64> gc_tick_at_second{};
     u64 gc_second = 0;
+    u64 idle_count_second = 0; ///< B4S: the last IdleImageStats count
     u64 trigger_gc_memory = 0;
     u64 pressure_gc_memory = 0;
     u64 critical_gc_memory = 0;

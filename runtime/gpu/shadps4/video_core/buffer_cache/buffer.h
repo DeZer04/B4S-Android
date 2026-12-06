@@ -63,6 +63,17 @@ enum class MemoryType : u8 {
     Sparse,       ///< Requires an unbacked sparse resident buffer.
 };
 
+/// B4S (memory accounting, docs/research/memory-footprint.md): device memory of the live buffers with memory
+/// of their own (UniqueBuffer::Create), by MemoryType; the "Memory split" line prints it.
+namespace MemStats {
+inline std::atomic<u64> buffer_bytes[5]{};
+/// The buffer cache's fixed pieces: the BDA page table, the fault buffer (both only read by shaders with
+/// BB_DIRECT_MEMORY_ACCESS=1), the stream buffer.
+inline std::atomic<u64> bda_table_bytes{0}, fault_buffer_bytes{0}, stream_buffer_bytes{0};
+/// The stream buffer's use: bytes reserved, wraps, waits for the GPU on a wrap (count, ns).
+inline std::atomic<u64> stream_bytes{0}, stream_wraps{0}, stream_waits{0}, stream_wait_ns{0};
+} // namespace MemStats
+
 constexpr vk::BufferUsageFlags ReadFlags =
     vk::BufferUsageFlagBits::eTransferSrc | vk::BufferUsageFlagBits::eUniformBuffer |
     vk::BufferUsageFlagBits::eIndexBuffer | vk::BufferUsageFlagBits::eVertexBuffer |
@@ -82,7 +93,9 @@ struct UniqueBuffer {
         : device{other.device}, buffer{std::exchange(other.buffer, VK_NULL_HANDLE)},
           bda_addr{std::exchange(other.bda_addr, 0)},
           allocator{std::exchange(other.allocator, VK_NULL_HANDLE)},
-          allocation{std::exchange(other.allocation, VK_NULL_HANDLE)} {}
+          allocation{std::exchange(other.allocation, VK_NULL_HANDLE)},
+          accounted_bytes{std::exchange(other.accounted_bytes, 0)},
+          accounted_type{other.accounted_type} {}
 
     UniqueBuffer& operator=(UniqueBuffer&& other) noexcept {
         if (this != &other) {
@@ -92,6 +105,8 @@ struct UniqueBuffer {
             bda_addr = std::exchange(other.bda_addr, 0);
             allocator = std::exchange(other.allocator, VK_NULL_HANDLE);
             allocation = std::exchange(other.allocation, VK_NULL_HANDLE);
+            accounted_bytes = std::exchange(other.accounted_bytes, 0);
+            accounted_type = other.accounted_type;
         }
         return *this;
     }
@@ -106,6 +121,8 @@ struct UniqueBuffer {
     vk::DeviceAddress bda_addr{};
     VmaAllocator allocator;
     VmaAllocation allocation{};
+    u64 accounted_bytes = 0; ///< B4S: counted in MemStats::buffer_bytes[accounted_type]
+    u8 accounted_type = 0;
 };
 
 struct Buffer {
@@ -178,6 +195,9 @@ struct StreamBuffer : public Buffer {
     [[nodiscard]] u64 LastTick() const noexcept {
         return last_tick;
     }
+
+    /// B4S: this ring's use goes into MemStats::stream_* (the buffer cache's stream buffer).
+    bool count_stats = false;
 
     /// Maps and commits a memory region with user provided data
     u64 Copy(auto src, size_t size, size_t alignment = 0) {

@@ -33,7 +33,13 @@
  *    (default 4000) ms; at most once per B4S_MEM_HEADROOM_GAP_S (default 45) s, and only while free memory
  *    is below the headroom. Each run logs one "Memory headroom:" line (what it touched, how long, free,
  *    available and swap before and after, the process's resident memory before and after).
- *    B4S_MEM_HEADROOM_TEST_S=<s> also runs it once that many seconds after start (an offline check). */
+ *    B4S_MEM_HEADROOM_TEST_S=<s> also runs it once that many seconds after start (an offline check).
+ *  - With the stats, every B4S_MEM_SPLIT_S (default 30; 0: off) s three "Memory split" lines (2026-12-06,
+ *    docs/research/memory-footprint.md): the guest memory the game holds against what it touched (per
+ *    allocation, in RAM, swapped; with B4S_MEM_ZERO_EVERY=N the zero-filled pages estimated from every Nth
+ *    page in RAM, default 0: not read; pcport/runtime_memory.c), the GPU library's device memory by use
+ *    (buffer_cache.cpp), and /proc/self/smaps by group (the guest's view and the backing view, the GPU driver's mappings, malloc
+ *    heaps, named anonymous memory, libraries) with the kgsl driver's own count when readable. */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -440,6 +446,174 @@ static void report(void) {
     memcpy(last.psi, psi, sizeof psi);
 }
 
+/* ---- the split: where the memory is (docs/research/memory-footprint.md) -------------------------- */
+
+/* pcport/runtime_memory.c and the GPU library (buffer_cache.cpp); absent in builds without them. */
+extern size_t runtime_memory_usage(char *out, size_t size, unsigned zero_every) __attribute__((weak));
+extern void runtime_memory_views(uintptr_t *guest_lo, uintptr_t *guest_hi, uintptr_t *backing_lo,
+                                 uintptr_t *backing_hi) __attribute__((weak));
+extern size_t b4s_gpu_memory_split(char *out, size_t size) __attribute__((weak));
+
+enum { MAX_GROUPS = 96 };
+typedef struct {
+    char name[48];
+    long long rss, pss, swap; /* kB */
+} Group;
+
+static Group *group_for(Group *groups, int *count, const char *name) {
+    for (int i = 0; i < *count; ++i)
+        if (!strcmp(groups[i].name, name)) return &groups[i];
+    if (*count >= MAX_GROUPS) return &groups[MAX_GROUPS - 1]; /* the last one takes the rest */
+    Group *g = &groups[(*count)++];
+    memset(g, 0, sizeof *g);
+    snprintf(g->name, sizeof g->name, "%s", *count == MAX_GROUPS ? "(the rest)" : name);
+    return g;
+}
+
+/* The group of one mapping: the guest's window and the backing view by address, the GPU driver's memory
+ * (/dev/kgsl-3d0, dma-bufs), the allocators' heaps, other named anonymous memory by name, files by name. */
+static void group_name(uintptr_t start, const char *path, const uintptr_t views[4], char *out, size_t size) {
+    if (views[3] && start >= views[2] && start < views[3]) {
+        snprintf(out, size, "backing view");
+    } else if (views[1] && start >= views[0] && start < views[1]) {
+        snprintf(out, size, "%s", strstr(path, "bb-guest-memory") ? "guest view" : "guest window, other");
+    } else if (strstr(path, "kgsl")) {
+        snprintf(out, size, "GPU driver (kgsl)");
+    } else if (strstr(path, "dmabuf") || strstr(path, "dma_buf") || strstr(path, "/dev/dma_heap")) {
+        snprintf(out, size, "dma-buf");
+    } else if (!strncmp(path, "[anon:scudo", 11) || !strncmp(path, "[anon:libc_malloc", 17) ||
+               !strncmp(path, "[anon:GWP-ASan", 14)) {
+        snprintf(out, size, "malloc heap");
+    } else if (!strncmp(path, "[anon:", 6)) {
+        const char *end = strchr(path, ']');
+        snprintf(out, size, "%.*s", end ? (int)(end - path + 1) : (int)strlen(path), path);
+    } else if (!path[0]) {
+        snprintf(out, size, "[anon]");
+    } else if (path[0] == '[') {
+        snprintf(out, size, "%s", path);
+    } else if (strstr(path, "/memfd:")) {
+        const char *name = strstr(path, "/memfd:") + 7;
+        snprintf(out, size, "memfd %.*s", (int)strcspn(name, " "), name);
+    } else {
+        const char *base = strrchr(path, '/');
+        base = base ? base + 1 : path;
+        if (strstr(base, ".so") || strstr(base, ".apk") || strstr(base, ".odex") || strstr(base, ".vdex") ||
+            strstr(base, ".art") || strstr(base, ".oat"))
+            snprintf(out, size, "%s", base);
+        else
+            snprintf(out, size, "other files");
+    }
+}
+
+static int by_rss(const void *a, const void *b) {
+    const long long x = ((const Group *)a)->rss, y = ((const Group *)b)->rss;
+    return x < y ? 1 : x > y ? -1 : 0;
+}
+
+/* /proc/self/smaps by group: Rss, Pss and Swap. The kernel walks the page tables for it (a few ms for the
+ * guest's views); its time is in the line. */
+static void split_mappings(char *out, size_t size) {
+    static Group groups[MAX_GROUPS];
+    int count = 0;
+    uintptr_t views[4] = {0, 0, 0, 0};
+    if (runtime_memory_views) runtime_memory_views(&views[0], &views[1], &views[2], &views[3]);
+    const uint64_t start_ns = mono_ns();
+    FILE *f = fopen("/proc/self/smaps", "re");
+    if (!f) {
+        snprintf(out, size, "mappings n/a (/proc/self/smaps: %s)", strerror(errno));
+        return;
+    }
+    char line[512];
+    Group *current = NULL;
+    long long total_rss = 0, total_pss = 0, total_swap = 0;
+    int mappings = 0;
+    while (fgets(line, sizeof line, f)) {
+        unsigned long long lo = 0, hi = 0;
+        int path_at = 0;
+        /* A mapping's header: "lo-hi perms offset dev inode   path". */
+        if (sscanf(line, "%llx-%llx %*s %*s %*s %*s %n", &lo, &hi, &path_at) >= 2 && path_at > 0 && strchr(line, '-') &&
+            isxdigit((unsigned char)line[0]) && strchr(line, ' ') < line + 40) {
+            char *path = line + path_at;
+            path[strcspn(path, "\n")] = 0;
+            char name[48];
+            group_name((uintptr_t)lo, path, views, name, sizeof name);
+            current = group_for(groups, &count, name);
+            ++mappings;
+            continue;
+        }
+        if (!current) continue;
+        long long kb;
+        if (sscanf(line, "Rss: %lld kB", &kb) == 1) {
+            current->rss += kb;
+            total_rss += kb;
+        } else if (sscanf(line, "Pss: %lld kB", &kb) == 1) {
+            current->pss += kb;
+            total_pss += kb;
+        } else if (sscanf(line, "Swap: %lld kB", &kb) == 1) {
+            current->swap += kb;
+            total_swap += kb;
+        }
+    }
+    fclose(f);
+    const double ms = (double)(mono_ns() - start_ns) / 1e6;
+    qsort(groups, (size_t)count, sizeof *groups, by_rss);
+    size_t used = (size_t)snprintf(out, size, "%d mappings read in %.0f ms; Rss %.0f MB, Pss %.0f MB, swapped %.0f MB; by group "
+                                   "(Rss/Pss/swapped MB):", mappings, ms, mb(total_rss), mb(total_pss), mb(total_swap));
+    for (int i = 0; i < count && used < size; ++i) {
+        if (i >= 14 && groups[i].rss < 1024 && groups[i].swap < 1024) break;
+        used += (size_t)snprintf(out + used, size - used, "%s %s %.0f/%.0f/%.0f", i ? "," : "", groups[i].name, mb(groups[i].rss),
+                                 mb(groups[i].pss), mb(groups[i].swap));
+    }
+}
+
+/* The kernel GPU driver's own count for this process (the files in /sys/class/kgsl/kgsl/proc/<pid>: Adreno),
+ * when the app may read it; "n/a" once otherwise. */
+static void split_kgsl(char *out, size_t size) {
+    static int refused;
+    char dir_path[64];
+    snprintf(dir_path, sizeof dir_path, "/sys/class/kgsl/kgsl/proc/%d", (int)getpid());
+    DIR *dir = refused ? NULL : opendir(dir_path);
+    if (!dir) {
+        if (!refused) snprintf(out, size, "kgsl n/a (%s: %s)", dir_path, strerror(errno));
+        else snprintf(out, size, "kgsl n/a");
+        refused = 1;
+        return;
+    }
+    size_t used = (size_t)snprintf(out, size, "kgsl (MB):");
+    struct dirent *e;
+    int any = 0;
+    while ((e = readdir(dir)) && used < size) {
+        if (e->d_name[0] == '.') continue;
+        char path[160], buf[64];
+        snprintf(path, sizeof path, "%s/%s", dir_path, e->d_name);
+        if (read_file(path, buf, sizeof buf) <= 0 || !isdigit((unsigned char)buf[0])) continue;
+        used += (size_t)snprintf(out + used, size - used, " %s %.0f", e->d_name, (double)strtoull(buf, NULL, 10) / 1048576.0);
+        any = 1;
+    }
+    closedir(dir);
+    if (!any) snprintf(out, size, "kgsl: nothing readable in %s", dir_path);
+}
+
+static void split_report(void) {
+    static char text[4096];
+    const char *z = getenv("B4S_MEM_ZERO_EVERY");
+    /* Off by default: the reads mark the sampled pages as used, which changes what reclaim takes. */
+    const unsigned zero_every = z && *z ? (unsigned)atoi(z) : 0;
+    if (runtime_memory_usage) {
+        const uint64_t start = mono_ns();
+        runtime_memory_usage(text, sizeof text, zero_every);
+        printf("Memory split (%.0f ms): %s\n", (double)(mono_ns() - start) / 1e6, text);
+    }
+    if (b4s_gpu_memory_split) {
+        b4s_gpu_memory_split(text, sizeof text);
+        printf("Memory split: %s\n", text);
+    }
+    split_mappings(text, sizeof text);
+    char kgsl[512];
+    split_kgsl(kgsl, sizeof kgsl);
+    printf("Memory split: %s; %s\n", text, kgsl);
+}
+
 /* ---- the headroom: reclaim at a loading screen ------------------------------------------------- */
 
 static int headroom_mb, headroom_floor_mb, headroom_ms, headroom_gap_s, headroom_after, headroom_test_s;
@@ -602,4 +776,11 @@ void b4s_mem_tick(unsigned tick) {
     last_bytes = bytes;
     if (headroom_mb) headroom_tick(tick, delta);
     if (stats_enabled && tick % 5 == 0) report();
+    /* The split every B4S_MEM_SPLIT_S (30) s, between two reports. */
+    static int split_s = -1;
+    if (split_s < 0) {
+        split_s = env_int("B4S_MEM_SPLIT_S", 30);
+        if (split_s < 0) split_s = 0;
+    }
+    if (stats_enabled && split_s && tick % (unsigned)split_s == (unsigned)split_s / 2 + 2) split_report();
 }

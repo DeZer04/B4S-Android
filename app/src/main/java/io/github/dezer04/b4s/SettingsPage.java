@@ -51,6 +51,8 @@ final class SettingsPage {
                 "thermal_gov", AppFiles.thermalGovernor(a)));
         card.addView(toggle("Statistik performa di log", "Baris GPU dan frame per detik di game.log (untuk laporan).",
                 "gpu_stats", AppFiles.gpuStats(a)));
+        card.addView(toggle("Peringatan memori sebelum main", "Ingatkan kalau RAM tersedia kurang dari 3 GB: aplikasi lain "
+                + "yang terbuka bikin battle patah-patah.", "memory_warn", AppFiles.memoryWarning(a)));
 
         // B4S, 2026-12-02 (0.1.2): the game's own 30 fps mode, apart from the cap (AppFiles.FPS_NAMES).
         card.addView(Ui.caption(a, "Lanjutan"));

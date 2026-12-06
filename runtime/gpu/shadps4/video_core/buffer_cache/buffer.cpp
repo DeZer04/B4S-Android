@@ -5,6 +5,7 @@
 #include <string>
 #include <cstdio>
 #include <atomic>
+#include <chrono>
 
 #include "common/alignment.h"
 #include "common/assert.h"
@@ -94,6 +95,10 @@ UniqueBuffer::~UniqueBuffer() {
 }
 
 void UniqueBuffer::Destroy() {
+    if (accounted_bytes) {
+        MemStats::buffer_bytes[accounted_type].fetch_sub(accounted_bytes, std::memory_order_relaxed);
+        accounted_bytes = 0;
+    }
     if (allocation) {
         vmaDestroyBuffer(allocator, buffer, allocation);
     } else if (buffer) {
@@ -178,6 +183,10 @@ void UniqueBuffer::Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
         ASSERT_MSG(result == VK_SUCCESS, "Failed allocating buffer with error {}",
                    vk::to_string(vk::Result{result}));
         buffer = vk::Buffer{unsafe_buffer};
+        // B4S: the "Memory split" line's buffers by type.
+        accounted_type = static_cast<u8>(mem_type);
+        accounted_bytes = out_alloc_info && out_alloc_info->size ? out_alloc_info->size : buffer_ci.size;
+        MemStats::buffer_bytes[accounted_type].fetch_add(accounted_bytes, std::memory_order_relaxed);
     } else {
         buffer_ci.flags |=
             vk::BufferCreateFlagBits::eSparseBinding | vk::BufferCreateFlagBits::eSparseResidency;
@@ -337,6 +346,9 @@ bool StreamBuffer::PrepareMap(u64 size, u64 alignment, bool allow_wait) {
     }
 
     if (offset + size > this->size_bytes) {
+        if (count_stats) {
+            MemStats::stream_wraps.fetch_add(1, std::memory_order_relaxed);
+        }
         // The buffer would overflow, save the amount of used watches and reset the state.
         invalidation_mark = current_watch_cursor;
         current_watch_cursor = 0;
@@ -384,6 +396,9 @@ std::optional<u64> StreamBuffer::Reserve(u64 size, u64 alignment, bool allow_wai
 
 void StreamBuffer::AdvanceAndWatch() {
     offset += mapped_size;
+    if (count_stats) {
+        MemStats::stream_bytes.fetch_add(mapped_size, std::memory_order_relaxed);
+    }
     const u64 tick = scheduler.CurrentTick();
     last_tick = tick;
 
@@ -413,8 +428,20 @@ bool StreamBuffer::WaitPendingOperations(u64 requested_upper_bound, bool allow_w
     }
     while (requested_upper_bound > wait_bound && wait_cursor < *invalidation_mark) {
         auto& watch = previous_watches[wait_cursor];
-        if (!scheduler.IsFree(watch.tick) && !allow_wait) {
-            return false;
+        if (!scheduler.IsFree(watch.tick)) {
+            if (!allow_wait) {
+                return false;
+            }
+            if (count_stats) { // B4S: the ring came round to work the GPU has not finished
+                const auto start = std::chrono::steady_clock::now();
+                scheduler.Wait(watch.tick);
+                MemStats::stream_waits.fetch_add(1, std::memory_order_relaxed);
+                MemStats::stream_wait_ns.fetch_add(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now() - start)
+                        .count(),
+                    std::memory_order_relaxed);
+            }
         }
         scheduler.Wait(watch.tick);
         wait_bound = watch.upper_bound;
