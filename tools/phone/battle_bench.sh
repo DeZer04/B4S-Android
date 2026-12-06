@@ -15,6 +15,7 @@
 # app is in front. COOL=<celsius> (default 40, 0 = no wait) waits for the board before starting. PROFILE=1
 # adds simpleperf -e cpu-clock:u over 20 s of the measurement; KEEP=1 leaves the game running.
 # SYSSTAT=1 samples the whole phone every 2 s (tools/phone/sysstat_phone.sh; report in <label>/sysstat-summary.txt).
+# SFLAT=1 samples SurfaceFlinger's frame times every 3 s (report in <label>/sflat-summary.txt: refreshes per frame).
 # The 自由合戦 check reads a screenshot (tools/phone/menu_check.py: 2712x1220, templates in build/phone-ref made
 # from your own screenshots with `menu_check.py build`). The run's game.log, env.txt, screenshots (menu.png,
 # prep.png of the battle preparation screen, battle.png at the end), thread table and thermal samples go to
@@ -110,8 +111,9 @@ focused || fail "the app is not in front"
 sleep 10
 # The opening movie (the touchpad skips it), the title (~83 draws, "start": the touchpad again), the main
 # menu (~116). A transient 115-draw line shows up between the movie and the title (20261206-bat-A), so
-# the menu counts only when the last two GPU stats lines both have 110+ draws.
-menu2() { $A shell "grep 'GPU stats' $LOG | tail -2" | awk '$5 >= 110 {c++} END {exit !(c == 2)}'; }
+# the menu counts only when the last two GPU stats lines both have 95+ draws (101 with the cursor on
+# 戦国創世・極 after a story session, ~116 on other entries; the title has ~83).
+menu2() { $A shell "grep 'GPU stats' $LOG | tail -2" | awk '$5 >= 95 {c++} END {exit !(c == 2)}'; }
 for _ in 1 2 3 4 5 6; do
   pad touchpad
   until=$((SECONDS + 15))
@@ -158,10 +160,11 @@ done
 wait_draws 520 60; sleep 5              # stage select (Osaka first)
 pad circle; sleep 10                    # 4: battle preparation
 focused && $A exec-out screencap -p > "$OUT/prep.png" # its look (grass, shadows: graphics-presets.md)
-pad circle                              # 5: 進軍 / 出陣
+pad circle 1.5                          # 5: 進軍 / 出陣 (a 0.7 s press is sometimes not taken there: 20261206-t23-*)
 inb=0
 for _ in $(seq 40); do gpu_line | awk '{exit !($5 >= 1000)}' && { inb=1; break; }; alive || fail "the game ended"; sleep 1; done
-[ $inb = 1 ] || press_until circle 1000 3 60
+[ $inb = 1 ] || for _ in 1 2 3; do pad circle 1.5; for _ in $(seq 40); do gpu_line | awk '{exit !($5 >= 1000)}' && { inb=1; break 2; }; alive || fail "the game ended"; sleep 1; done; done
+[ $inb = 1 ] || fail "no battle after pressing 出陣"
 echo "in battle; settling 15 s, measuring $MEASURE s"
 # B4S, 2026-12-06 (docs/research/battle-stutter.md): SYSSTAT=1 samples the whole phone every 2 s from here
 # to the end (tools/phone/sysstat_phone.sh: /proc/stat, meminfo, vmstat, pressure, every process's CPU) and
@@ -182,6 +185,21 @@ first=$($A shell "wc -l < $LOG" | tr -d '\r')
     sleep 5
   done ) > "$OUT/thermal.txt" &
 SAMPLER=$!
+# B4S, 2026-12-06 (docs/research/present-gsr2-pacing.md): SFLAT=1 samples SurfaceFlinger's frame times of the
+# game's layer every 3 s (dumpsys SurfaceFlinger --latency): how many refreshes each shown frame lasted
+# (tools/phone/sf_latency.py), the display's side of the "Pacing:" line (B4S_PACE_VSYNC).
+SFLAT_PID=
+if [ "${SFLAT:-0}" = 1 ]; then
+  layer=$($A shell dumpsys SurfaceFlinger --list | tr -d '\r' | grep "SurfaceView\[$PKG" | grep -m1 BLAST)
+  [ -n "$layer" ] || layer=$($A shell dumpsys SurfaceFlinger --list | tr -d '\r' | grep -m1 "SurfaceView\[$PKG")
+  echo "SurfaceFlinger layer: ${layer:-none found}"
+  ( while [ -n "$layer" ]; do
+      echo "=== $layer"
+      $A shell "dumpsys SurfaceFlinger --latency '$layer'" | tr -d '\r'
+      sleep 3
+    done ) > "$OUT/sflat.txt" &
+  SFLAT_PID=$!
+fi
 # Which core each thread was on: /proc stat (field 39, last cpu) every 0.5 s for 20 s; the CPU time a
 # thread used between two samples is put on the core it was on at the later one.
 $A shell 'p=$(pidof '$PKG':game); i=0; while [ $i -lt 40 ]; do echo "S $i"; cat /proc/$p/task/*/stat 2>/dev/null; i=$((i+1)); sleep 0.5; done' \
@@ -196,6 +214,7 @@ fi
 rest=$((MEASURE - 20 - (${PROFILE:-0} == 1 ? 20 : 0)))
 [ $rest -gt 0 ] && sleep $rest
 kill $SAMPLER 2>/dev/null
+[ -n "$SFLAT_PID" ] && kill $SFLAT_PID 2>/dev/null
 focused && $A exec-out screencap -p > "$OUT/battle.png"
 $A pull $LOG "$OUT/game.log" > /dev/null
 if [ -n "$SYSSTAT_PID" ]; then
@@ -248,4 +267,8 @@ tail -n +"$first" "$OUT/game.log" | grep -E "^Frame stats" | tail -n 2 | cut -c1
 tail -n +"$first" "$OUT/game.log" | awk '/^GPU profile: [0-9]/ {block = $0; n = 0; next}
   /^ +[0-9.]+ ms\/frame/ && n < 25 {block = block "\n" $0; n++} END {if (block) print block}'
 tail -n +"$first" "$OUT/game.log" | grep -E "Ngs2 stats" | tail -n 1
+# B4S_PACE_VSYNC=1 / BB_GPU_PROFILE=1 with B4S_UPSCALE (docs/research/present-gsr2-pacing.md): the pacing
+# buckets and the display pass (GSR or blit) cost; SFLAT=1: the frames SurfaceFlinger showed, by refreshes.
+tail -n +"$first" "$OUT/game.log" | grep -E "^Pacing:|^GPU profile, display pass" | tail -n 3
+[ -s "$OUT/sflat.txt" ] && python -I "$B/tools/phone/sf_latency.py" "$OUT/sflat.txt" | tee "$OUT/sflat-summary.txt"
 echo "log: $OUT/game.log"
