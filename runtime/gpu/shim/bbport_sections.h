@@ -38,6 +38,7 @@ enum Id : std::uint32_t {
     VertexParts,   ///< BB_TBR_HOIST: the vertex parts of a draw (index scan, ObtainReadPart)
     GuestCopy,     ///< BufferCache::SmallGuestCopy: queueing a guest copy (or running it)
     CopyWait,      ///< Scheduler::WaitHostCopies: waiting for the copies (helping the copy threads)
+    Select,        ///< B4S (docs/research/gpu-thread-cost.md): Rasterizer::Draw's pipeline selection
     Count,
 };
 inline constexpr const char* Names[Count] = {
@@ -46,7 +47,7 @@ inline constexpr const char* Names[Count] = {
     "emit vertex",  "dynamic",     "dispatch",      "HLE shader",   "ObtainBuffer",
     "flush",        "motion",      "descriptors",   "kick",         "preupload",
     "EnsureResident", "stream copy", "VRAM path", "vertex parts", "guest copy",
-    "copy wait",
+    "copy wait",    "select",
 };
 inline std::array<std::atomic<std::uint64_t>, Count> cycles{};
 
@@ -61,11 +62,60 @@ inline bool Enabled() {
 /// draw pipe, on the GPU command thread (Rasterizer::DrawRecord), printed with the "Submit:" line.
 inline thread_local bool recording_thread = false;
 
+// B4S, 2026-12-06 (docs/research/gpu-thread-cost.md): on arm64 a part is timed with the generic timer's raw count
+// (no isb, no 128-bit division: the compat __rdtsc() costs ~100+ cycles a call, many per draw, which the parts
+// around each call took as their own time) and the timed thread is found by its thread pointer (a thread_local
+// read is a TLSDESC call in the dlopen'ed libmain). The printers convert with TicksPerSecond().
+inline std::atomic<std::uintptr_t> recording_tp{0};
+inline std::uintptr_t ThreadPointer() {
+#if defined(__aarch64__)
+    std::uintptr_t tp;
+    __asm__("mrs %0, tpidr_el0" : "=r"(tp));
+    return tp;
+#else
+    return 0;
+#endif
+}
+/// The calling thread is the one timed (DrawPipe::Run, or the GPU command thread without the draw pipe).
+inline void MarkRecordingThread(bool on) {
+    recording_thread = on;
+    if (on) {
+        recording_tp.store(ThreadPointer(), std::memory_order_relaxed);
+    }
+}
+inline bool OnRecordingThread() {
+#if defined(__aarch64__)
+    return ThreadPointer() == recording_tp.load(std::memory_order_relaxed);
+#else
+    return recording_thread;
+#endif
+}
+inline std::uint64_t Now() {
+#if defined(__aarch64__)
+    std::uint64_t ticks;
+    __asm__ volatile("mrs %0, cntvct_el0" : "=r"(ticks));
+    return ticks;
+#else
+    return __rdtsc();
+#endif
+}
+/// Now()'s ticks per second: the generic timer's frequency on arm64, else `measured` (the TSC's, by the caller).
+inline double TicksPerSecond(double measured) {
+#if defined(__aarch64__)
+    std::uint64_t frequency;
+    __asm__ volatile("mrs %0, cntfrq_el0" : "=r"(frequency));
+    return double(frequency);
+#else
+    return measured;
+#endif
+}
+
 struct Scope {
-    explicit Scope(Id id_) : id{id_}, start{Enabled() && recording_thread ? __rdtsc() : 0} {}
+    // (the generic timer is far from 0 once the system runs: 0 means "not timed")
+    explicit Scope(Id id_) : id{id_}, start{Enabled() && OnRecordingThread() ? Now() : 0} {}
     ~Scope() {
         if (start) {
-            cycles[id].fetch_add(__rdtsc() - start, std::memory_order_relaxed);
+            cycles[id].fetch_add(Now() - start, std::memory_order_relaxed);
         }
     }
     Id id;

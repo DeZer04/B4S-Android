@@ -104,6 +104,10 @@ Liverpool::~Liverpool() {
 }
 
 void Liverpool::ProcessCommands() {
+    // B4S B4S_PM4_STREAM_REUSE: a command from another thread (mapping, invalidation, readback) ends the window.
+    if (num_commands && rasterizer && rasterizer->Pm4StreamReuse()) {
+        rasterizer->BreakStreamReuse();
+    }
     // Process incoming commands with high priority
     while (num_commands) {
         // engine: commands touch the caches and record into the scheduler (readbacks:
@@ -382,6 +386,44 @@ bool PipelinedOpcode(PM4ItOpcode opcode) {
     case PM4ItOpcode::WriteData:     // run in order on the recording thread (RunInOrder)
     case PM4ItOpcode::DmaData:
         return true;
+    default:
+        return false;
+    }
+}
+
+/// B4S B4S_PM4_STREAM_REUSE (docs/research/gpu-thread-cost.md): packets after which guest memory, and what the
+/// buffer cache knows of it, is as before: register writes, NOPs (not a flip), direct draws, cache flushes. A stream
+/// copy made by a direct draw may be bound again by a later one while only these came between; every other packet
+/// (memory writes, labels, waits, DMA, nested buffers, the constant engine, dispatches, indirect draws) starts a new
+/// window before it is handled and again after it (it may have yielded to other queues).
+bool KeepsStreamReuse(PM4ItOpcode opcode, const PM4Header* header) {
+    switch (opcode) {
+    case PM4ItOpcode::Nop: {
+        const auto* nop = reinterpret_cast<const PM4CmdNop*>(header);
+        // The flip markers (PatchedFlip, PrepareFlip*: 0x687507xx) signal the guest.
+        return nop->header.count.Value() == 0 || (nop->data_block[0] & 0xffffff00u) != 0x68750700u;
+    }
+    case PM4ItOpcode::ContextControl:
+    case PM4ItOpcode::ClearState:
+    case PM4ItOpcode::SetConfigReg:
+    case PM4ItOpcode::SetContextReg:
+    case PM4ItOpcode::SetShReg:
+    case PM4ItOpcode::SetUconfigReg:
+    case PM4ItOpcode::IndexType:
+    case PM4ItOpcode::NumInstances:
+    case PM4ItOpcode::IndexBase:
+    case PM4ItOpcode::IndexBufferSize:
+    case PM4ItOpcode::SetBase:
+    case PM4ItOpcode::DrawIndex2:
+    case PM4ItOpcode::DrawIndexOffset2:
+    case PM4ItOpcode::DrawIndexAuto:
+    case PM4ItOpcode::AcquireMem:
+    case PM4ItOpcode::PfpSyncMe:
+        return true;
+    case PM4ItOpcode::DmaData: // the Gnmx LCUE's shader code prefetch (0xee80e0): to 0x3022C, skipped below
+        return reinterpret_cast<const PM4DmaData*>(header)->dst_addr_lo == 0x3022C;
+    case PM4ItOpcode::EventWrite: // only a ZPASS_DONE writes memory (occlusion results); e.g. thread trace markers
+        return reinterpret_cast<const PM4CmdEventWrite*>(header)->event_index.Value() != EventIndex::ZpassDone;
     default:
         return false;
     }
@@ -1196,6 +1238,11 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
 #ifdef B4S_ANDROID
     u32 b4s_packets = 0; // B4S: the GPU thread's progress, for the stall watch (b4s/gpu_stall.c)
 #endif
+    // B4S B4S_PM4_STREAM_REUSE (docs/research/gpu-thread-cost.md): a new buffer starts a new window.
+    const bool stream_reuse = rasterizer && rasterizer->Pm4StreamReuse();
+    if (stream_reuse) {
+        rasterizer->BreakStreamReuse();
+    }
     while (!dcb.empty()) {
         ProcessCommands();
 #ifdef B4S_ANDROID
@@ -1218,6 +1265,9 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
             // rest of the buffer deadlocked the game on the fence that followed; instead the
             // decoder resumes at the next dword that looks like a type-3 header (or type-2
             // padding), losing only the clobbered packet.
+            if (stream_reuse) {
+                rasterizer->BreakStreamReuse(); // B4S: a packet we do not know
+            }
             ReportBadPacket(base_addr, dcb_dwords, dcb.data(), seq, dcb_depth, copy.get());
             std::size_t skip = 1;
             while (skip < dcb.size() && skip < 64) {
@@ -1243,6 +1293,12 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
             const u32 count = header->type3.NumWords();
             const PM4ItOpcode opcode = header->type3.opcode;
             ApplyGraphicsRegisterPacket(regs, header, gfx_reg_checksum, &pipe_dirty);
+            // B4S B4S_PM4_STREAM_REUSE: a packet that may change guest memory ends the window before it is
+            // handled, and again after it (below).
+            const bool breaks_reuse = stream_reuse && !KeepsStreamReuse(opcode, header);
+            if (breaks_reuse) {
+                rasterizer->BreakStreamReuse();
+            }
             // DmaData to 0x3022C does nothing here (skipped below): no need to wait.
             if (rasterizer && !PipelinedOpcode(opcode) &&
                 !(opcode == PM4ItOpcode::DmaData &&
@@ -1943,9 +1999,15 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                 UNREACHABLE_MSG("Unknown PM4 type 3 opcode {:#x} with count {}",
                                 static_cast<u32>(opcode), count);
             }
+            if (breaks_reuse) {
+                rasterizer->BreakStreamReuse(); // B4S: it may have yielded to other queues
+            }
             dcb = NextPacket(dcb, header->type3.NumWords() + 1);
             break;
         }
+    }
+    if (stream_reuse) {
+        rasterizer->BreakStreamReuse(); // B4S B4S_PM4_STREAM_REUSE: the buffer's window ends with it
     }
 
     if (ce_task.handle) {

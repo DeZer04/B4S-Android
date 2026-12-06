@@ -153,6 +153,25 @@ public:
     void EndStreamReuse() noexcept {
         stream_reuse = false;
     }
+    /// B4S B4S_PM4_STREAM_REUSE (docs/research/gpu-thread-cost.md): the same rule on the PM4 path. The decoder ends
+    /// the window (BreakStreamReuse) at every packet that is not a register write, a NOP or a direct draw, before and
+    /// after it, and at each command buffer's start and end; a direct draw binds inside the current window
+    /// (SetStreamReuse(true) for the draw, then the previous value back). Returns the previous value.
+    bool SetStreamReuse(bool on) noexcept {
+        const bool before = stream_reuse;
+        stream_reuse = on;
+        return before;
+    }
+    void BreakStreamReuse() noexcept {
+        ++stream_reuse_epoch;
+        ++stream_reuse_breaks;
+    }
+    /// Windows started (BreakStreamReuse) since the last call (the GPU command thread).
+    u64 TakeStreamReuseBreaks() noexcept {
+        const u64 out = stream_reuse_breaks;
+        stream_reuse_breaks = 0;
+        return out;
+    }
     struct StreamReuseStats {
         u64 reused, reused_bytes, copied;
     };
@@ -249,6 +268,7 @@ private:
     u64 stream_reuse_epoch = 1;
     bool stream_reuse = false;
     u64 stream_reused = 0, stream_reused_bytes = 0, stream_copied_in_runs = 0;
+    u64 stream_reuse_breaks = 0; ///< B4S B4S_PM4_STREAM_REUSE: windows started (stats)
 
     struct ArenaBinds {
         const Buffer* arena;

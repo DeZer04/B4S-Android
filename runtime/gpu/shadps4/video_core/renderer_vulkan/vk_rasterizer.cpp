@@ -1474,7 +1474,7 @@ void Rasterizer::PrintPipeStats() {
     if (BbSections::Enabled()) {
         static std::array<u64, BbSections::Count> last_sections{};
         const double packets = double(draw_pipe->packets - last_packets);
-        const double tsc_hz = cycles / seconds;
+        const double tsc_hz = BbSections::TicksPerSecond(cycles / seconds); // B4S: raw ticks on arm64
         std::printf("\n  stage B us per packet:");
         for (u32 s = 0; s < BbSections::Count; ++s) {
             const u64 now_cycles = BbSections::cycles[s].load(std::memory_order_relaxed);
@@ -1557,6 +1557,22 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const PreparedDraw* pre
     // engine: with the draw pipeline this thread only selects the pipeline and hands the draw
     // to the recording thread (DrawRecord there); draws FilterDraw handles itself run here.
     const bool pipelined = UseDrawPipe();
+    // B4S B4S_PM4_STREAM_REUSE (docs/research/gpu-thread-cost.md): this draw binds inside the decoder's current
+    // window (liverpool.cpp ends it at every packet that may change guest memory), the previous state back after it
+    // (a native run's own window, design doc §19.7, goes on).
+    struct StreamReuseScope {
+        VideoCore::BufferCache* cache = nullptr;
+        bool before = false;
+        ~StreamReuseScope() {
+            if (cache) {
+                cache->SetStreamReuse(before);
+            }
+        }
+    } stream_reuse_scope;
+    if (pm4_stream_reuse && !pipelined) {
+        stream_reuse_scope.cache = &buffer_cache;
+        stream_reuse_scope.before = buffer_cache.SetStreamReuse(true);
+    }
     // B4S B4S_NDRAW_NATIVE=shadow: the state the game's nDraw objects imply for this draw, compared
     // (bbport_ndraw.h; not with the draw pipe, whose registers run ahead of this point).
     const bool ndraw_shadow = BbNdraw::Active() && !pipelined;
@@ -1621,10 +1637,14 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const PreparedDraw* pre
     }
     const bool slot_pipeline = pipeline != nullptr; // B4S M2/mesh: Count below
     if (!pipeline) {
+        BB_SECTION(Select); // B4S: the pipeline selection, prepared or not (BB_SECTIONS)
         pipeline = pipeline_cache.GetGraphicsPipeline({}, prepared && prepared->slot_tag == 0 ? prepared : nullptr,
                                                       false, trust_flat);
     }
     const PreparedDraw* used_prepared = pipeline_cache.UsedPrepared();
+    if (BbStats::enabled && !native) {
+        CountPm4Draw(prepared, used_prepared); // B4S: the "PM4 draws" line (docs/research/gpu-thread-cost.md)
+    }
     if (prepared) {
         // B4S =mesh: a prepared draw used, in either layout (the PM4 path's count otherwise, unchanged)
         draw_prep->Count(BbNdraw::Mesh() ? pipeline != nullptr && used_prepared != nullptr
@@ -1671,7 +1691,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     if (!sections_thread_set) [[unlikely]] {
         sections_thread_set = true;
         if (!draw_pipe) {
-            BbSections::recording_thread = BbSections::Enabled();
+            BbSections::MarkRecordingThread(BbSections::Enabled());
         }
     }
     BB_SECTION(DrawRecord);
@@ -2412,6 +2432,12 @@ void Rasterizer::OnSubmit() {
     if (BbNdraw::FastPaths()) { // B4S =mesh §19.7: the stream copies the native runs reused
         const auto reuse = buffer_cache.TakeStreamReuseStats();
         BbNdraw::AddStreamReuse(reuse.reused, reuse.reused_bytes, reuse.copied);
+    } else if (pm4_stream_reuse) { // B4S B4S_PM4_STREAM_REUSE: the PM4 path's (the "PM4 draws" line)
+        const auto reuse = buffer_cache.TakeStreamReuseStats();
+        pm4_stats.reused += reuse.reused;
+        pm4_stats.reused_bytes += reuse.reused_bytes;
+        pm4_stats.copied += reuse.copied;
+        pm4_stats.windows += buffer_cache.TakeStreamReuseBreaks();
     }
     if (fault_process_pending) {
         fault_process_pending = false;
@@ -2431,6 +2457,90 @@ void Rasterizer::OnSubmit() {
         BbNdraw::AddCacheCounts({st.hits, st.misses, st.one_shots, st.touches, st.alive, st.allocated,
                                  st.reused, st.retired});
     }
+}
+
+// B4S (docs/research/gpu-thread-cost.md), BB_FRAME_STATS only: why a PM4 draw's prepared state was or was not
+// used. "used" here is TryPreparedPipeline's answer (the "Draw preparation" line counts a ready state with the same
+// registers as used, even when the user data walk then differed).
+void Rasterizer::CountPm4Draw(const PreparedDraw* prepared, const PreparedDraw* used) {
+    auto& s = pm4_stats;
+    ++s.draws;
+    if (used) {
+        ++s.prepared_used;
+    } else if (!prepared) {
+        ++s.no_prepared;
+    } else {
+        const u32 state = prepared->state.load(std::memory_order_acquire);
+        if (state == PreparedDraw::Pending || state == PreparedDraw::Claimed) {
+            ++s.late;
+        } else if (state == PreparedDraw::Unavailable) {
+            ++s.unavailable;
+        } else if (prepared->reg_checksum != liverpool->gfx_reg_checksum) {
+            ++s.registers;
+        } else {
+            ++s.verify;
+        }
+    }
+    if ((s.draws & 1023) == 0) {
+        ReportPm4();
+    }
+}
+
+void Rasterizer::ReportPm4() {
+    auto& s = pm4_stats;
+    const auto now = std::chrono::steady_clock::now();
+    const u32 frame = BbStats::frame_number.load(std::memory_order_relaxed);
+    if (s.window_start == std::chrono::steady_clock::time_point{}) {
+        s.window_start = now;
+        s.frame = frame;
+        return;
+    }
+    if (now - s.window_start < std::chrono::seconds(5)) {
+        return;
+    }
+    const double frames = std::max(1.0, double(frame - s.frame));
+    const double draws = std::max<double>(1.0, double(s.draws));
+    const auto pct = [draws](u64 n) { return 100.0 * double(n) / draws; };
+    std::printf("PM4 draws: %.0f/frame; prepared state used %.1f %%, not: no prepared draw %.1f %%, worker not "
+                "there yet %.1f %%, unavailable %.1f %%, registers differ %.1f %%, user data/program/pipeline "
+                "differ %.1f %% (B4S_PM4_PREP_EARLY %s)",
+                double(s.draws) / frames, pct(s.prepared_used), pct(s.no_prepared), pct(s.late),
+                pct(s.unavailable), pct(s.registers), pct(s.verify), BbPm4::PrepEarly() ? "on" : "off");
+    if (pm4_stream_reuse) {
+        std::printf("; stream copies (B4S_PM4_STREAM_REUSE): %.0f/frame bound from an earlier copy (%.0f KB), "
+                    "%.0f/frame made in windows, %.0f window breaks/frame",
+                    double(s.reused) / frames, double(s.reused_bytes) / 1024.0 / frames,
+                    double(s.copied) / frames, double(s.windows) / frames);
+    }
+#ifndef _WIN32
+    // The GPU command thread's own scheduler statistics (on a CPU, waiting runnable for one): the part of its
+    // busy time other threads took from it, which no "us/draw" shows.
+    if (FILE* file = std::fopen("/proc/thread-self/schedstat", "r")) {
+        unsigned long long run_ns = 0, wait_ns = 0, slices = 0;
+        if (std::fscanf(file, "%llu %llu %llu", &run_ns, &wait_ns, &slices) == 3) {
+            if (s.sched_valid) {
+                std::printf("; GPU thread on a CPU %.2f ms/frame, waiting runnable for one %.2f ms/frame "
+                            "(%.1f run slices/frame)",
+                            double(run_ns - s.run_ns) / 1e6 / frames, double(wait_ns - s.wait_ns) / 1e6 / frames,
+                            double(slices - s.slices) / frames);
+            }
+            s.run_ns = run_ns;
+            s.wait_ns = wait_ns;
+            s.slices = slices;
+            s.sched_valid = true;
+        }
+        std::fclose(file);
+    }
+#endif
+    std::printf("\n");
+    const Pm4Stats keep = s;
+    s = {};
+    s.window_start = now;
+    s.frame = frame;
+    s.run_ns = keep.run_ns;
+    s.wait_ns = keep.wait_ns;
+    s.slices = keep.slices;
+    s.sched_valid = keep.sched_valid;
 }
 
 const PreparedStage* Rasterizer::FindPreparedStage(const Shader::Info& stage) const {

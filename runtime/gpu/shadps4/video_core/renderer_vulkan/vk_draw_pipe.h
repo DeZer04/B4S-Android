@@ -201,7 +201,7 @@ private:
         Common::SetCurrentThreadName("bb:DrawRec");
         any_stage_b.store(true, std::memory_order_relaxed);
         on_stage_b = true;
-        BbSections::recording_thread = true;
+        BbSections::MarkRecordingThread(true);
         stage_b_tid.store(static_cast<u32>(gettid()), std::memory_order_release);
         u64 at = 0;
         while (true) {

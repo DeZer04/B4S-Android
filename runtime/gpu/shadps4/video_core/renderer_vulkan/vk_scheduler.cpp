@@ -1748,13 +1748,13 @@ void Scheduler::ReportSubmitStats() {
     if (BbSections::Enabled()) {
         static std::array<u64, BbSections::Count> last_cycles{};
         static u64 last_draws = BbStats::draws.load(std::memory_order_relaxed);
-        static u64 last_tsc = __rdtsc();
+        static u64 last_tsc = BbSections::Now(); // B4S: the sections' own clock (raw ticks on arm64)
         static auto last_time = now;
-        const u64 tsc = __rdtsc();
+        const u64 tsc = BbSections::Now();
         const double seconds = std::chrono::duration<double>(now - last_time).count();
         const u64 all_draws = BbStats::draws.load(std::memory_order_relaxed);
         const double draws = double(std::max<u64>(all_draws - last_draws, 1));
-        const double tsc_hz = seconds > 0 ? double(tsc - last_tsc) / seconds : 1.0;
+        const double tsc_hz = BbSections::TicksPerSecond(seconds > 0 ? double(tsc - last_tsc) / seconds : 1.0);
         std::string parts;
         for (u32 i = 0; i < BbSections::Count; ++i) {
             const u64 c = BbSections::cycles[i].load(std::memory_order_relaxed);

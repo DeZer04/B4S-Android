@@ -268,11 +268,15 @@ SERIAL=<ip:port> COOL=40 SYSSTAT=1 bash tools/phone/battle_bench.sh pr-ringan 12
 | pr-kualitas | 27.5 | 17.2 | 1 of 154 | 16.1-16.3 µs/draw × 1,564 draws, idle 2-7 % in the fast intervals |
 | pr-seimbang | 22.9 | 5.2 | 29 of 160 (a slow phase) | 18.1-19.1 µs/draw × 1,546 draws, idle 5-6 % in the fast intervals |
 
+- **Correction (agent DECODE, docs/research/gpu-thread-cost.md §3):** pr-seimbang is not comparable: input reached
+  the game during the run (battle.png shows a 325-hit combo and the "water level fell" event; draws 602-2,158), while
+  Kualitas stood still. Seimbang's 18-19 µs/draw comes from a lower clock (1,900 MHz), not more work per draw. Rerun
+  both at the still start with `BB_GPU_PROFILE=2`.
 - **The battle was CPU-bound on the GPU command thread in these runs, not GPU-bound:** it idles only 2-7 % in
   the fast intervals (25-28 ms of decode per frame). Cutting GPU work (Seimbang) cannot lift the fps while that
   holds; the fast-interval fps was 27.2 (Seimbang) against 28.3 (Kualitas).
-- Seimbang's battle draw count stayed at ~1,546 (Kualitas 1,564), so the water reflection pass is probably still
-  drawn at the Osaka start; check with `BB_GPU_PROFILE=2`.
+- The water reflection patch is correct (setter 0xb78940 ran natively), but Osaka's water reflection is probably not the
+  480x270 pass (gpu-thread-cost.md §3): count ~0 ms for it until a profile shows otherwise.
 - Ringan was not measured: the owner used the phone during the run (the app was paused at start), not a crash.
 - Not yet checked: how Seimbang and Ringan look.
 

@@ -8,6 +8,7 @@
 #include <cstring>
 
 #include "bbport_ndraw.h"
+#include "bbport_pm4_fast.h"
 #include "bbport_threads.h"
 #include "bbport_toggles.h"
 #include "common/thread.h"
@@ -220,7 +221,8 @@ DrawPreparation::DrawPreparation(PipelineCache& pipeline_cache_)
     : pipeline_cache{pipeline_cache_} {
     worker_count = DefaultWorkerCount();
     // B4S B4S_NDRAW_NATIVE=mesh (design doc §20.1): the workers reach the native draws before the GPU thread.
-    early = worker_count != 0 && BbNdraw::Mesh() && BbNdraw::FastPaths();
+    // B4S_PM4_PREP_EARLY=1 (docs/research/gpu-thread-cost.md): the same for the PM4 path's draws.
+    early = worker_count != 0 && ((BbNdraw::Mesh() && BbNdraw::FastPaths()) || BbPm4::PrepEarly());
     if (early) {
         // §21.2: the lanes adapt by default (one worker per buffer while the workers keep ahead), and the helpers
         // keep to the slowest cores: speculative work never takes the big cores the game's threads queue for.
@@ -231,10 +233,11 @@ DrawPreparation::DrawPreparation(PipelineCache& pipeline_cache_)
         lanes_now.store(adaptive ? 1u : lanes, std::memory_order_relaxed);
         const char* cores = std::getenv("B4S_NDRAW_PREP_CORES");
         little = !(cores && *cores) || std::strcmp(cores, "any") != 0;
-        std::printf("GPU: B4S_NDRAW_NATIVE=mesh: draw preparation takes a buffer once its scan starts, %s %u lanes per "
+        std::printf("GPU: %s: draw preparation takes a buffer once its scan starts, %s %u lanes per "
                     "buffer of %u draws or more (B4S_NDRAW_PREP_LANES), workers skip draws the GPU thread passed, "
                     "helpers on %s (B4S_NDRAW_PREP_CORES; design doc §20.1, §21.2)\n",
-                    adaptive ? "1 to" : "", lanes, kLaneMinDraws, little ? "the slowest cores" : "any core");
+                    BbNdraw::Mesh() ? "B4S_NDRAW_NATIVE=mesh" : "B4S_PM4_PREP_EARLY", adaptive ? "1 to" : "",
+                    lanes, kLaneMinDraws, little ? "the slowest cores" : "any core");
     }
     if (worker_count) {
         scanner = std::jthread([this](std::stop_token stop) { ScannerLoop(stop); });
@@ -511,7 +514,8 @@ void DrawPreparation::WorkerLoop(std::stop_token stop, u32 index) {
     // binds in the API-slot layout, so slot-layout draws are prepared too.
     // B4S_NDRAW_FAST=0 turns this off with the other fast paths (the 2026-12-06 behaviour, for an A/B).
     const bool mesh = BbNdraw::Mesh() && BbNdraw::FastPaths();
-    const bool hash_keys = BbNdraw::FastPaths();
+    // B4S_PM4_PREP_EARLY: the key's hash from the worker on the PM4 path too (std::hash of the same key).
+    const bool hash_keys = BbNdraw::FastPaths() || BbPm4::PrepEarly();
     BbNdraw::SlotDraw slot{};
     bool slot_set = false;
 
@@ -674,9 +678,10 @@ void DrawPreparation::Count(bool was_used) {
                 static_cast<unsigned long long>(used), static_cast<unsigned long long>(unused),
                 worker_count, static_cast<unsigned long long>(rebases));
     if (early) { // B4S §20.1, §21.2
-        std::printf("Draw preparation (B4S_NDRAW_NATIVE=mesh): buffers taken once their scan starts, lanes %.2f on "
+        std::printf("Draw preparation (%s): buffers taken once their scan starts, lanes %.2f on "
                     "average (%s, at most %u); %.1f %% of the draws found their prepared state not ready; %llu draws "
                     "skipped by workers the GPU thread had passed; helpers on %s\n",
+                    BbNdraw::Mesh() ? "B4S_NDRAW_NATIVE=mesh" : "B4S_PM4_PREP_EARLY",
                     lane_draws ? double(lane_sum) / double(lane_draws) : double(lanes_now.load()),
                     adaptive ? "adaptive" : "fixed", lanes,
                     seen_draws ? 100.0 * double(late_draws) / double(seen_draws) : 0.0,

@@ -31,6 +31,7 @@
 #include "video_core/texture_cache/texture_cache.h"
 #include "bbport_desc_cache.h"
 #include "bbport_ndraw.h" // B4S: NativePhase (design doc §20.2)
+#include "bbport_pm4_fast.h" // B4S: B4S_PM4_STREAM_REUSE (docs/research/gpu-thread-cost.md)
 
 namespace AmdGpu {
 struct Liverpool;
@@ -404,6 +405,37 @@ public:
     /// copies made in the run are reused by its later draws (BufferCache::BeginStreamReuse).
     void NativeRunBegin();
     void NativeRunEnd();
+
+    /// B4S B4S_PM4_STREAM_REUSE (docs/research/gpu-thread-cost.md): whether the decoder keeps windows over stream
+    /// copies (not with the draw pipe: its draws bind on another thread), and the end of one (liverpool.cpp).
+    [[nodiscard]] bool Pm4StreamReuse() const {
+        return pm4_stream_reuse && !UseDrawPipe();
+    }
+    void BreakStreamReuse() {
+        buffer_cache.BreakStreamReuse();
+    }
+
+private:
+    const bool pm4_stream_reuse = BbPm4::StreamReuse(); ///< B4S: fixed at construction
+    /// B4S (docs/research/gpu-thread-cost.md): the PM4 path's own counters, printed every 5 s with BB_FRAME_STATS
+    /// (the "PM4 draws" line, GPU command thread): why a draw's prepared state was not used, and the stream
+    /// copies B4S_PM4_STREAM_REUSE reused.
+    struct Pm4Stats {
+        u64 draws = 0;
+        u64 prepared_used = 0;   ///< TryPreparedPipeline took it
+        u64 no_prepared = 0;     ///< no prepared draw (outside a scanned buffer, or preparation off)
+        u64 late = 0;            ///< Pending or Claimed: the worker was not there yet
+        u64 unavailable = 0;     ///< the worker could not prepare it
+        u64 registers = 0;       ///< the register checksum differs
+        u64 verify = 0;          ///< ready with the same registers, but the user data / programs / key differ
+        u64 reused = 0, reused_bytes = 0, copied = 0, windows = 0; ///< B4S_PM4_STREAM_REUSE
+        u32 frame = 0;
+        std::chrono::steady_clock::time_point window_start{};
+        u64 run_ns = 0, wait_ns = 0, slices = 0; ///< /proc/thread-self/schedstat at the last report
+        bool sched_valid = false;
+    } pm4_stats;
+    void CountPm4Draw(const PreparedDraw* prepared, const PreparedDraw* used);
+    void ReportPm4();
 
 private:
     /// B4S =mesh B4S_NDRAW_PHASES (design doc §20.2): the marks of the native draw in Rasterizer::Draw.

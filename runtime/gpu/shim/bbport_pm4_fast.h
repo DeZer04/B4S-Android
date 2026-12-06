@@ -23,6 +23,15 @@
 //                          65536)
 //   BB_DECODE_COPIES_LAG=N with BB_DECODE_COPIES: the command thread runs at most N submissions
 //                          ahead of the recording thread (default 1)
+// B4S, 2026-12-06 (agent DECODE, docs/research/gpu-thread-cost.md; all default off):
+//   B4S_PM4_STREAM_REUSE=1 the stream copy (constants, small index/vertex ranges) a direct draw made is
+//                          bound again by later direct draws of the same submission while only register,
+//                          NOP and draw packets came between (the nDraw stage 2 rule of design doc §19.7 on
+//                          the PM4 path); any other packet, a GPU write and a new command buffer start over
+//   B4S_PM4_PREP_EARLY=1   draw preparation as with B4S_NDRAW_NATIVE=mesh (design doc §20.1, §21.2) on the
+//                          PM4 path: buffers taken once their scan starts, adaptive lanes, workers skip draws
+//                          the GPU thread passed, helpers on the slowest cores (B4S_NDRAW_PREP_CORES=any:
+//                          anywhere; B4S_NDRAW_PREP_LANES as there), the key hash taken from the worker
 #pragma once
 
 #include <atomic>
@@ -85,6 +94,16 @@ inline unsigned DecodeCopiesLag() {
     }();
     return lag;
 }
+/// B4S B4S_PM4_STREAM_REUSE=1 (default off; docs/research/gpu-thread-cost.md).
+inline bool StreamReuse() {
+    static const bool on = Detail::Read("B4S_PM4_STREAM_REUSE", false);
+    return on;
+}
+/// B4S B4S_PM4_PREP_EARLY=1 (default off; docs/research/gpu-thread-cost.md).
+inline bool PrepEarly() {
+    static const bool on = Detail::Read("B4S_PM4_PREP_EARLY", false);
+    return on;
+}
 
 /// One line per switch that is on (once).
 inline void Log() {
@@ -111,6 +130,13 @@ inline void Log() {
                         "recording thread (BB_DECODE_COPIES, BB_DECODE_COPIES_MAX, "
                         "BB_DECODE_COPIES_LAG)\n",
                         DecodeCopiesMax(), DecodeCopiesLag());
+        }
+        if (StreamReuse()) {
+            std::printf("GPU: stream copies reused by later direct draws while only registers, NOPs "
+                        "and draws come between (B4S_PM4_STREAM_REUSE)\n");
+        }
+        if (PrepEarly()) {
+            std::printf("GPU: draw preparation reaches the PM4 draws early (B4S_PM4_PREP_EARLY)\n");
         }
         std::fflush(stdout);
         return true;
