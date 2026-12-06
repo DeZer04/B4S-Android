@@ -28,6 +28,10 @@ the 540p/480p files do. Shadows stay 512² in every preset (section 4).
   listed first.
 - A **Bayangan** switch that lays `patches-noshadow.bin` over any preset: no shadow maps drawn, surfaces lit.
 - Both are in [shadows-60fps-720p.md](shadows-60fps-720p.md).
+- **Menus at the render size** (`--menu-res`, [menu-resolution.md](menu-resolution.md)). Since `0.1.3-dev26` the
+  four presets carry it: Kualitas 17 writes (505 B), Seimbang 20 (565 B), Ringan 28 (712 B), Tinggi 15 (463 B).
+  Kustom's 540p-shadow512 and 720p entries are the same files. These presets need the module **all6c-menu**, which
+  adds a variant for `0xd522b0`; with all6c that function would run under FEX.
 
 **Exact writes** (image offsets, bytes; `check_patches.py` and the file itself list them):
 
@@ -49,21 +53,26 @@ On this PC, from the repository, with the v1.02 game folder outside it and krixs
 
 ```sh
 G=F:/PS4/CUSA01159/uroot   # your own v1.02 game folder (eboot.bin); never in git
-python -I tools/bbprobe/make_patches.py $G build/out/patches-540p-shadow512.bin --resolution 540p --shadow-size 512
+python -I tools/bbprobe/make_patches.py $G build/out/patches-540p-shadow512.bin --resolution 540p --shadow-size 512 --menu-res
 python -I tools/bbprobe/make_patches.py $G build/out/patches-540p-shadow512-mobile.bin --resolution 540p --shadow-size 512 \
-    --no-water-reflection --motion-blur simple
+    --no-water-reflection --motion-blur simple --menu-res
 python -I tools/bbprobe/make_patches.py $G build/out/patches-480p-shadow512-mobile-max.bin --resolution 480p --shadow-size 512 \
-    --no-water-reflection --motion-blur off --skip-filters dof,bokeh,bloom,godrays
+    --no-water-reflection --motion-blur off --skip-filters dof,bokeh,bloom,godrays --menu-res
+python -I tools/bbprobe/make_patches.py $G build/out/patches-720p.bin --resolution 720p --menu-res     # Tinggi
 bash tools/app/boottest/sync_assets.sh            # copies build/out into app/src/main/assets/boot, check_bundled.py
 python -I tools/bbprobe/check_patches.py build/out/boot-linked.bin app/src/main/assets/boot/patches-*.bin \
     --module build/app-native/jniLibs/arm64-v8a/librecomp.so
 ```
 
-| File | SHA-256 |
+`--menu-res` since `0.1.3-dev26` (section 1, update). Without it the commands give the files of dev21-dev25
+(SHA-256 `18f4f765…`, `2aac32dd…`, `b451f284…` and Tinggi's `fca45092…`).
+
+| File | SHA-256 (with `--menu-res`) |
 |---|---|
-| `patches-540p-shadow512.bin` | `18f4f765eb1aaad62ae4c0e7353f1e2ecf6cc44d24c0c84d0f17c3fb0f224e6c` |
-| `patches-540p-shadow512-mobile.bin` | `2aac32dd040603774679f4b199c59d876a2640d65efd59740c77a76af8f779c0` |
-| `patches-480p-shadow512-mobile-max.bin` | `b451f284c24da526caa5f2c0191b09bb0abbcda044a176e4ea65054b9585dd09` |
+| `patches-540p-shadow512.bin` | `c8919970215d8de10acff6a32e3a9280b93c8c3afd708854dec49555e9b579d0` |
+| `patches-540p-shadow512-mobile.bin` | `8dcbd28173c7f67c8af377f0446e0ebe59306449b165899a1275de5a6393a799` |
+| `patches-480p-shadow512-mobile-max.bin` | `5c5d54b638659b5c19c711a2297e3a57850ce16a6f6d44919aa81a1459b35175` |
+| `patches-720p.bin` | `3705bf65750bed40c1e71ce81081d46c16701aa18d037fa21b874774511674e2` |
 
 **Verified:**
 
@@ -89,7 +98,8 @@ the original or a lifted variant whose FNV-1a matches the patched image (recomp-
   other native code still calls the unpatched lift, so the patch silently does not apply there.
 - A new combination of existing switches is safe when each function it touches gets the same bytes as in one of
   the files the module was lifted with. The module holds 67 variants at 26 offsets, made from every
-  `build/out/patches-*.bin` of 12-02.
+  `build/out/patches-*.bin` of 12-02. all6c-menu (dev26) holds 68 at 27: the same set plus `0xd522b0` from the
+  `--menu-res` files ([menu-resolution.md](menu-resolution.md) §6).
 - Result:
 
 | File | Module functions touched | Native (by a variant) | Under FEX | Without variants |

@@ -8,12 +8,14 @@ alone. What are they, and can they follow the render size?
 **Answer.** They are one data-defined scene texture, `ui\scene\scene_tex` (an rSceneTexture in `ui\title.arc`), that
 the menus render their 3D background into. Its data asks for an absolute 1920x1080, and the game only sizes a scene
 texture from the screen when a flag no file sets is on. `make_patches.py --menu-res` makes a 1920-wide scene texture
-follow the render size. It is a 19-byte **code** write in a load-time function. That function has no variant in the
-all6c module, so it runs under FEX (once per load, never per frame). For that reason it is a **test file**, not part
-of the bundled presets yet (section 6).
+follow the render size. It is a 19-byte **code** write in a load-time function.
+
+**Status (2026-12-07, later):** the phone test passed (Poco X6, Kualitas: main menu 19.0 → 30.0 fps, layout
+correct, approved by the owner). The module now has a variant for that function (**all6c-menu**), and the four
+presets carry the write (`0.1.3-dev26`): section 6.
 
 "Verified" = read in the v1.02 image, the game's data or the module. "Inferred" = estimated. "Measured" = phone logs.
-Nothing here has run on a phone.
+Sections 1-5 and 7 were written before the phone run.
 
 ## 1. What renders at 1080p (measured: `build/phone-logs/20261206-t23-kq-gp`, Kualitas, 540p)
 
@@ -131,7 +133,7 @@ from it. It reports `menu scene texture at the render size (code 0xd5230b, sRend
   fix (inferred from the profile). The patch does not touch it.
 - **Anything that assumed "scene texture = screen"** was off by 2x until now. With the patch it is consistent again.
 
-**The module (verified in `librecomp.so` all6c, md5 `b3ae278c…`):**
+**The module (verified in `librecomp.so` all6c, md5 `b3ae278c…`; all6c-menu has a variant, section 6):**
 
 - `0xd522b0` is in the module without variants. Its patched bytes fail the original's hash, so the bridge unmaps it
   (`recomp_bridge.cpp` Unmap): its entry stays guest code, and `b4s_recomp_call` finds no native copy. Both run the
@@ -203,24 +205,70 @@ attachment load/store), so about 25-35 % of their time should remain. Their draw
 The scene texture's targets also shrink from ~35-45 MB (RGBA8 + D32S8 + R32F + filter temporaries at 1080p) to about
 a quarter (inferred). Battle, preparation and stage select are unaffected: they have no scene texture.
 
-## 6. Why not in the presets yet
+## 6. In the presets (2026-12-07, agent MENUVAR)
 
-**The blocker is the module, not the patch.**
+The presets were gated on `check_patches.py --module`, which needs a variant for every function a patch changes. Done
+as planned: a module variant for `0xd522b0`, then the presets regenerated with `--menu-res`.
 
-- The presets are gated on `check_patches.py --module` passing, and that check requires a variant for every
-  function a patch changes.
-- Shipping now would put `0xd522b0` under FEX in every preset. That works (section 3), but it is a new FEX function.
+**The module, all6c-menu** = all6c + one variant. Built on rn4qsla in `~/ag/menuvar` (outputs there, game-derived):
 
-**To bundle it:**
+- **Lift:** all6c's own command (`~/ag/recomp/lift/out/all6c/lift.time`): lifter `src8`, `--funcs all --image
+  boot-linked.bin --loader-variants`, `--patches` the 16 patch files of 12-02 (byte-identical to today's bundled
+  ones). The only change: section 4's four `-menu` files added to `--patches`.
+- **Against `out/all6c`:**
+  - the 177 chunks are byte-identical;
+  - one new variant, `g_d522b0_p865b1767` (243 B hashed, FNV-1a `0x865b1767`, label: the four `-menu` files);
+  - the 67 old variants are unchanged (their labels also list the `-menu` files, which give them the same bytes).
+- **One variant for every size.** The four files write the same 19 bytes, so it serves 480p, 540p and 720p. It
+  differs from the original lift only in the three patched instructions; 0 escapes.
+- **The original stays.** `g_d522b0` stays in `b4s_recomp_table` for unpatched images (Kustom's other files).
+- **Build:** src8's `build_module.sh`, `EXCLUDE="0xdbec30 0xdbed20"` as all6c. all6c's objects were reused for the
+  unchanged sources, so only 12 objects were compiled (`table.c` and the renumbered `var_057..067.c`), 0 warnings.
+- **`librecomp.so`:**
+  - 111,555,920 B (all6c: 111,553,392);
+  - md5 `3f25212ea8968a60bb049b87178d9024`;
+  - SHA-256 `c9fee289febac91d8b4f126218654e135989fdaf109313657e569f80fb64aacc`.
+- **Symbols:** every function symbol has all6c's size; one function more (51,417). `b4s_recomp_variants` has 68
+  entries for 27 offsets.
 
-1. After the phone test, add the `-menu` files (or presets regenerated with `--menu-res`) to the lifter's patch files
-   at the next module build on rn4qsla, so `0xd522b0` gets a variant.
-2. Check that `check_patches.py --module` passes.
-3. Regenerate the presets with `--menu-res` (section 4's commands into `build/out/` under the presets' names).
-4. Run `bash tools/app/boottest/sync_assets.sh`, and update graphics-presets.md §2.
-5. The app's `gameRenderSize` needs no change.
+**The presets.** Section 4's commands, written into `build/out/` under the presets' names (byte-identical to the
+`-menu` files), then `sync_assets.sh`:
+
+- Kualitas: `patches-540p-shadow512.bin`, 17 writes, 505 B.
+- Seimbang: `patches-540p-shadow512-mobile.bin`, 20 writes, 565 B.
+- Ringan: `patches-480p-shadow512-mobile-max.bin`, 28 writes, 712 B.
+- Tinggi: `patches-720p.bin`, 15 writes, 463 B.
+- `patches-noshadow.bin` is unchanged: it touches no function of the fix.
+- **Kustom.** Its list is unchanged, but its 540p-shadow512 and 720p entries are the Kualitas and Tinggi files, so
+  they carry the fix too. Its other files (540p, 540p-shadow1024, 540p-views, 480p) do not.
+
+**Checks** (`check_patches.py --module` with all6c-menu):
+
+- **The four `-menu` files, the 18 bundled files and the four presets + the noshadow layer:** OK. Kualitas has 9
+  functions native, Seimbang 12, Ringan 18 and Tinggi 7; `0xc328e0` is under FEX, as in every file (the canary cave).
+- **The old module:** with all6c, the four new presets fail (no variant). The APK must ship all6c-menu.
+- **`check_bundled.py`:** passes (Kualitas 47 B coincide with the original, longest run 3).
+
+**APK:** `build/apk-test/b4s-0.1.3-dev26.apk` (code 47), SHA-256 `76fb6e28…e790b`. It holds dev25's libmain (md5
+`1b190141…`), all6c-menu and these presets (each checked against the APK's contents).
+
+**What the phone run should show** (Kualitas, game.log):
+
+- `Patches: 17 writes, 209 bytes from …/patches-540p-shadow512.bin`. With shadows off: 31 writes, 315 bytes.
+- `recomp: 68 patched variants for 27 offsets: 11 use a variant: … 0xd522b0 (patches-480p-shadow512-mobile-max-menu.bin
+  …) …, 16 the original, 0 match none (FEX)`. dev25 showed 67 variants for 26 offsets and 10 use a variant.
+- `recomp: 2 functions differ from the loaded image …: 0xdbe380 0xdbe990`: the label waits only, as without the fix.
+  With all6c and the test file it was 3, with `0xd522b0`.
+- The other presets use 14 (Seimbang), 20 (Ringan) and 9 (Tinggi) variants.
+
+**Still to do when publishing.** The release asset `recomp-all6c` and the SHA-256 in `fetch_deps.sh` and
+DEVELOPMENT.md (`0a2bf574…`) are all6c. A fresh clone would therefore bundle all6c with these presets. That runs
+`0xd522b0` under FEX: correct, just not native. Upload all6c-menu as the module asset and update both.
 
 ## 7. Phone test plan (for the main session; no taps)
+
+Run on 2026-12-07 with the test files (result: status at the top). From dev26 on, the presets carry the fix: no push
+or restore. Section 6 lists the lines to expect.
 
 - **Setup:** the current APK, Kualitas, shadows on, apps closed, Do Not Disturb.
 - **How the test file is loaded.** menu_bench.sh has no `PATCH=`, so the B arm puts the test file in Kualitas' place on
