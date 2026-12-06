@@ -91,8 +91,8 @@ final class LogShare {
                 // B4S, 2026-12-07: the shaders a GPU hang named (vk_breadcrumbs.cpp writes hang_shader_<hash>.bin into
                 // the game's folder, or its out/): a Snapdragon 732G tester's Turnip hung on one, and only these show
                 // why. The newest 4 from the last day, 64 KiB each.
-                for (File dir : new File[] {AppFiles.dataDir(), new File(AppFiles.dataDir(), "out")}) {
-                    final File[] hangs = dir.listFiles((d, n) -> n.startsWith("hang_shader_") && n.endsWith(".bin"));
+                for (File place : new File[] {AppFiles.dataDir(), new File(AppFiles.dataDir(), "out")}) {
+                    final File[] hangs = place.listFiles((d, n) -> n.startsWith("hang_shader_") && n.endsWith(".bin"));
                     if (hangs == null) continue;
                     java.util.Arrays.sort(hangs, (x, y) -> Long.compare(y.lastModified(), x.lastModified()));
                     for (int i = 0; i < hangs.length && i < 4; i++) {
