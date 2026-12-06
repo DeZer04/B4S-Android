@@ -93,6 +93,10 @@ echo "== The shader cache's start-up guard (a warm-up that died sets the cache a
 clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -I"$ROOT/runtime/gpu/shim" \
   "$HERE/test_cache_guard.cpp" -o "$OUT/test_cache_guard"
 "$OUT/test_cache_guard" "$OUT"
+echo "== The shader cache's slot-layout pipeline records (B4S_NDRAW_NATIVE=mesh)"
+clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -I"$ROOT/runtime/gpu/shim" \
+  "$HERE/test_slot_cache.cpp" -o "$OUT/test_slot_cache"
+"$OUT/test_slot_cache"
 echo "== B4S_NDRAW_NATIVE=1: the run splitting"
 clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -DB4S_NDRAW_TEST \
   -I"$ROOT/runtime/b4s" -I"$ROOT/runtime/recomp/include" \

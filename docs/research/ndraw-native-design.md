@@ -1486,3 +1486,183 @@ not the comparison; the per-draw numbers are.
   §19.1): a hitch at the battle start.
 - Not run: `B4S_NDRAW_PHASES=1`, `SLOT=0`, `COMPARE=1`, `PREP_LANES=1/4` (the owner paused the phone tests).
 - Next: store slot pipelines with what they need to be rebuilt (removes the hitch), the lanes A/B, the phases run.
+
+## 21. Phase 4 (2026-12-06, agent FAST): slot-layout pipelines stored again, workers off the big cores; built, not run on the phone
+
+Starting point (§20.7):
+- GPU thread 14.1-14.3 µs/draw against 15.9-16.2 for PM4 (−10 %), but FPS was not higher.
+- 100-185 compiles in the first battle of each `=mesh` session, because slot-layout permutations had not been stored
+  since §19.1.
+- CPU contention: 2.5-4 threads waiting for the four big cores, the draw-preparation workers among them in `=mesh`
+  (`q19-mesh` "CPU contention" lines).
+
+Everything below is behind `B4S_NDRAW_NATIVE=mesh`.
+
+### 21.1 Slot-layout pipelines in the shader cache, by content
+
+**The format** (`runtime/gpu/shim/bbport_slot_cache.h`; files in the same cache folder):
+
+| What | File | What it holds |
+|---|---|---|
+| A slot-layout permutation (meta) | `slot_<pgm>_<content>.meta` | The meta as the slot layout always wrote it: version with `SlotMetaFlag`, specialization, Info, fetch V#s, slot block. Its permutation hash and index are 0. |
+| Its SPIR-V | `slot_<pgm>_<content>_v<binary version>.spv` | The translated stage. |
+| A slot-layout pipeline (record) | `slotpipe_<name>.key` | The pipeline key (stage hashes as the writing session had them), the pipeline's serialization data, and per stage the program hash and the permutation's content. |
+
+- `content` is a hash of the permutation's specialization and its slot state: the runtime info with the slot layout,
+  the resources, the IRO hash, the binding table.
+- A record's name leaves the session's stage indices out, so the same pipeline gets the same file in every session.
+- **No index collisions:**
+  - A slot permutation's index in a session never names a file, so it can never take a sequential permutation's
+    place (§19.1's second hazard).
+  - The warm-up appends slot permutations after every index the sequential pipelines put back, then writes the
+    indices they got now into the record's key.
+  - New sequential permutations still take the next free index, and their files are named by it, as before.
+
+**Written** (`vk_pipeline_cache.cpp`):
+- `GetProgram` stores a new slot permutation's meta and SPIR-V through `RegisterSlotPermutation`; `CompileModule`
+  keeps that SPIR-V aside for it. The content is kept in `Program::Module::slot_content`.
+- A slot pipeline that was built in the slot layout (it has a Handle and `SlotLayout()`) gets its record
+  (`RegisterSlotPipeline`), on the synchronous and the `BB_ASYNC_PIPELINES` paths. Its stages' contents are found
+  through the modules (`SlotStages`).
+- A pipeline with a stage whose permutation was not stored gets no record.
+
+**Rebuilt** (`vk_pipeline_serialization.cpp`, `PreloadSlotPipelines`):
+- The regular warm-up hands records over: their first dword is never a pipeline-key version.
+- The slot pass runs after it, only with `=mesh` in the slot layout (and `B4S_NDRAW_SLOT_CACHE` not 0, the default).
+  For each record:
+  1. Each stage's meta is loaded (`LoadShaderMeta` with `allow_slot`; every other caller still refuses slot metas).
+  2. It must carry the slot layout in its runtime info and the binding table of that IRO, its `SlotState` must be
+     Fixed, and **the content recomputed from what was loaded must equal the file's**. That checks the round trip
+     of the serialization on the phone, every start.
+  3. The stage's SPIR-V is loaded (the magic is checked) and its module created.
+  4. The permutation goes into its program: an equal one again, else a new index after all the others. The
+     program's Info takes this IRO's table (one IRO per program binary, which `GetProgram` matches on; the
+     `info_template` too when it exists).
+  5. The pipeline is built only when `CheckSlotLayout` says the stages fit. It is kept only with a Handle and in
+     the slot layout.
+- Anything that does not check skips that record, and its draws compile at run time as before. A damaged record
+  costs nothing else: the regular cache is not cleared for it.
+- **Line:** `Shaders: N slot-layout pipelines rebuilt from the cache in T ms (B4S_NDRAW_NATIVE=mesh), S skipped`.
+
+**The driver cache first.** With `=mesh` only, `pipeline.bin` is loaded before the warm-up, so the warm-up's
+pipelines (sequential and slot) come out of the driver's cache instead of a full compile. Without `=mesh` the order is
+unchanged.
+
+**Why §19.1's crash cannot come back:**
+- Slot pipelines are built only from their own records, with their own runtime infos and tables, and only after the
+  layout check.
+- Every other path (the regular warm-up, the recipe, builds before this round) skips the `slot_` files and the
+  records. Older builds only load metas named by `<pgm+index>` hashes, and they skip a key whose version they do not
+  know.
+- The start-up guard (§19.1) still covers the warm-up and the driver-cache load. With `=mesh` the slot pass runs
+  inside that window too.
+
+**Tests:**
+- `tools/ndraw/test/test_slot_cache.cpp` (17 checks) covers the record layer:
+  - the encode/decode round trip;
+  - every cut-short length and every flipped byte rejected (a trailing check hash);
+  - another key size rejected;
+  - a regular pipeline-key blob never taken for a record;
+  - the name independent of the stage indices and dependent on everything else;
+  - the file names.
+- The meta's own serialization (`StageSpecialization`, `Info`, the slot block) needs the shader recompiler and cannot
+  be tested offline. On the phone it is checked by step 2 above at every start.
+
+### 21.2 The workers' CPU budget
+
+**Adaptive lanes.** `B4S_NDRAW_PREP_LANES` unset or `auto` is the new default; a number still fixes the lanes.
+- Buffers start with one worker. The GPU thread counts, over each 1,024 draws, the draws whose prepared state was
+  not ready (Pending or Claimed).
+  - Above 6 %, buffers get one more lane, up to 2.
+  - Below 1.5 %, one lane less.
+- Without misses, the second worker's duplicate packet replay (about 1.5 µs per draw on an A55) is not paid.
+
+**Helpers off the big cores.** `B4S_NDRAW_PREP_CORES=little` is the default; `any` restores the old behaviour.
+- The scanner and the workers pin themselves to the CPUs with the lowest `cpuinfo_max_freq` they may run on. On the
+  Poco X6 these are the four Cortex-A55.
+- So their speculative work, including draws prepared late and draws skipped past, never queues on the big cores.
+- Nothing changes on a CPU whose cores are all alike, or when the frequencies cannot be read.
+
+**Stats:** the "Draw preparation (B4S_NDRAW_NATIVE=mesh)" line now reads lanes on average (adaptive or fixed, the
+maximum), the share of draws whose prepared state was not ready, the draws skipped, and where the helpers run.
+
+### 21.3 Expected numbers (estimates, not measured)
+
+- **Hitch.** The first battle of a `=mesh` session goes from 100-185 compiles to about 0, from the second `=mesh`
+  session after this build on. The first one writes the records. Only pipelines never seen before still compile.
+- **Warm-up with `=mesh`.** It gains the slot pass (100-185 pipelines from the driver cache, about 0.2-1 s). It loses
+  most of the regular pass's compile time (also from the driver cache now; it was 418 pipelines in 5.7 s). Overall
+  about the same or faster.
+- **Workers on the A55s.** Each draw takes longer to prepare. Expect "not ready" to rise a little and the adaptive
+  lanes to settle at 2: "worker not there yet" about 60-120/frame against 62-91, so GPU thread µs/draw about the
+  same, within ±0.3.
+- **Big cores.** About 0.2-0.5 cores less work queued on them in battle. FPS +0 to +0.7 where §20.7 lost it to
+  contention (27.0 against 27.7); whether `=mesh` reaches the PM4 path's FPS is open.
+
+### 21.4 Phone test plan
+
+All arms run on dev defaults, `BB_FRAME_STATS=1`, Osaka battle, with other apps closed: §20.7's runs were disturbed
+by them.
+
+1. **`=mesh`, first start with this build:**
+   - The first battle still compiles about 100-185.
+   - Check that no "previous start died" line appears.
+2. **`=mesh`, second start:**
+   - The "slot-layout pipelines rebuilt" line shows N of about 100-180, with about 0 skipped.
+   - "Shaders: … compiles" in the first battle should be about 0.
+   - Read the warm-up time ("warm-up:" / "Shaders: … loaded … in").
+3. **No native env, on the same cache:** a normal start (records skipped, no crash). This is the regression test for
+   §19.1.
+4. **`=mesh B4S_NDRAW_SLOT_CACHE=0`:** compiles as in §20.7, for the A/B.
+5. **`=mesh`, steady battle:**
+   - "Draw preparation (B4S_NDRAW_NATIVE=mesh)": lanes, % not ready.
+   - "Native draw paths".
+   - GPU thread µs/draw, FPS.
+   - "CPU contention": the DrawPrep threads should drop out of the waiting list.
+6. **`=mesh B4S_NDRAW_PREP_LANES=2 B4S_NDRAW_PREP_CORES=any`:** stage 2b's behaviour, for the A/B of §21.2. Also try
+   `B4S_NDRAW_PREP_LANES=1`.
+7. **§20.5's arms not run yet:** `B4S_NDRAW_PHASES=1`, `B4S_NDRAW_SLOT=0`, `B4S_NDRAW_COMPARE=1`.
+8. **Default (no native env):** the PM4 reference in the same session.
+
+### 21.5 What `=mesh` still needs before it can be the default
+
+The bar is FPS at or above the PM4 path's, and no hitch.
+
+1. **No hitch.** §21.1 should remove it from the second `=mesh` session on (arms 1-2). The first session after a fresh
+   install, or after a cache rebuild, still compiles once. So does the PM4 path; its pipelines are stored like any
+   others, so it has no such hitch.
+2. **FPS ≥ PM4 in a clean A/B.** Same session, the same cooling, other apps closed, and enough minutes to beat the
+   ±1 fps noise.
+   - So far: 27.0 against 27.7 in undisturbed intervals (§20.7). The battle is GPU-bound, so 10 % less GPU thread
+     time does not show.
+   - What could make the difference: §21.2's lower big-core load. Also `B4S_NDRAW_SLOT=0`, if its µs/draw is lower,
+     and the next cut from the phases line.
+3. **Correctness.**
+   - `COMPARE=1` again at 100 %.
+   - A soak of several sessions: battle, menus, cutscenes, scene changes, pause/resume. Until now only Osaka battles
+     of 2-3 minutes have run.
+4. **What stays with the executor:** clears (10/frame) and references, GS draws, border-colour draws. These are
+   correct as they are; they only limit the gains.
+5. **Ownership.** The slot-layout pipelines' cache is new code on the start-up path. A few sessions without a "set
+   aside" line are needed before default use.
+
+**Build:** rn4qsla `~/ag/fast/out/libmain.so`, sha256 `ed1edc53…ac9132e`, md5 `b135fda4…7974d799`
+(NDK r28c, 0 warnings, base HEAD 596c813). `tools/ndraw/test/run.sh` passed with `GAME_CODE`.
+
+**Files this round:**
+- `runtime/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_serialization.{h,cpp}`
+- `runtime/gpu/shadps4/video_core/renderer_vulkan/vk_pipeline_cache.{h,cpp}`
+- `runtime/gpu/shadps4/video_core/renderer_vulkan/vk_draw_prep.{h,cpp}`
+- `runtime/gpu/shim/bbport_slot_cache.h` (new)
+- `tools/ndraw/test/test_slot_cache.cpp` (new), `tools/ndraw/test/run.sh`
+
+`vk_rasterizer.cpp`, `buffer_cache/*`, `texture_cache/*` and `vk_scheduler.*` were not touched.
+
+### 21.6 Phone results (2026-12-06, dev20 = libmain f27906ad)
+
+- Second `=mesh` start (20261206-d20-mesh2): "Shaders: 208 slot-layout pipelines rebuilt from the cache in 48 ms
+  (B4S_NDRAW_NATIVE=mesh), 0 skipped" and 0 shader/pipeline compiles in battle: the first-battle hitch is gone.
+- Draw preparation: lanes 1.50-1.51 on average (adaptive), helpers on the slowest cores, 8.7-9.6 % of draws not
+  ready ("worker not there yet" 116-143/frame, up from 62-91 with two lanes on any core). Identity path 13.5-13.9
+  µs/draw; GPU thread 14.2-14.7 µs/draw overall against 16.7-16.8 on the PM4 path in the same session.
+- FPS not comparable: the phone ran hot (1,901-2,054 MHz). No crash, screenshots identical.

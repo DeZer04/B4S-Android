@@ -15,6 +15,7 @@
 #include <unordered_set>
 
 #include "bbport_cache_guard.h"
+#include "bbport_ndraw.h"
 #include "bbport_pm4_fast.h"
 #include "common/elf_info.h"
 #include "common/hash.h"
@@ -460,7 +461,13 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
             std::fflush(stdout);
         }
     }
-    WarmUp();
+    // B4S B4S_NDRAW_NATIVE=mesh (design doc §21.1): the driver's cache first, so the warm-up's pipelines (the
+    // slot-layout ones rebuilt from their records among them) come out of it instead of being compiled again.
+    // Without =mesh the order stays as it was.
+    const bool driver_cache_first = BbNdraw::Mesh();
+    if (!driver_cache_first) {
+        WarmUp();
+    }
 
     // engine: persist the driver's pipeline cache in the game's user/cache directory. Without
     // initialData every launch recompiled every effect from scratch; the first use of a move
@@ -508,6 +515,9 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
     LOG_INFO(Render_Vulkan, "Pipeline cache: {} ({} bytes loaded)",
              Common::FS::PathToUTF8String(pipeline_cache_path), initial_data.size());
     fprintf(stderr, "[PERF] Loaded pipeline cache: %zu bytes\n", initial_data.size());
+    if (driver_cache_first) {
+        WarmUp();
+    }
     BbCacheGuard::End(cache_dir); // B4S: the warm-up and the driver cache load are done
 }
 
@@ -519,6 +529,7 @@ struct PipelineCache::PendingPipeline {
     GraphicsPipeline::SerializationSupport sdata{};
     std::array<vk::ShaderModule, MaxShaderStages> modules{};
     bool slot_layout = false; ///< B4S: not stored in the shader cache (AnySlotStage)
+    std::array<std::pair<u64, u64>, MaxShaderStages> slot_stages{}; ///< B4S §21.1: for its record
 };
 
 bool PipelineCache::PipelineCompilersIdle() {
@@ -766,6 +777,9 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
         auto job = std::make_shared<PendingPipeline>();
         job->modules = sel.modules;
         job->slot_layout = AnySlotStage(sel);
+        if (job->slot_layout) {
+            job->slot_stages = SlotStages(sel); // B4S §21.1
+        }
         pending_graphics.emplace(sel.graphics_key, job);
         ++async_started;
         ++g_bb_compiles;
@@ -796,8 +810,10 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
             instance, scheduler, desc_heap, profile, sel.graphics_key, *pipeline_cache, sel.infos,
             sel.runtime_infos, sel.fetch_shader, sel.modules, sdata, false);
 
-        if (!AnySlotStage(sel)) { // B4S: slot-layout pipelines are not stored (AnySlotStage)
+        if (!AnySlotStage(sel)) { // B4S: slot-layout pipelines go into records of their own (§21.1)
             RegisterPipelineData(sel.graphics_key, pipeline_hash, sdata);
+        } else if (it.value() && it.value()->Handle() && it.value()->SlotLayout()) {
+            RegisterSlotPipeline(sel.graphics_key, sdata, SlotStages(sel));
         }
         ++num_new_pipelines;
 
@@ -820,8 +836,10 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
 const GraphicsPipeline* PipelineCache::FinishPipeline(const GraphicsPipelineKey& key,
                                                       PendingPipeline& job) {
     const auto pipeline_hash = std::hash<GraphicsPipelineKey>{}(key);
-    if (!job.slot_layout) { // B4S: slot-layout pipelines are not stored (AnySlotStage)
+    if (!job.slot_layout) { // B4S: slot-layout pipelines go into records of their own (§21.1)
         RegisterPipelineData(key, pipeline_hash, job.sdata);
+    } else if (job.pipeline && job.pipeline->Handle() && job.pipeline->SlotLayout()) {
+        RegisterSlotPipeline(key, job.sdata, job.slot_stages);
     }
     ++num_new_pipelines;
     if (EmulatorSettings.IsShaderCollect()) {
@@ -893,6 +911,26 @@ bool PipelineCache::AsyncSkippable(const PipelineSelection& selection, bool indi
     const u64 target = DrawTarget(*selection.regs);
     const auto streak = target_streaks.find(target);
     return target != 0 && streak != target_streaks.end() && streak->second.frames >= PerFrameStreak;
+}
+
+std::array<std::pair<u64, u64>, MaxShaderStages> PipelineCache::SlotStages(const PipelineSelection& selection) const {
+    std::array<std::pair<u64, u64>, MaxShaderStages> stages{};
+    for (u32 i = 0; i < MaxShaderStages; ++i) {
+        const Shader::Info* info = selection.infos[i];
+        if (!info) {
+            continue;
+        }
+        stages[i].first = info->pgm_hash;
+        if (const auto program = program_cache.find(info->pgm_hash); program != program_cache.end()) {
+            for (const auto& permutation : program->second->modules) {
+                if (permutation.module && permutation.module == selection.modules[i]) {
+                    stages[i].second = permutation.slot_content;
+                    break;
+                }
+            }
+        }
+    }
+    return stages;
 }
 
 const ComputePipeline* PipelineCache::GetComputePipeline() {
@@ -1273,10 +1311,12 @@ vk::ShaderModule PipelineCache::CompileModule(Shader::Info& info, Shader::Runtim
         module = CompileSPV(spv, instance.GetDevice());
     }
 
-    // B4S: a permutation in the slot layout is not stored (RegisterShaderMeta): its SPIR-V would take the file of
-    // the sequential permutation another session saved at this index.
+    // B4S: a permutation in the slot layout is not stored under its index (its SPIR-V would take the file of the
+    // sequential permutation another session saved there): GetProgram stores it under its content (§21.1).
     if (!runtime_info.slot_layout.Enabled()) {
         RegisterShaderBinary(std::move(spv), info.pgm_hash, perm_idx);
+    } else {
+        slot_spv = spv;
     }
 
     const auto name = GetShaderName(info.hw_stage, info.pgm_hash, perm_idx);
@@ -1356,7 +1396,13 @@ PipelineCache::Result PipelineCache::GetProgram(PipelineSelection& sel, HwStage 
         const auto perm_hash = HashCombine(params.hash, 0);
 
         RegisterShaderMeta(new_program->info, spec.fetch_shader_data, spec, perm_hash, 0);
+        // B4S §21.1: a slot-layout permutation under its content
+        const u64 slot_content = runtime_info.slot_layout.Enabled()
+                                     ? RegisterSlotPermutation(new_program->info, spec.fetch_shader_data, spec,
+                                                               params.hash, std::move(slot_spv))
+                                     : 0;
         new_program->AddPermut(module, std::move(spec));
+        new_program->modules.back().slot_content = slot_content;
         new_program->info_template = std::make_unique<Shader::Info>(new_program->info);
         Program* program = new_program.get();
         {
@@ -1404,11 +1450,16 @@ PipelineCache::Result PipelineCache::GetProgram(PipelineSelection& sel, HwStage 
         }
 
         RegisterShaderMeta(info, spec.fetch_shader_data, spec, perm_hash, perm_idx);
+        // B4S §21.1: a slot-layout permutation under its content
+        const u64 slot_content =
+            slot_layout ? RegisterSlotPermutation(info, spec.fetch_shader_data, spec, params.hash, std::move(slot_spv))
+                        : 0;
         std::unique_lock lk{programs_mutex};
         if (slot_layout && program->info_template) {
             Shader::AdoptSlotState(*program->info_template, new_info);
         }
         program->AddPermut(module, std::move(spec));
+        program->modules.back().slot_content = slot_content;
     } else {
         info.AddBindings(binding);
         module = it->module;

@@ -181,12 +181,21 @@ private:
     u64 used = 0, unused = 0;
     u32 worker_count = 0; ///< fixed before the worker threads start
     /// B4S §20.1 (B4S_NDRAW_NATIVE=mesh with the fast paths): buffers taken once their scan has started, lanes per
-    /// buffer of at least kLaneMinDraws draws (B4S_NDRAW_PREP_LANES, default 2), workers skipping draws the GPU
-    /// thread has passed. Off: the PM4 path's behaviour, unchanged. Fixed before the threads start.
+    /// buffer of at least kLaneMinDraws draws, workers skipping draws the GPU thread has passed. Off: the PM4 path's
+    /// behaviour, unchanged. Fixed before the threads start.
+    /// §21.2: the lanes adapt (B4S_NDRAW_PREP_LANES unset or "auto": 1 to max_lanes, up when more than 6 % of the
+    /// last 1,024 draws found their prepared state not ready, down below 1.5 %; a number: fixed), and the scanner and
+    /// workers keep to the slowest cores (B4S_NDRAW_PREP_CORES=little, the default; "any": anywhere).
     bool early = false;
-    u32 lanes = 1;
+    u32 lanes = 1;     ///< the most lanes (fixed: the lanes)
+    bool adaptive = false;
+    bool little = false;
+    std::atomic<u32> lanes_now{1}; ///< lanes for the next buffers (Build)
+    u32 window_draws = 0, window_late = 0; ///< GPU thread: this window's draws, and those not prepared yet
+    u64 lane_draws = 0, lane_sum = 0, late_draws = 0, seen_draws = 0; ///< for the stats line (GPU thread)
     static constexpr u32 kLaneMinDraws = 64;
     std::atomic<u64> skipped_draws{0}; ///< draws a worker skipped because the GPU thread had passed them
+    void PlaceHelper(); ///< §21.2: the calling scanner or worker onto the slowest cores (little)
     std::jthread scanner;
     std::vector<std::jthread> workers;
 };

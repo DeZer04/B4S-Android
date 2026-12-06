@@ -222,13 +222,19 @@ DrawPreparation::DrawPreparation(PipelineCache& pipeline_cache_)
     // B4S B4S_NDRAW_NATIVE=mesh (design doc §20.1): the workers reach the native draws before the GPU thread.
     early = worker_count != 0 && BbNdraw::Mesh() && BbNdraw::FastPaths();
     if (early) {
+        // §21.2: the lanes adapt by default (one worker per buffer while the workers keep ahead), and the helpers
+        // keep to the slowest cores: speculative work never takes the big cores the game's threads queue for.
         const char* env = std::getenv("B4S_NDRAW_PREP_LANES");
-        lanes = std::clamp<u32>(env && *env ? u32(std::strtoul(env, nullptr, 10)) : 2u, 1u,
+        adaptive = !(env && *env) || std::strcmp(env, "auto") == 0;
+        lanes = std::clamp<u32>(adaptive ? 2u : u32(std::strtoul(env, nullptr, 10)), 1u,
                                 std::max<u32>(worker_count, 1u));
-        std::printf("GPU: B4S_NDRAW_NATIVE=mesh: draw preparation takes a buffer once its scan starts, %u lanes per "
-                    "buffer of %u draws or more (B4S_NDRAW_PREP_LANES), workers skip draws the GPU thread passed "
-                    "(design doc §20.1)\n",
-                    lanes, kLaneMinDraws);
+        lanes_now.store(adaptive ? 1u : lanes, std::memory_order_relaxed);
+        const char* cores = std::getenv("B4S_NDRAW_PREP_CORES");
+        little = !(cores && *cores) || std::strcmp(cores, "any") != 0;
+        std::printf("GPU: B4S_NDRAW_NATIVE=mesh: draw preparation takes a buffer once its scan starts, %s %u lanes per "
+                    "buffer of %u draws or more (B4S_NDRAW_PREP_LANES), workers skip draws the GPU thread passed, "
+                    "helpers on %s (B4S_NDRAW_PREP_CORES; design doc §20.1, §21.2)\n",
+                    adaptive ? "1 to" : "", lanes, kLaneMinDraws, little ? "the slowest cores" : "any core");
     }
     if (worker_count) {
         scanner = std::jthread([this](std::stop_token stop) { ScannerLoop(stop); });
@@ -263,7 +269,7 @@ std::shared_ptr<DrawPreparation::Submission> DrawPreparation::Build(
         submission->num_draws += IsDirectDraw(header->type3.opcode);
     });
     submission->draws = std::make_unique<PreparedDraw[]>(submission->num_draws);
-    submission->lanes = early && submission->num_draws >= kLaneMinDraws ? lanes : 1;
+    submission->lanes = early && submission->num_draws >= kLaneMinDraws ? lanes_now.load(std::memory_order_relaxed) : 1;
     return submission;
 }
 
@@ -332,6 +338,23 @@ const PreparedDraw* DrawPreparation::NextDraw() {
     const PreparedDraw* draw = &current->draws[current_draw++];
     if (early) { // B4S §20.1: workers behind this skip ahead
         current->gpu_draw.store(current_draw, std::memory_order_relaxed);
+        // §21.2: a draw whose worker is not there yet (or still at it) counts toward more lanes
+        const u32 state = draw->state.load(std::memory_order_relaxed);
+        const bool late = state == PreparedDraw::Pending || state == PreparedDraw::Claimed;
+        window_late += late;
+        late_draws += late;
+        ++seen_draws;
+        if (++window_draws == 1024) {
+            const u32 now = lanes_now.load(std::memory_order_relaxed);
+            if (adaptive && window_late * 100 > window_draws * 6 && now < lanes) {
+                lanes_now.store(now + 1, std::memory_order_relaxed);
+            } else if (adaptive && window_late * 1000 < window_draws * 15 && now > 1) {
+                lanes_now.store(now - 1, std::memory_order_relaxed);
+            }
+            lane_sum += lanes_now.load(std::memory_order_relaxed);
+            ++lane_draws;
+            window_draws = window_late = 0;
+        }
     }
     if (BbToggle::Disabled(BbToggle::DrawPreparation)) {
         return nullptr;
@@ -359,9 +382,57 @@ void DrawPreparation::Collect() {
     }
 }
 
+// B4S §21.2: the calling helper (scanner, worker) onto the CPUs with the lowest cpuinfo_max_freq among those it may
+// run on (Poco X6: the four Cortex-A55), so its speculative work never queues on the cores the game's threads
+// need. Nothing changes on a CPU whose cores are all alike, or when the frequencies cannot be read.
+void DrawPreparation::PlaceHelper() {
+#if defined(__linux__)
+    if (!early || !little) {
+        return;
+    }
+    cpu_set_t allowed;
+    CPU_ZERO(&allowed);
+    if (sched_getaffinity(0, sizeof(allowed), &allowed) != 0) {
+        return;
+    }
+    long lowest = 0;
+    cpu_set_t slow;
+    CPU_ZERO(&slow);
+    for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
+        if (!CPU_ISSET(cpu, &allowed)) {
+            continue;
+        }
+        char path[96];
+        std::snprintf(path, sizeof(path), "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", cpu);
+        FILE* file = std::fopen(path, "r");
+        long freq = 0;
+        if (file) {
+            if (std::fscanf(file, "%ld", &freq) != 1) {
+                freq = 0;
+            }
+            std::fclose(file);
+        }
+        if (freq <= 0) {
+            return; // unknown: leave the placement to the scheduler
+        }
+        if (!lowest || freq < lowest) {
+            lowest = freq;
+            CPU_ZERO(&slow);
+        }
+        if (freq == lowest) {
+            CPU_SET(cpu, &slow);
+        }
+    }
+    if (lowest && CPU_COUNT(&slow) < CPU_COUNT(&allowed)) {
+        sched_setaffinity(0, sizeof(slow), &slow);
+    }
+#endif
+}
+
 void DrawPreparation::ScannerLoop(std::stop_token stop) {
     Common::SetCurrentThreadName("bb:DrawScan");
     BbThreads::MakeBackground();
+    PlaceHelper(); // B4S §21.2
     std::unique_ptr<AmdGpu::Regs> regs;
     u64 checksum = 0;
     u64 next_seq = 0;
@@ -425,6 +496,7 @@ void DrawPreparation::ScannerLoop(std::stop_token stop) {
 void DrawPreparation::WorkerLoop(std::stop_token stop, u32 index) {
     Common::SetCurrentThreadName(("bb:DrawPrep" + std::to_string(index)).c_str());
     BbThreads::MakeBackground();
+    PlaceHelper(); // B4S §21.2
     auto regs = std::make_unique<AmdGpu::Regs>();
     constexpr u64 NoPosition = ~0ull;
     u64 position = NoPosition; ///< `regs` holds the state at the start of this buffer
@@ -601,10 +673,16 @@ void DrawPreparation::Count(bool was_used) {
                 "%llu scanner rebases)\n",
                 static_cast<unsigned long long>(used), static_cast<unsigned long long>(unused),
                 worker_count, static_cast<unsigned long long>(rebases));
-    if (early) { // B4S §20.1
-        std::printf("Draw preparation (B4S_NDRAW_NATIVE=mesh): buffers taken once their scan starts, %u lanes; "
-                    "%llu draws skipped by workers the GPU thread had passed\n",
-                    lanes, static_cast<unsigned long long>(skipped_draws.exchange(0)));
+    if (early) { // B4S §20.1, §21.2
+        std::printf("Draw preparation (B4S_NDRAW_NATIVE=mesh): buffers taken once their scan starts, lanes %.2f on "
+                    "average (%s, at most %u); %.1f %% of the draws found their prepared state not ready; %llu draws "
+                    "skipped by workers the GPU thread had passed; helpers on %s\n",
+                    lane_draws ? double(lane_sum) / double(lane_draws) : double(lanes_now.load()),
+                    adaptive ? "adaptive" : "fixed", lanes,
+                    seen_draws ? 100.0 * double(late_draws) / double(seen_draws) : 0.0,
+                    static_cast<unsigned long long>(skipped_draws.exchange(0)),
+                    little ? "the slowest cores" : "any core");
+        lane_sum = lane_draws = late_draws = seen_draws = 0;
     }
     used = unused = 0;
 }

@@ -29,6 +29,8 @@
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
+#include "bbport_ndraw.h"
+#include "bbport_slot_cache.h"
 
 namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
@@ -164,20 +166,105 @@ void RegisterShaderBinary(std::vector<u32>&& spv, u64 pgm_hash, size_t perm_idx)
                                        std::move(spv));
 }
 
+static_assert(MaxShaderStages <= BbSlotCache::kMaxStages, "slot pipeline records hold every stage");
+
+bool SlotCacheEnabled() {
+    static const bool on = [] {
+        const char* env = std::getenv("B4S_NDRAW_SLOT_CACHE");
+        return !(env && env[0] == '0');
+    }();
+    return on;
+}
+
+u64 SlotPermutationContent(const Shader::Info& info, const Shader::StageSpecialization& spec, u64 pgm_hash) {
+    Serialization::Archive ar;
+    spec.Serialize(ar);
+    Shader::SerializeSlotState(ar, info, spec.runtime_info);
+    const std::vector<u8> bytes = ar.TakeOff();
+    return BbSlotCache::Hash(bytes.data(), bytes.size(),
+                             pgm_hash ^ (u64(Serialization::ShaderMetaVersion) << 32 | Serialization::ShaderBinaryVersion));
+}
+
+u64 RegisterSlotPermutation(const Shader::Info& info,
+                            const std::optional<Shader::Gcn::FetchShaderData>& fetch_shader_data,
+                            const Shader::StageSpecialization& spec, u64 pgm_hash, std::vector<u32>&& spv) {
+    if (!Storage::DataBase::Instance().IsOpened() || !SlotCacheEnabled() || !spec.runtime_info.slot_layout.Enabled() ||
+        spv.empty()) {
+        return 0;
+    }
+    const u64 content = SlotPermutationContent(info, spec, pgm_hash);
+    // The meta as the slot layout's always was (version with SlotMetaFlag, its trailing slot block), its
+    // permutation hash and index 0: the name carries what identifies it.
+    Serialization::Archive ar;
+    Serialization::Writer meta{ar};
+    meta.Write(Serialization::ShaderMetaVersion | Serialization::SlotMetaFlag);
+    meta.Write(Serialization::ShaderBinaryVersion);
+    meta.Write(u64{0});
+    meta.Write(size_t{0});
+    spec.Serialize(ar);
+    info.Serialize(ar);
+    std::vector<Shader::Info::ReplaySharp> sharps;
+    if (fetch_shader_data) {
+        for (const auto& attrib : fetch_shader_data->attributes) {
+            const auto buffer = info.ReadUdReg<AmdGpu::Buffer>(attrib.sgpr_base, attrib.dword_offset);
+            Shader::Info::ReplaySharp sharp{attrib.sgpr_base, attrib.dword_offset, {}};
+            std::memcpy(sharp.dwords.data(), &buffer, std::min(sizeof(buffer), sizeof(sharp.dwords)));
+            sharps.push_back(sharp);
+        }
+    }
+    Serialization::Writer extra{ar};
+    extra.Write(static_cast<u32>(sharps.size()));
+    for (const auto& sharp : sharps) {
+        extra.Write(&sharp, sizeof(sharp));
+    }
+    Shader::SerializeSlotState(ar, info, spec.runtime_info);
+    Storage::DataBase::Instance().Save(Storage::BlobType::ShaderMeta, BbSlotCache::MetaName(pgm_hash, content),
+                                       ar.TakeOff());
+    Storage::DataBase::Instance().Save(Storage::BlobType::ShaderBinary,
+                                       BbSlotCache::BinaryName(pgm_hash, content, Serialization::ShaderBinaryVersion),
+                                       std::move(spv));
+    return content;
+}
+
+void RegisterSlotPipeline(const GraphicsPipelineKey& key, GraphicsPipeline::SerializationSupport& sdata,
+                          const std::array<std::pair<u64, u64>, MaxShaderStages>& stages) {
+    if (!Storage::DataBase::Instance().IsOpened() || !SlotCacheEnabled()) {
+        return;
+    }
+    BbSlotCache::Record record;
+    record.num_stages = MaxShaderStages;
+    for (u32 i = 0; i < MaxShaderStages; ++i) {
+        if (key.stage_hashes[i] && (!stages[i].first || !stages[i].second)) {
+            return; // a stage without its stored permutation: the record could not be rebuilt
+        }
+        record.stages[i] = {stages[i].first, stages[i].second};
+    }
+    Serialization::Archive key_ar;
+    key.Serialize(key_ar);
+    record.key = key_ar.TakeOff();
+    Serialization::Archive sdata_ar;
+    sdata.Serialize(sdata_ar);
+    record.sdata = sdata_ar.TakeOff();
+    const u64 name = BbSlotCache::NameHash(record.key, sizeof(key.stage_hashes), record);
+    Storage::DataBase::Instance().Save(Storage::BlobType::PipelineKey, BbSlotCache::RecordName(name),
+                                       BbSlotCache::Encode(record));
+}
+
 bool LoadShaderMeta(Serialization::Archive& ar, Shader::Info& info,
                     std::optional<Shader::Gcn::FetchShaderData>& fetch_shader_data,
                     Shader::StageSpecialization& spec, size_t& perm_idx,
-                    std::vector<Shader::Info::ReplaySharp>* sharps = nullptr) {
+                    std::vector<Shader::Info::ReplaySharp>* sharps = nullptr, bool allow_slot = false) {
     Serialization::Reader meta{ar};
 
     u32 meta_version{};
     meta.Read(meta_version);
     const bool slot_layout = (meta_version & Serialization::SlotMetaFlag) != 0;
     meta_version &= ~Serialization::SlotMetaFlag;
-    // B4S: a slot-layout permutation (stored by builds before 2026-12-06; RegisterShaderMeta no longer stores
-    // them) is never loaded: a pipeline of it would be rebuilt in the sequential layout over slot-layout SPIR-V,
-    // which crashed the driver in the warm-up. Its pipeline is skipped like a stale one.
-    if (slot_layout) {
+    // B4S: a slot-layout permutation is loaded only by the slot pass (§21.1: PreloadSlotPipelines, which builds
+    // its pipelines in the slot layout); everywhere else (index-named metas written before 2026-12-06 among them) it
+    // is skipped like a stale one: a pipeline of it rebuilt in the sequential layout over slot-layout SPIR-V crashed
+    // the driver in the warm-up.
+    if (slot_layout && !allow_slot) {
         return false;
     }
     const bool valid_meta_version =
@@ -1265,6 +1352,144 @@ void PipelineCache::PrebuildFromRecipe() {
     std::fflush(stdout);
 }
 
+// B4S §21.1: one stage of a slot-layout pipeline record: its content-named meta and SPIR-V, checked against the
+// content they were stored under, the permutation in its program (an equal one again, else a new index after the
+// others), the program's Info given this IRO's binding table. Fills the stage's entries; false: not rebuildable.
+bool PipelineCache::LoadSlotStage(u64 pgm_hash, u64 content, u32 stage, GraphicsPipelineKey& key,
+                                  std::array<const Shader::Info*, MaxShaderStages>& infos,
+                                  std::array<Shader::RuntimeInfo, MaxShaderStages>& runtime_infos,
+                                  std::array<vk::ShaderModule, MaxShaderStages>& modules,
+                                  std::optional<Shader::Gcn::FetchShaderData>& fetch) {
+    std::vector<u8> meta_blob;
+    Storage::DataBase::Instance().Load(Storage::BlobType::ShaderMeta, BbSlotCache::MetaName(pgm_hash, content),
+                                       meta_blob);
+    if (meta_blob.empty()) {
+        return false;
+    }
+    Serialization::Archive meta_ar{std::move(meta_blob)};
+    auto loaded = std::make_unique<Program>();
+    Shader::StageSpecialization spec{};
+    spec.info = &loaded->info;
+    size_t perm_idx{};
+    std::optional<Shader::Gcn::FetchShaderData> stage_fetch;
+    if (!LoadShaderMeta(meta_ar, loaded->info, stage_fetch, spec, perm_idx, nullptr, true) ||
+        !spec.runtime_info.slot_layout.Enabled() || spec.slot_state != Shader::SlotState::Fixed ||
+        loaded->info.pgm_hash != pgm_hash || SlotPermutationContent(loaded->info, spec, pgm_hash) != content) {
+        return false;
+    }
+    std::vector<u32> spv;
+    Storage::DataBase::Instance().Load(Storage::BlobType::ShaderBinary,
+                                       BbSlotCache::BinaryName(pgm_hash, content, Serialization::ShaderBinaryVersion),
+                                       spv);
+    if (spv.size() < 5 || spv[0] != 0x07230203u) {
+        return false;
+    }
+    const auto compile = [&]() -> vk::ShaderModule {
+        auto [result, created] = instance.GetDevice().createShaderModule(
+            {.codeSize = spv.size() * sizeof(u32), .pCode = spv.data()});
+        return result == vk::Result::eSuccess ? created : vk::ShaderModule{};
+    };
+    Program* program = nullptr;
+    size_t index = 0;
+    vk::ShaderModule module{};
+    auto found = program_cache.find(pgm_hash);
+    if (found == program_cache.end()) {
+        if (!(module = compile())) {
+            return false;
+        }
+        loaded->AddPermut(module, std::move(spec));
+        loaded->modules[0].slot_content = content;
+        program = loaded.get();
+        program_cache.emplace(pgm_hash, std::move(loaded));
+    } else {
+        program = found.value().get();
+        const auto it = std::ranges::find(program->modules, spec, &Program::Module::spec);
+        if (it != program->modules.end()) {
+            index = std::distance(program->modules.begin(), it);
+            module = it->module;
+        } else {
+            if (!(module = compile())) {
+                return false;
+            }
+            program->AddPermut(module, std::move(spec));
+            index = program->modules.size() - 1;
+            program->modules[index].slot_content = content;
+        }
+        // One IRO per program binary (GetProgram matches slot permutations on the Info's table): this one's now.
+        Shader::AdoptSlotState(program->info, loaded->info);
+        if (program->info_template) {
+            Shader::AdoptSlotState(*program->info_template, loaded->info);
+        }
+    }
+    const auto& stored = program->modules[index].spec;
+    infos[stage] = &program->info;
+    runtime_infos[stage] = stored.runtime_info;
+    modules[stage] = module;
+    if (stored.fetch_shader_data) {
+        fetch = stored.fetch_shader_data;
+    }
+    key.stage_hashes[stage] = HashCombine(pgm_hash, index);
+    return true;
+}
+
+// B4S §21.1: the slot-layout pipeline records (BbSlotCache), rebuilt in the slot layout. A record is skipped (and
+// its draws compile as before) when anything does not check: a stage's files, their content, the layout check.
+u32 PipelineCache::PreloadSlotPipelines(std::vector<std::vector<u8>>& records) {
+    const auto started = std::chrono::steady_clock::now();
+    u32 loaded = 0, skipped = 0;
+    for (auto& blob : records) {
+        try {
+            BbSlotCache::Record record;
+            GraphicsPipelineKey key{};
+            if (!BbSlotCache::Decode(blob, record, sizeof(GraphicsPipelineKey)) ||
+                record.num_stages != MaxShaderStages) {
+                ++skipped;
+                continue;
+            }
+            std::memcpy(&key, record.key.data(), sizeof(key));
+            Serialization::Archive sdata_ar{std::vector<u8>(record.sdata)};
+            GraphicsPipeline::SerializationSupport sdata{};
+            sdata.Deserialize(sdata_ar);
+            std::array<const Shader::Info*, MaxShaderStages> infos{};
+            std::array<Shader::RuntimeInfo, MaxShaderStages> runtime_infos{};
+            std::array<vk::ShaderModule, MaxShaderStages> modules{};
+            std::optional<Shader::Gcn::FetchShaderData> fetch{};
+            bool ok = true;
+            for (u32 stage = 0; stage < MaxShaderStages && ok; ++stage) {
+                const auto& s = record.stages[stage];
+                if (!s.pgm_hash) {
+                    ok = key.stage_hashes[stage] == 0;
+                    continue;
+                }
+                ok = LoadSlotStage(s.pgm_hash, s.content, stage, key, infos, runtime_infos, modules, fetch);
+            }
+            if (!ok || GraphicsPipeline::CheckSlotLayout(infos, runtime_infos) != GraphicsPipeline::SlotFit::Fits) {
+                ++skipped;
+                continue;
+            }
+            if (graphics_pipelines.find(key) != graphics_pipelines.end()) {
+                continue;
+            }
+            auto pipeline = std::make_unique<GraphicsPipeline>(instance, scheduler, desc_heap, profile, key,
+                                                               *pipeline_cache, infos, runtime_infos, fetch, modules,
+                                                               sdata, true);
+            if (!pipeline->Handle() || !pipeline->SlotLayout()) {
+                ++skipped;
+                continue;
+            }
+            graphics_pipelines.emplace(key, std::move(pipeline));
+            ++loaded;
+        } catch (const std::exception&) {
+            ++skipped;
+        }
+    }
+    std::printf("Shaders: %u slot-layout pipelines rebuilt from the cache in %.0f ms (B4S_NDRAW_NATIVE=mesh), %u "
+                "skipped (design doc §21.1)\n",
+                loaded, MsSince(started), skipped);
+    std::fflush(stdout);
+    return loaded;
+}
+
 void PipelineCache::WarmUp() {
     if (!EmulatorSettings.IsPipelineCacheEnabled()) {
         return;
@@ -1316,12 +1541,17 @@ void PipelineCache::WarmUp() {
     u32 num_pipelines{};
     u32 num_total_pipelines{};
     u32 num_damaged{};
+    std::vector<std::vector<u8>> slot_records; // B4S §21.1: slot-layout pipeline records, for the slot pass
 
     if (const u32 warmup_threads = WarmupThreads(); warmup_threads > 1) {
         std::vector<std::vector<u8>> blobs;
         Storage::DataBase::Instance().ForEachBlob(Storage::BlobType::PipelineKey,
                                                   [&](std::vector<u8>&& data) {
                                                       ++num_total_pipelines;
+                                                      if (BbSlotCache::IsRecord(data)) { // B4S §21.1
+                                                          slot_records.push_back(std::move(data));
+                                                          return;
+                                                      }
                                                       blobs.push_back(std::move(data));
                                                   });
         num_pipelines = PreloadParallel(blobs, warmup_threads, num_damaged, "cache");
@@ -1332,6 +1562,10 @@ void PipelineCache::WarmUp() {
             // engine: a damaged entry (cut short by a crash or a power loss, or rejected by the
             // driver) used to stop the game at every start until the cache was deleted by hand
             // (issues #28, #38, #39). It is counted here and the cache is rebuilt below.
+            if (BbSlotCache::IsRecord(data)) { // B4S §21.1: for the slot pass below
+                slot_records.push_back(std::move(data));
+                return;
+            }
             try {
                 Serialization::Archive ar{std::move(data)};
                 Serialization::Reader pldata{ar};
@@ -1396,6 +1630,15 @@ void PipelineCache::WarmUp() {
                       fmt::format("{:016x} off\n", recipe_id));
         }
         return;
+    }
+
+    // B4S §21.1: slot-layout pipelines, after every sequential one (their permutations take the indices after those
+    // the sequential pipelines put back), with =mesh in the slot layout only.
+    if (!slot_records.empty()) {
+        num_total_pipelines -= u32(slot_records.size());
+        if (SlotCacheEnabled() && BbNdraw::Mesh() && BbNdraw::M2()) {
+            PreloadSlotPipelines(slot_records);
+        }
     }
 
     if (num_pipelines) {

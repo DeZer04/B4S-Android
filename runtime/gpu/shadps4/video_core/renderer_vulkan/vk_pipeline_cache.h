@@ -47,6 +47,9 @@ struct Program {
     struct Module {
         vk::ShaderModule module;
         Shader::StageSpecialization spec;
+        /// B4S §21.1: a slot-layout permutation's content (its meta and SPIR-V names in the shader cache), 0 when
+        /// sequential or not stored.
+        u64 slot_content = 0;
     };
     static constexpr size_t MaxPermutations = 8;
     using ModuleList = boost::container::small_vector<Module, MaxPermutations>;
@@ -198,6 +201,18 @@ private:
                                    Shader::Backend::Bindings& binding);
     const Shader::RuntimeInfo& BuildRuntimeInfo(PipelineSelection& sel, Shader::HwStage stage,
                                                 Shader::SwStage l_stage);
+
+    /// B4S B4S_NDRAW_NATIVE=mesh (docs/research/ndraw-native-design.md §21.1): slot-layout pipelines stored by
+    /// content and rebuilt in the slot layout by the warm-up (vk_pipeline_serialization.cpp).
+    bool LoadSlotStage(u64 pgm_hash, u64 content, u32 stage, GraphicsPipelineKey& key,
+                       std::array<const Shader::Info*, MaxShaderStages>& infos,
+                       std::array<Shader::RuntimeInfo, MaxShaderStages>& runtime_infos,
+                       std::array<vk::ShaderModule, MaxShaderStages>& modules,
+                       std::optional<Shader::Gcn::FetchShaderData>& fetch);
+    u32 PreloadSlotPipelines(std::vector<std::vector<u8>>& records);
+    /// Per stage of the selection, its program and the stored content of its permutation (0 when it has none).
+    std::array<std::pair<u64, u64>, MaxShaderStages> SlotStages(const PipelineSelection& selection) const;
+    std::vector<u32> slot_spv; ///< CompileModule's SPIR-V of a slot-layout permutation, for GetProgram to store
     void PrebuildFromRecipe();
 
     /// B4S BB_WARMUP_THREADS (vk_pipeline_serialization.cpp): cached pipelines are prepared (key,
