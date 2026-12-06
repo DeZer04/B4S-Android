@@ -45,7 +45,7 @@ cp -r B4S-Android/third_party/ext/SDL stage/u3wii/third_party/deps/
 cp -r B4S-Android/third_party/ext/libadrenotools stage/u3wii/third_party/src/
 tar -czf b4sps4-src.tar.gz --exclude=.git -C . B4S-Android/runtime B4S-Android/patches B4S-Android/tools \
     B4S-Android/docs B4S-Android/third_party/FEX B4S-Android/third_party/deps -C stage pcport u3wii
-scp b4sps4-src.tar.gz tools/remote/b4sps4_build.sh rn4qsla:C:/Users/user/
+scp b4sps4-src.tar.gz B4S-Android/tools/remote/b4sps4_build.sh rn4qsla:C:/Users/user/
 ssh rn4qsla wsl -e bash -s unpack < B4S-Android/tools/remote/b4sps4_build.sh
 ```
 
@@ -77,20 +77,21 @@ Each agent (a named line of work, e.g. `fast`, `m2`, `lift`) sends only the file
    touches), builds, and on failure restores the previous files. On success it prints the sha256 and md5 of
    `~/ag/<agent>/out/libmain.so` and records the files in `~/ag/<agent>/applied.txt`, so the next round of the
    same agent may change them again.
-4. Fetch the library and package it on Windows:
+4. Fetch the library and package it on Windows. scp reaches the Windows side of rn4qsla, so copy it out of
+   WSL into the inbox first:
    ```
-   scp rn4qsla:/home/worklabs/ag/<agent>/out/libmain.so build/app-native/jniLibs/arm64-v8a/
+   echo 'cp ~/ag/<agent>/out/libmain.so /mnt/c/Users/user/libmain-<agent>.so' | ssh rn4qsla wsl -e bash -s
+   scp rn4qsla:C:/Users/user/libmain-<agent>.so build/app-native/jniLibs/arm64-v8a/libmain.so
    powershell -File tools\app\build_apk.ps1 -Mode apk -Version 0.1.3-devN -Code N
    ```
-   (`scp` with a WSL path needs the WSL file system to be reachable from the Windows side; otherwise copy it to
-   the inbox first from WSL and fetch `rn4qsla:C:/Users/user/...`.) Only the hooks and the driver come from
-   `-Mode stage`; `-Mode apk` packages whatever is in `build/app-native`.
+   `-Mode apk` packages whatever is in `build\app-native` (the hooks, the driver and `librecomp.so` from an
+   earlier `-Mode stage`).
 
 The shared tree then holds every agent's applied changes: commit them to git from the main PC, not from rn4qsla.
 
 ## Rules on rn4qsla
 
 - Builds only under the build lock, outputs only under `~/ag/<agent>/`.
-- Never put game files in the inbox for longer than a test needs; the difftest's boot image and generated C stay
-  under `~/ag/recomp/` on the host.
-- Big compiles of generated code (the lifter's output) need `-g0` and a few jobs at a time: the host has 23 GB.
+- Game-derived files (the difftest's boot image, the lifter's generated C) stay on the host under `~/ag/recomp/`
+  (tools/recomp/difftest/README.md), never in git.
+- Compile the lifter's generated code with `-g0` and few jobs at a time: the host has 23 GB.
