@@ -51,7 +51,8 @@ struct UniqueImage {
           allocation{std::exchange(other.allocation, VK_NULL_HANDLE)},
           image{std::exchange(other.image, VK_NULL_HANDLE)}, image_ci{std::move(other.image_ci)},
           size_bytes{std::exchange(other.size_bytes, 0)},
-          reusable{std::exchange(other.reusable, false)}, memory_type{other.memory_type} {}
+          reusable{std::exchange(other.reusable, false)}, memory_type{other.memory_type},
+          full_bytes{std::exchange(other.full_bytes, 0)} {}
     UniqueImage& operator=(UniqueImage&& other) {
         if (this == &other) return *this;
         Destroy();
@@ -63,6 +64,7 @@ struct UniqueImage {
         size_bytes = std::exchange(other.size_bytes, 0);
         reusable = std::exchange(other.reusable, false);
         memory_type = other.memory_type;
+        full_bytes = std::exchange(other.full_bytes, 0);
         return *this;
     }
 
@@ -95,6 +97,9 @@ public:
     vk::DeviceSize size_bytes{};
     bool reusable = false; ///< B4S: memory bound by CreateReusable (not vmaCreateImage's)
     u32 memory_type = 0;   ///< B4S: its memory type (CreateReusable)
+    /// B4S B4S_TEX_MEM (tex_mem.h): the driver's size of this image with all the guest's levels when it
+    /// was made without its top ones (0: not reduced); counted out of TexMem's totals when it goes.
+    vk::DeviceSize full_bytes = 0;
 };
 
 /// B4S BB_IMAGE_REUSE_MB: frees reuse-pool memory parked longer than BB_IMAGE_REUSE_S (called once a
@@ -102,8 +107,11 @@ public:
 void ExpireParkedImageMemory();
 
 struct Image {
+    /// B4S B4S_TEX_MEM: `mip_skip` top levels of the guest's are left out of the Vulkan image
+    /// (TexMem::SkipFor; only for images that are only ever sampled).
     explicit Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime,
-                   Common::SlotVector<ImageView>& slot_image_views, const ImageInfo& info);
+                   Common::SlotVector<ImageView>& slot_image_views, const ImageInfo& info,
+                   u32 mip_skip = 0);
     ~Image();
 
     Image(const Image&) = delete;
@@ -132,6 +140,11 @@ struct Image {
 
     bool HasBacking() const noexcept {
         return backing != nullptr && static_cast<bool>(backing->image);
+    }
+
+    /// B4S B4S_TEX_MEM: the Vulkan image's level count (info.resources.levels less mip_skip).
+    u32 HostLevels() const noexcept {
+        return info.resources.levels - mip_skip;
     }
 
     bool IsTracked() {
@@ -180,6 +193,11 @@ public:
     bool scene_proxy = false; ///< bbport: SceneTargets holds a reduced-size proxy of it
     bool is_fallback = false; ///< bbport: invalid guest texture backed by a 1x1 RGBA8 dummy
     bool allocation_failed = false; ///< bbport: the requested image hit VMA OOM; retry/evict
+    /// B4S B4S_TEX_MEM (tex_mem.h): guest levels not in the Vulkan image, whose level 0 is the guest's
+    /// level mip_skip (0: every level). `info` keeps the guest's description; the image's own extent and
+    /// level count are HostLevels() and info.size >> mip_skip. Such an image is only ever sampled: it is
+    /// never GPU-written, copied, read back or bound as a target (TextureCache::PromoteImage first).
+    u8 mip_skip = 0;
     VAddr track_addr = 0;
     VAddr track_addr_end = 0;
     VAddr guest_begin = 0; ///< info.guest_address

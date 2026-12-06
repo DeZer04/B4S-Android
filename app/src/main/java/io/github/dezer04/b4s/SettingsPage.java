@@ -87,6 +87,7 @@ final class SettingsPage {
                 + "game\" hanya menajamkan (paling ringan); dengan 1080p atau Resolusi layar HP gambar juga diperbesar lebih tajam, "
                 + "makin besar makin berat untuk GPU. Paling terasa di preset Ringan.", "gsr", AppFiles.imageSharpener(a)));
         card.addView(toggle("Film latar menu di resolusi game", "Menu lebih ringan.", "menu_target", AppFiles.menuTarget(a)));
+        card.addView(texMemChoice());
         group("Frame generation");
         card.addView(frameGenToggle());
         card.addView(button("Impor Lossless.dll", FrameGenSetting.status(a), Ui.PLAIN, this::frameGenDll));
@@ -317,6 +318,33 @@ final class SettingsPage {
                     a.refresh();
                     refresh();
                     if (pick != selected) a.settingChangedNeedsRestart("Batas FPS");
+                });
+            }
+            s.action("Tutup", null, false, false, null).show();
+        });
+        return row;
+    }
+
+    /**
+     * B4S, 2026-12-07 (docs/research/mali-texture-memory.md): "Kualitas tekstur" Otomatis / Rendah / Penuh
+     * (B4S_TEX_MEM auto / low / full, AppFiles.TEX_MEM_*). env.txt's B4S_TEX_MEM wins, and the row says so.
+     */
+    private View texMemChoice() {
+        final int selected = AppFiles.texMemChoice(a);
+        final int forced = AppFiles.texMemFromEnv();
+        final String about = AppFiles.TEX_MEM_ABOUT[selected]
+                + (forced >= 0 ? "\nenv.txt (B4S_TEX_MEM) memakai " + AppFiles.TEX_MEM_NAMES[forced] + "." : "");
+        final LinearLayout row = row("Kualitas tekstur", AppFiles.TEX_MEM_NAMES[selected], about);
+        row.setOnClickListener(v -> {
+            final Sheet s = new Sheet(a, "Kualitas tekstur", "Berlaku saat game dimulai berikutnya. Rendah: memori lebih "
+                    + "hemat dan lebih lancar di HP Mali / RAM kecil; tekstur sedikit lebih buram dari dekat.");
+            for (int i = 0; i < AppFiles.TEX_MEM_NAMES.length; i++) {
+                final int pick = i;
+                s.option(AppFiles.TEX_MEM_NAMES[i], AppFiles.TEX_MEM_ABOUT[i], i == selected, () -> {
+                    AppFiles.prefs(a).edit().putInt("tex_mem", pick).apply();
+                    a.refresh();
+                    refresh();
+                    if (pick != selected) a.settingChangedNeedsRestart("Kualitas tekstur");
                 });
             }
             s.action("Tutup", null, false, false, null).show();

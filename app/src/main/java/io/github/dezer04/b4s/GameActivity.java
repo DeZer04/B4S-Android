@@ -191,6 +191,8 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         if (AppFiles.imageSharpener(this)) setenv("B4S_UPSCALE", "gsr");
         // "Mode latensi rendah": at most one frame between the game's flip and the display (shim/b4s_pacing.h).
         setenv("B4S_LOW_LATENCY", AppFiles.lowLatency(this) ? "1" : "0");
+        // "Kualitas tekstur": the low-memory texture mode (video_core/texture_cache/tex_mem.h; env.txt's line wins).
+        setenv("B4S_TEX_MEM", AppFiles.TEX_MEM_KEYS[AppFiles.texMemChoice(this)]);
         setenv("B4S_DEVICE_INFO", deviceInfo());
         for (Map.Entry<String, String> e : AppFiles.readEnvFile().entrySet()) {
             Log.i(TAG, "env.txt: " + e.getKey() + "=" + e.getValue());
@@ -253,6 +255,7 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
                 .append("; GPU driver: ").append(AppFiles.driverDescription(this))
                 .append("; frame rate: ").append(AppFiles.frameRateDescription(this))
                 .append("; graphics preset: ").append(AppFiles.presetDescription(this))
+                .append("; texture quality: ").append(AppFiles.texMemDescription(this))
                 .append("; image sharpener (Snapdragon GSR): ").append(AppFiles.imageSharpener(this) ? "on" : "off")
                 .append("; low latency mode: ").append(AppFiles.lowLatency(this) ? "on" : "off")
                 .append("; frame generation: ").append(FrameGenSetting.description(this))

@@ -16,6 +16,7 @@
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/texture_cache/blit_helper.h"
 #include "video_core/texture_cache/image.h"
+#include "video_core/texture_cache/tex_mem.h"
 
 #include <vk_mem_alloc.h>
 
@@ -271,6 +272,10 @@ void UniqueImage::Release() {
         return;
     }
     BbStats::vk_image_bytes.fetch_sub(size_bytes, std::memory_order_relaxed);
+    if (full_bytes) {
+        TexMem::NoteFreed(full_bytes, size_bytes); // B4S B4S_TEX_MEM
+        full_bytes = 0;
+    }
     if (reusable) {
         device.destroyImage(image);
         ImageMemoryReuse::Get().Park(allocator, allocation, size_bytes, memory_type);
@@ -455,7 +460,8 @@ bool UniqueImage::Create(const vk::ImageCreateInfo& image_ci, bool allow_failure
 }
 
 Image::Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime_,
-             Common::SlotVector<ImageView>& slot_image_views_, const ImageInfo& info_)
+             Common::SlotVector<ImageView>& slot_image_views_, const ImageInfo& info_,
+             u32 mip_skip_)
     : guest_begin{info_.guest_address}, guest_end{info_.guest_address + info_.guest_size},
       info{info_}, runtime{&runtime_}, slot_image_views{&slot_image_views_} {
     BbStats::SysTimer timer{BbStats::t_image_create, BbStats::k_image_create_us};
@@ -539,16 +545,22 @@ Image::Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime_,
                             ? image_format_properties.value.imageFormatProperties.sampleCounts
                             : vk::SampleCountFlagBits::e1;
 
+    // B4S B4S_TEX_MEM (tex_mem.h): without the top mip_skip levels, the image's level 0 is the guest's
+    // level mip_skip (the same size as the guest's at every level kept: (w >> s) >> l == w >> (s + l)).
+    if (mip_skip_ >= info.resources.levels || info.props.is_volume) {
+        mip_skip_ = 0;
+    }
+    mip_skip = static_cast<u8>(mip_skip_);
     const vk::ImageCreateInfo image_ci = {
         .flags = flags,
         .imageType = ConvertImageType(info.type),
         .format = supported_format,
         .extent{
-            .width = info.size.width,
-            .height = info.size.height,
+            .width = std::max(info.size.width >> mip_skip, 1u),
+            .height = std::max(info.size.height >> mip_skip, 1u),
             .depth = info.size.depth,
         },
-        .mipLevels = static_cast<u32>(info.resources.levels),
+        .mipLevels = static_cast<u32>(info.resources.levels) - mip_skip,
         .arrayLayers = static_cast<u32>(info.resources.layers),
         .samples = LiverpoolToVK::NumSamples(info.num_samples, supported_samples),
         .tiling = tiling,
@@ -569,18 +581,32 @@ Image::Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime_,
         CreateFallback(instance);
         return;
     }
+    if (mip_skip != 0) {
+        // B4S B4S_TEX_MEM: the driver's size with every level, for the saving TexMem reports.
+        vk::ImageCreateInfo full_ci = image_ci;
+        full_ci.extent.width = info.size.width;
+        full_ci.extent.height = info.size.height;
+        full_ci.mipLevels = info.resources.levels;
+        const vk::DeviceImageMemoryRequirements query{.pCreateInfo = &full_ci};
+        const vk::DeviceSize full_size =
+            instance.GetDevice().getImageMemoryRequirements(query).memoryRequirements.size;
+        backing->image.full_bytes = std::max(full_size, backing->image.size_bytes);
+        TexMem::NoteMade(backing->image.full_bytes, backing->image.size_bytes);
+    }
 
     Vulkan::SetObjectName(instance.GetDevice(), GetImage(),
-                          "Image {}x{}x{} {} {} {:#x}:{:#x} L:{} M:{} S:{}", info.size.width,
+                          "Image {}x{}x{} {} {} {:#x}:{:#x} L:{} M:{} S:{} skip:{}", info.size.width,
                           info.size.height, info.size.depth, AmdGpu::NameOf(info.tile_mode),
                           vk::to_string(info.pixel_format), info.guest_address, info.guest_size,
-                          info.resources.layers, info.resources.levels, info.num_samples);
+                          info.resources.layers, info.resources.levels, info.num_samples,
+                          mip_skip);
 }
 
 Image::~Image() = default;
 
 void Image::CreateFallback(const Vulkan::Instance& instance) {
     is_fallback = true;
+    mip_skip = 0; // B4S B4S_TEX_MEM: the 1x1 has its one level
 
     // Keep the guest range so cache lookups still see the image where the guest asked
     // for it, but make every Vulkan-facing field describe a valid 1x1 RGBA8 texture.
@@ -765,6 +791,15 @@ void Image::GetBarriers(Barriers& barriers, vk::ImageLayout dst_layout, vk::Acce
                         std::optional<SubresourceRange> subres_range) {
     auto& last_state = backing->state;
     auto& subresource_states = backing->subresource_states;
+    // B4S B4S_TEX_MEM: the Vulkan image's levels; a range the caller gives in guest levels (a texture
+    // view's) is moved onto them.
+    const SubresourceExtent resources{HostLevels(), info.resources.layers};
+    if (subres_range && mip_skip != 0) {
+        const auto host = TexMem::HostLevelRange(subres_range->base.level, subres_range->extent.levels,
+                                                 mip_skip, resources.levels);
+        subres_range->base.level = host.base;
+        subres_range->extent.levels = host.count;
+    }
 
     // B4S (BB_TBR_BARRIER): a read after reads in the same layout. Once a barrier after the last
     // write made the data visible to its stages and access types, it needs no barrier (it is no
@@ -802,12 +837,12 @@ void Image::GetBarriers(Barriers& barriers, vk::ImageLayout dst_layout, vk::Acce
 
     const bool needs_partial_transition =
         subres_range &&
-        (subres_range->base != SubresourceBase{} || subres_range->extent != info.resources);
+        (subres_range->base != SubresourceBase{} || subres_range->extent != resources);
     const bool partially_transited = !subresource_states.empty();
 
     if (needs_partial_transition || partially_transited) {
         if (!partially_transited) {
-            subresource_states.resize(info.resources.levels * info.resources.layers);
+            subresource_states.resize(resources.levels * resources.layers);
             std::fill(subresource_states.begin(), subresource_states.end(), last_state);
         }
 
@@ -818,18 +853,18 @@ void Image::GetBarriers(Barriers& barriers, vk::ImageLayout dst_layout, vk::Acce
             needs_partial_transition
                 ? std::ranges::views::iota(subres_range->base.level,
                                            subres_range->base.level + subres_range->extent.levels)
-                : std::views::iota(0u, info.resources.levels);
+                : std::views::iota(0u, resources.levels);
         const auto layers =
             needs_partial_transition
                 ? std::ranges::views::iota(subres_range->base.layer,
                                            subres_range->base.layer + subres_range->extent.layers)
-                : std::views::iota(0u, info.resources.layers);
+                : std::views::iota(0u, resources.layers);
 
         for (u32 mip : mips) {
             for (u32 layer : layers) {
                 // NOTE: these loops may produce a lot of small barriers.
                 // If this becomes a problem, we can optimize it by merging adjacent barriers.
-                const auto subres_idx = mip * info.resources.layers + layer;
+                const auto subres_idx = mip * resources.layers + layer;
                 ASSERT(subres_idx < subresource_states.size());
                 auto& state = subresource_states[subres_idx];
 

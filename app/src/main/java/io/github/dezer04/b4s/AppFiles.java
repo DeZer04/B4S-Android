@@ -422,6 +422,43 @@ final class AppFiles {
         return prefs(c).getBoolean("low_latency", true);
     }
 
+    /**
+     * B4S, 2026-12-07 (docs/research/mali-texture-memory.md): "Kualitas tekstur" ("tex_mem", the index is saved),
+     * B4S_TEX_MEM auto / low / full. Otomatis: the low mode only where the driver keeps BC textures decompressed
+     * (Mesa PanVK on Mali: 4-12x their size, the phone swaps), full elsewhere (Adreno). Rendah: large sampled
+     * textures without their top mip level. env.txt's B4S_TEX_MEM wins (phone tests).
+     */
+    static final String[] TEX_MEM_NAMES = {"Otomatis", "Rendah", "Penuh"};
+    static final String[] TEX_MEM_KEYS = {"auto", "low", "full"};
+    static final String[] TEX_MEM_ABOUT = {
+            "Disarankan. Rendah hanya di HP yang drivernya menyimpan tekstur tanpa kompresi (mis. Mali dengan driver "
+                    + "PanVK); Penuh di Adreno.",
+            "Tekstur besar dimuat satu tingkat lebih kecil: memori jauh lebih hemat dan battle lebih lancar di HP Mali / "
+                    + "RAM kecil. Tekstur sedikit lebih buram kalau dilihat dari dekat.",
+            "Semua tekstur ukuran asli. Paling tajam, paling boros memori."};
+
+    static int texMemChoice(Context c) {
+        return clamp(prefs(c).getInt("tex_mem", 0), TEX_MEM_KEYS.length);
+    }
+
+    /** env.txt's B4S_TEX_MEM (auto, low, full) as an index into TEX_MEM_KEYS; -1 when unset or unknown. */
+    static int texMemFromEnv() {
+        final String value = readEnvFile().get("B4S_TEX_MEM");
+        if (value == null) return -1;
+        for (int i = 0; i < TEX_MEM_KEYS.length; i++) {
+            if (TEX_MEM_KEYS[i].equals(value.trim().toLowerCase(Locale.ROOT))) return i;
+        }
+        Log.w(TAG, "env.txt: unknown B4S_TEX_MEM " + value);
+        return -1;
+    }
+
+    /** For the logs (device.txt, game.log's device line): the texture quality in force. */
+    static String texMemDescription(Context c) {
+        final int forced = texMemFromEnv();
+        final int choice = forced >= 0 ? forced : texMemChoice(c);
+        return TEX_MEM_NAMES[choice] + " (B4S_TEX_MEM=" + TEX_MEM_KEYS[choice] + (forced >= 0 ? " from env.txt)" : ")");
+    }
+
     /** b4s/perf_android.c: lower the frame cap as the phone nears throttling. */
     static boolean thermalGovernor(Context c) {
         return prefs(c).getBoolean("thermal_gov", false);

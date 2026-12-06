@@ -7,6 +7,7 @@
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/texture_cache/image.h"
 #include "video_core/texture_cache/image_view.h"
+#include "video_core/texture_cache/tex_mem.h"
 
 #include <magic_enum/magic_enum.hpp>
 #include "bbport_desc_cache.h" // B4S M2: view serials
@@ -119,11 +120,22 @@ ImageView::ImageView(const Vulkan::Instance& instance, const ImageViewInfo& info
     if (!info.is_storage) {
         usage_ci.usage &= ~vk::ImageUsageFlagBits::eStorage;
     }
+    // B4S B4S_TEX_MEM (tex_mem.h): an image without its top mip_skip levels gets the view's guest levels
+    // moved onto its own (`info` keeps the guest's, which FindView compares), its minimum LOD too.
+    u32 base_level = info.range.base.level;
+    u32 level_count = info.range.extent.levels;
+    float min_lod = static_cast<float>(info.min_lod) / 256.f;
+    if (image.mip_skip != 0) {
+        const auto host = TexMem::HostLevelRange(base_level, level_count, image.mip_skip,
+                                                 image.HostLevels());
+        base_level = host.base;
+        level_count = host.count;
+        min_lod = TexMem::HostMinLod(min_lod, image.mip_skip);
+    }
     vk::ImageViewMinLodCreateInfoEXT min_lod_ci{};
-    if (info.min_lod != 0 && instance.IsImageViewMinLodSupported()) {
-        const float last_level =
-            static_cast<float>(info.range.base.level + info.range.extent.levels - 1);
-        min_lod_ci.minLod = std::min(static_cast<float>(info.min_lod) / 256.f, last_level);
+    if (min_lod != 0.f && instance.IsImageViewMinLodSupported()) {
+        const float last_level = static_cast<float>(base_level + level_count - 1);
+        min_lod_ci.minLod = std::min(min_lod, last_level);
         usage_ci.pNext = &min_lod_ci;
     }
     // When sampling D32/D16 texture from shader, the T# specifies R32/R16 format so adjust it.
@@ -199,8 +211,8 @@ ImageView::ImageView(const Vulkan::Instance& instance, const ImageViewInfo& info
         .components = components,
         .subresourceRange{
             .aspectMask = aspect,
-            .baseMipLevel = info.range.base.level,
-            .levelCount = info.range.extent.levels,
+            .baseMipLevel = base_level,
+            .levelCount = level_count,
             .baseArrayLayer = info.range.base.layer,
             .layerCount = info.range.extent.layers,
         },

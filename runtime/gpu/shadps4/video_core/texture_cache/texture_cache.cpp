@@ -20,6 +20,7 @@
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/texture_cache/host_compatibility.h"
 #include "video_core/texture_cache/overlap_resolution.h" // B4S: Razz's overlap loop
+#include "video_core/texture_cache/tex_mem.h"            // B4S B4S_TEX_MEM
 #include "video_core/texture_cache/texture_cache.h"
 #include "video_core/texture_cache/tile_manager.h"
 
@@ -42,6 +43,8 @@ TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler&
     // Create this before any early return: texture lookups must always have a valid
     // 1x1 fallback even on devices that cannot report memory usage.
     CreateFallbackTexture();
+    // B4S B4S_TEX_MEM: the driver probe and the low-memory texture mode, before any guest image.
+    TexMem::Init(instance);
 
     u32 max_samplers = instance.GetMaxSamplerAllocationCount();
     trigger_gc_samplers = max_samplers * 3 / 4;
@@ -167,6 +170,12 @@ void TextureCache::DownloadImageMemory(ImageId image_id, bool sync) {
     }
     Image& image = slot_images[image_id];
     if (!image.backing || image.is_fallback || False(image.flags & ImageFlagBits::GpuModified)) {
+        return;
+    }
+    if (image.mip_skip != 0) {
+        // B4S B4S_TEX_MEM: never GPU-written (PromoteImage first), so nothing to write back.
+        LOG_ERROR(Render_Vulkan, "DownloadImageMemory: {:#x} has no top mip levels; not read back",
+                  image.info.guest_address);
         return;
     }
     const u32 download_size = image.info.pitch * image.info.size.height * image.info.size.depth *
@@ -392,16 +401,24 @@ ImageId TextureCache::ResolveDepthOverlap(const ImageInfo& requested_info, Bindi
         auto new_info = requested_info;
         new_info.resources = std::max(requested_info.resources, cache_image.info.resources);
         new_info.UpdateSize();
+        // B4S B4S_TEX_MEM: a reduced texture holds only what guest memory has (and not all of it):
+        // the new image uploads that instead of a copy.
+        const bool reduced = cache_image.mip_skip != 0;
         const auto new_image_id = InsertImage(new_info, false);
         RegisterImage(new_image_id);
 
         // Inherit image usage
         auto& new_image = slot_images[new_image_id];
-        new_image.usage = cache_image.usage;
-        new_image.flags &= ~ImageFlagBits::Dirty;
+        auto& old_image = slot_images[cache_image_id]; // B4S: after the insert (the slots may move)
+        new_image.usage = old_image.usage;
+        if (!reduced) {
+            new_image.flags &= ~ImageFlagBits::Dirty;
+        }
         // When creating a depth buffer through overlap resolution don't clear it on first use.
         new_image.info.meta_info.htile_clear_mask = 0;
-        runtime.CopyColorAndDepth(&cache_image, &new_image);
+        if (!reduced) {
+            runtime.CopyColorAndDepth(&old_image, &new_image);
+        }
 
         // Free the cache image.
         FreeImage(cache_image_id);
@@ -638,8 +655,18 @@ std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& imag
 
                 // We need to have a larger, already allocated image to copy this one into
                 if (merged_image_id) {
-                    auto& merged_image = slot_images[merged_image_id];
-                    runtime.CopyMip(&cache_image, &merged_image, mip, slice);
+                    // B4S B4S_TEX_MEM: a reduced image holds only what guest memory has, which the
+                    // other one has or uploads too: no copy from one, nor into one unless the GPU
+                    // wrote the data (then the merged image gets all its levels first).
+                    const bool src_reduced = cache_image.mip_skip != 0;
+                    const bool src_gpu = True(cache_image.flags & ImageFlagBits::GpuModified);
+                    if (slot_images[merged_image_id].mip_skip != 0 && src_gpu && !src_reduced) {
+                        merged_image_id = PromoteImage(merged_image_id, "a GPU-written mip into it");
+                    }
+                    if (!src_reduced && slot_images[merged_image_id].mip_skip == 0) {
+                        runtime.CopyMip(&slot_images[cache_image_id], &slot_images[merged_image_id],
+                                        mip, slice);
+                    }
                     FreeImage(cache_image_id);
                 }
             }
@@ -649,8 +676,8 @@ std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& imag
     return {merged_image_id, -1, -1};
 }
 
-ImageId TextureCache::InsertImage(const ImageInfo& info, bool allow_eviction) {
-    ImageId image_id = slot_images.insert(instance, runtime, slot_image_views, info);
+ImageId TextureCache::InsertImage(const ImageInfo& info, bool allow_eviction, u32 mip_skip) {
+    ImageId image_id = slot_images.insert(instance, runtime, slot_image_views, info, mip_skip);
     if (!slot_images[image_id].allocation_failed || !allow_eviction) {
         return image_id;
     }
@@ -664,7 +691,7 @@ ImageId TextureCache::InsertImage(const ImageInfo& info, bool allow_eviction) {
     // so it can be destroyed directly instead of going through the deferred FreeImage path.
     slot_images.erase(image_id);
     EvictImagesForAllocation();
-    image_id = slot_images.insert(instance, runtime, slot_image_views, info);
+    image_id = slot_images.insert(instance, runtime, slot_image_views, info, mip_skip);
     if (slot_images[image_id].allocation_failed) {
         LOG_ERROR(Render_Vulkan,
                   "Image allocation still failed for {:#x}:{:#x} after eviction; using the 1x1 "
@@ -709,7 +736,10 @@ ImageId TextureCache::ExpandImage(const ImageInfo& info, ImageId image_id) {
     auto& new_image = slot_images[new_image_id];
 
     RefreshImage(new_image);
-    runtime.CopyImage(&src_image, &new_image);
+    // B4S B4S_TEX_MEM: a reduced image holds only guest memory's data, uploaded just above.
+    if (src_image.mip_skip == 0) {
+        runtime.CopyImage(&src_image, &new_image);
+    }
 
     if (src_image.binding.is_bound || src_image.binding.is_target) {
         src_image.binding.needs_rebind = 1u;
@@ -720,11 +750,34 @@ ImageId TextureCache::ExpandImage(const ImageInfo& info, ImageId image_id) {
     return new_image_id;
 }
 
+ImageId TextureCache::PromoteImage(ImageId image_id, const char* why) {
+    // A copy: the insert may move the slots, and it describes the new image.
+    const ImageInfo info = slot_images[image_id].info;
+    TexMem::NotePromoted(info, why);
+    const ImageId new_image_id = InsertImage(info, false);
+    RegisterImage(new_image_id);
+
+    auto& old_image = slot_images[image_id];
+    auto& new_image = slot_images[new_image_id];
+    // Left dirty (as made): its first use uploads every level from guest memory and tracks it.
+    new_image.usage = old_image.usage;
+    new_image.tick_accessed_last = old_image.tick_accessed_last;
+    if (old_image.binding.is_bound || old_image.binding.is_target) {
+        // A binding of this draw resolved to it already: BindTextures' second pass finds again.
+        old_image.binding.needs_rebind = 1u;
+    }
+    FreeImage(image_id);
+    return new_image_id;
+}
+
 ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
     const auto& info = desc.info;
     ASSERT(info.guest_address != 0);
 
     std::scoped_lock lock{mutex};
+    // B4S B4S_TEX_MEM (tex_mem.h): only a plain sampled binding may use an image without its top mip
+    // levels; anything else gets a full one (PromoteImage).
+    const bool sample_reduced = desc.type == BindingType::Texture && desc.reducible;
 
     u64 key_hash = info.guest_address ^ info.guest_size << 17 ^ u64(info.pixel_format) << 40 ^
                    u64(info.size.width) << 24 ^ info.size.height ^ u64(desc.type) << 58 ^
@@ -751,7 +804,8 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
         cached.format == info.pixel_format && cached.type == info.type &&
         cached.exact_fmt == exact_fmt && cached.binding == desc.type &&
         cached.levels == info.resources.levels && cached.layers == info.resources.layers &&
-        !BbToggle::Disabled(BbToggle::FindImageCache)) {
+        !BbToggle::Disabled(BbToggle::FindImageCache) &&
+        (sample_reduced || slot_images[cached.image_id].mip_skip == 0)) {
         Image& image = slot_images[cached.image_id];
         image.tick_accessed_last = scheduler.CurrentTick();
         TouchImage(image);
@@ -831,11 +885,17 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
             FreeImage(image_id);
             image_id = {};
             LOG_WARNING(Render_Vulkan, "Image overlap resolve failed");
+        } else if (image_resolved.mip_skip != 0 && !sample_reduced) {
+            // B4S B4S_TEX_MEM: written, a target, read by texel or size, ...: every level, from guest
+            // memory (the same description, so the view found above still holds).
+            image_id = PromoteImage(image_id, desc.type == BindingType::Texture
+                                                  ? "texel loads, size queries or offsets"
+                                                  : "bound other than as a texture");
         }
     }
     // Create and register a new image
     if (!image_id) {
-        image_id = InsertImage(info);
+        image_id = InsertImage(info, true, sample_reduced ? TexMem::SkipFor(info) : 0);
         RegisterImage(image_id);
         // B4S: the new image is the request itself: no location from an overlap dropped above.
         view_mip = -1;
@@ -879,6 +939,11 @@ ImageId TextureCache::FindImageFromRange(VAddr address, size_t size, bool ensure
             return;
         }
         if (ensure_valid && !image.SafeToDownload()) {
+            return;
+        }
+        // B4S B4S_TEX_MEM: never the source or target of the buffer-aliasing copies and clears (its
+        // data is guest memory's, and it lacks levels): those take their usual path instead.
+        if (image.mip_skip != 0) {
             return;
         }
         image_ids.push_back(image_id);
@@ -1155,7 +1220,9 @@ void TextureCache::RefreshImage(Image& image) {
     }
     BbStats::image_upload_bytes.fetch_add(image.info.guest_size, std::memory_order_relaxed);
     boost::container::small_vector<vk::BufferImageCopy, 14> image_copies;
-    for (u32 m = 0; m < num_mips; m++) {
+    // B4S B4S_TEX_MEM: an image without its top mip_skip levels takes the guest's levels from
+    // mip_skip on, into its levels from 0 (the same sizes); the top ones stay in guest memory only.
+    for (u32 m = image.mip_skip; m < num_mips; m++) {
         const u32 width = std::max(image.info.size.width >> m, 1u);
         const u32 height = std::max(image.info.size.height >> m, 1u);
         const u32 depth =
@@ -1180,7 +1247,7 @@ void TextureCache::RefreshImage(Image& image) {
             .bufferImageHeight = mip_height,
             .imageSubresource{
                 .aspectMask = image.aspect_mask & ~vk::ImageAspectFlagBits::eStencil,
-                .mipLevel = m,
+                .mipLevel = m - image.mip_skip,
                 .baseArrayLayer = 0,
                 .layerCount = num_layers,
             },
@@ -1439,6 +1506,7 @@ void TextureCache::GarbageCollectImages() {
         }
         BbStats::coarse_second.store(u32(second), std::memory_order_relaxed);
         gc_tick_at_second[second % gc_tick_at_second.size()] = gc_tick;
+        TexMem::Report(second); // B4S B4S_TEX_MEM: every 10 s in the low mode
     }
     static const u64 idle_seconds = [] {
         const char* env = std::getenv("BB_GC_IDLE_SECONDS");

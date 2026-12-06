@@ -77,11 +77,18 @@ public:
         ImageInfo info;
         ImageViewInfo view_info;
         BindingType type{BindingType::Texture};
+        /// B4S B4S_TEX_MEM (tex_mem.h): a texture binding that only samples with normalized
+        /// coordinates (no texel loads, size queries, offsets or writes): it may get an image without
+        /// its top mip levels.
+        bool reducible = false;
 
         ImageDesc() = default;
         ImageDesc(const AmdGpu::Image& image, const Shader::ImageResource& desc)
             : info{image, desc}, view_info{image, desc},
-              type{desc.is_written ? BindingType::Storage : BindingType::Texture} {}
+              type{desc.is_written ? BindingType::Storage : BindingType::Texture},
+              reducible{!desc.is_written && !desc.is_atomic && !desc.needs_native &&
+                        !desc.is_depth &&
+                        desc.mip_fallback_mode == Shader::MipStorageFallbackMode::None} {}
         ImageDesc(const AmdGpu::ColorBuffer& buffer, AmdGpu::CbDbExtent hint)
             : info{buffer, hint}, view_info{buffer}, type{BindingType::RenderTarget} {}
         ImageDesc(const AmdGpu::DepthBuffer& buffer, AmdGpu::DepthView view,
@@ -448,7 +455,14 @@ private:
     /// Create an image from the given parameters. On VMA OOM, evict idle cached textures and
     /// retry once before returning the 1x1 fallback. Eviction must stay off while FindImage is
     /// iterating its overlap list.
-    [[nodiscard]] ImageId InsertImage(const ImageInfo& info, bool allow_eviction = true);
+    /// B4S B4S_TEX_MEM: `mip_skip` top levels left out of the Vulkan image (TexMem::SkipFor).
+    [[nodiscard]] ImageId InsertImage(const ImageInfo& info, bool allow_eviction = true,
+                                      u32 mip_skip = 0);
+
+    /// B4S B4S_TEX_MEM (tex_mem.h): a full image in place of the reduced `image_id`, which is freed: the
+    /// same guest description, uploaded again from guest memory (a reduced image is never GPU-written,
+    /// so guest memory has all its data). `why` is logged. Eviction stays off (FindImage may hold ids).
+    [[nodiscard]] ImageId PromoteImage(ImageId image_id, const char* why);
 
     /// engine: free clean, idle cached images after an allocation failure. The caller holds
     /// `mutex`; this waits for deferred image destruction so the retry sees the freed memory.

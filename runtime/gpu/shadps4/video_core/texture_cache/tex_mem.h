@@ -1,0 +1,88 @@
+// SPDX-FileCopyrightText: Copyright 2026 B4S-Android
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// B4S B4S_TEX_MEM=auto|low|full (docs/research/mali-texture-memory.md): the low-memory texture mode.
+// Drivers without BC hardware that accept BC formats anyway (Mesa PanVK on a Mali-G57, the "faux123"
+// builds) keep such images decompressed, at 4-12x their size: a battle needed ~1.1 GB of images there
+// for ~0.3 GB on an Adreno, and the phone swapped. In the low mode a BC texture only ever sampled with
+// normalized coordinates, whose largest side is at least B4S_TEX_MEM_MIN (1024), is made without its top
+// mip level(s): the Vulkan image's level 0 is the guest's level `skip`. A shader then reads the next
+// level down: up close a little blurrier, never sharper (no aliasing). Everything about guest memory
+// (ImageInfo, tracking, overlaps, the upload's source) keeps the guest's description; only the Vulkan
+// image, its views, its barriers and the uploads into it use host levels (Image::mip_skip). An image
+// that is wanted otherwise (written by the GPU, a render or storage target, texel loads or size queries,
+// a copy) is replaced by a full one first (TextureCache::PromoteImage).
+#pragma once
+
+#include <algorithm>
+#include "common/types.h"
+
+namespace Vulkan {
+class Instance;
+}
+
+namespace VideoCore {
+struct ImageInfo;
+}
+
+namespace VideoCore::TexMem {
+
+/// Top levels to leave out of a texture of width x height with `levels` levels: none when its largest
+/// side is below `min_side`, else one, and more while the largest side is still above `cap_side`. At
+/// least one level is always kept.
+constexpr u32 SkipLevels(u32 width, u32 height, u32 levels, u32 min_side, u32 cap_side) {
+    const u32 side = std::max(width, height);
+    if (levels < 2 || min_side == 0 || side < min_side) {
+        return 0;
+    }
+    u32 skip = 1;
+    while (skip + 1 < levels && (side >> skip) > cap_side) {
+        ++skip;
+    }
+    return std::min(skip, levels - 1);
+}
+
+struct LevelRange {
+    u32 base;
+    u32 count;
+};
+
+/// The host levels of guest levels [base, base + count) of an image made without its top `skip`
+/// levels (`host_levels` left). Guest levels above the kept ones read the largest kept level (host 0):
+/// a view of the guest's level 0 alone shows the guest's level `skip`.
+constexpr LevelRange HostLevelRange(u32 base, u32 count, u32 skip, u32 host_levels) {
+    if (host_levels == 0) {
+        return {0, 0};
+    }
+    const u32 last = base + std::max(count, 1u) - 1;
+    const u32 host_base = std::min(base > skip ? base - skip : 0u, host_levels - 1);
+    const u32 host_last = std::min(std::max(last > skip ? last - skip : 0u, host_base), host_levels - 1);
+    return {host_base, host_last - host_base + 1};
+}
+
+/// An image view's minimum LOD (absolute levels, VK_EXT_image_view_min_lod) in host levels.
+constexpr float HostMinLod(float min_lod, u32 skip) {
+    return min_lod > float(skip) ? min_lod - float(skip) : 0.0f;
+}
+
+/// The mode, the driver probe and one log line (B4S_TEX_MEM, B4S_TEX_MEM_MIN, B4S_TEX_MEM_CAP).
+/// The texture cache calls it once, before it makes any guest image.
+void Init(const Vulkan::Instance& instance);
+
+/// The low mode is on.
+bool Low();
+
+/// Top levels a new image made for a plain sampled binding leaves out (0: all of them); only 2D BC
+/// textures with one layer and a mip chain qualify.
+u32 SkipFor(const ImageInfo& info);
+
+/// Accounting, driver sizes: a reduced image was made or freed (`full_bytes`: its size with every
+/// level, `bytes`: its size), or one was replaced by a full image (`why`: what needed it).
+void NoteMade(u64 full_bytes, u64 bytes);
+void NoteFreed(u64 full_bytes, u64 bytes);
+void NotePromoted(const ImageInfo& info, const char* why);
+
+/// Once a second from the texture collector: a line every 10 s while the low mode is on.
+void Report(u64 second);
+
+} // namespace VideoCore::TexMem
