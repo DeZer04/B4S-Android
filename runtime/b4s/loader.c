@@ -144,13 +144,14 @@ static int unlock_60fps(unsigned char *img, size_t img_size) {
  * 29.97 in some scenes; v1.02 image offset 0x560a1: mov dword [rax+0x68], 2.0; then
  * mov dword [rax+0x64], 100.0). Below 30 fps in a 60 fps scene each frame then moves the game less
  * than the real time it took: slow motion (21 fps plays at 70 % speed, 13 fps at 43 %).
- * B4S_DELTA_LIMIT=<frames> raises the clamp (default 4: real speed down to 15 fps, 7.5 in 30 fps
- * scenes; 2 keeps the game's value). The engine's own default is 16 (the sMain constructor). */
+ * B4S_DELTA_LIMIT=<frames> raises the clamp (default 6 since 2026-12-06: real speed down to 10 fps, 5 in
+ * 30 fps scenes; the owner's battles on the Poco X6 dipped to 10-14 fps in heavy scenes and slowed under 4;
+ * 2 keeps the game's value). The engine's own default is 16 (the sMain constructor). */
 static void raise_delta_limit(unsigned char *img, size_t img_size) {
     static const unsigned char site[14] = {0xc7, 0x40, 0x68, 0x00, 0x00, 0x00, 0x40,  /* [rax+0x68] = 2.0 */
                                            0xc7, 0x40, 0x64, 0x00, 0x00, 0xc8, 0x42}; /* [rax+0x64] = 100.0 */
     const char *env = getenv("B4S_DELTA_LIMIT");
-    long frames = env ? strtol(env, NULL, 10) : 4;
+    long frames = env ? strtol(env, NULL, 10) : 6;
     if (frames <= 2) return;
     if (frames > 16) frames = 16;
     for (size_t i = 0; i + sizeof site <= img_size; ++i) {
