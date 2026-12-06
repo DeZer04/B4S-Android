@@ -407,10 +407,11 @@ final class AppFiles {
 
     /**
      * B4S, 2026-12-06 (docs/research/present-gsr2-pacing.md): "Mode latensi rendah" (B4S_LOW_LATENCY=1, shim/b4s_pacing.h):
-     * at most one frame between the game's flip and the display. Off by default.
+     * at most one frame between the game's flip and the display. On by default since 2026-12-07 (the owner: dev24 on
+     * the Poco X6, flip to display 112 -> ~50 ms at the same fps); turned off it passes B4S_LOW_LATENCY=0.
      */
     static boolean lowLatency(Context c) {
-        return prefs(c).getBoolean("low_latency", false);
+        return prefs(c).getBoolean("low_latency", true);
     }
 
     /** b4s/perf_android.c: lower the frame cap as the phone nears throttling. */

@@ -190,7 +190,7 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         // "Penajam gambar": Snapdragon GSR 1 into the swapchain image instead of the blit (vk_presenter.cpp).
         if (AppFiles.imageSharpener(this)) setenv("B4S_UPSCALE", "gsr");
         // "Mode latensi rendah": at most one frame between the game's flip and the display (shim/b4s_pacing.h).
-        if (AppFiles.lowLatency(this)) setenv("B4S_LOW_LATENCY", "1");
+        setenv("B4S_LOW_LATENCY", AppFiles.lowLatency(this) ? "1" : "0");
         setenv("B4S_DEVICE_INFO", deviceInfo());
         for (Map.Entry<String, String> e : AppFiles.readEnvFile().entrySet()) {
             Log.i(TAG, "env.txt: " + e.getKey() + "=" + e.getValue());

@@ -101,8 +101,9 @@ final class SettingsPage {
                 + "kalau fps turun di bawah 30 (juga saat HP panas). Otomatis mengunci tampilan ke 30 FPS. Biarkan mati kalau ragu.",
                 "game_fps30", AppFiles.gameFps30(a)));
         // B4S, 2026-12-06: B4S_LOW_LATENCY=1 (shim/b4s_pacing.h; docs/research/present-gsr2-pacing.md).
-        card.addView(toggle("Mode latensi rendah", "Tombol terasa lebih cepat: paling banyak satu frame antre antara game dan "
-                + "layar. Di HP yang pas-pasan fps bisa sedikit turun.", "low_latency", AppFiles.lowLatency(a)));
+        card.addView(toggle("Mode latensi rendah", "Aktif secara bawaan. Tombol terasa lebih cepat: paling banyak satu frame "
+                + "antre antara game dan layar (Poco X6: delay 112 -> ~50 ms). Matikan hanya kalau fps turun di HP Anda.",
+                "low_latency", AppFiles.lowLatency(a)));
         group("Panas dan memori");
         card.addView(toggle("Turunkan FPS saat HP panas", "Thermal governor: membatasi frame rate sebelum HP mulai throttle.",
                 "thermal_gov", AppFiles.thermalGovernor(a)));

@@ -285,9 +285,12 @@ void NoteRefresh(uint64_t period_ns, const char* source) {
 
 bool LowLatency() {
     static const bool on = [] {
-        const bool v = Flag("B4S_LOW_LATENCY");
+        // On by default since 2026-12-07 (the owner, after dev24 on the Poco X6: flip to display 112 -> ~50 ms at
+        // the same fps); B4S_LOW_LATENCY=0 turns it off.
+        const char* env = std::getenv("B4S_LOW_LATENCY");
+        const bool v = !(env && env[0] == '0');
         if (v) {
-            std::printf("B4S: B4S_LOW_LATENCY=1: at most one frame between the game's flip and the display (the "
+            std::printf("B4S: B4S_LOW_LATENCY (on; =0 turns it off): at most one frame between the game's flip and the display (the "
                         "next flip waits for the previous present; BB_FRAMES_AHEAD 1; minimum swapchain images, "
                         "MAILBOX or FIFO_RELAXED when offered; no desired present time hold)\n");
             std::fflush(stdout);

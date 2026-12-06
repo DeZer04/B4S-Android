@@ -14,11 +14,11 @@
 //   - The proof: the "Pacing:" line every 5 s, flips, presents and (with display timing feedback) frames shown,
 //     each by how many refresh periods it lasted.
 //
-// B4S_LOW_LATENCY=1 (default off; the launcher's "Mode latensi rendah"): at most one frame between the game's
-// flip and the display. The GPU command thread holds the next flip until the previous one is presented (the
-// game cannot run a frame ahead behind the cap), BB_FRAMES_AHEAD defaults to 1, the swapchain gets its minimum
-// image count and MAILBOX (else FIFO_RELAXED) when the surface offers it, and no desired present time delays a
-// frame. The 30 fps cap and B4S_PACE_VSYNC keep working.
+// B4S_LOW_LATENCY (default on since 2026-12-07, =0 turns it off; the launcher's "Mode latensi rendah"): at most
+// one frame between the game's flip and the display. The GPU command thread holds the next flip until the
+// previous one is presented (the game cannot run a frame ahead behind the cap), BB_FRAMES_AHEAD defaults to 1,
+// the swapchain gets its minimum image count and MAILBOX (else FIFO_RELAXED) when the surface offers it, and no
+// desired present time delays a frame. The 30 fps cap and B4S_PACE_VSYNC keep working.
 //
 // The "Latency:" line (every 5 s with BB_FRAME_STATS=1, B4S_LOW_LATENCY=1 or B4S_PACE_VSYNC=1): flips queued
 // at each flip, flip -> cap release -> present returned -> shown (display timing), in ms and in frames.
@@ -31,7 +31,7 @@ namespace B4sPacing {
 
 /// B4S_PACE_VSYNC=1.
 bool Enabled();
-/// B4S_LOW_LATENCY=1.
+/// B4S_LOW_LATENCY: on unless it is 0.
 bool LowLatency();
 /// The "Latency:" line: BB_FRAME_STATS=1, B4S_LOW_LATENCY=1 or B4S_PACE_VSYNC=1.
 bool LatencyStats();
