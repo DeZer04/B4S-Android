@@ -66,6 +66,9 @@ static const Phone phones[] = {
     {"8elite", "Snapdragon 8 Elite (6x Oryon 3.53 + 2x 4.32 GHz): 2 fast cores, the others not efficiency-class",
      {3532800, 3532800, 3532800, 3532800, 3532800, 3532800, 4320000, 4320000},
      {837, 837, 837, 837, 837, 837, 1024, 1024}},
+    {"8gen1", "Snapdragon 8 Gen 1 (4x A510 1.79 + 3x A710 2.5 + 1x X2 3.0 GHz): 1 fast core and a middle cluster",
+     {1785600, 1785600, 1785600, 1785600, 2496000, 2496000, 2496000, 2995200},
+     {300, 300, 300, 300, 850, 850, 850, 1024}},
 };
 
 #define ALL UINT64_MAX /* the thread keeps the process's CPUs: not placed */
@@ -95,6 +98,10 @@ static const Case cases[] = {
     {"equal8", "capacity", 1, 0, 0xff, 0x00, ALL, ALL, 0},
     /* 2 fast cores next to 3.5 GHz ones: the kept threads as before, the helpers left alone. */
     {"8elite", "capacity", 1, 1, 0xc0, 0x3f, 0xc0, ALL, 0},
+    /* 1 fast core next to a middle cluster: the kept threads on cpus 4-7 (the prime and the A710s), not cpu 7
+     * alone (a Poco F4 GT tester, 2026-12-07); the helpers left alone (4 kept cores). */
+    {"8gen1", "capacity", 1, 1, 0x80, 0x0f, 0xf0, ALL, 0},
+    {"8gen1", "freq", 1, 0, 0x80, 0x0f, 0xf0, ALL, 0},
 };
 
 static const char *const kept_names[] = {"shadPS4:GpuComm", "main", "bb:VkRecorder", "rendering"};

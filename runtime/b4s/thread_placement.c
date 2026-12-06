@@ -156,7 +156,7 @@ static void pool_default(const char *var, const char *budget_var, int fallback, 
 
 static void narrow_init(const B4sCores *cores) {
     const long slow_limit_khz = (long)env_int("B4S_BUDGET_SLOW_MHZ", 2200) * 1000;
-    if (cores->fast_count > 2 || !cores->slow_count || !cores->slow_khz || cores->slow_khz > slow_limit_khz) return;
+    if (big_count > 2 || !cores->slow_count || !cores->slow_khz || cores->slow_khz > slow_limit_khz) return;
     const char *names = getenv("B4S_NARROW_OTHER");
     snprintf(other_list, sizeof other_list, "%s", names && *names ? names : NARROW_OTHER);
     narrow = env_int("B4S_NARROW_PLACE", 1) != 0 && strcmp(other_list, "none") != 0;
@@ -198,11 +198,25 @@ static void init(void) {
      * (Poco X7 Pro: 3.25 + 3x 3.0 GHz; Poco X6: 4x 2.4 GHz, not the 1.96 GHz ones; Helio G99: the 2 A76s). */
     mask_set(cores->fast, &big);
     big_count = cores->fast_count;
+    /* B4S, 2026-12-07: one fast core next to a middle cluster (Snapdragon 8 Gen 1: 1x X2 3.0 GHz, 3x A710
+     * 2.5 GHz, 4x A510 1.8 GHz; also the SD 870 and Tensor chips). The 85 % rule keeps the prime core alone, and a
+     * tester's Poco F4 GT ran GpuComm, VkRecorder, main and rendering all on cpu 7: its main thread waited for a
+     * CPU 72-74 % of its busy time, the GPU path 42 %, the prime core throttled to 1.0-1.4 GHz, 21.5 fps in battle.
+     * With fewer than 3 fast cores and a middle cluster, every core but the slowest cluster is kept (cpus 4-7
+     * there). No middle cluster (Helio G99, SD 732G, 8 Elite) or 3 fast cores or more: unchanged.
+     * B4S_KEEP_MIDDLE=0 turns it off. */
+    const uint64_t middle = cores->others & ~cores->slow;
+    const int widened = big_count < 3 && middle && env_int("B4S_KEEP_MIDDLE", 1) != 0;
+    if (widened) {
+        mask_set(cores->fast | middle, &big);
+        big_count = CPU_COUNT(&big);
+    }
     char cpus_text[64], group[48];
     format_cpus(&big, cpus_text, sizeof cpus_text);
     thread_cpuset(gettid(), group, sizeof group);
-    LOG_INFO("threads", "fast cores: %d (cpus %s, fastest %ld MHz, by %s); kept on them: %s; process cpuset %s%s",
-             big_count, cpus_text, cores->fast_khz / 1000, cores->by_capacity ? "cpu_capacity" : "cpuinfo_max_freq", list,
+    LOG_INFO("threads", "fast cores: %d (cpus %s, fastest %ld MHz, by %s%s); kept on them: %s; process cpuset %s%s",
+             big_count, cpus_text, cores->fast_khz / 1000, cores->by_capacity ? "cpu_capacity" : "cpuinfo_max_freq",
+             widened ? ", with the middle cluster: B4S_KEEP_MIDDLE=0 for the fast cores alone" : "", list,
              group[0] ? group : "(unreadable)", recheck ? "" : " (B4S_PLACE_RECHECK=0: placed once)");
     narrow_init(cores);
 }
