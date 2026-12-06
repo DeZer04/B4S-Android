@@ -61,6 +61,7 @@ add_library(b4s_core STATIC
 target_include_directories(b4s_core PUBLIC b4s pcport)
 target_include_directories(b4s_core PRIVATE recomp/include)
 target_link_libraries(b4s_core PUBLIC fexcore z)
+include(b4s/pkgfs.cmake) # libdeflate for the .pkg reader when fetched (PKGFAST, docs/research/pkg-fast-read.md)
 # The bridge calls b4s_ndraw_init through a weak reference (its tests leave ndraw_stats.cpp out), which alone
 # does not pull the object out of the archive.
 target_link_options(b4s_core INTERFACE "LINKER:--undefined=b4s_ndraw_init" "LINKER:--undefined=b4s_diag_init")

@@ -4,7 +4,9 @@
  * keys and PFSC block table, and the merged game folder (the base game with its update laid over it).
  * This reader decodes files from it on demand: AES-XTS (ARMv8 crypto, or a portable fallback) and zlib,
  * a block at a time, with a small cache of decoded blocks. pcport/runtime_file.c serves /app0 from it
- * and AvPlayer reads movies through it. See docs/research/launcher-pkg.md. */
+ * and AvPlayer reads movies through it. See docs/research/launcher-pkg.md.
+ * Loading speed (B4S_PKG_STATS, _INFLATE, _THREADS, _RAM_CACHE_MB, _READAHEAD_KB, _DISK_CACHE): pkgfs.c's
+ * header and docs/research/pkg-fast-read.md. */
 #ifndef B4S_PKGFS_H
 #define B4S_PKGFS_H
 

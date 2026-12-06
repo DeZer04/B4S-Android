@@ -1,0 +1,41 @@
+# Scene loads for tools/bench/pkgfs_bench.c (docs/research/pkg-fast-read.md). Only paths inside the game: the
+# bench reads the player's own packages in place. "file <path> [MB at most]" is read by the loader thread the way
+# MT Framework's archive loader reads (header, table, pieces of 32-256 KB in order; the phone's read counters show
+# ~125 KB per read during loads); "stream <path> <KB per read> <reads per second>" runs beside it.
+
+# Title screen: the title and common archives, the font, the start of the system music.
+scene title
+file nativePS4/rom/ui/aTitle.arc
+file nativePS4/rom/ui/init.arc
+file nativePS4/system/font/Gothic_AM_NOMIP.tex
+file nativePS4/rom/game_common.arc
+file nativePS4/rom/se_system_mode.arc
+file nativePS4/rom/ui/title.arc
+file nativePS4/sound/bgm/bgm_system.sspr 16
+
+# Menus up to the character select (its background movie plays meanwhile).
+scene menu
+file nativePS4/rom/ui/config.arc
+file nativePS4/rom/ui/game.arc
+file nativePS4/rom/ui/charSelTex.arc
+file nativePS4/rom/ui/battle_prepare.arc
+stream nativePS4/movie/cs-bg_00.mp4 64 16
+
+# A battle (stage 11, two characters, the pause and HUD archives, event voices).
+scene battle
+file nativePS4/rom/st/st011/st011.arc
+file nativePS4/rom/st/st011/m140/p001/st011_140_001.arc
+file nativePS4/rom/st/st011/m140/p001/m140_p001_18.arc
+file nativePS4/rom/pl/pl001/pl001.arc
+file nativePS4/rom/pl/pl001/pl001_00.arc
+file nativePS4/rom/pl/pl001/pl001_00_ev_face.arc
+file nativePS4/rom/pl/pl001/pl001_00_wep00.arc
+file nativePS4/rom/pl/pl002/pl002.arc
+file nativePS4/rom/pl/pl002/pl002_00.arc
+file nativePS4/rom/pl/pl002/pl002_00_ev_face.arc
+file nativePS4/rom/pl/pl002/pl002_00_wep00.arc
+file nativePS4/rom/ui/pause.arc
+file nativePS4/rom/ui/hudrule.arc
+file nativePS4/sound/event/evf000_001_00.sspr
+file nativePS4/sound/event/evf000_002_00.sspr
+file nativePS4/sound/event/evf001_002_00.sspr
