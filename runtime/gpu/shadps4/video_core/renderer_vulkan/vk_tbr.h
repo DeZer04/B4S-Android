@@ -176,8 +176,8 @@ inline void Count(std::atomic<u64>& counter, u64 n = 1) {
     }
 }
 
-/// Guest memory copies (BufferCache::SmallGuestCopy: the recording thread's host copies, or the
-/// copy threads' with toggle 524288) by the binding being resolved, count and bytes; those into
+/// Guest memory copies (BufferCache::SmallGuestCopy: the copy threads' by default, or the recording
+/// thread's host copies with toggle 524288) by the binding being resolved, count and bytes; those into
 /// the stream ring, and of them BB_TBR_HOIST's vertex parts (ObtainReadPart).
 inline std::array<std::atomic<u64>, u32(Upload::Count)> guest_copies{}, guest_copy_bytes{};
 inline std::atomic<u64> ring_copies{0}, ring_copy_bytes{0}, part_copies{0}, part_copy_bytes{0};

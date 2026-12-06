@@ -482,10 +482,10 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
       gds_buffer{instance, 0, GDS_BUFFER_SIZE, MemoryType::Stream, "GDS Buffer"},
       memory_semaphore{instance} {
     integrated_gpu = instance.IsIntegrated();
-    if (const char* env = std::getenv("BB_COPY_I\nINE"); env && env[0]) {
+    if (const char* env = std::getenv("BB_COPY_INLINE"); env && env[0]) {
         copy_inline_max = std::strtoull(env, nullptr, 10);
         if (copy_inline_max) {
-            std::printf("GPU: BB_COPY_I\nINE=%llu: guest copies up to that size run when decoded "
+            std::printf("GPU: BB_COPY_INLINE=%llu: guest copies up to that size run when decoded "
                         "(no queue, no source note)\n",
                         static_cast<unsigned long long>(copy_inline_max));
         }
@@ -647,8 +647,9 @@ void BufferCache::RunGuestCopy(const BbCopy::Item& item) {
     buffer->Flush(dst - buffer->mapped_data.data(), item.size);
 }
 
-// Small guest copies run on the recording thread (it spins for work: no wakeup, and it is
-// idle most of the time); PoolSmallCopies (toggle 524288) batches them for the copy threads.
+// Small guest copies are batched for the copy threads (PoolSmallCopies, the default since 2026-12-06:
+// Poco X6 Osaka battle 26.7 fps against 24.3, lowest 19-22 against 8-14.5 while the game streams data
+// in). Toggle 524288 (BB_TOGGLE_FILE) puts them back on the recording thread, which spins for work.
 // Each source is noted once the copy is queued (a WaitHostCopies started after the note covers it).
 void BufferCache::SmallGuestCopy(const BbCopy::Item& item) {
     BB_SECTION(GuestCopy);
@@ -704,7 +705,7 @@ void BufferCache::SmallGuestCopy(const BbCopy::Item& item) {
         // GpuComm thread's own batch). Suspected in the vertex explosions with
         // BB_VK_RECORD_THREAD=0 (issue #39).
         item.run(item);
-    } else if (!BbToggle::Disabled(BbToggle::PoolSmallCopies)) {
+    } else if (BbToggle::Disabled(BbToggle::PoolSmallCopies)) {
         if (cls != BbFrameMemory::Fixed && BbFrameMemory::Checking()) { // BB_EARLY_LABEL_CHECK
             const auto check = BbFrameMemory::CheckDefer(item.source, item.size);
             scheduler.RecordHostCopy([item, check] {

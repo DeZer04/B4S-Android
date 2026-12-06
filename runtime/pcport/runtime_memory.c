@@ -1054,7 +1054,7 @@ void *runtime_low_map(size_t size, int prot) {
  * 65536 unprotect the 256 KiB window around a guest write fault (BB_FAULT_WINDOW KiB),
  * 131072 large guest memory copies split across copy threads (BB_COPY_THREADS),
  * 262144 with BB_ASYNC_FENCES=1: wait for guest copies at fences again,
- * 524288 small guest copies batched for the copy threads instead of the recording thread,
+ * 524288 small guest copies on the recording thread instead of batched for the copy threads (the default since 2026-12-06),
  * 1073741824 the lock-free UpdateImage path for clean, tracked images. */
 /* Bits 32 and up: the draw pipeline and related GPU thread work (gpu/shim/bbport_toggles.h). */
 uint64_t runtime_disabled_optimizations;
