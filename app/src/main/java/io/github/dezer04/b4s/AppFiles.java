@@ -68,19 +68,33 @@ final class AppFiles {
      * Ringan renders 860x480 and also skips motion blur, depth of field, bokeh, bloom and god rays. Kustom is
      * the resolution choice above (PATCH_FILES), for testers. Every function these files patch has a native
      * variant in librecomp (tools/bbprobe/check_patches.py --module).
+     * B4S, 2026-12-07 (agent SHADOW, docs/research/shadows-60fps-720p.md): Tinggi, index 4 (after Kustom, as the
+     * index is saved) but listed first: 1280x720 with the game's own 2048² shadows (patches-720p.bin, the file the
+     * Kustom "720p" choice already used), for the strongest phones.
      */
-    static final String[] PRESET_NAMES = {"Kualitas", "Seimbang", "Ringan", "Kustom"};
+    static final String[] PRESET_NAMES = {"Kualitas", "Seimbang", "Ringan", "Kustom", "Tinggi"};
     static final String[] PRESET_ABOUT = {
             "540p, bayangan 512, semua efek (tampilan bawaan). Untuk HP kelas atas (Snapdragon 8 Gen 1 ke atas).",
             "Kualitas tanpa pantulan air langsung, motion blur sederhana. Untuk Snapdragon 7s Gen 2 (Poco X6) dan sekelasnya.",
             "Seimbang di 480p, tanpa motion blur, depth of field, bloom dan god rays. Untuk HP yang lebih lemah atau cepat panas. "
                     + "Nyalakan Penajam gambar (GSR) supaya 480p tidak terlalu buram; biayanya kecil.",
-            "Pilih sendiri resolusi game dan patch-nya (untuk penguji)."};
+            "Pilih sendiri resolusi game dan patch-nya (untuk penguji).",
+            "720p, bayangan penuh 2048 seperti di PS4, semua efek. Untuk HP paling kuat (Snapdragon 8 Gen 2 ke atas)."};
     static final String[] PRESET_FILES = {"patches-540p-shadow512.bin", "patches-540p-shadow512-mobile.bin",
-            "patches-480p-shadow512-mobile-max.bin", null};
+            "patches-480p-shadow512-mobile-max.bin", null, "patches-720p.bin"};
     /** env.txt's B4S_PRESET values (scripted tests choose a preset without the screen). */
-    static final String[] PRESET_KEYS = {"kualitas", "seimbang", "ringan", "kustom"};
-    static final int PRESET_BALANCED = 1, PRESET_LIGHT = 2, PRESET_CUSTOM = 3;
+    static final String[] PRESET_KEYS = {"kualitas", "seimbang", "ringan", "kustom", "tinggi"};
+    static final int PRESET_BALANCED = 1, PRESET_LIGHT = 2, PRESET_CUSTOM = 3, PRESET_HIGH = 4;
+    /** The order the launcher lists the presets in (heaviest first, Kustom last): indexes into PRESET_NAMES. */
+    static final int[] PRESET_ORDER = {PRESET_HIGH, 0, PRESET_BALANCED, PRESET_LIGHT, PRESET_CUSTOM};
+
+    /**
+     * B4S, 2026-12-07 (agent SHADOW, docs/research/shadows-60fps-720p.md): "Bayangan" ("shadows", on by default).
+     * Off, the launcher lays this bundled file (make_patches.py --no-canary --shadow-size 512 --no-shadows) over the
+     * preset's: the shadow units' draw and light kind become cUnit's defaults (vtable slots only), so no shadow map
+     * is drawn and every surface takes the game's own no-shadow path; the unused maps stay at 512².
+     */
+    static final String NO_SHADOW_PATCH = "patches-noshadow.bin";
 
     /**
      * The surface's height (the compositor scales it to the screen for free); 0 = the screen's own;
@@ -99,6 +113,22 @@ final class AppFiles {
      * the saved 1 now means the cap only (the migration), and that mode is gameFps30's own setting.
      */
     static final String[] FPS_NAMES = {"Bawaan game (menu 60, battle 30)", "Kunci 30 FPS (batas tampilan; kecepatan game tetap normal)"};
+
+    /**
+     * B4S, 2026-12-07 (agent SHADOW, docs/research/shadows-60fps-720p.md): "Batas FPS", 30 or 60, saved in the same
+     * "fps" key: 1 = 30 (the former "Kunci 30 FPS"), FPS_SAVED_60 = 60; an install that never chose and the former 0
+     * ("Bawaan game", no cap) read as 30 (the owner's choice, 2026-12-07: 30 for everyone, 60 is opt-in). 60 caps presentation at 60 (B4S_FRAME_CAP=60, paced, the
+     * surface at a rate 60 divides) and leaves the game's own choice per scene alone: its 60 fps mode where it picks
+     * it (title, menus, the battle itself on the bench route), its 29.97 fps mode elsewhere (the battle preparation
+     * and 出陣 screens).
+     */
+    static final String[] FPS_LIMIT_NAMES = {"30", "60 (eksperimental)"};
+    static final String[] FPS_LIMIT_ABOUT = {
+            "Disarankan. Tampilan dibatasi 30 FPS: lebih stabil dan lebih dingin; kecepatan game tetap normal walau FPS turun.",
+            "Eksperimental, untuk HP flagship (Snapdragon 8 Gen 2 ke atas). Menu dan battle bisa sampai 60 FPS; layar persiapan "
+                    + "battle tetap 30 (pilihan game sendiri). HP lebih cepat panas."};
+    static final int[] FPS_LIMITS = {30, 60};
+    static final int FPS_SAVED_30 = 1, FPS_SAVED_60 = 2;
 
     static final String DRIVER_BUNDLED = "bundled";
     static final String DRIVER_SYSTEM = "system";
@@ -247,13 +277,41 @@ final class AppFiles {
         return preset == PRESET_CUSTOM ? PATCH_FILES[patchChoice(c)] : PRESET_FILES[preset];
     }
 
-    /** For the logs (device.txt, game.log's device line): the preset and its patch file. */
+    /** For the logs (device.txt, game.log's device line): the preset and its patch file, and the shadows. */
     static String presetDescription(Context c) {
         final int forced = presetFromEnv();
         final int preset = forced >= 0 ? forced : presetChoice(c);
         final String name = patchName(c, preset);
+        final int shadowsForced = shadowsFromEnv();
         return PRESET_NAMES[preset] + " (" + (name.isEmpty() ? "no patch" : name) + ")"
-                + (forced >= 0 ? " from env.txt B4S_PRESET" : "");
+                + (forced >= 0 ? " from env.txt B4S_PRESET" : "")
+                + (shadows(c) ? "; shadows on" : "; shadows off (+ " + NO_SHADOW_PATCH + ")")
+                + (shadowsForced >= 0 ? " from env.txt B4S_SHADOWS" : "");
+    }
+
+    /** The saved "Bayangan" choice (on by default). */
+    static boolean shadowsChoice(Context c) {
+        return prefs(c).getBoolean("shadows", true);
+    }
+
+    /** env.txt's B4S_SHADOWS (0/off/mati, 1/on/aktif) as 0 or 1; -1 when unset or unknown. */
+    static int shadowsFromEnv() {
+        final String value = readEnvFile().get("B4S_SHADOWS");
+        if (value == null) return -1;
+        final String v = value.toLowerCase(Locale.ROOT);
+        if (v.equals("0") || v.equals("off") || v.equals("mati")) return 0;
+        if (v.equals("1") || v.equals("on") || v.equals("aktif")) return 1;
+        Log.w(TAG, "env.txt: unknown B4S_SHADOWS " + value);
+        return -1;
+    }
+
+    /**
+     * Shadows drawn: env.txt's B4S_SHADOWS when it says (tools/phone/battle_bench.sh <label> 120 B4S_SHADOWS=0), else the
+     * saved choice.
+     */
+    static boolean shadows(Context c) {
+        final int forced = shadowsFromEnv();
+        return forced >= 0 ? forced == 1 : shadowsChoice(c);
     }
 
     static int displayChoice(Context c) {
@@ -288,16 +346,49 @@ final class AppFiles {
         return prefs(c).getBoolean("game_fps30", false);
     }
 
-    /** Presentation capped at 30 (B4S_FRAME_CAP=30): "Kunci 30 FPS", and always with the game's own 30 fps mode. */
+    /** Presentation capped at 30 (B4S_FRAME_CAP=30): "Batas FPS" 30, and always with the game's own 30 fps mode. */
     static boolean frameCap30(Context c) {
-        return fpsChoice(c) == 1 || gameFps30(c);
+        return frameCap(c) == 30;
+    }
+
+    /**
+     * The saved "Batas FPS" as an index into FPS_LIMITS (0 = 30, 1 = 60). B4S, 2026-12-07: an install that never chose
+     * gets 30, and so does one that chose the former "Bawaan game" (no cap): 60 only when picked by name.
+     */
+    static int fpsLimitChoice(Context c) {
+        final SharedPreferences p = prefs(c);
+        if (!p.contains("fps")) return 0;
+        return p.getInt("fps", FPS_SAVED_30) == FPS_SAVED_60 ? 1 : 0;
+    }
+
+    /** env.txt's B4S_FPS_LIMIT (30 or 60) as an index into FPS_LIMITS; -1 when unset or unknown. */
+    static int fpsLimitFromEnv() {
+        final String value = readEnvFile().get("B4S_FPS_LIMIT");
+        if (value == null) return -1;
+        for (int i = 0; i < FPS_LIMITS.length; i++) {
+            if (String.valueOf(FPS_LIMITS[i]).equals(value.trim())) return i;
+        }
+        Log.w(TAG, "env.txt: unknown B4S_FPS_LIMIT " + value);
+        return -1;
+    }
+
+    /** "Batas FPS" in force: env.txt's B4S_FPS_LIMIT when it names one, else the saved choice. */
+    static int fpsLimit(Context c) {
+        final int forced = fpsLimitFromEnv();
+        return FPS_LIMITS[forced >= 0 ? forced : fpsLimitChoice(c)];
+    }
+
+    /** The frame cap the game starts with (B4S_FRAME_CAP): 30 with the game's own 30 fps mode, else "Batas FPS". */
+    static int frameCap(Context c) {
+        return gameFps30(c) ? 30 : fpsLimit(c);
     }
 
     /** For the logs (device.txt, game.log's device line): which frame rate setting is in force. */
     static String frameRateDescription(Context c) {
         if (gameFps30(c)) return "the game's own 30 fps mode (B4S_FPS30: fixed time step) + 30 fps cap";
-        if (fpsChoice(c) == 1) return "30 fps cap only (B4S_FRAME_CAP=30; the game's variable time step)";
-        return "the game's own choice (no cap, variable time step)";
+        final String env = fpsLimitFromEnv() >= 0 ? " from env.txt B4S_FPS_LIMIT" : "";
+        if (fpsLimit(c) == 30) return "30 fps cap (B4S_FRAME_CAP=30; the game's variable time step)" + env;
+        return "60 fps cap (B4S_FRAME_CAP=60; the game's own 60/29.97 fps choice per scene, variable time step)" + env;
     }
 
     /** The menus' background movie target at the game's resolution (prepareMenuTargetMod). */
@@ -447,9 +538,66 @@ final class AppFiles {
 
     static File patchFile(Context c) {
         final String name = patchName(c);
-        if (name.isEmpty()) return null;
-        final File f = new File(bootDir(), name);
-        return f.isFile() ? f : null;
+        final File f = name.isEmpty() ? null : new File(bootDir(), name);
+        final File base = f != null && f.isFile() ? f : null;
+        if (shadows(c)) return base;
+        // B4S, 2026-12-07: shadows off: the preset's file with NO_SHADOW_PATCH over it, written at each start
+        // (installPatchFile); without it (it could not be written) the preset's own file, shadows on.
+        final File layered = layeredPatchFile(c, name);
+        return layered.isFile() ? layered : base;
+    }
+
+    /** The patch file in force with NO_SHADOW_PATCH over it, in the app's own files. */
+    static File layeredPatchFile(Context c, String name) {
+        final String stem = name.isEmpty() ? "none" : name.endsWith(".bin") ? name.substring(0, name.length() - 4) : name;
+        return new File(new File(c.getFilesDir(), "patches"), stem + "+noshadow.bin");
+    }
+
+    /**
+     * B4S, 2026-12-07 (agent SHADOW): one G3PATCH2 file (the loader takes one --patches) with base's writes, then the
+     * layer's; the loader applies them in order, so the layer wins where both write (the shadow map size). Checked
+     * with tools/bbprobe/check_patches.py for every bundled file (docs/research/shadows-60fps-720p.md).
+     */
+    static void layerPatches(File base, byte[] layer, File out) throws IOException {
+        final byte[] b = base != null ? readBytes(base) : null;
+        for (byte[] d : new byte[][] {b, layer}) {
+            if (d == null) continue;
+            final String magic = d.length >= 24 ? new String(d, 0, 8, StandardCharsets.US_ASCII) : "";
+            if (!magic.equals("G3PATCH2") && !magic.equals("BBPATCH2")) throw new IOException("not a patch file");
+        }
+        final java.nio.ByteBuffer lh = java.nio.ByteBuffer.wrap(layer, 8, 16).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        final long layerBase = lh.getLong(), layerCount = lh.getLong();
+        long count = layerCount;
+        if (b != null) {
+            final java.nio.ByteBuffer bh = java.nio.ByteBuffer.wrap(b, 8, 16).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            if (bh.getLong() != layerBase) throw new IOException("patch files with different bases");
+            count += bh.getLong();
+        }
+        final java.nio.ByteBuffer head = java.nio.ByteBuffer.allocate(24).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        head.put(b != null ? b : layer, 0, 8).putLong(layerBase).putLong(count);
+        final File dir = out.getParentFile();
+        if (dir != null && !dir.isDirectory() && !dir.mkdirs()) throw new IOException("cannot create " + dir);
+        try (OutputStream o = new FileOutputStream(out)) {
+            o.write(head.array());
+            if (b != null) o.write(b, 24, b.length - 24);
+            o.write(layer, 24, layer.length - 24);
+        }
+    }
+
+    private static byte[] readBytes(File f) throws IOException {
+        try (InputStream in = new FileInputStream(f)) {
+            return readBytes(in);
+        }
+    }
+
+    private static byte[] readBytes(InputStream in) throws IOException {
+        final java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream();
+        final byte[] buf = new byte[1 << 14];
+        for (int n; (n = in.read(buf)) > 0; ) {
+            o.write(buf, 0, n);
+            if (o.size() > (1 << 20)) throw new IOException("patch file too large");
+        }
+        return o.toByteArray();
     }
 
     /**
@@ -461,12 +609,28 @@ final class AppFiles {
     static void installPatchFile(Context c) {
         final String name = patchName(c);
         final File out = new File(bootDir(), name);
-        if (name.isEmpty() || out.isFile()) return;
-        try (InputStream in = c.getAssets().open(io.github.dezer04.b4s.boot.BootFiles.ASSET_DIR + "/" + name)) {
-            copy(in, out);
-            Log.i(TAG, "patch file copied from the APK: " + out);
+        if (!name.isEmpty() && !out.isFile()) {
+            try (InputStream in = c.getAssets().open(io.github.dezer04.b4s.boot.BootFiles.ASSET_DIR + "/" + name)) {
+                copy(in, out);
+                Log.i(TAG, "patch file copied from the APK: " + out);
+            } catch (IOException e) {
+                Log.w(TAG, "patch file " + name + ": " + e);
+            }
+        }
+        // B4S, 2026-12-07: "Bayangan" off: the file in force with NO_SHADOW_PATCH (read from the APK) over it.
+        final File layered = layeredPatchFile(c, name);
+        if (layered.exists() && !layered.delete()) Log.w(TAG, "cannot delete " + layered);
+        if (shadows(c)) return;
+        if (!name.isEmpty() && !out.isFile()) {
+            Log.w(TAG, "shadows off: no " + name + " to lay " + NO_SHADOW_PATCH + " over (shadows stay on)");
+            return;
+        }
+        try (InputStream in = c.getAssets().open(io.github.dezer04.b4s.boot.BootFiles.ASSET_DIR + "/" + NO_SHADOW_PATCH)) {
+            layerPatches(name.isEmpty() ? null : out, readBytes(in), layered);
+            Log.i(TAG, "shadows off: " + layered + " = " + (name.isEmpty() ? "" : name + " + ") + NO_SHADOW_PATCH);
         } catch (IOException e) {
-            Log.w(TAG, "patch file " + name + ": " + e);
+            if (layered.exists() && !layered.delete()) Log.w(TAG, "cannot delete " + layered);
+            Log.w(TAG, "shadows off: " + NO_SHADOW_PATCH + " could not be laid over " + name + ": " + e + " (shadows stay on)");
         }
     }
 

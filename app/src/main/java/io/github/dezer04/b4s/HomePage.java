@@ -231,8 +231,10 @@ final class HomePage {
         final int preset = AppFiles.preset(a);
         String value = AppFiles.PRESET_NAMES[preset];
         if (preset == AppFiles.PRESET_CUSTOM) value += " · " + AppFiles.PATCH_NAMES[AppFiles.patchChoice(a)];
+        // B4S, 2026-12-07 (agent SHADOW): "Batas FPS" 30 / 60 and "Bayangan" (AppFiles.frameCap, AppFiles.shadows).
         final StringBuilder sub = new StringBuilder(AppFiles.gameFps30(a) ? "Mode 30 fps bawaan game"
-                : AppFiles.fpsChoice(a) == 1 ? "Kunci 30 FPS" : "FPS bawaan game");
+                : "Batas " + AppFiles.frameCap(a) + " FPS");
+        if (!AppFiles.shadows(a)) sub.append(" · tanpa bayangan");
         sub.append(" · layar ").append(AppFiles.DISPLAY_NAMES[AppFiles.display(a)]);
         if (AppFiles.imageSharpener(a)) sub.append(" · Penajam GSR");
         if (FrameGenSetting.active(a)) sub.append(" · Frame generation");

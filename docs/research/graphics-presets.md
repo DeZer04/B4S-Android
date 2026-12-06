@@ -22,6 +22,13 @@ files have never been measured, and their look needs the owner's approval (secti
 Every file also has krixsan's font stack canary fix and the 2D effect position fix for GUI nodes (Razz), as all
 the 540p/480p files do. Shadows stay 512² in every preset (section 4).
 
+**Update 2026-12-07:**
+
+- A fifth preset, **Tinggi** (`patches-720p.bin`: 1280x720, the game's 2048² shadows). Its saved index is 4; it is
+  listed first.
+- A **Bayangan** switch that lays `patches-noshadow.bin` over any preset: no shadow maps drawn, surfaces lit.
+- Both are in [shadows-60fps-720p.md](shadows-60fps-720p.md).
+
 **Exact writes** (image offsets, bytes; `check_patches.py` and the file itself list them):
 
 - Kualitas: `0xc32cf2+6 0x1063e20+30` (canary), `0xdbc322+4 0xdbc32d+4 0xdbc362+8 0xdbcbeb+8 0xdbd21d+4 0xdbd227+4

@@ -164,13 +164,15 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         if (AppFiles.gameFps30(this)) {
             setenv("B4S_FPS30", "1");       // the game's own 30 fps mode on every screen (b4s/loader.c)
         }
-        if (AppFiles.frameCap30(this)) {
-            setenv("B4S_FRAME_CAP", "30");  // flips held to 30 and presents paced (videoout driver, swapchain)
-            // The surface asks the panel for a mode 30 divides evenly, when it has one (60, 90 at worst is
-            // left to the system); B4S, 2026-12-02: a panel without one is left alone.
-            if (displayDivisibleBy(30)) setenv("B4S_FRAME_RATE", "30");
-            else Log.i(TAG, "no display mode at a multiple of 30 Hz: the surface frame rate is left to the system");
-        }
+        // B4S, 2026-12-07 (agent SHADOW, docs/research/shadows-60fps-720p.md): "Batas FPS" 30 or 60 (AppFiles.frameCap).
+        // 60 is a cap too: presents paced to 16.7 ms on a panel mode 60 divides; the game keeps its own choice per scene
+        // (60: title, menus, the battle; 29.97: the battle preparation screens), and nothing forces B4S_FPS30.
+        final int cap = AppFiles.frameCap(this);
+        setenv("B4S_FRAME_CAP", String.valueOf(cap)); // flips held to the cap and presents paced (videoout driver, swapchain)
+        // The surface asks the panel for a mode the cap divides evenly, when it has one (60, 90 at worst is
+        // left to the system); B4S, 2026-12-02: a panel without one is left alone.
+        if (displayDivisibleBy(cap)) setenv("B4S_FRAME_RATE", String.valueOf(cap));
+        else Log.i(TAG, "no display mode at a multiple of " + cap + " Hz: the surface frame rate is left to the system");
         if (AppFiles.thermalGovernor(this)) setenv("B4S_THERMAL_GOV", "1");
         // B4S FRAMEGEN (FrameGenSetting, docs/research/frame-generation.md): the player's Lossless.dll and the switch;
         // libbloodframe.so is loaded only then (runtime/gpu/shim/b4s_framegen.cpp). The surface asks for 60 Hz
@@ -233,6 +235,8 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         }
         setenv("B4S_PKG_INDEX", AppFiles.pkgIndex(this).getPath());
         setenv("B4S_PKG_FDS", fds.toString());
+        // PKGFAST: Pengaturan › Data game › Cache data game (B4S_PKG_DISK_CACHE, _MB; docs/research/pkg-fast-read.md).
+        GameCacheSetting.apply(this, GameActivity::setenv);
         Log.i(TAG, "game from its packages: index " + AppFiles.pkgIndex(this) + ", descriptors " + fds);
     }
 

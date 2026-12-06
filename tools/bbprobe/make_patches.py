@@ -16,11 +16,14 @@ generator (launcher/basara4_patches.py in the read-only PC port clone, GPL-2.0-o
   - B4S (2026-12-06): the launcher's graphics presets are three of these files; their commands are in
     docs/research/graphics-presets.md, and tools/bbprobe/check_patches.py checks a new file as the loader and
     the recompiled module take it
+  - B4S (2026-12-07, agent SHADOW): --no-shadows, the shadow units neither drawn nor handed to the receivers
+    (vtable slots only, no code changed; docs/research/shadows-60fps-720p.md). The launcher layers
+    patches-noshadow.bin (--no-canary --shadow-size 512 --no-shadows) on top of any preset's file
 The eboot image comes from game/eboot.bin through prepare.parse_self (fake-signed SELF or ELF).
 
     python tools/bbprobe/make_patches.py <game dir> <out patches.bin> [--resolution 540p]
         [--scene-views] [--shadow-size 1024] [--shadow-bias-scale depth|both] [--no-shadow-cache]
-        [--no-canary] [--no-e2d] [--unlimited-fps]
+        [--no-shadows] [--no-canary] [--no-e2d] [--unlimited-fps]
         [--no-water-reflection] [--motion-blur full|simple|off] [--skip-filters dof,bokeh,...]
         [--pc-repo F:/basara_work/Basara-4-Sumeragi-Native-PC]
 """
@@ -169,6 +172,97 @@ FILTER_DRAW_PATS = {
             "49 8b 45 00 48 89 45 d0 49 8b 9c 24 10 03 00 00 48 85 db 0f 84 ?? ?? ?? ?? 48 83 bb f0 04 00 00 00",
             # uAmbientOcclusionFilter 0xac4d70
 }
+
+
+# B4S (2026-12-07, agent SHADOW; docs/research/shadows-60fps-720p.md): --no-shadows. Every shadow class (uShadow and
+# its uLightSpaceShadow, uStableShadow, uUniformShadow, uSpotShadow, uPointShadow; vtables 0x13d6ab0 + 0x120 * k)
+# reaches the frame through two virtual functions only:
+#   - slot +0x60, the unit's draw (0xb4af20, shared): in the scene pass (cDraw +0x260 bit 48) and unless mStandBy, it
+#     tail-calls the class draw (+0xc8): the "ShadowCast" passes (0xb4b0d0: the casters into the 512x512 R32F maps,
+#     ~118 draws a frame at Osaka), the cache copies and the deferred shadow (0xb4dab0). No other caller reaches +0xc8.
+#   - slot +0x90, the light kind (0xfed850: *kind = 4, *sub = 0): the light list (0xdd1120) sorts its units by kind,
+#     and every receiver finds its shadow in the kind-4 range only (+0x58/+0x5c: 0xdd44b0 forward models, 0xdd4520
+#     multiple shadows, 0xdd4850 counts, 0xdd48b0 light-mapped shadows of deferred lights).
+# The patch points both slots of the six vtables at cUnit's own defaults: an empty draw (0xf17d10, ret; the +0x60 of
+# 97 vtables) and "not a light" (0xa709f0: *kind = 9, *sub = 0; the +0x90 of 549 of the 595 unit vtables, the value
+# every caller of +0x90 presets). The casters are then never
+# drawn, and the receivers find no shadow, so they take the game's own no-shadow path (0xa7ade5: no shadow technique,
+# sRender's default texture +0x6a40 in the shadow slot), as in a scene without shadow units: lit, no stale map.
+# Only pointer slots change (whole RELATIVE relocation slots: the loader rebases them), no code: every function keeps
+# its bytes, so the recompiled module runs them natively (check_patches.py --module).
+SHADOW_UNIT_DRAW_PAT = ("55 48 89 e5 41 56 53 48 89 f3 49 89 fe 48 0f ba a3 60 02 00 00 30 73 0a "
+                        "41 80 be b0 00 00 00 00 74 05")  # 0xb4af20: bt [cDraw+0x260], 48; cmp mStandBy, 0
+SHADOW_LIGHT_KIND = bytes.fromhex('c7 06 04 00 00 00 c7 02 00 00 00 00 c3')  # mov [rsi], 4; mov [rdx], 0; ret
+UNIT_LIGHT_KIND = bytes.fromhex('c7 06 09 00 00 00 c7 02 00 00 00 00 c3')    # mov [rsi], 9; mov [rdx], 0; ret
+UNIT_DRAW_SLOT, LIGHT_KIND_SLOT = 0x60, 0x90
+
+
+def pointer_slots(game):
+    """{slot: target} (image offsets) of the eboot's pointer relocations into the image: R_X86_64_RELATIVE, and the
+    64-bit relocations of symbols the eboot defines (as prepare.prepare turns them into image-relative ones)."""
+    elf, _, ph, _, _ = prepare.parse_self((Path(game) / 'eboot.bin').read_bytes())
+    dp = next(p for p in ph if p['type'] == prepare.PT_DYNAMIC)
+    tags = {}
+    for pos in range(dp['offset'], dp['offset'] + dp['filesz'], 16):
+        tag, value = struct.unpack_from('<QQ', elf, pos)
+        if not tag:
+            break
+        tags.setdefault(tag, value)
+    lp = next(p for p in ph if p['type'] == prepare.PT_SCE_DYNLIBDATA)
+    blob = elf[lp['offset']:lp['offset'] + lp['filesz']]
+    symtab = blob[tags[0x61000039]:tags[0x61000039] + tags[0x6100003F]]
+    slots = {}
+    for table_at, table_size in ((0x61000029, 0x6100002D), (0x6100002F, 0x61000031)):
+        table = blob[tags[table_at]:tags[table_at] + tags[table_size]]
+        for pos in range(0, len(table), 24):
+            target, info, addend = struct.unpack_from('<QQq', table, pos)
+            kind = info & 0xFFFFFFFF
+            if kind == 8:  # R_X86_64_RELATIVE
+                slots[target] = addend
+            elif kind in (1, 6, 7):  # R_X86_64_64, GLOB_DAT, JUMP_SLOT of a symbol the eboot defines
+                _, _, _, section, value, _ = struct.unpack_from('<IBBHQQ', symtab, 24 * (info >> 32))
+                if section and section != 0xFFF1:
+                    slots[target] = value + addend
+    return slots
+
+
+def no_shadow_patches(bp, image, game):
+    """[(image offset, 8-byte pointer at the patches' base)] and a note: the shadow classes' unit draw and light kind
+    slots pointed at cUnit's defaults (see above)."""
+    draw = one_site(bp, image, SHADOW_UNIT_DRAW_PAT, 'shadow unit draw')
+    slots = pointer_slots(game)
+    vtables = sorted(s - UNIT_DRAW_SLOT for s, t in slots.items() if t == draw)
+    kinds = {slots.get(vt + LIGHT_KIND_SLOT) for vt in vtables}
+    if len(vtables) != 6 or len(kinds) != 1:
+        raise SystemExit(f'shadow vtables: {len(vtables)} hold the shadow unit draw (need 6), {len(kinds)} light kinds')
+    kind = kinds.pop()
+    if kind is None or image[kind:kind + len(SHADOW_LIGHT_KIND)] != SHADOW_LIGHT_KIND:
+        raise SystemExit(f'shadow light kind at {kind} is not "kind 4"')
+    # cUnit's defaults: the "not a light" function most vtables hold, and the empty draw most of those vtables hold.
+    counts = {}
+    for s, t in slots.items():
+        if image[t:t + len(UNIT_LIGHT_KIND)] == UNIT_LIGHT_KIND:
+            counts[t] = counts.get(t, 0) + 1
+    if not counts:
+        raise SystemExit('the default light kind ("kind 9") was not found')
+    unit_kind = max(counts, key=counts.get)
+    unit_vtables = [s - LIGHT_KIND_SLOT for s, t in slots.items() if t == unit_kind]
+    draws = {}
+    for vt in unit_vtables:
+        t = slots.get(vt + UNIT_DRAW_SLOT)
+        if t is not None and t < len(image) and image[t] == 0xC3:
+            draws[t] = draws.get(t, 0) + 1
+    if not draws:
+        raise SystemExit('the default (empty) unit draw was not found')
+    unit_draw = max(draws, key=draws.get)
+    base = bp.EBOOT_BASE  # the loader rebases a whole pointer slot from the patches' base
+    writes = []
+    for vt in vtables:
+        writes.append((vt + UNIT_DRAW_SLOT, struct.pack('<Q', base + unit_draw)))
+        writes.append((vt + LIGHT_KIND_SLOT, struct.pack('<Q', base + unit_kind)))
+    note = (f'no shadows ({len(vtables)} vtables from {vtables[0]:#x}: unit draw {draw:#x} -> {unit_draw:#x}, '
+            f'light kind {kind:#x} -> {unit_kind:#x})')
+    return writes, note
 
 
 def one_site(bp, image, pattern, what):
@@ -321,6 +415,9 @@ def main():
     ap.add_argument('--shadow-bias-scale', choices=['off', 'depth', 'both'], default='off',
                     help='with --shadow-size 1024|512: caster depth bias (and slope bias) x 2048/size '
                          '(experimental, docs/research/shadow-512-black-ground.md)')
+    ap.add_argument('--no-shadows', action='store_true',
+                    help='no shadow maps drawn, receivers lit (vtable slots only; '
+                         'docs/research/shadows-60fps-720p.md); add --shadow-size 512 to keep the unused maps small')
     ap.add_argument('--no-water-reflection', action='store_true',
                     help='water without its dynamic reflection pass (experimental, mobile preset)')
     ap.add_argument('--motion-blur', choices=['full', 'simple', 'off'], default='full',
@@ -384,6 +481,10 @@ def main():
         at = one_site(bp, image, SHADOW_CACHE_SETTER_PAT, 'ShadowMapCacheEnable setter')
         writes.append((at + SHADOW_CACHE_SETTER_AT, SHADOW_CACHE_SETTER_BYTES))
         notes.append(f'no shadow map cache (setter {at:#x})')
+    if a.no_shadows:
+        sw, sn = no_shadow_patches(bp, image, a.game)
+        writes += sw
+        notes.append(sn)
     skip =[n.strip() for n in a.skip_filters.split(',') if n.strip()]
     mw, mn = mobile_patches(bp, image, not a.no_water_reflection, a.motion_blur, skip)
     writes += mw

@@ -77,6 +77,8 @@ final class SettingsPage {
             card.addView(choice("Resolusi game", "Patch resolusi game untuk preset Kustom; makin kecil makin ringan.",
                     AppFiles.PATCH_NAMES, "patch", AppFiles.patchChoice(a)));
         }
+        // B4S, 2026-12-07 (agent SHADOW, docs/research/shadows-60fps-720p.md): AppFiles.NO_SHADOW_PATCH over any preset.
+        card.addView(shadowsToggle());
         group("Gambar");
         card.addView(choice("Resolusi layar", "Ukuran gambar yang dikirim ke layar." + envLine("B4S_DISPLAY",
                 AppFiles.DISPLAY_NAMES[AppFiles.display(a)]), AppFiles.DISPLAY_NAMES, "display", AppFiles.displayChoice(a)));
@@ -92,8 +94,8 @@ final class SettingsPage {
 
     private void performanceRows() {
         group("Frame rate");
-        card.addView(choice("Frame rate", "Kunci 30 FPS hanya membatasi tampilan: lebih stabil dan lebih dingin, kecepatan game "
-                + "tetap normal walau fps turun.", AppFiles.FPS_NAMES, "fps", AppFiles.fpsChoice(a)));
+        // B4S, 2026-12-07 (agent SHADOW): "Batas FPS" 30 / 60 in the "fps" key (AppFiles.fpsLimitChoice).
+        card.addView(fpsLimitChoice());
         // B4S, 2026-12-02 (0.1.2): the game's own 30 fps mode, apart from the cap (AppFiles.FPS_NAMES).
         card.addView(toggle("Mode 30 fps bawaan game", "Lebih halus kalau HP selalu kuat 30 fps, tapi game jadi lambat (slow-mo) "
                 + "kalau fps turun di bawah 30 (juga saat HP panas). Otomatis mengunci tampilan ke 30 FPS. Biarkan mati kalau ragu.",
@@ -143,9 +145,55 @@ final class SettingsPage {
         gamePage.refresh();
         card.addView(gamePage.view(), cardParams());
         // Settings about the game's data (how it is read, its cache) go here, before Pemeliharaan.
+        gameCacheRows();
         group("Pemeliharaan");
         card.addView(button("Siapkan Ulang Game", "Membuat ulang boot-linked.bin dan indeks file game.", Ui.PLAIN, () -> a.prepare(true)));
         note("Folder data: " + AppFiles.dataDir() + " (log di logs/, save di user/)");
+    }
+
+    /**
+     * B4S PKGFAST (GameCacheSetting, docs/research/pkg-fast-read.md): "Cache data game" for the read-from-.pkg mode
+     * (Mati / 2 / 4 / 8 GB, off by default), and a row to empty it while it holds something.
+     */
+    private void gameCacheRows() {
+        group("Cache data game");
+        final GameSource source = GameSource.load(a);
+        final boolean readMode = source.kind() == GameSource.Kind.PACKAGES
+                && source.mode == io.github.dezer04.b4s.pkg.GamePreparer.MODE_READ;
+        final int selected = GameCacheSetting.choice(a);
+        final String about = GameCacheSetting.about(a, readMode);
+        final LinearLayout row = row("Cache data game", GameCacheSetting.NAMES[selected], about);
+        row.setOnClickListener(v -> {
+            final Sheet s = new Sheet(a, "Cache data game", "Ukuran paling besar cache di memori internal aplikasi. Berlaku saat "
+                    + "game dimulai berikutnya. Ruang kosong sekarang: " + GameCacheSetting.size(a.getFilesDir().getUsableSpace())
+                    + " (1 GB selalu dibiarkan kosong).");
+            for (int i = 0; i < GameCacheSetting.NAMES.length; i++) {
+                final int pick = i;
+                s.option(GameCacheSetting.NAMES[i], i == selected, () -> {
+                    AppFiles.prefs(a).edit().putInt(GameCacheSetting.KEY, pick).apply();
+                    if (pick == 0 && !GameCacheSetting.gameRunning(a)) GameCacheSetting.delete(a); // else at the next start
+                    refresh();
+                    if (pick != selected) a.settingChangedNeedsRestart("Cache data game");
+                });
+            }
+            s.action("Tutup", null, false, false, null).show();
+        });
+        card.addView(row);
+        final long used = GameCacheSetting.used(a);
+        if (used > 0) {
+            card.addView(button("Hapus Cache Data Game", GameCacheSetting.size(used) + " di " + GameCacheSetting.dir(a)
+                    + ". Loading berikutnya kembali seperti tanpa cache.", Ui.DANGER, () ->
+                    new Sheet(a, "Hapus cache data game?", "Cache terisi lagi saat game dimainkan (kalau masih dinyalakan).")
+                            .action("Hapus", null, false, true, () -> {
+                                if (GameCacheSetting.gameRunning(a)) {
+                                    Toast.makeText(a, "Tutup game dulu, lalu hapus cache.", Toast.LENGTH_LONG).show();
+                                    return;
+                                }
+                                GameCacheSetting.delete(a);
+                                refresh();
+                            })
+                            .action("Batal", null, false, false, null).show()));
+        }
     }
 
     private void advancedRows() {
@@ -212,7 +260,7 @@ final class SettingsPage {
         row.setOnClickListener(v -> {
             final Sheet s = new Sheet(a, "Preset grafis", "Berlaku saat game dimulai berikutnya. Preset yang lebih ringan membuat "
                     + "battle lebih lancar dan HP lebih lambat panas, dengan efek grafis yang lebih sedikit.");
-            for (int i = 0; i < AppFiles.PRESET_NAMES.length; i++) {
+            for (int i : AppFiles.PRESET_ORDER) { // B4S, 2026-12-07: Tinggi (index 4) first, Kustom last
                 final int pick = i;
                 s.option(AppFiles.PRESET_NAMES[i] + (i == suggested ? " (disarankan untuk HP ini)" : ""), AppFiles.PRESET_ABOUT[i],
                         i == selected, () -> {
@@ -221,6 +269,54 @@ final class SettingsPage {
                             refresh();
                             if (pick != selected) a.settingChangedNeedsRestart("Preset grafis");
                         });
+            }
+            s.action("Tutup", null, false, false, null).show();
+        });
+        return row;
+    }
+
+    /**
+     * B4S, 2026-12-07 (agent SHADOW, docs/research/shadows-60fps-720p.md): "Bayangan", on by default. Off, no shadow map
+     * is drawn (fewer draws for the GPU command thread, the battle's limit, and less GPU work) and surfaces are lit.
+     * env.txt's B4S_SHADOWS wins over the saved one (phone tests), and the row says so.
+     */
+    private View shadowsToggle() {
+        final boolean on = AppFiles.shadowsChoice(a);
+        final int forced = AppFiles.shadowsFromEnv();
+        final String about = "Mati: game tidak menggambar bayangan sama sekali (permukaan tetap terang, tanpa tanah hitam). "
+                + "Battle lebih ringan untuk CPU dan GPU (sekitar 120 draw per frame lebih sedikit di Osaka)."
+                + (forced >= 0 ? "\nenv.txt (B4S_SHADOWS) memakai " + (forced == 1 ? "Aktif" : "Mati") + "." : "");
+        final View row = toggle("Bayangan", about, "shadows", on);
+        row.setOnClickListener(v -> {
+            AppFiles.prefs(a).edit().putBoolean("shadows", !on).apply();
+            a.refresh();
+            refresh();
+            a.settingChangedNeedsRestart("Bayangan");
+        });
+        return row;
+    }
+
+    /**
+     * B4S, 2026-12-07 (agent SHADOW, docs/research/shadows-60fps-720p.md): "Batas FPS" 30 / 60 (AppFiles.FPS_LIMITS),
+     * saved as "fps" 1 or 2 (AppFiles.fpsLimitChoice reads the older values). env.txt's B4S_FPS_LIMIT wins.
+     */
+    private View fpsLimitChoice() {
+        final int selected = AppFiles.fpsLimitChoice(a);
+        final int forced = AppFiles.fpsLimitFromEnv();
+        final StringBuilder about = new StringBuilder(AppFiles.FPS_LIMIT_ABOUT[selected]);
+        if (AppFiles.gameFps30(a)) about.append("\n\"Mode 30 fps bawaan game\" menyala: tetap 30.");
+        if (forced >= 0) about.append("\nenv.txt (B4S_FPS_LIMIT) memakai ").append(AppFiles.FPS_LIMIT_NAMES[forced]).append('.');
+        final LinearLayout row = row("Batas FPS", AppFiles.FPS_LIMIT_NAMES[selected], about.toString());
+        row.setOnClickListener(v -> {
+            final Sheet s = new Sheet(a, "Batas FPS", "Berlaku saat game dimulai berikutnya.");
+            for (int i = 0; i < AppFiles.FPS_LIMIT_NAMES.length; i++) {
+                final int pick = i;
+                s.option(AppFiles.FPS_LIMIT_NAMES[i], AppFiles.FPS_LIMIT_ABOUT[i], i == selected, () -> {
+                    AppFiles.prefs(a).edit().putInt("fps", pick == 0 ? AppFiles.FPS_SAVED_30 : AppFiles.FPS_SAVED_60).apply();
+                    a.refresh();
+                    refresh();
+                    if (pick != selected) a.settingChangedNeedsRestart("Batas FPS");
+                });
             }
             s.action("Tutup", null, false, false, null).show();
         });
