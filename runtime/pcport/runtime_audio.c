@@ -214,12 +214,48 @@ static void init_avrt_symbols(void) {
 }
 #endif
 
+#ifdef B4S_ANDROID
+void b4s_thread_placed(const char *name); /* b4s/thread_placement.c */
+#endif
+/* B4S, 2026-12-06 (docs/research/thread-budget.md): with B4S_AUDIO_LEAN=1 or B4S_THREAD_BUDGET=1 a feeder names
+ * itself bb:AudioFeed<port> (it inherited the name of the thread that opened the port, SDLThread: the thread
+ * tables mixed it with the game's main thread) and registers, so it gets the sound threads' nice value
+ * (B4S_AUDIO_NICE, -10) instead of -4. With B4S_AUDIO_LEAN=1 a feeder that found the device queue at its target
+ * sleeps B4S_AUDIO_FEED_MS (default 8) ms instead of 4: the device takes 960 frames every 20 ms and the target
+ * keeps two of those plus a period queued, so a wake every 8 ms still tops it up 2.5 times per pull (three
+ * feeders: ~750 wakes a second before, ~400 after). Below the target (the game late, a fresh start) it stays 4 ms.
+ * The samples are the same: only when the feeder moves them changes. */
+static int feeder_lean(void) {
+    static int lean=-1;
+    if (lean<0) { const char *e=getenv("B4S_AUDIO_LEAN"); lean=e && e[0]=='1'; }
+    return lean;
+}
 static void *feeder_main(void *arg) {
     Port *p=(Port *)arg;
 #ifdef _WIN32
     __try {
 #endif
     SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_TIME_CRITICAL);
+    const int lean=feeder_lean();
+    uint64_t full_sleep_ns=4*1000000u;
+    if (lean) {
+        const char *ms=getenv("B4S_AUDIO_FEED_MS");
+        long value=ms && *ms ? strtol(ms,NULL,10) : 8;
+        if (value<1) value=1;
+        if (value>15) value=15;
+        full_sleep_ns=(uint64_t)value*1000000u;
+    }
+#ifdef B4S_ANDROID
+    {
+        const char *budget=getenv("B4S_THREAD_BUDGET");
+        if (lean || (budget && budget[0]=='1')) {
+            char name[16];
+            snprintf(name,sizeof name,"bb:AudioFeed%d",(int)(p-ports));
+            pthread_setname_np(pthread_self(),name);
+            b4s_thread_placed(name);
+        }
+    }
+#endif
 #ifdef _WIN32
     init_avrt_symbols();
     const char *mmcss_status = "unavailable";
@@ -335,7 +371,8 @@ static void *feeder_main(void *arg) {
         pthread_mutex_unlock(&p->lock);
         if (stop) break;
         if (produced>0 && stream) SDL_PutAudioStreamData(stream,mix,produced*2*(int)sizeof(float));
-        compat_sleep_ns(4*1000000u);
+        /* B4S_AUDIO_LEAN: the longer sleep only once the queue reached its target (see feeder_lean). */
+        compat_sleep_ns(lean && stream && queued+produced>=target ? full_sleep_ns : 4*1000000u);
     }
 #ifdef _WIN32
     if (p->mmcss_handle && s_AvRevertMmThreadCharacteristics) {

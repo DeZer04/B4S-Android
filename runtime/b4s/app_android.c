@@ -26,6 +26,7 @@ void runtime_memory_reserve(void);                                  /* pcport/ru
 void runtime_pad_set_touch(uint32_t buttons, int lx, int ly, int rx, int ry); /* pcport/runtime_pad.c */
 void bbgpu_android_set_surface(void *native_window);                /* gpu/shim/window.cpp */
 int b4s_loader_main(int argc, char **argv);                         /* b4s/loader.c */
+void b4s_thread_budget_init(void);                                  /* b4s/thread_placement.c */
 
 #define TAG "B4S/app"
 
@@ -58,6 +59,9 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[]) {
     const char *device = getenv("B4S_DEVICE_INFO");
     if (device && *device) fprintf(stderr, "B4S: device: %s\n", device);
     __android_log_print(ANDROID_LOG_INFO, TAG, "starting the game (log: %s)", log && *log ? log : "logcat only");
+    /* B4S, 2026-12-06: B4S_THREAD_BUDGET sets the helper pools' sizes in the environment before the GPU starts
+     * (docs/research/thread-budget.md); its start line goes to the log. */
+    b4s_thread_budget_init();
     const int rc = b4s_loader_main(argc, argv);
     fprintf(stderr, "B4S: loader returned %d\n", rc);
     return rc;

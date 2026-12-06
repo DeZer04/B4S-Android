@@ -1,0 +1,305 @@
+# Thread budget and lean audio: fewer threads waiting for the four big cores (2026-12-06, agent THREADS, offline)
+
+**Question:** on the Poco X6 (Snapdragon 7s Gen 2: cpu4-7 Cortex-A78 at up to 2.4 GHz, cpu0-3 Cortex-A55 at 1.96 GHz)
+the battle's threads queue for the big cores. The `CPU contention` lines show 2.5-4.8 of the process's threads waiting
+runnable on average, and the GPU command thread waits for a CPU ~25 % of its busy time (8-9 ms a frame;
+gpu-thread-cost.md §1). Which threads must have the big cores, which can do with less, and how much does the sound
+thread (`AudioOutThread`, ~25 % of a core) really need?
+
+**Status:** built (libmain below, 0 warnings). The lean sound render is bit-exact on the host test. Nothing has run on
+the phone yet. Both switches are off by default.
+
+"Verified" = read in our code or a log; "inferred" = estimated, not checked to the end; "measured" = phone logs or the
+host test.
+
+## 1. Inventory: the threads in a battle
+
+The thread table is from `20261206-pr-kualitas` and `s19-head` (bench `threads.txt`: % of one core, share of it last
+seen on cpu4-7). The callers are from the 2026-12-02 profiles (`build/perf-app-20261202-*.data`). The current priority
+is verified in code: the app's native threads inherit nice -4 from SDLThread (SDL sets `THREAD_PRIORITY_DISPLAY`).
+
+| Thread (Linux name) | Created by | Role | CPU (battle) | On big cores | Priority / placement today | Budget role |
+|---|---|---|---|---|---|---|
+| `shadPS4:GpuComm` | renderer (`Liverpool::Process`) | PM4 decode + `Rasterizer::Draw`: **the limit** | 82-84 % | 98-100 % | -4; kept on cpu4-7 (only in the first seconds, see §2) | GPU path |
+| `bb:VkRecorder` | `Scheduler` (1 thread, `BB_VK_RECORD_THREADS`) | Vulkan recording + async submit | 55-58 % | 71-93 % | -4, kept on big | GPU path |
+| `SDLThread` (hook name `main`) | SDL | the game's main thread (update, submissions) | 45-52 % | 92 % | -4, kept on big | game main |
+| `AudioOutThread` | game | Ngs2 `SystemRender` (mix, ATRAC9, game effects) + `sceAudioOutOutput` | 24-26 % | 92-98 % | **-10** (`B4S_AUDIO_NICE`) | sound |
+| `JobThread` ×5 (4 busy) | game | the game's job system | 15 % each | 81-97 % | -4 | other named |
+| `bb:Copy0`, `bb:Copy1` | `BbCopy::Pool` (a quarter of the hardware threads its creating thread may use) | guest-to-host copies; fences and labels wait for them | 15-17 % each (PoolSmallCopies default) | 78-90 % | -4 | GPU path |
+| `bb:DrawPrep0-3` + `bb:DrawScan` | `DrawPreparation` (`BB_PREP_WORKERS`, default half the hardware threads = 4) | speculative draw preparation | 11-13 % each, scan ~0.6 % | 80-100 % | **SCHED_IDLE** (`BbThreads::MakeBackground`) | helpers |
+| `renderingSub` ×4 (2 busy), `rendering` | game | render workers, render thread | 8-11 % each; ~0.7 % | 82-99 % | -4; `rendering` kept on big | other named; `rendering` too |
+| `bb:Present`, `shadPS4:Present` | VideoOut driver | swap/present, vblank | ~1.5-2 %, ~0.5 % | | -4 | GPU path |
+| `bb:GpuSignals`, `shadPS4:GpuSche` | rasterizer, scheduler | GPU completion → label writes; priority pending ops | small | | -4 | GPU path |
+| `sSound::UpdateThread` | game | sound logic, VoiceControl | 1-1.5 % | | -10 | sound |
+| 3 AudioOut feeders (named **`SDLThread`**: inherited) | `runtime_audio.c` (`pthread_create` per port 0, 1, 8) | ring → SDL stream, every 4 ms | ~0.75 % each (~750 wakes/s together) | | -4 (SDL's TIME_CRITICAL does nothing on Android) | sound once named `bb:AudioFeed<port>` |
+| `AudioTrack`, `SDLAudioP15` | Android, SDL | AAudio callback, SDL device thread | 1.4-1.5 %, 0.3 % | 12-44 % | system | unnamed |
+| `PtrUpdateThread`, `CollisionMoveThread`, `SubThread`, `MtThread`, `CommandCacheUpdateThread`, `update GLSL/GLSS/REC` | game | gameplay side threads | 0.1-0.8 % | | -4 | other named |
+| `Resource Loader`, `readAsyncThread` ×3, `decodeProc` ×3, `sSound::LoadThread`, `uMovie soundDecodeThread` | game (PS4 priorities 679-700: as high as the job threads) | loading, streaming, decoding | bursts (decodeProc 11 % each during movies) | | -4 | other named (left alone on purpose) |
+| `DelayJobThread` ×6, `Storage access thread`, `Trophy register context thread` | game (DelayJob at PS4 priority 730: the game's lowest) | deferred jobs, save data, trophies | ~0 | | -4 | background |
+| `shadPS4:PipelineCacheIO`, `bb:Warmup0`, `bb:kernel_service`, `bb:Uffd` (opt-in), `AvDecoder`, `bb:FrameGap`, `bbFreeCheck`, `B4S:recomp` reporter | renderer, runtime | file I/O, start-up warm-up, services, watchdogs | ~0 in battle | | -4 | PipelineCacheIO, bbFreeCheck, B4S:recomp: background; the rest other named (warm-up would only take longer on slow cores) |
+| `b4s:perf`, `b4s:headroom` (opt-in) | `perf_android.c`, `mem_pressure.c` | 1 Hz monitor (stats every 5 s), memory headroom | ~0.1 % | | -4; headroom at nice 19 on the little cores | background (by name) |
+| `RenderThread`, `io.github.dezer04.b4s:game`, `Thread-N`, `binder:*` | Java/Android | UI, input, binder | 1-5 % | | system | unnamed |
+
+**Sum on the big cores (inferred):** the threads at -4 or above want ~3.4 cores: GpuComm 0.84, recorder 0.58, main
+0.52, sound 0.26, copies 0.34, jobs 0.6 and render subs 0.22. The SCHED_IDLE helpers add 0.48, and system work
+(surfaceflinger, composer, audio HAL) about 0.6 more. The sysstat summary of `s19-head` shows the big cores 3.73 busy
+of 4 in the fast intervals, and the little cores 3.34 busy too.
+
+## 2. What the logs say about placement and priority (verified)
+
+- **HyperOS refuses `sched_setaffinity` to the app a few seconds after start (EPERM).**
+  - Every 12-06 log shows the same sequence: `'shadPS4:GpuComm' kept on the big cores` and `'bb:VkRecorder' kept`
+    in the first seconds, then from `'main'` on (~8 s in, after the 6 s warm-up) every placement gets `Operation not
+    permitted`. The owner's session `owner-2037` was refused from the first call.
+  - `setpriority` keeps working all session (the sound threads get their nice -10 later), so this is not SELinux. It
+    is a vendor check on affinity only (inferred: HyperOS game management).
+  - **So nDraw's little-core helpers (`B4S_NDRAW_PREP_CORES=little`) do not take effect on the X6.** In the mesh runs
+    (`d20-mesh1/2`, `q19-mesh`) the log says "helpers on the slowest cores", yet the thread table puts `bb:DrawPrep*`
+    on the big cores 83-100 % of the time. `DrawPreparation::PlaceHelper` ignores the return value of
+    `sched_setaffinity`. That file is nDraw's: reported here, not changed.
+  - Any plan that pins threads therefore works only on phones that allow it. On the X6, the nice values and the pool
+    sizes are what take effect.
+- **The waiting count includes threads that are meant to wait.** The top waiters in many `CPU contention` lines are
+  the four `bb:DrawPrep` workers (12 % each). They are SCHED_IDLE: they run in the big cores' gaps and are preempted at
+  once by any normal thread. About 0.5 of the 2.5-4.8 waiting threads is that. The new role split (§4) separates them.
+- **`B4S_CRIT_NICE=-10` (q19-nice, s19-nice: 26.3 vs 26.2-26.1 fps) raised everything on the frame path at once.** It
+  covered the GPU command thread, the recorder, main, rendering, the job threads, the copies and the draw preparation.
+  Their order relative to each other stayed the same. This round gives them different priorities instead (§3).
+- **The copy pool's size depends on which thread creates it.** `BbThreads::Available()` reads the affinity of the
+  creating thread. With 8 CPUs it gives 2 threads; created from a thread pinned to cpu4-7 it would give 1. The budget
+  sets the size explicitly.
+- **The AudioOut feeders inherited the name `SDLThread`.** The thread tables mixed them with the game's main thread
+  (three extra `SDLThread` rows at ~0.33 % in the profiles). With either switch on they are named `bb:AudioFeed<port>`.
+- **Side fix:** the contention monitor read each thread's name only once, when it first saw the thread. A new thread
+  first carries the name it inherited (`SDLThread`, `Thread-6`) until it names itself. Names are now read again every
+  window.
+
+## 3. The plan: `B4S_THREAD_BUDGET=1` (default off; `runtime/b4s/thread_placement.c`)
+
+**Roles.** Every thread that names itself through `b4s_thread_placed()` gets a role from its name. The role is kept with
+its tid, whether the budget is on or not.
+
+| Role | Default names (`*` = prefix) | Budget action |
+|---|---|---|
+| GPU path | `shadPS4:GpuComm`, `bb:VkRecorder*`, `bb:Copy*`, `bb:Present`, `shadPS4:Present`, `bb:GpuSignals`, `shadPS4:GpuSche`, `bb:TexBind`, `bb:DrawRec` (`B4S_BUDGET_GPU` replaces the list) | nice `B4S_BUDGET_NICE_GPU` (default **-8**, Android's URGENT_DISPLAY); kept on the fast cores like `B4S_BIG_THREADS` (EPERM on the X6 after the start) |
+| game main | `main` (the hook name of SDLThread) | nice `B4S_BUDGET_NICE_MAIN` (default 0: unchanged); on the fast cores as before |
+| sound | `B4S_AUDIO_THREADS` (AudioOutThread, sSound::Update*) + `bb:AudioFeed*` | unchanged: `B4S_AUDIO_NICE` (-10), now also for the named feeders |
+| helpers | `bb:DrawPrep*`, `bb:DrawScan` | policy unchanged (SCHED_IDLE); fewer of them when tight |
+| background | `DelayJobThread`, `Trophy registe*`, `Storage access*`, `shadPS4:Pipelin*`, `bbFreeCheck`, `bb:pgo`, `B4S:recomp`, `b4s:perf`, `b4s:headroom`, `bb:TuTrace` (`B4S_BUDGET_BG`) | nice `B4S_BUDGET_NICE_BG` (default 10); asked onto the slow cores |
+| other named | everything else that names itself (jobs, render subs, loaders, ...) | unchanged |
+| unnamed | Java, binder, Android's and SDL's audio threads | unchanged |
+
+**The cores.** Read at start from `cpuinfo_max_freq`, with no device list:
+- fast cores: within 85 % of the fastest, as `B4S_BIG_THREADS` uses;
+- slow cores: the slowest cluster.
+
+The plan is **tight** when all three hold:
+- there are 4 fast cores or fewer;
+- the slowest cluster runs at `B4S_BUDGET_SLOW_MHZ` (default 2200) MHz or less, i.e. efficiency-class cores;
+- there are slow cores at all.
+
+Examples:
+- **X6:** 4 fast cores at 2.4 GHz and 4 slow ones at 1.96 GHz: tight.
+- **X7 Pro:** 1 + 3 fast cores and 4 slow ones at 2.1 GHz: tight.
+- **8 Elite:** 2 fast cores, and its second cluster runs at 3.5 GHz: not tight.
+- **Single-cluster phones:** not tight.
+
+**Pools when tight.** These are written into the environment from `SDL_main` before the GPU starts, only when the
+pool's own variable is unset. A negative value keeps the pool's default.
+- `BB_PREP_WORKERS` = `B4S_BUDGET_PREP`, default **2** (today 4). The workers are SCHED_IDLE and only soak the big
+  cores' gaps. With ~0.8 big core idle on average, two can take most of them. There are half as many speculative
+  threads to preempt, and the involuntary switches that land on the frame threads drop too (inferred). The risk is
+  that more draws find their prepared state not ready: the arms check that.
+- `BB_COPY_THREADS` = `B4S_BUDGET_COPY`, default fast/2 within 1..2 (**2** on the X6, as today). The value is now set
+  explicitly and no longer depends on the creating thread.
+- The nDraw files are not changed. The worker count goes through the existing `BB_PREP_WORKERS` variable that
+  `vk_draw_prep.cpp` already reads.
+
+**Why the GPU path goes above the game's threads.** The battle is bound by the GPU command thread: it uses 16-19 µs a
+draw and is idle only 2-7 % of the time in the fast intervals. The main thread waits on its labels (asleep since
+B4S_LABEL_SLEEP), and the copies and the recorder gate its fences. The job and render-sub threads feed main, not
+the GPU command thread. Main stays at -4 by default so that main and its job threads keep the same order as before.
+Raising main as well is an arm (`B4S_BUDGET_NICE_MAIN=-8`).
+
+**Log lines:**
+- at start: `thread budget (B4S_THREAD_BUDGET=1): 8 cores, fast 4 (cpus 4-7, 2400 MHz), slow 4 (cpus 0-3, 1958 MHz):
+  tight ...; GPU path (...) at nice -8 ...; helpers ... BB_PREP_WORKERS=2, guest copies BB_COPY_THREADS=2; background
+  ...`;
+- one line per thread re-prioritised: `'shadPS4:GpuComm' at nice -8 (thread budget: GPU path)`;
+- 20 s later: `thread budget applied: nice -8 on N GPU-path threads, 10 on M background threads (k refused);
+  fast-core placement a kept, b refused ...; slow cores for background c, refused d: Operation not permitted; ...`.
+
+With the budget off, one line gives the cores: `thread budget off (...); 8 cores: fast 4 ..., slow 4 ...`.
+
+## 4. The `CPU contention` line, split by role (`runtime/b4s/mem_pressure.c`, budget or not)
+
+The line now ends with each role's cores waiting runnable / running, and the wait as a share of its busy time (running
++ waiting):
+
+```
+CPU contention (5.0 s): threads waiting runnable for a CPU 2.84 on average (...): SDLThread 25%, ...; context switches ...;
+  CPUs busy n/a (...); by role, cores waiting/running (wait share of busy): GPU path 0.52/1.62 (24%), game main 0.25/0.50 (33%),
+  other named 0.95/0.85 (53%), sound 0.18/0.26 (41%), helpers 0.48/0.47 (51%), background 0.00/0.01 (2%), unnamed 0.10/0.25 (29%)
+```
+
+(The numbers above are illustrative, not measured.) **GPU path's share is the number the budget must lower.** It
+should be around today's ~25 % (gpu-thread-cost.md §1) with the budget off. The helpers' share may rise and does not
+matter: they are idle-priority by design.
+
+## 5. Sound: what AudioOutThread spends its quarter core on, and `B4S_AUDIO_LEAN=1`
+
+**Profile (measured, `perf-app-20261202-gpuprof.data`, DWARF call graphs, 4,203 AudioOutThread samples in 20 s = 21 %
+of a core).** The game's effect callbacks still ran under FEX in this profile. Self time:
+
+| What | Share of AudioOutThread | Notes |
+|---|---|---|
+| `__memset_aarch64` | 15.3 % | callers: the render's input clears (`v->in`, every playing voice), the output clears before each voice runs, the effect's unused-channel clears (8 unrolled sites); about half without a caller in the unwind |
+| `__memcpy_aarch64_simd` | 10.4 % | ~46 %: the submixer/mastering `in → out` copy (8 channels × 1 KiB each) |
+| LibAtrac9 (`RunImdct`, `ReadHuffmanValue`, `UnpackFrame`, `DequantizeSpectra`, `PeekInt`, `Decode`, ...) | ~14-16 % | includes `InitHuffmanCodebook`/`CreateGradient`: `InitDecoder` regenerates the library's global tables for every new decoder (each stream block) |
+| the mix loops (`libmain+a3e3d8`, `a3f740`, ...: sampler interpolation, sends) | ~15-20 % | |
+| game effect code (FEX JIT `unknown[...]`, `b4s_guest_call`) | ~6-10 % | native since the recompiled module |
+| `clock_gettime`, `pthread_mutex_lock`, `__aarch64_ldadd4_rel` | ~3.4 % | registry lock on every VoiceControl/GetState/GetStateFlags; effect callbacks call those too |
+| the three feeders (`SDLThread` rows) | 3 × ~0.75 % of a core | 750 wakes/s |
+
+`B4S_NGS2_STATS` (2026-12-02) gave the same picture: render 300-390 ms/s, with game effects 79-98, ATRAC9 27-55 and the
+rest (mixing) 198-241. In battle 89-92 voices of 861 were playing, at 187 renders/s.
+
+**Not found:** no busy wait. `sceAudioOutOutput` sleeps on an absolute clock outside the port lock, and NGS2 logging is
+off unless `B4S_NGS2_LOG`. The resampling is linear interpolation: cheap per sample. The cost was in the memory work
+around it.
+
+**`B4S_AUDIO_LEAN=1` (default off; `runtime/pcport/runtime_ngs2_graph.c`, `runtime_audio.c`). Every change keeps the
+output bit for bit:**
+1. **Submix/mastering: buffers swapped instead of cleared and copied.** `out = in` is a pointer swap. The render
+   already cleared the voice's input before the sends; the old output becomes the next render's input and is cleared
+   then. The effect still gets its unused channels cleared.
+2. **Samplers' input buffers are no longer cleared.** No code reads them.
+3. **A PCM sampler's output is cleared only where it wrote nothing.** The sampler now returns how many frames it wrote,
+   and only the tail and the channels it did not write are cleared. ATRAC9 voices keep the clear before decoding: their
+   channel count can change mid-render.
+4. **PCM16 at exactly the system rate converts whole runs.** With step 1.0 from a whole position the interpolation
+   weight is 0. `a/32768·(1−0) + b/32768·0` equals `a/32768` exactly, a zero's sign included, with or without a fused
+   multiply-add. So the samples up to the block's end convert in a run. `position` and `consumed` add up exactly below
+   2^53; `consumed` goes one frame at a time when it carries a fraction from an earlier pitch.
+5. **The render walks the voices that may be playing,** instead of reading all ~860 voices (~9 KiB apart) every
+   render. A bit per voice is set at the three places a voice starts (Play, Resume, the autoplay A/B switch) and
+   cleared when a lean render finds the voice stopped. A voice that is not playing keeps its last `level`: that value
+   is read only when the voice is a patch target, which is never run and never a source. The order (rack, voice) is
+   the same.
+6. **Handle checks without the registry lock.** The registry only grows, and its count is now published with a
+   release store. This covers every VoiceControl/GetState/GetStateFlags and the effect callbacks' calls.
+7. **The start-time twin search walks the playing voices only.** It is Razz's pairing of mono voices started within
+   50 ms, which scanned the whole rack per start. The first match in voice order is the same one.
+8. **Feeders:** named `bb:AudioFeed<port>`, at the sound threads' nice. A feeder that found the device queue at its
+   target sleeps `B4S_AUDIO_FEED_MS` (default 8) ms instead of 4. The device pulls 960 frames every 20 ms, and the
+   target keeps two pulls plus a period queued. Below target it stays at 4 ms. The samples are the same; only when
+   they move changes. **This is the one change that is not bit-identical in timing:** queue levels move. The stats
+   line `queue below a device pull` (BB_AUDIO_STATS=1) watches it.
+
+**Test (measured on rn4qsla, x86-64 clang -O3):**
+- `tools/bench/ngs2_lean_test.sh` runs a scripted 6,000-render session twice and compares an FNV hash of every render
+  buffer and, every 16 renders, every voice's GetState and flags.
+- The session uses the game's graph: 3 sampler racks of 287 voices, submixers with effect callbacks that start and
+  stop voices from inside the render, a wet rack, and two mastering voices into 2 and 8 channels. The voices play PCM16
+  stereo and mono at the system rate and pitched, float at 44.1 kHz, one-shots ending mid-render, repeats, and a
+  streaming voice running dry. The script also uses pauses and resumes, pitch changes, re-patching, channel-count
+  changes and matrix sends.
+- Result: `SAME: the lean render is bit-exact (2b71259cdf5049c6)`.
+- Mutation check: breaking the tail clear, or the Resume bit, makes the hashes differ.
+- Time per render on a battle-like mix (60 of 861 voices playing, two effect submixes, no ATRAC9): **101.5 µs → 59.7 µs
+  (−41 %)**.
+
+**Expected on the phone (inferred):**
+- **AudioOutThread:** −3 to −6 points of a core, from ~24-26 % to ~19-22 %. Memset and memcpy were 26 % of it, the
+  registry locks and the voice walk a few % more. ATRAC9 decoding and the game's effects stay.
+- **Feeders:** about −1 point of a core and ~350 fewer wakes a second.
+- **Not done:** ATRAC9 decoding (LibAtrac9 is upstream code, read-only here). Its per-decoder rebuild of the global
+  tables is a candidate for a later round with a vendored copy.
+
+## 6. Expected effect of the budget (inferred)
+
+- **GPU path wait share** (§4): from ~25 % toward ~10-15 % in battle.
+  - At nice -8 against -4 a GPU-path thread outweighs a job thread 2.4 to 1, and preempts it on wake-up.
+  - If the GPU command thread loses half of its 8-9 ms a frame of runnable waiting, the CPU-bound fast intervals gain
+    up to ~10 % (27-28 → ~30 fps, against the 30 fps cap).
+  - The waiting moves to the job and render-sub threads. If main then waits on its jobs, the gain shrinks: the arms
+    decide.
+- **Fewer helpers:** two draw-preparation threads instead of four, so fewer runnable threads and preemptions. Watch
+  `Draw preparation: N used, M not`: if the "not" share rises by more than ~5 points the default goes back to 3.
+- **On the X6 the core placement mostly cannot apply** (EPERM). The plan's effect there is the nice values plus the
+  pool sizes. On phones that allow affinity, the GPU path and main stay on the fast cores and the background threads
+  move to the slow ones.
+- **Risks:**
+  - The main thread on a little core, if the scheduler moves it while the GPU path holds the big ones. The arm with
+    main at -8 covers that.
+  - Starved loaders: not touched (they stay at -4).
+  - A warm-up that takes longer: not touched either.
+
+## 7. Phone arms
+
+The APK must carry this libmain: copy `build/threads/libmain.so` to `build/app-native/jniLibs/arm64-v8a/libmain.so`,
+then run `tools\app\build_apk.ps1 -Mode apk`.
+
+Before each run, check that the focused app is ours or none. The bench force-stops the game at the end. Each arm also
+takes `B4S_PRESET=kualitas BB_FRAME_STATS=1 B4S_GPU_STATS=1`. Run the order twice (thermal drift; compare in cycles per
+draw).
+
+```
+b() { SERIAL=<ip:port> COOL=40 SYSSTAT=1 bash tools/phone/battle_bench.sh "$@"; }
+K="B4S_PRESET=kualitas BB_FRAME_STATS=1 B4S_GPU_STATS=1"
+b tb-base    120 $K
+b tb-budget  120 $K B4S_THREAD_BUDGET=1
+b tb-lean    120 $K B4S_AUDIO_LEAN=1 BB_AUDIO_STATS=1
+b tb-both    120 $K B4S_THREAD_BUDGET=1 B4S_AUDIO_LEAN=1 BB_AUDIO_STATS=1
+b tb-base2   120 $K
+b tb-both2   120 $K B4S_THREAD_BUDGET=1 B4S_AUDIO_LEAN=1 BB_AUDIO_STATS=1
+# what the budget's parts do:
+b tb-tiers   120 $K B4S_THREAD_BUDGET=1 B4S_BUDGET_PREP=-1 B4S_BUDGET_COPY=-1   # nice values only, pools as today
+b tb-pools   120 $K B4S_THREAD_BUDGET=1 B4S_BUDGET_NICE_GPU=0 B4S_BUDGET_NICE_BG=0  # pools only
+b tb-main    120 $K B4S_THREAD_BUDGET=1 B4S_BUDGET_NICE_MAIN=-8
+b tb-prep3   120 $K B4S_THREAD_BUDGET=1 B4S_BUDGET_PREP=3
+# with DECODE's early preparation (its workers then adapt 1-2 lanes per buffer):
+b tb-early   120 $K B4S_PM4_PREP_EARLY=1
+b tb-earlybg 120 $K B4S_PM4_PREP_EARLY=1 B4S_THREAD_BUDGET=1
+```
+
+**What to read:**
+- `game.log`:
+  - the `thread budget` lines: the plan, the per-thread nice lines, and the "applied" line with what was refused;
+  - `CPU contention ... by role`: the GPU path's wait share against tb-base;
+  - `Frame stats`: µs/draw, the GPU thread's idle %, the "blocked: copy threads" %;
+  - `PM4 draws`: the GPU thread's ms/frame "waiting runnable for one" (DECODE's schedstat field) and the prepared
+    state's reasons ("worker not there yet");
+  - `Draw preparation: N used, M not`.
+- `threads.txt`:
+  - `AudioOutThread` % (lean: expect ~19-22 % against ~24-26 %);
+  - the `bb:AudioFeed*` rows;
+  - `bb:DrawPrep*`: two rows with the budget.
+- Lean arms, `Audio stats port N`: underruns and `queue below a device pull` no higher than in tb-base.
+- **Listening (owner):** a lean session with sound on, covering title movie, menu, battle music, voices and hits.
+  The output is bit-identical by test; this checks the feeder timing and anything the host test cannot cover (ATRAC9
+  streams).
+
+**Keep a switch when:**
+- the budget: its arms give a lower GPU path wait share and a fps or µs/draw gain in both rounds, with no new stalls;
+- lean: AudioOutThread drops with the same audio stats and nothing audible.
+
+The defaults change only after a longer play session (performance-plan.md rules).
+
+## 8. Files and build
+
+- `runtime/b4s/thread_placement.c`:
+  - roles (`b4s_thread_role`), the budget (`b4s_thread_budget_init`, `budget_apply`, `budget_report`);
+  - the sound nice for the named feeders.
+- `runtime/b4s/app_android.c`: `b4s_thread_budget_init()` before the loader. The adb binaries decide at their first
+  named thread.
+- `runtime/b4s/mem_pressure.c`: the role split in `CPU contention`, and names read again each window.
+- `runtime/pcport/runtime_ngs2_graph.c`: `B4S_AUDIO_LEAN` render, active-voice bits, lock-free handle checks.
+- `runtime/pcport/runtime_audio.c`: feeder names, `B4S_AUDIO_FEED_MS`.
+- `tools/bench/ngs2_lean_test.c`, `.sh`: the bit-exact test and timing.
+- Build: rn4qsla, agent `threads` (`~/ag/threads`; base 8f9b75d; merge script
+  `C:/Users/user/b4sps4_merge_build_threads.sh`, the template with the name `threads`).
+  - libmain sha256 `b6542e7dd7efaebe90fee48abc3a353e243c6bd178074214c31b9bbccd35f18f`, md5
+    `740133591b7cf4799cf9bbb3b80862a1`, 0 warnings.
+  - Copied to `build/threads/libmain.so`. It is built from the shared tree, so it includes the other agents' applied
+    changes as of 23:12.

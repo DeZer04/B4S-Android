@@ -25,13 +25,17 @@
  *    (B4S_PLACE_RECHECK=0 turns that off),
  *  - logged with the cpuset, its CPUs and the error, once per change.
  * B4S_UCLAMP_MIN=<0..1024> (experiment, default off) also asks a minimum utilisation clamp for the
- * listed threads (sched_setattr); Android kernels refuse it to apps (EPERM), the log says so. */
+ * listed threads (sched_setattr); Android kernels refuse it to apps (EPERM), the log says so.
+ *
+ * B4S, 2026-12-06: thread roles for the "CPU contention" line, and B4S_THREAD_BUDGET (below, before
+ * b4s_thread_placed; docs/research/thread-budget.md). */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
 #include <errno.h>
 #include <pthread.h>
 #include <sched.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
@@ -249,21 +253,256 @@ static void place(int index) {
 
 void b4s_perf_thread(int32_t tid); /* b4s/perf_android.c: the ADPF hint session's threads */
 
+/* ---- B4S, 2026-12-06: thread roles and the thread budget (docs/research/thread-budget.md) ----------------------
+ *
+ * Every thread that names itself through b4s_thread_placed() gets a role from its name, kept with its tid, so the
+ * "CPU contention" line (b4s/mem_pressure.c, b4s_thread_role) splits the run-queue waits by role, budget or not:
+ *  - GPU path (B4S_BUDGET_GPU): the GPU command processor, the Vulkan recorder, the guest-copy threads (fences and
+ *    labels wait for their copies), the presenter's two threads, the GPU signal and pending-op threads (they write
+ *    the labels the game waits on), the optional texture-bind and draw-record helpers;
+ *  - game main: the game's main thread ("main", b4s/loader.c; Linux calls it SDLThread);
+ *  - sound: B4S_AUDIO_THREADS (AudioOutThread, sSound::Update*) and the AudioOut feeders once they are named
+ *    (bb:AudioFeed<port>: B4S_AUDIO_LEAN=1 or B4S_THREAD_BUDGET=1, pcport/runtime_audio.c);
+ *  - helpers: the draw-preparation workers and their scanner (speculative, SCHED_IDLE: vk_draw_prep.cpp);
+ *  - background (B4S_BUDGET_BG): threads nothing waits on per frame;
+ *  - other named: every other thread that names itself (the game's JobThread, renderingSub, loaders, ...; host
+ *    threads such as bb:Uffd). Threads that never call it (Java, binder, Android's audio, the feeders unnamed) are
+ *    "unnamed" (looked up by their Linux name in the lists above, else unnamed).
+ *
+ * B4S_THREAD_BUDGET=1 (default off) acts on the roles, sized from the cores read at start (cpuinfo_max_freq; fast:
+ * within 85 % of the fastest, as above; slow: the slowest cluster):
+ *  - GPU path at nice B4S_BUDGET_NICE_GPU (default -8, Android's URGENT_DISPLAY; the app's threads inherit -4,
+ *    SDLThread's THREAD_PRIORITY_DISPLAY), and kept on the fast cores like B4S_BIG_THREADS;
+ *  - game main at nice B4S_BUDGET_NICE_MAIN (default 0: unchanged), on the fast cores as before;
+ *  - background at nice B4S_BUDGET_NICE_BG (default 10), asked onto the slow cores;
+ *  - with 4 fast cores or fewer next to efficiency-class slow cores ("tight": the slowest cluster at most
+ *    B4S_BUDGET_SLOW_MHZ, default 2200, MHz: Cortex-A55/A510/A520-class; the 8 Elite's 3.5 GHz second cluster is
+ *    not), the pools' sizes unless their own variables are set: BB_PREP_WORKERS =
+ *    B4S_BUDGET_PREP (default 2; the pool's own default is half the hardware threads, 4 on 8 cores) and
+ *    BB_COPY_THREADS = B4S_BUDGET_COPY (default fast/2, at least 1, at most 2; the pool's own is a quarter of the
+ *    hardware threads its creating thread may run on). They are set in the environment before the GPU starts
+ *    (b4s_thread_budget_init from SDL_main); a negative value leaves the pool's default.
+ * The game's other threads, the sound threads (B4S_AUDIO_NICE as before) and the helpers' policy are left alone.
+ * One "thread budget" line at start gives the plan, one 20 s later what was applied and what the system refused
+ * (HyperOS answers sched_setaffinity with EPERM a few seconds after the start: on the Poco X6 the nice values and
+ * the pool sizes take effect, the core placement mostly not). */
+enum { ROLE_UNNAMED, ROLE_GPU, ROLE_MAIN, ROLE_SOUND, ROLE_HELPER, ROLE_BACKGROUND, ROLE_OTHER, ROLE_COUNT };
+static const char *const role_names[ROLE_COUNT] = {"unnamed", "GPU path", "game main", "sound",
+                                                   "helpers", "background", "other named"};
+#define GPU_ROLE "shadPS4:GpuComm,bb:VkRecorder*,bb:Copy*,bb:Present,shadPS4:Present,bb:GpuSignals,shadPS4:GpuSche," \
+                 "bb:TexBind,bb:DrawRec"
+#define HELPER_ROLE "bb:DrawPrep*,bb:DrawScan"
+#define BACKGROUND_ROLE "DelayJobThread,Trophy registe*,Storage access*,shadPS4:Pipelin*,bbFreeCheck,bb:pgo,B4S:recomp," \
+                        "b4s:perf,b4s:headroom,bb:TuTrace"
+#define FEEDER_ROLE "bb:AudioFeed*"
+
+static pthread_once_t roles_once = PTHREAD_ONCE_INIT;
+static char audio_list[256], gpu_list[384], bg_list[384];
+static int nice_audio;
+static void roles_init(void) {
+    const char *env = getenv("B4S_AUDIO_THREADS");
+    snprintf(audio_list, sizeof audio_list, "%s", env ? env : "AudioOutThread,sSound::Update*");
+    const char *n = getenv("B4S_AUDIO_NICE");
+    nice_audio = n ? atoi(n) : -10;
+    if (!strcmp(audio_list, "none")) nice_audio = 0;
+    env = getenv("B4S_BUDGET_GPU");
+    snprintf(gpu_list, sizeof gpu_list, "%s", env && *env ? env : GPU_ROLE);
+    env = getenv("B4S_BUDGET_BG");
+    snprintf(bg_list, sizeof bg_list, "%s", env && *env ? env : BACKGROUND_ROLE);
+}
+
+/* A role from a thread's name (b4s_thread_placed's name, or its Linux name for threads never registered). */
+static int role_by_name(const char *name, int registered) {
+    pthread_once(&roles_once, roles_init);
+    if (!name || !*name) return ROLE_UNNAMED;
+    if (registered && !strcmp(name, "main")) return ROLE_MAIN;
+    if (listed_in(gpu_list, name)) return ROLE_GPU;
+    if (listed_in(audio_list, name) || listed_in(FEEDER_ROLE, name)) return ROLE_SOUND;
+    if (listed_in(HELPER_ROLE, name)) return ROLE_HELPER;
+    if (listed_in(bg_list, name)) return ROLE_BACKGROUND;
+    return registered ? ROLE_OTHER : ROLE_UNNAMED;
+}
+
+/* tid -> role of every thread that registered (a slot is reused when full: tids of ended threads stay a while). */
+#define MAX_ROLES 512
+static struct {
+    pid_t tid;
+    unsigned char role;
+} roles[MAX_ROLES];
+static int role_entries, role_next;
+static pthread_mutex_t role_lock = PTHREAD_MUTEX_INITIALIZER;
+static void remember_role(pid_t tid, int role) {
+    pthread_mutex_lock(&role_lock);
+    int i = 0;
+    while (i < role_entries && roles[i].tid != tid) ++i;
+    if (i == role_entries) {
+        if (role_entries < MAX_ROLES) ++role_entries;
+        else i = role_next++ % MAX_ROLES;
+    }
+    roles[i].tid = tid;
+    roles[i].role = (unsigned char)role;
+    pthread_mutex_unlock(&role_lock);
+}
+
+/* b4s/mem_pressure.c: the role of a thread of this process (its tid, its Linux name for the unregistered). */
+int b4s_thread_role(int tid, const char *comm) {
+    int role = -1;
+    pthread_mutex_lock(&role_lock);
+    for (int i = 0; i < role_entries; ++i)
+        if (roles[i].tid == tid) role = roles[i].role;
+    pthread_mutex_unlock(&role_lock);
+    return role >= 0 ? role : role_by_name(comm, 0);
+}
+const char *b4s_thread_role_name(int role) { return role >= 0 && role < ROLE_COUNT ? role_names[role] : "?"; }
+int b4s_thread_role_count(void) { return ROLE_COUNT; }
+
+/* The budget. */
+static pthread_once_t budget_once = PTHREAD_ONCE_INIT;
+static int budget_on, budget_tight, cpu_total, fast_count, slow_count;
+static int nice_gpu = -8, nice_main = 0, nice_bg = 10;
+static long fast_khz, slow_khz;
+static cpu_set_t fast_set, slow_set;
+static char prep_text[64], copy_text[64];
+static _Atomic int applied_nice[ROLE_COUNT], refused_nice, slow_ok, slow_refused, slow_error;
+
+static int env_int(const char *name, int fallback) {
+    const char *v = getenv(name);
+    return v && *v ? atoi(v) : fallback;
+}
+
+/* A pool's size for the tight plan: its own variable wins; else the budget's value goes into the environment. */
+static void pool_default(const char *var, const char *budget_var, int fallback, char *text, size_t size) {
+    const char *own = getenv(var);
+    if (own && *own) {
+        snprintf(text, size, "%s=%s (set)", var, own);
+        return;
+    }
+    const int value = env_int(budget_var, fallback);
+    if (value < 0) {
+        snprintf(text, size, "%s: the pool's default", var);
+        return;
+    }
+    char buf[16];
+    snprintf(buf, sizeof buf, "%d", value);
+    setenv(var, buf, 0);
+    snprintf(text, size, "%s=%d", var, value);
+}
+
+static void budget_init(void) {
+    pthread_once(&roles_once, roles_init);
+    const char *on = getenv("B4S_THREAD_BUDGET");
+    budget_on = on && on[0] == '1';
+    nice_gpu = env_int("B4S_BUDGET_NICE_GPU", -8);
+    nice_main = env_int("B4S_BUDGET_NICE_MAIN", 0);
+    nice_bg = env_int("B4S_BUDGET_NICE_BG", 10);
+    /* The cores, as init() reads them; the slow ones are the slowest cluster. */
+    cpu_total = (int)sysconf(_SC_NPROCESSORS_CONF);
+    long top = 0, low = 0;
+    for (int c = 0; c < cpu_total && c < CPU_SETSIZE; ++c) {
+        const long khz = max_freq(c);
+        if (khz > top) top = khz;
+        if (khz && (!low || khz < low)) low = khz;
+    }
+    CPU_ZERO(&fast_set);
+    CPU_ZERO(&slow_set);
+    for (int c = 0; top && c < cpu_total && c < CPU_SETSIZE; ++c) {
+        const long khz = max_freq(c);
+        if (khz * 100 >= top * 85) {
+            CPU_SET(c, &fast_set);
+            ++fast_count;
+        } else if (khz == low) {
+            CPU_SET(c, &slow_set);
+            ++slow_count;
+        }
+    }
+    fast_khz = top;
+    slow_khz = slow_count ? low : 0;
+    const long slow_limit_khz = (long)env_int("B4S_BUDGET_SLOW_MHZ", 2200) * 1000;
+    budget_tight = fast_count > 0 && fast_count <= 4 && slow_count > 0 && slow_khz <= slow_limit_khz;
+    char fast_text[64], slow_text[64];
+    format_cpus(&fast_set, fast_text, sizeof fast_text);
+    format_cpus(&slow_set, slow_text, sizeof slow_text);
+    if (!budget_on) {
+        LOG_INFO("threads", "thread budget off (B4S_THREAD_BUDGET=1: docs/research/thread-budget.md); %d cores: fast %d "
+                 "(cpus %s, %ld MHz), slow %d (cpus %s, %ld MHz)",
+                 cpu_total, fast_count, fast_text, fast_khz / 1000, slow_count, slow_text, slow_khz / 1000);
+        return;
+    }
+    if (budget_tight) {
+        pool_default("BB_PREP_WORKERS", "B4S_BUDGET_PREP", 2, prep_text, sizeof prep_text);
+        const int copies = fast_count / 2 < 1 ? 1 : fast_count / 2 > 2 ? 2 : fast_count / 2;
+        pool_default("BB_COPY_THREADS", "B4S_BUDGET_COPY", copies, copy_text, sizeof copy_text);
+    } else {
+        snprintf(prep_text, sizeof prep_text, "draw preparation: the pool's default");
+        snprintf(copy_text, sizeof copy_text, "copy threads: the pool's default");
+    }
+    LOG_INFO("threads", "thread budget (B4S_THREAD_BUDGET=1): %d cores, fast %d (cpus %s, %ld MHz), slow %d (cpus %s, "
+             "%ld MHz)%s; GPU path (%s) at nice %d on the fast cores; game main: nice %s, on the fast cores; sound "
+             "(%s, " FEEDER_ROLE ") at nice %d; helpers (" HELPER_ROLE ") %s, guest copies %s; background (%s) at nice "
+             "%d on the slow cores; other threads unchanged",
+             cpu_total, fast_count, fast_text, fast_khz / 1000, slow_count, slow_text, slow_khz / 1000,
+             budget_tight ? ": tight (4 fast cores or fewer, efficiency cores), smaller pools" : ": not tight, pools as they are",
+             gpu_list, nice_gpu,
+             nice_main ? (nice_main < 0 ? "raised" : "lowered") : "unchanged", audio_list, nice_audio, prep_text,
+             copy_text, bg_list, nice_bg);
+    if (nice_main) LOG_INFO("threads", "thread budget: game main at nice %d (B4S_BUDGET_NICE_MAIN)", nice_main);
+}
+
+/* SDL_main (b4s/app_android.c), before the loader starts the GPU: the pools read their sizes once, at creation. */
+void b4s_thread_budget_init(void) { pthread_once(&budget_once, budget_init); }
+
+/* The calling thread's budget: its nice value, and the slow cores for background threads. */
+static void budget_apply(const char *name, int role) {
+    const int nice = role == ROLE_GPU ? nice_gpu : role == ROLE_MAIN ? nice_main : role == ROLE_BACKGROUND ? nice_bg : 0;
+    if (nice) {
+        if (setpriority(PRIO_PROCESS, (id_t)gettid(), nice) == 0) {
+            atomic_fetch_add(&applied_nice[role], 1);
+            LOG_INFO("threads", "'%s' at nice %d (thread budget: %s)", name, nice, role_names[role]);
+        } else if (atomic_fetch_add(&refused_nice, 1) < 4) {
+            LOG_INFO("threads", "'%s': nice %d refused (thread budget): %s", name, nice, strerror(errno));
+        }
+    }
+    if (role != ROLE_BACKGROUND || !slow_count || slow_count >= cpu_total) return;
+    if (sched_setaffinity(0, sizeof slow_set, &slow_set) == 0) {
+        atomic_fetch_add(&slow_ok, 1);
+    } else {
+        const int error = errno;
+        if (atomic_fetch_add(&slow_refused, 1) == 0) {
+            slow_error = error;
+            LOG_INFO("threads", "'%s' not moved to the slow cores (thread budget): %s; background threads keep their "
+                     "nice value only", name, strerror(error));
+        }
+    }
+}
+
+/* Once, 20 s after the monitor started: what the budget did. */
+static void budget_report(void) {
+    int fast_ok = 0, fast_failed = 0, fast_waiting = 0;
+    pthread_mutex_lock(&placed_lock);
+    for (int i = 0; i < placed_count; ++i) {
+        if (placed[i].state == PLACED) ++fast_ok;
+        else if (placed[i].state == WAITING) ++fast_waiting;
+        else ++fast_failed;
+    }
+    pthread_mutex_unlock(&placed_lock);
+    LOG_INFO("threads", "thread budget applied: nice %d on %d GPU-path threads, %d on %d background threads%s (%d "
+             "refused); fast-core placement %d kept, %d refused, %d waiting (GPU path and B4S_BIG_THREADS); slow cores "
+             "for background %d, refused %d%s%s; %s, %s",
+             nice_gpu, atomic_load(&applied_nice[ROLE_GPU]), nice_bg, atomic_load(&applied_nice[ROLE_BACKGROUND]),
+             nice_main ? ", main changed" : "", atomic_load(&refused_nice), fast_ok, fast_failed, fast_waiting,
+             atomic_load(&slow_ok), atomic_load(&slow_refused), atomic_load(&slow_refused) ? ": " : "",
+             atomic_load(&slow_refused) ? strerror(slow_error) : "", prep_text, copy_text);
+}
+
 /* B4S, 2026-12-01: the game's sound threads ahead of the others wherever they run. They need little
  * CPU but must not wait: sceAudioOutOutput's 5.3 ms periods and the Ngs2 mix are on them, and in
  * battle (15-19 fps, big cores capped at 1.5 GHz) every core is busy. B4S_AUDIO_THREADS=<names>
- * ("none": off), B4S_AUDIO_NICE=<nice> (default -10; Android lets an app go down to -20). */
-static void audio_priority(const char *name) {
-    static int nice_audio = 1, logged;
-    static char audio_list[256];
-    if (nice_audio == 1) {
-        const char *env = getenv("B4S_AUDIO_THREADS");
-        snprintf(audio_list, sizeof audio_list, "%s", env ? env : "AudioOutThread,sSound::Update*");
-        const char *n = getenv("B4S_AUDIO_NICE");
-        nice_audio = n ? atoi(n) : -10;
-        if (!strcmp(audio_list, "none")) nice_audio = 0;
-    }
-    if (!nice_audio || !listed_in(audio_list, name)) return;
+ * ("none": off), B4S_AUDIO_NICE=<nice> (default -10; Android lets an app go down to -20).
+ * B4S, 2026-12-06: the AudioOut feeders too once named (bb:AudioFeed*, B4S_AUDIO_LEAN / B4S_THREAD_BUDGET). */
+static void audio_priority(const char *name, int role) {
+    static int logged;
+    pthread_once(&roles_once, roles_init);
+    if (!nice_audio || role != ROLE_SOUND) return;
     if (setpriority(PRIO_PROCESS, (id_t)gettid(), nice_audio) == 0)
         LOG_INFO("threads", "'%s' at nice %d (sound)", name, nice_audio);
     else if (!logged++)
@@ -300,9 +539,13 @@ static void crit_priority(const char *name) {
 /* Called by the calling thread once it has its name. */
 void b4s_thread_placed(const char *name) {
     pthread_once(&once, init);
-    if (name) audio_priority(name);
+    b4s_thread_budget_init(); /* the adb binaries have no SDL_main: their first named thread decides */
+    const int role = role_by_name(name, 1);
+    if (name) remember_role(gettid(), role);
+    if (name) audio_priority(name, role);
     if (name) crit_priority(name);
-    if (!big_count || !name || !listed_in(list, name)) return;
+    if (name && budget_on) budget_apply(name, role); /* after B4S_CRIT_NICE: the budget's value wins */
+    if (!big_count || !name || !(listed_in(list, name) || (budget_on && role == ROLE_GPU))) return;
     b4s_perf_thread((int32_t)gettid());
     pthread_mutex_lock(&placed_lock);
     int index = -1;
@@ -330,6 +573,8 @@ void b4s_thread_placed(const char *name) {
  * changes (top-app while in front; background, restricted, ... otherwise). */
 void b4s_thread_placement_tick(void) {
     pthread_once(&once, init);
+    static unsigned ticks;
+    if (++ticks == 20 && budget_on) budget_report();
     if (!big_count) return;
     static char last_group[48];
     char group[48];

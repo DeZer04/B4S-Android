@@ -32,6 +32,16 @@
  *    effect callbacks, ATRAC9 decoding and the rest of the mix.
  *  - Razz's A/B switches are named B4S_NGS2_EVENT1_PAUSES, B4S_NGS2_AUTOPLAY_BLOCKS,
  *    B4S_NGS2_PLAY_RESTARTS and B4S_NGS2_NO_LOOP_BLOCKS here.
+ *  - B4S, 2026-12-06 (docs/research/thread-budget.md §3): B4S_AUDIO_LEAN=1 (default off) cuts work in the render
+ *    with the same output, bit for bit (tools/bench/ngs2_lean_test.c compares every render buffer and voice state):
+ *    the render walks the voices that may play (a bit per voice, set where a voice starts) instead of all ~860; a
+ *    submixer or mastering voice takes its input buffer as its output (pointers swapped) instead of clearing the
+ *    output and copying the input into it; samplers' input buffers (never read) are not cleared; a PCM sampler's
+ *    output is cleared only where the sampler wrote nothing; a PCM16 voice at exactly the system rate (step 1.0)
+ *    converts whole runs of samples (its interpolation weight is 0: the same values); handle checks
+ *    (VoiceControl, GetState, GetStateFlags: thousands a second) read the registry without its lock; the start-time
+ *    twin search walks the playing voices only. In the 2026-12-02 battle profile memset and memcpy were 26 % of
+ *    AudioOutThread (~21 % of a core), most of it these clears and copies.
  * AudioOut stays ours (runtime_audio.c): this file only fills the buffers the game passes to it. */
 #ifndef _GNU_SOURCE /* CMake defines it for pcport */
 #define _GNU_SOURCE
@@ -254,6 +264,9 @@ typedef struct Ngs2Rack {
     struct Ngs2System *system;
     struct Ngs2Rack *next;
     Ngs2Voice *voices;
+    /* B4S, 2026-12-06: one bit per voice that may be playing, set wherever a voice starts (ngs2_mark_active) and
+     * cleared by a lean render that finds it stopped: every playing voice has its bit. NULL: walk them all. */
+    uint64_t *active;
 } Ngs2Rack;
 typedef struct Ngs2System {
     uint32_t magic, grain, rate;
@@ -273,32 +286,59 @@ static Ngs2System *registry_systems[NGS2_MAX_SYSTEMS];
 static Ngs2Rack *registry_racks[NGS2_MAX_RACKS];
 static unsigned registry_system_count, registry_rack_count;
 
+/* B4S, 2026-12-06: B4S_AUDIO_LEAN=1 (see the top), decided once before the first system exists. */
+static int ngs2_lean = -1;
+static void ngs2_lean_init(void) {
+    if (ngs2_lean >= 0) return;
+    const char *env = getenv("B4S_AUDIO_LEAN");
+    ngs2_lean = env && env[0] == '1';
+    if (ngs2_lean)
+        fprintf(stderr, "Ngs2: B4S_AUDIO_LEAN=1: the render walks the playing voices, swaps submix buffers instead of "
+                        "copying, clears only unwritten sampler output, converts PCM16 at the system rate in runs; "
+                        "handle checks without the registry lock (same output)\n");
+}
+/* The registry only grows: an entry is stored before its count is published (release), so a lean lookup reads
+ * the count (acquire) and the entries below it without the lock. */
+static unsigned registry_count(const unsigned *count) {
+    return ngs2_lean == 1 ? __atomic_load_n(count, __ATOMIC_ACQUIRE) : *count;
+}
 static Ngs2System *as_system(void *h) {
     Ngs2System *found = NULL;
-    pthread_mutex_lock(&registry_lock);
-    for (unsigned i = 0; i < registry_system_count; ++i)
+    const int locked = ngs2_lean != 1;
+    if (locked) pthread_mutex_lock(&registry_lock);
+    const unsigned count = registry_count(&registry_system_count);
+    for (unsigned i = 0; i < count; ++i)
         if (registry_systems[i] == h) { found = h; break; }
-    pthread_mutex_unlock(&registry_lock);
+    if (locked) pthread_mutex_unlock(&registry_lock);
     return found && found->magic == NGS2_MAGIC_SYSTEM ? found : NULL;
 }
 static Ngs2Rack *as_rack(void *h) {
     Ngs2Rack *found = NULL;
-    pthread_mutex_lock(&registry_lock);
-    for (unsigned i = 0; i < registry_rack_count; ++i)
+    const int locked = ngs2_lean != 1;
+    if (locked) pthread_mutex_lock(&registry_lock);
+    const unsigned count = registry_count(&registry_rack_count);
+    for (unsigned i = 0; i < count; ++i)
         if (registry_racks[i] == h) { found = h; break; }
-    pthread_mutex_unlock(&registry_lock);
+    if (locked) pthread_mutex_unlock(&registry_lock);
     return found && found->magic == NGS2_MAGIC_RACK ? found : NULL;
 }
 static Ngs2Voice *as_voice(uintptr_t h) {
     Ngs2Voice *found = NULL;
-    pthread_mutex_lock(&registry_lock);
-    for (unsigned i = 0; i < registry_rack_count; ++i) {
+    const int locked = ngs2_lean != 1;
+    if (locked) pthread_mutex_lock(&registry_lock);
+    const unsigned count = registry_count(&registry_rack_count);
+    for (unsigned i = 0; i < count; ++i) {
         const Ngs2Rack *r = registry_racks[i];
         const uintptr_t base = (uintptr_t)r->voices, end = base + (uintptr_t)r->voice_count * sizeof(Ngs2Voice);
         if (h >= base && h < end && (h - base) % sizeof(Ngs2Voice) == 0) { found = (Ngs2Voice *)h; break; }
     }
-    pthread_mutex_unlock(&registry_lock);
+    if (locked) pthread_mutex_unlock(&registry_lock);
     return found && found->magic == NGS2_MAGIC_VOICE ? found : NULL;
+}
+/* B4S, 2026-12-06: a voice starts (playing=1): its rack's bit (the system lock is held). */
+static void ngs2_mark_active(Ngs2Voice *v) {
+    Ngs2Rack *r = v->rack;
+    if (r && r->active) r->active[v->index >> 6] |= 1ull << (v->index & 63);
 }
 
 /* ---- B4S_NGS2_LOG helpers ---- */
@@ -356,7 +396,14 @@ static void ngs2_log_start(Ngs2Voice *v) {
     v->last_start_ms = now_ms;
 
     if (v->channels == 1 && v->rack && v->rack->id == NGS2_RACK_SAMPLER) {
+        /* B4S_AUDIO_LEAN: only voices with their bit set can be playing; the first match in voice order is the
+         * same one. */
+        const uint64_t *active = ngs2_lean == 1 ? v->rack->active : NULL;
         for (uint32_t other_i = 0; other_i < v->rack->voice_count; ++other_i) {
+            if (active && !(active[other_i >> 6] >> (other_i & 63) & 1)) {
+                if (!active[other_i >> 6]) other_i |= 63; /* a word without bits: the next one */
+                continue;
+            }
             Ngs2Voice *other = &v->rack->voices[other_i];
             if (other != v && other->playing && other->channels == 1 &&
                 other->wave_data == v->wave_data && other->wave_data != NULL &&
@@ -418,6 +465,7 @@ static void ngs2_log_summary(Ngs2System *s) {
 }
 static ABI int32_t ngs2_system_create(const unsigned char *option, const void *allocator, void **out) {
     (void)allocator;
+    ngs2_lean_init(); /* B4S */
     if (!out || !ngs2_readable(out, sizeof *out)) return NGS2_INVALID_OUT_ADDRESS;
     Ngs2System *s=calloc(1,sizeof *s);
     if (!s) return NGS2_INVALID_SYSTEM_HANDLE;
@@ -432,7 +480,10 @@ static ABI int32_t ngs2_system_create(const unsigned char *option, const void *a
     pthread_mutexattr_settype(&attr,PTHREAD_MUTEX_RECURSIVE);
     pthread_mutex_init(&s->lock,&attr); pthread_mutexattr_destroy(&attr);
     pthread_mutex_lock(&registry_lock);
-    if (registry_system_count<NGS2_MAX_SYSTEMS) registry_systems[registry_system_count++]=s;
+    if (registry_system_count<NGS2_MAX_SYSTEMS) { /* B4S: the entry, then its count (lean lookups read without the lock) */
+        registry_systems[registry_system_count]=s;
+        __atomic_store_n(&registry_system_count,registry_system_count+1,__ATOMIC_RELEASE);
+    }
     else { pthread_mutex_unlock(&registry_lock); free(s); return NGS2_INVALID_SYSTEM_HANDLE; }
     pthread_mutex_unlock(&registry_lock);
     *out=s;
@@ -473,6 +524,7 @@ static ABI int32_t ngs2_rack_create(void *system, uint32_t rack_id, const unsign
     /* B4S: every voice's in and out buffers, one block per rack (untouched pages stay unallocated) */
     float (*buffers)[NGS2_MAX_GRAIN]=v ? calloc((size_t)voices*2*NGS2_MAX_CHANNELS,sizeof *buffers) : NULL;
     if (!buffers) { free(v); free(r); return NGS2_INVALID_RACK_HANDLE; }
+    r->active=calloc((voices+63)/64,sizeof *r->active); /* B4S: may be NULL (then every voice is walked) */
     static uint32_t rack_serial;
     r->magic=NGS2_MAGIC_RACK; r->id=rack_id; r->voice_count=voices; r->system=s; r->voices=v; r->serial=++rack_serial;
     uint32_t master_index=0;
@@ -496,10 +548,11 @@ static ABI int32_t ngs2_rack_create(void *system, uint32_t rack_id, const unsign
     pthread_mutex_lock(&registry_lock);
     if (registry_rack_count>=NGS2_MAX_RACKS) {
         pthread_mutex_unlock(&registry_lock);
-        free(buffers); free(v); free(r);
+        free(r->active); free(buffers); free(v); free(r);
         return NGS2_INVALID_RACK_HANDLE;
     }
-    registry_racks[registry_rack_count++]=r;
+    registry_racks[registry_rack_count]=r; /* B4S: the entry, then its count (lean lookups read without the lock) */
+    __atomic_store_n(&registry_rack_count,registry_rack_count+1,__ATOMIC_RELEASE);
     pthread_mutex_unlock(&registry_lock);
     pthread_mutex_lock(&s->lock);
     Ngs2Rack **tail=&s->racks; while (*tail) tail=&(*tail)->next; *tail=r; /* creation order */
@@ -822,7 +875,7 @@ static void ngs2_event(Ngs2Voice *v, uint32_t event) {
         return;
     }
     switch (event) {
-    case NGS2_EVENT_RESET: v->fresh=0; v->playing=1; v->paused=0; v->log_pending=1; v->block=0; v->repeats_done=0; v->position=0; v->consumed=0; v->consumed_bytes=0; ngs2_at9_restart(v); break;
+    case NGS2_EVENT_RESET: v->fresh=0; v->playing=1; ngs2_mark_active(v); v->paused=0; v->log_pending=1; v->block=0; v->repeats_done=0; v->position=0; v->consumed=0; v->consumed_bytes=0; ngs2_at9_restart(v); break;
     case NGS2_EVENT_STOP: case NGS2_EVENT_KILL: v->playing=0; v->paused=0; break;
     case NGS2_EVENT_PAUSE:
         /* Event 1 on a sampler voice: the game sends it twice to a voice it is finished with or interrupts (a dialogue line when an
@@ -832,7 +885,7 @@ static void ngs2_event(Ngs2Voice *v, uint32_t event) {
         if (v->rack->id==NGS2_RACK_SAMPLER && !ngs2_event1_pauses()) { v->playing=0; v->paused=0; }
         else v->paused=1;
         break;
-    case NGS2_EVENT_RESUME_A: case NGS2_EVENT_RESUME_B: v->paused=0; v->playing=1; break;
+    case NGS2_EVENT_RESUME_A: case NGS2_EVENT_RESUME_B: v->paused=0; v->playing=1; ngs2_mark_active(v); break;
     default: break;
     }
     if (event!=NGS2_EVENT_RESET && v->log_major) {
@@ -934,7 +987,7 @@ static void ngs2_param(Ngs2Voice *v, uint32_t id, const unsigned char *p, uint16
                 /* New blocks do not start the voice. The game submits them, keeps refilling for about two seconds, and
                    starts the stream itself with events 5 and 0 in one call (seen in the event log). Starting here played
                    that preload, the refills overwrote the start of the ring, and the real Play then restarted on garbage. */
-                if (ngs2_autoplay_blocks()) { v->paused=0; v->playing=1; }
+                if (ngs2_autoplay_blocks()) { v->paused=0; v->playing=1; ngs2_mark_active(v); }
                 v->stream_total=(v->streaming && v->wave_type==0x40 && take && blocks[0].samples) ? blocks[0].samples : 0;
                 v->log_pending=1;
                 v->fresh=1;
@@ -1103,10 +1156,12 @@ static uint32_t ngs2_block_frames(const Ngs2Voice *v, const Ngs2Block *blk) {
     uint32_t frames=blk->size/(bytes*v->wave_channels);
     return blk->samples && blk->samples<frames ? blk->samples : frames;
 }
-static void ngs2_run_sampler(Ngs2Voice *v, uint32_t frames, uint32_t system_rate) {
-    if (!v->block_count) return;
+/* B4S, 2026-12-06: returns the frames written to out[0..wave_channels) for PCM (0x12, 0x13): frames [0, n) of
+ * every channel; the lean render clears only the rest (ngs2_run_voice). Other formats: 0, the caller cleared. */
+static uint32_t ngs2_run_sampler(Ngs2Voice *v, uint32_t frames, uint32_t system_rate) {
+    if (!v->block_count) return 0;
     double step=(double)v->pitch*(v->wave_rate ? (double)v->wave_rate/system_rate : 1.0);
-    if (v->wave_type==0x40) { ngs2_run_at9(v,frames,step); return; }
+    if (v->wave_type==0x40) { ngs2_run_at9(v,frames,step); return 0; }
     if (v->wave_type!=0x12 && v->wave_type!=0x13) {
         static uint32_t seen[8]; static int seen_count; int known=0;
         for (int k=0;k<seen_count;++k) if (seen[k]==v->wave_type) known=1;
@@ -1114,7 +1169,7 @@ static void ngs2_run_sampler(Ngs2Voice *v, uint32_t frames, uint32_t system_rate
             char what[400]; seen[seen_count++]=v->wave_type; ngs2_describe(v,what,sizeof what);
             ngs2_log("ngs2.unsupported_waveform rack=%#x/%u voice=%u %s",v->rack->id,v->rack->serial,v->index,what);
         }
-        return;
+        return 0;
     }
     /* B4S: the block and its length change only in the loop below (VoiceControl waits on the system
      * lock), so they are worked out once, not per frame; the position and the sample format are kept
@@ -1124,7 +1179,16 @@ static void ngs2_run_sampler(Ngs2Voice *v, uint32_t frames, uint32_t system_rate
     const uint32_t channels=v->wave_channels;
     const int pcm16=v->wave_type==0x12;
     double position=v->position, consumed=v->consumed;
-    for (uint32_t f=0; f<frames && v->playing; ++f) {
+    /* B4S_AUDIO_LEAN: PCM16 at step 1.0 from a whole position stays on whole positions, where the interpolation
+     * weight t is 0: a/32768*(1-0) + b/32768*0 is a/32768 exactly (adding b*0 changes nothing, a zero's sign
+     * included, with or without a fused multiply-add), so the samples up to the block's end convert in a run.
+     * Whole positions and counts below 2^53 add up exactly, so position and consumed move by the run at once
+     * (consumed one frame at a time when it carries a fraction from an earlier pitch). */
+    const int run=ngs2_lean==1 && pcm16 && step==1.0 && position>=0.0 && position<9007199254740992.0 &&
+                  position==(double)(uint64_t)position;
+    const int whole_consumed=consumed>=0.0 && consumed<9007199254740992.0 && consumed==(double)(uint64_t)consumed;
+    uint32_t f=0;
+    while (f<frames && v->playing) {
         while (length && position>=length) {
             position-=length;
             if (!v->streaming && (blk->repeats==0xffffffffu || v->repeats_done<blk->repeats)) { ++v->repeats_done; continue; }
@@ -1141,6 +1205,24 @@ static void ngs2_run_sampler(Ngs2Voice *v, uint32_t frames, uint32_t system_rate
         const unsigned char *base=v->block_data[v->block];
         if (!base) break;
         base+=blk->offset;
+        if (run) {
+            const uint32_t at=(uint32_t)position;
+            uint32_t n=length-at;
+            if (n>frames-f) n=frames-f;
+            const unsigned char *src=base+(size_t)at*channels*2;
+            for (uint32_t c=0;c<channels;++c) {
+                float *dst=v->out[c]+f;
+                for (uint32_t k=0;k<n;++k) {
+                    int16_t a; memcpy(&a,src+((size_t)k*channels+c)*2,2);
+                    dst[k]=(float)a/32768.0f;
+                }
+            }
+            f+=n;
+            position+=(double)n;
+            if (whole_consumed) consumed+=(double)n;
+            else for (uint32_t k=0;k<n;++k) consumed+=step;
+            continue;
+        }
         uint32_t i0=(uint32_t)position, i1=i0+1<length ? i0+1 : i0;
         float t=(float)(position-i0);
         if (pcm16) {
@@ -1158,9 +1240,11 @@ static void ngs2_run_sampler(Ngs2Voice *v, uint32_t frames, uint32_t system_rate
         }
         position+=step;
         consumed+=step;
+        ++f;
     }
     v->position=position; v->consumed=consumed;
     v->consumed_bytes=(uint64_t)v->consumed*v->wave_channels*(v->wave_type==0x12 ? 2u : 4u);
+    return f;
 }
 /* OrbisNgs2UserFxProcessContext. The game's callback runs as guest code (B4S: through FEX). */
 typedef struct { float **channels; uintptr_t data[3]; uint32_t flags, channel_count, grain, rate; } Ngs2UserFxContext;
@@ -1171,9 +1255,30 @@ static uint32_t ngs2_voice_channels(const Ngs2Voice *v) {
 }
 static void ngs2_run_voice(Ngs2Voice *v, uint32_t frames, uint32_t rate) {
     const uint32_t used=ngs2_voice_channels(v);
-    for (uint32_t c=0;c<used;++c) memset(v->out[c],0,frames*sizeof(float));
-    if (v->rack->id==NGS2_RACK_SAMPLER) ngs2_run_sampler(v,frames,rate);
-    else for (uint32_t c=0;c<v->channels;++c) memcpy(v->out[c],v->in[c],frames*sizeof(float));
+    const int sampler=v->rack->id==NGS2_RACK_SAMPLER;
+    if (ngs2_lean==1 && sampler && (v->wave_type==0x12 || v->wave_type==0x13)) {
+        /* B4S_AUDIO_LEAN: the PCM sampler writes frames [0, n) of its wave_channels (fixed during the call); the
+         * frames and channels it left are cleared after it, as the clear before it would have left them. */
+        const uint32_t written_channels=v->wave_channels<used ? v->wave_channels : used;
+        const uint32_t written=ngs2_run_sampler(v,frames,rate);
+        for (uint32_t c=0;c<used;++c) {
+            const uint32_t from=c<written_channels ? written : 0; /* written <= frames */
+            if (from<frames) memset(v->out[c]+from,0,(frames-from)*sizeof(float));
+        }
+    } else if (ngs2_lean==1 && !sampler) {
+        /* B4S_AUDIO_LEAN: out = in for the voice's channels without a copy: the buffers swap (the render cleared
+         * this voice's input before the sends; the old output becomes the next render's input and is cleared
+         * then). Channels past v->channels are never read except by an effect, which gets them cleared below;
+         * those up to `used` are cleared as before. */
+        float (*swap)[NGS2_MAX_GRAIN]=v->out;
+        v->out=v->in;
+        v->in=swap;
+        for (uint32_t c=v->channels;c<used;++c) memset(v->out[c],0,frames*sizeof(float));
+    } else {
+        for (uint32_t c=0;c<used;++c) memset(v->out[c],0,frames*sizeof(float));
+        if (sampler) ngs2_run_sampler(v,frames,rate);
+        else for (uint32_t c=0;c<v->channels;++c) memcpy(v->out[c],v->in[c],frames*sizeof(float));
+    }
     if (v->fx) {
         /* B4S: the effect may touch every channel it is given: those the voice does not use are
          * cleared for it. */
@@ -1280,7 +1385,29 @@ static ABI int32_t ngs2_render(void *system, const Ngs2RenderBuffer *buffers, ui
         Ngs2Voice **grown=realloc(s->live,(size_t)total*sizeof *grown);
         if (grown) { s->live=grown; s->live_cap=total; }
     }
-    for (Ngs2Rack *r=s->racks; r; r=r->next)
+    for (Ngs2Rack *r=s->racks; r; r=r->next) {
+        if (ngs2_lean==1 && r->active) {
+            /* B4S_AUDIO_LEAN: the voices whose bit is set, in voice order (every playing voice has one); stopped
+             * ones lose it. Voices that are not playing keep their last level: it is read only as a patch target's
+             * (never run, never a source) and set again when the voice plays. Samplers' inputs are never read:
+             * not cleared. */
+            const uint32_t words=(r->voice_count+63)/64;
+            for (uint32_t w=0;w<words;++w)
+                for (uint64_t bits=r->active[w]; bits; bits&=bits-1) {
+                    const uint32_t i=w*64+(uint32_t)__builtin_ctzll(bits);
+                    Ngs2Voice *v=&r->voices[i];
+                    if (!v->playing) { r->active[w]&=~(1ull<<(i&63)); continue; }
+                    v->level=0; v->done=0;
+                    if (live<s->live_cap) {
+                        s->live[live++]=v;
+                        if (r->id!=NGS2_RACK_SAMPLER) {
+                            const uint32_t used=ngs2_voice_channels(v);
+                            for (uint32_t c=0;c<used;++c) memset(v->in[c],0,frames*sizeof(float));
+                        }
+                    }
+                }
+            continue;
+        }
         for (uint32_t i=0;i<r->voice_count;++i) {
             Ngs2Voice *v=&r->voices[i];
             v->level=0; v->done=0;
@@ -1290,6 +1417,7 @@ static ABI int32_t ngs2_render(void *system, const Ngs2RenderBuffer *buffers, ui
                 for (uint32_t c=0;c<used;++c) memset(v->in[c],0,frames*sizeof(float));
             }
         }
+    }
     /* Depth of each playing voice in the patch graph: sources before the voices they feed. */
     int max_level=0;
     for (int pass=0, changed=1; changed && pass<16; ++pass) {
@@ -1567,6 +1695,7 @@ uintptr_t runtime_ngs2_graph_resolve(const char *name) {
         const char *env=getenv("B4S_NGS2");
         mode=!(env && !strcmp(env,"legacy"));
         fprintf(stderr,"Ngs2: %s (B4S_NGS2=graph|legacy)\n",mode ? "Razz's sound graph" : "legacy mixer");
+        if (mode) ngs2_lean_init(); /* B4S */
     }
     return mode ? runtime_lookup(exports,sizeof exports/sizeof *exports,name) : 0;
 }

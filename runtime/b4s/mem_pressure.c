@@ -152,12 +152,22 @@ typedef struct {
 static Task tasks[MAX_TASKS];
 static int task_count;
 
+/* B4S, 2026-12-06 (docs/research/thread-budget.md): the waits and run time by thread role (b4s/thread_placement.c:
+ * GPU path, game main, sound, helpers, background, other named, unnamed), budget or not. */
+int b4s_thread_role(int tid, const char *comm);
+const char *b4s_thread_role_name(int role);
+int b4s_thread_role_count(void);
+enum { MAX_ROLES = 8 };
+static double role_wait[MAX_ROLES], role_run[MAX_ROLES];
+
 /* Per thread: run-queue wait over the window. Fills the top three waiters; the number of threads whose
  * schedstat could be read (0: the kernel has no CONFIG_SCHED_INFO, or it was refused). */
 static int scan_tasks(double *wait_sum, double *run_sum, Task top[3], uint64_t top_wait[3]) {
     *wait_sum = *run_sum = 0;
     memset(top, 0, 3 * sizeof *top);
     memset(top_wait, 0, 3 * sizeof *top_wait);
+    memset(role_wait, 0, sizeof role_wait);
+    memset(role_run, 0, sizeof role_run);
     for (int i = 0; i < task_count; ++i) tasks[i].seen = 0;
     DIR *dir = opendir("/proc/self/task");
     if (!dir) return 0;
@@ -185,12 +195,12 @@ static int scan_tasks(double *wait_sum, double *run_sum, Task top[3], uint64_t t
         }
         Task *t = &tasks[index];
         t->seen = 1;
-        if (!t->name[0]) {
-            snprintf(path, sizeof path, "/proc/self/task/%d/comm", tid);
-            if (read_file(path, buf, sizeof buf) > 0) {
-                buf[strcspn(buf, "\n")] = 0;
-                snprintf(t->name, sizeof t->name, "%s", buf);
-            }
+        /* B4S, 2026-12-06: read again each window: a new thread first shows the name it inherited (SDLThread,
+         * Thread-6, ...) until it names itself. */
+        snprintf(path, sizeof path, "/proc/self/task/%d/comm", tid);
+        if (read_file(path, buf, sizeof buf) > 0) {
+            buf[strcspn(buf, "\n")] = 0;
+            snprintf(t->name, sizeof t->name, "%s", buf);
         }
         const uint64_t d_wait = wait >= t->wait_ns ? wait - t->wait_ns : 0;
         const uint64_t d_run = run >= t->run_ns ? run - t->run_ns : 0;
@@ -198,6 +208,11 @@ static int scan_tasks(double *wait_sum, double *run_sum, Task top[3], uint64_t t
         t->run_ns = run;
         *wait_sum += (double)d_wait;
         *run_sum += (double)d_run;
+        const int role = b4s_thread_role(tid, t->name);
+        if (role >= 0 && role < MAX_ROLES) {
+            role_wait[role] += (double)d_wait;
+            role_run[role] += (double)d_run;
+        }
         for (int k = 0; k < 3; ++k) {
             if (d_wait > top_wait[k]) {
                 for (int m = 2; m > k; --m) {
@@ -402,8 +417,27 @@ static void report(void) {
         } else {
             snprintf(waiters, sizeof waiters, "run-queue waits n/a (no schedstat); process CPU %.2f cores", cpu_s);
         }
-        printf("CPU contention (%.1f s): %s; context switches %.0f/s involuntary, %.0f/s voluntary; %s\n", s, waiters,
-               (double)(usage.ru_nivcsw - last.usage.ru_nivcsw) / s, (double)(usage.ru_nvcsw - last.usage.ru_nvcsw) / s, cores);
+        /* B4S, 2026-12-06 (docs/research/thread-budget.md): by role, cores waiting runnable / running, and the wait as
+         * a share of the role's busy time (running + waiting). */
+        char roles[512] = "";
+        if (threads) {
+            static const int order[] = {1, 2, 6, 3, 4, 5, 0}; /* GPU path, game main, other named, sound, helpers,
+                                                                 background, unnamed */
+            size_t r_used = (size_t)snprintf(roles, sizeof roles, "; by role, cores waiting/running (wait share of busy):");
+            const int count = b4s_thread_role_count() < MAX_ROLES ? b4s_thread_role_count() : MAX_ROLES;
+            int listed = 0;
+            for (size_t k = 0; k < sizeof order / sizeof *order && r_used < sizeof roles; ++k) {
+                const int role = order[k];
+                if (role >= count || (role_wait[role] <= 0.0 && role_run[role] <= 0.0)) continue;
+                const double busy = role_wait[role] + role_run[role];
+                r_used += (size_t)snprintf(roles + r_used, sizeof roles - r_used, "%s %s %.2f/%.2f (%.0f%%)",
+                                           listed++ ? "," : "", b4s_thread_role_name(role), role_wait[role] / 1e9 / s,
+                                           role_run[role] / 1e9 / s, busy > 0.0 ? 100.0 * role_wait[role] / busy : 0.0);
+            }
+        }
+        printf("CPU contention (%.1f s): %s; context switches %.0f/s involuntary, %.0f/s voluntary; %s%s\n", s, waiters,
+               (double)(usage.ru_nivcsw - last.usage.ru_nivcsw) / s, (double)(usage.ru_nvcsw - last.usage.ru_nvcsw) / s, cores,
+               roles);
         char vm_text[512] = "vmstat n/a";
         if (have_vm && last.have_vm) {
             double r[VM_KEYS];
