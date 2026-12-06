@@ -88,6 +88,17 @@ final class LogShare {
                 final File logs = AppFiles.logDir();
                 for (String n : new String[] {"game.log", "game-prev.log", "prepare.log", "ngs2-prev.log"}) add(out, new File(logs, n), n);
                 add(out, AppFiles.envFile(), "env.txt");
+                // B4S, 2026-12-07: the shaders a GPU hang named (vk_breadcrumbs.cpp writes hang_shader_<hash>.bin into
+                // the game's folder, or its out/): a Snapdragon 732G tester's Turnip hung on one, and only these show
+                // why. The newest 4 from the last day, 64 KiB each.
+                for (File dir : new File[] {AppFiles.dataDir(), new File(AppFiles.dataDir(), "out")}) {
+                    final File[] hangs = dir.listFiles((d, n) -> n.startsWith("hang_shader_") && n.endsWith(".bin"));
+                    if (hangs == null) continue;
+                    java.util.Arrays.sort(hangs, (x, y) -> Long.compare(y.lastModified(), x.lastModified()));
+                    for (int i = 0; i < hangs.length && i < 4; i++) {
+                        if (System.currentTimeMillis() - hangs[i].lastModified() < 24L * 3600 * 1000) add(out, hangs[i], hangs[i].getName());
+                    }
+                }
             } else {
                 put(out, "note.txt", "No \"All files access\": the game logs in /sdcard/B4S/logs could not be read.\n"
                         .getBytes(StandardCharsets.UTF_8));
