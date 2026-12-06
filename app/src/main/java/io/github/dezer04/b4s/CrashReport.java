@@ -127,7 +127,10 @@ final class CrashReport {
                         ? "Android membuat ulang layar game (perubahan konfigurasi), dan game ikut berhenti. Kirim log supaya bisa diperbaiki."
                         : "Android menutup layar game saat di latar belakang, dan game ikut berhenti. Kirim log supaya bisa diperbaiki.";
             }
-            r.failed = r.what != null;
+            // B4S, 2026-12-07: a kill by the system (SIGKILL, low memory) is not the game's code failing, so the
+            // notice does not offer Mode aman for it. A Helio G99 tester took it after a SIGKILL at 2.1 GB PSS and
+            // then ran every function under FEX (10-15 fps in battle).
+            r.failed = r.what != null && !killedBySystem(newest);
             readStall(c, newest.getPid(), r);
             if (r.what == null && r.stallDriver == null) return null;
             final File d = dir(c);
@@ -231,6 +234,12 @@ final class CrashReport {
         return null;
     }
 
+    /** SIGKILL or Android's low-memory kill: the system ended the game, its code did not fail. */
+    private static boolean killedBySystem(ApplicationExitInfo e) {
+        return e.getReason() == ApplicationExitInfo.REASON_LOW_MEMORY
+                || (e.getReason() == ApplicationExitInfo.REASON_SIGNALED && e.getStatus() == 9);
+    }
+
     /** For the player (Indonesian), or null when the exit was normal. */
     private static String describe(ApplicationExitInfo e, int leftPid, String hint) {
         switch (e.getReason()) {
@@ -252,7 +261,11 @@ final class CrashReport {
                 return why + " (kode " + e.getStatus() + ")";
             }
             case ApplicationExitInfo.REASON_SIGNALED:
-                return e.getPid() == leftPid ? null : "Game dihentikan oleh sinyal " + e.getStatus() + ".";
+                if (e.getPid() == leftPid) return null;
+                return e.getStatus() == 9
+                        ? "Game dihentikan paksa oleh sistem (sinyal 9), biasanya karena memori HP penuh atau aplikasi "
+                                + "pembersih/penghemat baterai. Tutup aplikasi lain, pakai preset Ringan, lalu coba lagi."
+                        : "Game dihentikan oleh sinyal " + e.getStatus() + ".";
             case ApplicationExitInfo.REASON_LOW_MEMORY:
                 return e.getImportance() > ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE ? null
                         : "Android menutup game karena memori HP penuh. Tutup aplikasi lain lalu coba lagi.";
