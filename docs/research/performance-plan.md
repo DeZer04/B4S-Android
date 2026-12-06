@@ -26,7 +26,7 @@ The battle is **GPU-bound** on this phone. On weaker phones the CPU (PM4 transla
 
 | # | Item | Expected | Effort | Notes |
 |---|---|---|---|---|
-| A1 | **Graphics presets in the launcher**: Kualitas / Seimbang / Ringan, built on the existing patch files (water reflection off and simple motion blur = `patches-540p-shadow512-mobile.bin`; shadow 512/256; mobile-max post filters) and the render resolution (540p / 480p / 432p) | Seimbang −4 to −5 ms (30 fps on the X6); Ringan −8 ms or more | S-M | the owner approves how each preset looks |
+| A1 | **Graphics presets in the launcher**: Kualitas / Seimbang / Ringan, built on the existing patch files (water reflection off and simple motion blur = `patches-540p-shadow512-mobile.bin`; shadow 512/256; mobile-max post filters) and the render resolution (540p / 480p / 432p) | Seimbang −4 to −5 ms (30 fps on the X6); Ringan −8 ms or more | S-M | the owner approves how each preset looks; **built** in 0.1.3-dev21 (480p, 512² shadows; [graphics-presets.md](graphics-presets.md)), phone checks pending |
 | A2 | Dynamic resolution: lower the render scale when GPU time stays over budget, raise it when under | keeps 30 fps in heavy scenes | M | uses the existing upscaler path |
 | A3 | FP16 (RelaxedPrecision) in translated post-process and UI shaders | −1 to −3 ms (inferred; Adreno runs FP16 at twice the rate) | M | translator flag; check banding |
 | A4 | Pass splits: find why `BB_TBR_HOIST/MERGE/CLEARATT/DEPTHRW` together fell to 16.3 fps (20261206-d20-hoist) and flickered the preparation screen; then each flag alone; then Turnip GMEM/sysmem choice with `BB_TU_TRACE=1` | −0.7 to −1.5 ms | M | do not ship the combination |

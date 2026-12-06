@@ -13,6 +13,9 @@ generator (launcher/basara4_patches.py in the read-only PC port clone, GPL-2.0-o
   - B4S (2026-12-02, opt-in and untested on the phone): the spot/point shadow map cache forced off
     (--no-shadow-cache) and the shadow casters' bias scaled with a smaller map (--shadow-bias-scale;
     docs/research/shadow-512-black-ground.md)
+  - B4S (2026-12-06): the launcher's graphics presets are three of these files; their commands are in
+    docs/research/graphics-presets.md, and tools/bbprobe/check_patches.py checks a new file as the loader and
+    the recompiled module take it
 The eboot image comes from game/eboot.bin through prepare.parse_self (fake-signed SELF or ELF).
 
     python tools/bbprobe/make_patches.py <game dir> <out patches.bin> [--resolution 540p]

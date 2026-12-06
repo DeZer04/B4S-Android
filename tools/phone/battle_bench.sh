@@ -8,13 +8,17 @@
 # threads ran (from /proc/<pid>/task/*/stat).
 #   usage: [SERIAL=<serial or ip:port>] tools/phone/battle_bench.sh <label> [measure seconds=60] [KEY=VALUE...]
 # The KEY=VALUE arguments become /sdcard/B4S/env.txt, after the pad file and the GPU/frame stats lines.
+# B4S_PRESET=kualitas|seimbang|ringan among them picks the launcher's graphics preset for this start without the
+# screen (the app reads it from env.txt; game.log's device line and "Patches:" line show the file; see
+# docs/research/graphics-presets.md).
 # SERIAL defaults to the owner's Poco X6 on USB; ADB to the owner's adb.exe. FORCE=1 runs although another
 # app is in front. COOL=<celsius> (default 40, 0 = no wait) waits for the board before starting. PROFILE=1
 # adds simpleperf -e cpu-clock:u over 20 s of the measurement; KEEP=1 leaves the game running.
 # SYSSTAT=1 samples the whole phone every 2 s (tools/phone/sysstat_phone.sh; report in <label>/sysstat-summary.txt).
 # The 自由合戦 check reads a screenshot (tools/phone/menu_check.py: 2712x1220, templates in build/phone-ref made
-# from your own screenshots with `menu_check.py build`). The run's game.log, env.txt, screenshots, thread table
-# and thermal samples go to build/phone-logs/<label>/.
+# from your own screenshots with `menu_check.py build`). The run's game.log, env.txt, screenshots (menu.png,
+# prep.png of the battle preparation screen, battle.png at the end), thread table and thermal samples go to
+# build/phone-logs/<label>/.
 set -uo pipefail
 export MSYS_NO_PATHCONV=1
 ADB=${ADB:-F:/android-sdk/platform-tools/adb.exe}
@@ -153,6 +157,7 @@ for _ in 1 2 3 4 5; do                  # tips pages want the touchpad
 done
 wait_draws 520 60; sleep 5              # stage select (Osaka first)
 pad circle; sleep 10                    # 4: battle preparation
+focused && $A exec-out screencap -p > "$OUT/prep.png" # its look (grass, shadows: graphics-presets.md)
 pad circle                              # 5: 進軍 / 出陣
 inb=0
 for _ in $(seq 40); do gpu_line | awk '{exit !($5 >= 1000)}' && { inb=1; break; }; alive || fail "the game ended"; sleep 1; done

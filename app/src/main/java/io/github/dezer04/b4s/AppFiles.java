@@ -16,6 +16,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -53,10 +54,32 @@ final class AppFiles {
     // the choices except the experimental one. Same indexes as before (the saved choice keeps its meaning).
     // B4S, 2026-12-02: with 512 shadows the ground of a flooded story stage (Hanbei's dialogue) renders near
     // black; "540p" renders it (user's A/B). Labelled until the cause is found.
+    // B4S, 2026-12-06: the choices of the Kustom graphics preset (PRESET_NAMES below).
     static final String[] PATCH_NAMES = {"540p + bayangan 512 (tercepat; tanah hitam di beberapa stage)", "540p + bayangan 1024",
             "540p + scene views (eksperimen: nama musuh bergeser)", "540p", "720p", "480p", "Tanpa patch (1080p)"};
     static final String[] PATCH_FILES = {"patches-540p-shadow512.bin", "patches-540p-shadow1024.bin",
             "patches-540p-views.bin", "patches-540p.bin", "patches-720p.bin", "patches-480p.bin", ""};
+
+    /**
+     * B4S, 2026-12-06 (docs/research/graphics-presets.md, which has each file's make_patches.py command): the
+     * graphics presets ("preset"; the index is saved, so new ones go at the end, after Kustom). Each is one
+     * bundled patch file: Kualitas is the former default (PATCH_FILES[0]); Seimbang also drops the
+     * water's live reflection and motion blur's tile passes (-4 to -5 ms of the Adreno 710's ~36.5 ms frame);
+     * Ringan renders 860x480 and also skips motion blur, depth of field, bokeh, bloom and god rays. Kustom is
+     * the resolution choice above (PATCH_FILES), for testers. Every function these files patch has a native
+     * variant in librecomp (tools/bbprobe/check_patches.py --module).
+     */
+    static final String[] PRESET_NAMES = {"Kualitas", "Seimbang", "Ringan", "Kustom"};
+    static final String[] PRESET_ABOUT = {
+            "540p, bayangan 512, semua efek (tampilan bawaan). Untuk HP kelas atas (Snapdragon 8 Gen 1 ke atas).",
+            "Kualitas tanpa pantulan air langsung, motion blur sederhana. Untuk Snapdragon 7s Gen 2 (Poco X6) dan sekelasnya.",
+            "Seimbang di 480p, tanpa motion blur, depth of field, bloom dan god rays. Untuk HP yang lebih lemah atau cepat panas.",
+            "Pilih sendiri resolusi game dan patch-nya (untuk penguji)."};
+    static final String[] PRESET_FILES = {"patches-540p-shadow512.bin", "patches-540p-shadow512-mobile.bin",
+            "patches-480p-shadow512-mobile-max.bin", null};
+    /** env.txt's B4S_PRESET values (scripted tests choose a preset without the screen). */
+    static final String[] PRESET_KEYS = {"kualitas", "seimbang", "ringan", "kustom"};
+    static final int PRESET_BALANCED = 1, PRESET_LIGHT = 2, PRESET_CUSTOM = 3;
 
     /**
      * The surface's height (the compositor scales it to the screen for free); 0 = the screen's own;
@@ -170,6 +193,68 @@ final class AppFiles {
         return clamp(prefs(c).getInt("patch", 0), PATCH_FILES.length);
     }
 
+    /**
+     * The saved graphics preset. Up to 0.1.2 there were none: a resolution choice other than the default then
+     * stays in force as Kustom, the default one (Kualitas' file) is Kualitas.
+     */
+    static int presetChoice(Context c) {
+        final SharedPreferences p = prefs(c);
+        if (!p.contains("preset")) return patchChoice(c) != 0 ? PRESET_CUSTOM : 0;
+        return clamp(p.getInt("preset", 0), PRESET_NAMES.length);
+    }
+
+    /** env.txt's B4S_PRESET (kualitas, seimbang, ringan, kustom) as an index; -1 when unset or unknown. */
+    static int presetFromEnv() {
+        final String value = readEnvFile().get("B4S_PRESET");
+        if (value == null) return -1;
+        final String key = value.toLowerCase(Locale.ROOT);
+        for (int i = 0; i < PRESET_KEYS.length; i++) {
+            if (PRESET_KEYS[i].equals(key)) return i;
+        }
+        Log.w(TAG, "env.txt: unknown B4S_PRESET " + value);
+        return -1;
+    }
+
+    /**
+     * The preset in force: env.txt's B4S_PRESET when it names one (env.txt wins, as for the environment; the
+     * phone tests set it: tools/phone/battle_bench.sh <label> 120 B4S_PRESET=seimbang), else the saved choice.
+     */
+    static int preset(Context c) {
+        final int forced = presetFromEnv();
+        return forced >= 0 ? forced : presetChoice(c);
+    }
+
+    /**
+     * The preset the launcher suggests for this GPU (a hint next to the choice, never set by itself), or -1. By
+     * the Adreno's model number only: below the 730 (the Snapdragon 8 Gen 1's) Seimbang, which the 710 of the
+     * 7s Gen 2 needs for 30 fps in battle (docs/research/gpu-time.md); below the 630, Ringan (Snapdragon 6xx
+     * class, about half a 710; not measured). Other GPUs and an unknown name: none.
+     */
+    static int recommendedPreset(String gpu) {
+        final int model = DeviceInfo.adrenoModel(gpu);
+        if (model >= 600 && model < 630) return PRESET_LIGHT;
+        if (model >= 600 && model < 730) return PRESET_BALANCED;
+        return -1;
+    }
+
+    /** The patch file in force, a name in boot/ ("" = none): the preset's, or Kustom's resolution choice. */
+    static String patchName(Context c) {
+        return patchName(c, preset(c));
+    }
+
+    private static String patchName(Context c, int preset) {
+        return preset == PRESET_CUSTOM ? PATCH_FILES[patchChoice(c)] : PRESET_FILES[preset];
+    }
+
+    /** For the logs (device.txt, game.log's device line): the preset and its patch file. */
+    static String presetDescription(Context c) {
+        final int forced = presetFromEnv();
+        final int preset = forced >= 0 ? forced : presetChoice(c);
+        final String name = patchName(c, preset);
+        return PRESET_NAMES[preset] + " (" + (name.isEmpty() ? "no patch" : name) + ")"
+                + (forced >= 0 ? " from env.txt B4S_PRESET" : "");
+    }
+
     static int displayChoice(Context c) {
         return clamp(prefs(c).getInt("display", DISPLAY_GAME), DISPLAY_LINES.length);
     }
@@ -210,9 +295,9 @@ final class AppFiles {
         return prefs(c).getBoolean("safe_mode", false);
     }
 
-    /** The game's render size {width, height} with the chosen resolution patch (1920x1080 without one). */
+    /** The game's render size {width, height} with the patch file in force (1920x1080 without one). */
     static int[] gameRenderSize(Context c) {
-        final String name = PATCH_FILES[patchChoice(c)];
+        final String name = patchName(c);
         if (patchFile(c) == null) return new int[] {1920, 1080};
         if (name.contains("480p")) return new int[] {860, 480}; // whole 20 px motion blur tiles (make_patches.py)
         if (name.contains("540p")) return new int[] {960, 540};
@@ -324,10 +409,28 @@ final class AppFiles {
     }
 
     static File patchFile(Context c) {
-        final String name = PATCH_FILES[patchChoice(c)];
+        final String name = patchName(c);
         if (name.isEmpty()) return null;
         final File f = new File(bootDir(), name);
         return f.isFile() ? f : null;
+    }
+
+    /**
+     * B4S, 2026-12-06: the patch file in force, copied from the APK when boot/ lacks it. The launcher copies the
+     * bundled files in the background after an update (LauncherActivity.refreshBundled) and an autostart does not
+     * wait for that, so the first start with a new preset file could otherwise run without its patch (1080p).
+     * Run by the game's process before anything reads the file.
+     */
+    static void installPatchFile(Context c) {
+        final String name = patchName(c);
+        final File out = new File(bootDir(), name);
+        if (name.isEmpty() || out.isFile()) return;
+        try (InputStream in = c.getAssets().open(io.github.dezer04.b4s.boot.BootFiles.ASSET_DIR + "/" + name)) {
+            copy(in, out);
+            Log.i(TAG, "patch file copied from the APK: " + out);
+        } catch (IOException e) {
+            Log.w(TAG, "patch file " + name + ": " + e);
+        }
     }
 
     /** {TITLE_ID, APP_VER} from the game's param.sfo, or null when it can't be read. */

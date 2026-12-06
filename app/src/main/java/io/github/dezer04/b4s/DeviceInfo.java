@@ -162,6 +162,7 @@ final class DeviceInfo {
         }
         final File recomp = new File(c.getApplicationInfo().nativeLibraryDir, "librecomp.so");
         s.append("frame rate: ").append(AppFiles.frameRateDescription(c)).append('\n');
+        s.append("graphics preset: ").append(AppFiles.presetDescription(c)).append('\n');
         s.append("native code: ").append(AppFiles.safeMode(c) ? "OFF (Mode aman: FEX only)" : "on")
                 .append(", librecomp.so ").append(recomp.isFile() ? recomp.length() + " bytes" : "missing").append('\n');
         s.append("game source: ").append(GameSource.load(c).describeForLog(c)).append('\n');

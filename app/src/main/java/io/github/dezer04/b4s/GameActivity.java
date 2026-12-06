@@ -152,6 +152,8 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
             setenv("B4S_GPU_STATS", "1");  // the GPU side's per-second line
             setenv("BB_FRAME_STATS", "1"); // the frame stall diagnostics
         }
+        // The graphics preset's patch file (AppFiles.patchName), before anything asks for the game's render size.
+        AppFiles.installPatchFile(this);
         // The menus' background movie target at the game's resolution (AppFiles.prepareMenuTargetMod).
         if (AppFiles.menuTarget(this)) {
             final File mods = AppFiles.prepareMenuTargetMod(this);
@@ -228,7 +230,8 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
                 .append(", Android API ").append(android.os.Build.VERSION.SDK_INT)
                 .append("; app ").append(BuildConfig.VERSION_NAME).append(" (").append(BuildConfig.VERSION_CODE).append(')')
                 .append("; GPU driver: ").append(AppFiles.driverDescription(this))
-                .append("; frame rate: ").append(AppFiles.frameRateDescription(this));
+                .append("; frame rate: ").append(AppFiles.frameRateDescription(this))
+                .append("; graphics preset: ").append(AppFiles.presetDescription(this));
         try {
             if (android.os.Build.VERSION.SDK_INT >= 31) {
                 final android.app.GameManager gm = getSystemService(android.app.GameManager.class);

@@ -146,7 +146,19 @@ final class Sheet {
 
     /** One choice of a list: a full-width row, marked when it is the current one; a tap closes and runs `run`. */
     Sheet option(String label, boolean selected, Runnable run) {
-        final TextView row = Ui.text(activity, (selected ? "●  " : "○  ") + label, 14, selected ? Color.WHITE : Ui.TEXT);
+        return option(label, null, selected, run);
+    }
+
+    /** The same with a line under its name (`about`, may be null): what the choice does. */
+    Sheet option(String label, String about, boolean selected, Runnable run) {
+        final LinearLayout row = new LinearLayout(activity);
+        row.setOrientation(LinearLayout.VERTICAL);
+        row.addView(Ui.text(activity, (selected ? "●  " : "○  ") + label, 14, selected ? Color.WHITE : Ui.TEXT));
+        if (about != null) {
+            final TextView line = Ui.text(activity, about, 12, selected ? Color.argb(210, 255, 255, 255) : Ui.SECONDARY);
+            line.setPadding(dp(20), dp(2), 0, 0); // under the name, past the mark
+            row.addView(line);
+        }
         row.setPadding(dp(12), dp(10), dp(12), dp(10));
         row.setBackground(Ui.touchBox(activity, selected ? Ui.ACCENT_SUBTLE : Ui.CARD, selected ? Ui.ACCENT : 0, Ui.RADIUS_CONTROL));
         row.setClickable(true);

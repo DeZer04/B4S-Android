@@ -35,8 +35,11 @@ final class SettingsPage {
     void refresh() {
         card.removeAllViews();
         card.addView(Ui.caption(a, "Grafis"));
-        card.addView(choice("Resolusi game", "Patch resolusi game; makin kecil makin ringan.", AppFiles.PATCH_NAMES, "patch",
-                AppFiles.patchChoice(a)));
+        card.addView(presetChoice());
+        if (AppFiles.presetChoice(a) == AppFiles.PRESET_CUSTOM) {
+            card.addView(choice("Resolusi game", "Patch resolusi game untuk preset Kustom; makin kecil makin ringan.",
+                    AppFiles.PATCH_NAMES, "patch", AppFiles.patchChoice(a)));
+        }
         card.addView(choice("Resolusi layar", "Ukuran gambar yang dikirim ke layar.", AppFiles.DISPLAY_NAMES, "display",
                 AppFiles.displayChoice(a)));
         card.addView(choice("Frame rate", "Kunci 30 FPS hanya membatasi tampilan: lebih stabil dan lebih dingin, kecepatan game "
@@ -88,6 +91,40 @@ final class SettingsPage {
                     a.refresh();
                     refresh();
                 });
+            }
+            s.action("Tutup", null, false, false, null).show();
+        });
+        return row;
+    }
+
+    /**
+     * B4S, 2026-12-06 (docs/research/graphics-presets.md): the graphics preset (AppFiles.PRESET_NAMES), a line on
+     * what each changes and the one suggested for this GPU marked; the resolution choice shows only under Kustom.
+     * env.txt's B4S_PRESET wins over the saved one (phone tests), and the row says so.
+     */
+    private View presetChoice() {
+        final int selected = AppFiles.presetChoice(a);
+        final int forced = AppFiles.presetFromEnv();
+        final String gpu = AppFiles.prefs(a).getString("gpu_name", "");
+        final int suggested = AppFiles.recommendedPreset(gpu);
+        final StringBuilder about = new StringBuilder(AppFiles.PRESET_ABOUT[selected]);
+        if (suggested >= 0) {
+            about.append("\nDisarankan untuk HP ini (").append(gpu).append("): ").append(AppFiles.PRESET_NAMES[suggested]).append('.');
+        }
+        if (forced >= 0) about.append("\nenv.txt (B4S_PRESET) memakai ").append(AppFiles.PRESET_NAMES[forced]).append('.');
+        final LinearLayout row = row("Preset grafis", AppFiles.PRESET_NAMES[selected], about.toString());
+        row.setOnClickListener(v -> {
+            final Sheet s = new Sheet(a, "Preset grafis", "Berlaku saat game dimulai berikutnya. Preset yang lebih ringan membuat "
+                    + "battle lebih lancar dan HP lebih lambat panas, dengan efek grafis yang lebih sedikit.");
+            for (int i = 0; i < AppFiles.PRESET_NAMES.length; i++) {
+                final int pick = i;
+                s.option(AppFiles.PRESET_NAMES[i] + (i == suggested ? " (disarankan untuk HP ini)" : ""), AppFiles.PRESET_ABOUT[i],
+                        i == selected, () -> {
+                            AppFiles.prefs(a).edit().putInt("preset", pick).apply();
+                            a.refresh();
+                            refresh();
+                            if (pick != selected) a.settingChangedNeedsRestart("Preset grafis");
+                        });
             }
             s.action("Tutup", null, false, false, null).show();
         });

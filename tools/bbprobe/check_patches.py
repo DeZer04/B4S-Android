@@ -1,0 +1,198 @@
+"""Checks patches-*.bin files the way the runtime takes them (B4S, 2026-12-06, graphics presets:
+docs/research/graphics-presets.md):
+
+  - the loader (runtime/b4s/loader.c apply_patches): G3PATCH2/BBPATCH2, the patches' base, then per write an
+    image offset and 1..4096 bytes inside a segment of the boot image, overlapping no relocation except a
+    whole pointer slot that points into the image; no trailing bytes.
+  - with --module, the recompiled game code (librecomp.so; docs/research/recomp-bridge.md "Patched
+    variants"): each module function a write lands in needs a native candidate whose FNV-1a matches the
+    patched bytes, the original or a variant the lifter made from the patch files it was given. An offset
+    with variants and none matching runs under FEX (right, only slower). A function without variants whose
+    bytes the patch changes is the danger: the bridge leaves its entry alone, but other native code still
+    calls the unpatched lift, so the patch would not apply there. A new combination of existing switches is
+    safe when every function it touches gets the same bytes as in a file the module was lifted with.
+
+    python -I tools/bbprobe/check_patches.py <boot-linked.bin> <patches.bin...> [--module librecomp.so]
+
+Exit status 1 when a file fails the loader's checks or touches a module function without a candidate.
+"""
+import argparse
+import bisect
+import struct
+import sys
+from pathlib import Path
+
+MAX_WRITE = 4096  # loader.c: unsigned char data[4096]
+
+
+def fnv1a(data):
+    h = 0x811C9DC5
+    for b in data:
+        h = ((h ^ b) * 0x01000193) & 0xFFFFFFFF
+    return h
+
+
+def boot_image(path):
+    """(segments [(address, size, flags)], relocations [(target, kind)], image bytes) of a BBPROBE5 file,
+    read as loader.c reads it."""
+    d = Path(path).read_bytes()
+    if d[:8] != b'BBPROBE5':
+        raise SystemExit(f'{path}: not a BBPROBE5 boot image')
+    size, _, ns, nr, ni, _ = struct.unpack_from('<6Q', d, 8)
+    pos = 8 + 48 + 40  # then procparam and the main TLS (5 words)
+    nm, = struct.unpack_from('<Q', d, pos)
+    pos += 8 + 56 * nm
+    nb, = struct.unpack_from('<Q', d, pos)
+    pos += 8 + 24 * nb
+    segments = [struct.unpack_from('<3Q', d, pos + 24 * k) for k in range(ns)]
+    pos += 24 * ns + 128 * ni
+    relocs = [struct.unpack_from('<QQ', d, pos + 32 * k) for k in range(nr)]
+    pos += 32 * nr
+    if len(d) - pos != size:
+        raise SystemExit(f'{path}: image size {len(d) - pos}, header says {size}')
+    return segments, sorted(relocs), d[pos:]
+
+
+def mapped(segments, address, n):
+    return any(address >= a and n <= s and address - a <= s - n for a, s, _ in segments)
+
+
+def read_patches(path):
+    """(base, [(image offset, bytes)], problems) of a patch file, with loader.c's checks on its layout."""
+    d = Path(path).read_bytes()
+    if len(d) < 24 or d[:8] not in (b'G3PATCH2', b'BBPATCH2'):
+        return 0, [], ['invalid patch file (magic)']
+    base, count = struct.unpack_from('<QQ', d, 8)
+    pos, writes, problems = 24, [], []
+    for _ in range(count):
+        if pos + 16 > len(d):
+            return base, writes, problems + ['truncated']
+        off, n = struct.unpack_from('<QQ', d, pos)
+        if not 0 < n <= MAX_WRITE or pos + 16 + n > len(d):
+            return base, writes, problems + [f'bad patch entry at {off:#x} ({n} B)']
+        writes.append((off, d[pos + 16:pos + 16 + n]))
+        pos += 16 + n
+    if pos != len(d):
+        problems.append(f'{len(d) - pos} trailing bytes')
+    return base, writes, problems
+
+
+def loader_check(segments, relocs, base, writes):
+    problems = []
+    targets = [t for t, _ in relocs]
+    for off, data in writes:
+        if not mapped(segments, off, len(data)):
+            problems.append(f'write at {off:#x} ({len(data)} B) outside the segments')
+            continue
+        i = bisect.bisect_left(targets, off - 7)
+        while i < len(relocs) and relocs[i][0] < off + len(data):
+            target, kind = relocs[i]
+            i += 1
+            if kind or target < off or target + 8 > off + len(data):
+                problems.append(f'write at {off:#x} overlaps a relocation at {target:#x}')
+                continue
+            value, = struct.unpack_from('<Q', data, target - off)
+            if value < base or not mapped(segments, value - base, 1):
+                problems.append(f'write at {off:#x} puts a pointer outside the image at {target:#x}')
+    return problems
+
+
+def module_tables(path):
+    """{offset: (size, fnv1a)} of the originals and {offset: [(size, fnv1a)]} of the variants (b4s_recomp_src,
+    b4s_recomp_table, b4s_recomp_variants of the module's symbol tables)."""
+    d = Path(path).read_bytes()
+    shoff, = struct.unpack_from('<Q', d, 0x28)
+    shentsize, shnum = struct.unpack_from('<HH', d, 0x3a)
+    sections = [struct.unpack_from('<IIQQQQIIQQ', d, shoff + k * shentsize) for k in range(shnum)]
+    phoff, = struct.unpack_from('<Q', d, 0x20)
+    phentsize, phnum = struct.unpack_from('<HH', d, 0x36)
+    loads = []
+    for k in range(phnum):
+        kind, _, off, vaddr, _, filesz, _, _ = struct.unpack_from('<IIQQQQQQ', d, phoff + k * phentsize)
+        if kind == 1:
+            loads.append((vaddr, off, filesz))
+    symbols = {}
+    for _, kind, _, _, off, size, link, _, _, _ in sections:
+        if kind not in (2, 11):  # SHT_SYMTAB, SHT_DYNSYM
+            continue
+        strings = sections[link][4]
+        for k in range(size // 24):
+            name, _, _, _, value, length = struct.unpack_from('<IBBHQQ', d, off + 24 * k)
+            n = d[strings + name:d.index(b'\0', strings + name)]
+            if n.startswith(b'b4s_recomp_'):
+                symbols[n.decode()] = (value, length)
+
+    def file_offset(name):
+        vaddr = symbols[name][0]
+        for v, o, f in loads:
+            if v <= vaddr < v + f:
+                return o + vaddr - v
+        raise SystemExit(f'{path}: {name} not in a loaded segment')
+    for name in ('b4s_recomp_table', 'b4s_recomp_src', 'b4s_recomp_variants'):
+        if name not in symbols:
+            raise SystemExit(f'{path}: no {name} (a module without b4s_recomp_src has no variants)')
+    table, src, var = (file_offset(n) for n in ('b4s_recomp_table', 'b4s_recomp_src', 'b4s_recomp_variants'))
+    originals = {}
+    for k in range(symbols['b4s_recomp_src'][1] // 8):  # one {size, fnv1a} per table entry
+        off, = struct.unpack_from('<Q', d, table + 16 * k)
+        originals[off] = struct.unpack_from('<II', d, src + 8 * k)
+    variants, k = {}, 0
+    while True:
+        off, size, h = struct.unpack_from('<QII', d, var + 32 * k)
+        if not off:
+            break
+        variants.setdefault(off, []).append((size, h))
+        k += 1
+    return originals, variants
+
+
+def module_check(originals, variants, image, writes):
+    """(native, fex, bypass): the module functions the writes change, by what will run them."""
+    starts = sorted(set(originals) | set(variants))
+    patched = bytearray(image)
+    for off, data in writes:
+        patched[off:off + len(data)] = data
+    native, fex, bypass = [], [], []
+    for f in sorted({starts[i] for i in (bisect.bisect_right(starts, o + len(b) - 1) - 1 for o, b in writes) if i >= 0}):
+        candidates = ([originals[f]] if f in originals else []) + variants.get(f, [])
+        span = max(s for s, _ in candidates)
+        if not any(o < f + span and o + len(b) > f for o, b in writes):
+            continue  # the write lies after this function's hashed bytes (another function, not in the module)
+        if any(fnv1a(patched[f:f + s]) == h for s, h in candidates):
+            native.append(f)
+        elif f in variants:
+            fex.append(f)
+        else:
+            bypass.append(f)
+    return native, fex, bypass
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('boot')
+    ap.add_argument('patches', nargs='+')
+    ap.add_argument('--module', help='librecomp.so: also check its native candidates for the patched functions')
+    a = ap.parse_args()
+    segments, relocs, image = boot_image(a.boot)
+    tables = module_tables(a.module) if a.module else None
+    failed = False
+    for p in a.patches:
+        base, writes, problems = read_patches(p)
+        problems += loader_check(segments, relocs, base, writes)
+        line = f'{Path(p).name}: {len(writes)} writes, {sum(len(b) for _, b in writes)} B, base {base:#x}'
+        if tables:
+            native, fex, bypass = module_check(*tables, image, writes)
+            line += f'; module: {len(native)} functions native'
+            if fex:
+                line += f', {len(fex)} under FEX ({", ".join(hex(f) for f in fex)})'
+            if bypass:
+                problems.append(f'module functions without a variant: {", ".join(hex(f) for f in bypass)}')
+        print(line + ('' if problems else ': OK'))
+        for problem in problems:
+            print(f'  FAIL {problem}')
+        failed |= bool(problems)
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == '__main__':
+    main()

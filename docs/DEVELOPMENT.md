@@ -184,7 +184,7 @@ What is in `/sdcard/B4S`:
 | `boot/boot-linked.bin` | the game's code and its modules, relocated (game data): made on the phone by the launcher, or on the PC with `python -I tools/bbprobe/build_boot.py <game dir> third_party/ext/Basara-4-Sumeragi-Native-PC build/out` |
 | `boot/import_names.txt` | bundled in the APK: "NID library symbol" lines (`tools/bbprobe/gen_import_names.py`) |
 | `boot/content-nodlc.bin`, `boot/content-dlc.bin` | the add-on profile: bundled (no DLC), or written by the launcher from the DLC packages |
-| `boot/patches-*.bin` | bundled: our replacement bytes for the eboot (render resolution, shadow map size, fixes), made by `tools/bbprobe/make_patches.py <game dir> <out> --pc-repo third_party/ext/Basara-4-Sumeragi-Native-PC ...`; the launcher's resolution setting picks one |
+| `boot/patches-*.bin` | bundled: our replacement bytes for the eboot (render resolution, shadow map size, effects, fixes), made by `tools/bbprobe/make_patches.py <game dir> <out> --pc-repo third_party/ext/Basara-4-Sumeragi-Native-PC ...` and checked with `tools/bbprobe/check_patches.py`; the launcher's graphics preset picks one (Kustom: its resolution setting), [graphics-presets.md](research/graphics-presets.md) |
 | `dlc/<content id>/` | add-ons unpacked from DLC packages |
 | `user/` | saves |
 | `logs/game.log`, `logs/game-prev.log` | the last two runs' logs |
@@ -270,6 +270,7 @@ Set them in `/sdcard/B4S/env.txt`. Defaults are as on `static-recomp` today. The
 | `BB_FRAME_STATS` | unset | `1`: the Frame stats, Submit, Present and Draw preparation lines (and the collection behind them) |
 | `B4S_GPU_STATS` | unset | `1`: the GPU stats line every second |
 | `BB_GPU_USER_DIR` | set by the app: its private `files/gpu` (Turnip) or `files/gpu-system` (the phone's driver) | the shader and pipeline cache folder; point it at an empty folder to test a cold cache |
+| `B4S_PRESET` | unset: the launcher's graphics preset | `kualitas`, `seimbang`, `ringan`, `kustom`: the preset (its patch file) for this start, read by the app, not the game; the phone tests choose one this way without the screen ([graphics-presets.md](research/graphics-presets.md)) |
 | `B4S_RECOMP` | set by the app to the bundled `librecomp.so` | `none`: every function under FEX (also the launcher's "Mode aman"); a path: another module |
 | `B4S_SHADER_NANSAFE` | unset = `1`: GCN NaN semantics `legacy,rsq,minmax,clamp` | `0`: none; `all`: also `cvt`; or a comma list of those parts. Fixed the black spots on Hanbei's hair |
 | `B4S_FLOOR_BIAS` | unset = `shadow`: the depth bias floor on depth-only passes and square depth targets (shadow maps) | `depthonly`: depth-only passes only; `all`: every depth-writing pass (before 2026-12-03, grass flicker) |
@@ -316,7 +317,7 @@ Plan, census and status: [static-recomp-plan.md](research/static-recomp-plan.md)
 | [research/recomp-bridge.md](research/recomp-bridge.md), [research/static-recomp-plan.md](research/static-recomp-plan.md) | the static recompilation |
 | [research/thermal-hyperos.md](research/thermal-hyperos.md), [research/big-core-placement.md](research/big-core-placement.md) | thermal limits and thread placement on the Poco X6 |
 | [research/shader-offline.md](research/shader-offline.md) | offline shader translation |
-| [research/mobile-preset.md](research/mobile-preset.md), [research/shadow-512-black-ground.md](research/shadow-512-black-ground.md) | game-side patches for phones |
+| [research/graphics-presets.md](research/graphics-presets.md), [research/mobile-preset.md](research/mobile-preset.md), [research/shadow-512-black-ground.md](research/shadow-512-black-ground.md) | the launcher's graphics presets; game-side patches for phones |
 | [devices/poco-x6-turnip-test.md](devices/poco-x6-turnip-test.md) | the Turnip driver choice |
 | [patches/fex/README.md](../patches/fex/README.md) | the FEX patches |
 | [tools/remote/README.md](../tools/remote/README.md) | the owner's remote builds |
