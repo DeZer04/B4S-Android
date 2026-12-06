@@ -102,3 +102,5 @@ void SDLCALL SDL_GUIDToString(SDL_GUID guid, char *pszGUID, int cbGUID) {
 }
 SDL_GamepadButton SDLCALL SDL_GetGamepadButtonFromString(const char *str) { (void)str; return SDL_GAMEPAD_BUTTON_INVALID; }
 int SDLCALL SDL_AddGamepadMappingsFromFile(const char *file) { (void)file; return 0; }
+/* No events here; the pad's event watch (pcport/runtime_pad.c) is accepted and never called. */
+bool SDLCALL SDL_AddEventWatch(SDL_EventFilter filter, void *userdata) { (void)filter; (void)userdata; return true; }

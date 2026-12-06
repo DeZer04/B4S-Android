@@ -2,8 +2,9 @@
 # Battle benchmark through the app, the owner's Osaka route (2026-12-06; app_bench.sh's measurement with a
 # shorter menu step), driven with BB_PAD_FILE presses: force-stop, start (launcher autostart with its saved
 # resolution choice; PATCH=<file> goes in the "scene views" slot as `app_test.sh start` does), the touchpad
-# through the opening movie and the title until the main menu is stable, right once to 自由合戦, circle five
-# times (character select, first character, 普通, Osaka, 進軍/出陣), then MEASURE seconds of battle: fps from
+# through the opening movie and the title until the main menu is stable, right once to 自由合戦, circle six
+# times (character select, first character, 普通, Osaka, 進軍, 出陣; the last two TAP s long, default 0.7, each
+# checked on the GPU stats lines after it and pressed again if the screen did not change), then MEASURE seconds of battle: fps from
 # the GPU stats lines in game.log, the big-core cap and board temperature, and on which cores the busiest
 # threads ran (from /proc/<pid>/task/*/stat).
 #   usage: [SERIAL=<serial or ip:port>] tools/phone/battle_bench.sh <label> [measure seconds=60] [KEY=VALUE...]
@@ -160,11 +161,39 @@ done
 wait_draws 520 60; sleep 5              # stage select (Osaka first)
 pad circle; sleep 10                    # 4: battle preparation
 focused && $A exec-out screencap -p > "$OUT/prep.png" # its look (grass, shadows: graphics-presets.md)
-pad circle 1.5                          # 5: 進軍 / 出陣 (a 0.7 s press is sometimes not taken there: 20261206-t23-*)
-inb=0
-for _ in $(seq 40); do gpu_line | awk '{exit !($5 >= 1000)}' && { inb=1; break; }; alive || fail "the game ended"; sleep 1; done
-[ $inb = 1 ] || for _ in 1 2 3; do pad circle 1.5; for _ in $(seq 40); do gpu_line | awk '{exit !($5 >= 1000)}' && { inb=1; break 2; }; alive || fail "the game ended"; sleep 1; done; done
-[ $inb = 1 ] || fail "no battle after pressing 出陣"
+# 5: 進軍 opens the 出陣 screen (出陣 / 合戦準備に戻る); 6: 出陣 starts the loading (~12 draws), then the battle.
+# Each press is checked on the GPU stats lines written after it, not on the newest line: in the dev23 builds the
+# preparation screen itself draws ~1,640 a frame (every preset) and the 出陣 screen ~790, so the old ">= 1000 draws =
+# battle" test passed on the preparation screen, 出陣 was never pressed and 20261206-t23-early/-both/-base2/-sb-gp
+# measured the 出陣 screen (docs/research/input-path.md). TAP=<seconds> (default 0.7) is the length of these two presses: TAP=0.1 is the
+# short-tap check (B4S_PAD_BUFFERED=0 among the KEY=VALUE arguments: the same without the latch).
+TAP=${TAP:-0.7}
+gpu_lines() { $A shell "grep -c 'GPU stats' $LOG" | tr -d '\r'; }
+# Presses circle for TAP s until a GPU stats line written after the press has fewer than $1 draws: $2 presses at
+# most, $3 s each. TRY: the press that worked.
+tap_until_below() {
+  local n until
+  TRY=0
+  while [ $TRY -lt "$2" ]; do
+    TRY=$((TRY + 1))
+    n=$(gpu_lines)
+    pad circle "$TAP"
+    until=$((SECONDS + $3))
+    while [ $SECONDS -lt $until ]; do
+      $A shell "grep 'GPU stats' $LOG | tail -n +$((n + 1))" | awk -v lim="$1" '$5 < lim {f = 1} END {exit !f}' && return 0
+      alive || fail "the game ended"
+      sleep 1
+    done
+  done
+  return 1
+}
+prep=$(gpu_line | awk '{print int($5)}'); prep=${prep:-1000}
+tap_until_below $((prep * 4 / 5)) 4 10 || fail "進軍: no 出陣 screen after 4 presses of $TAP s (preparation screen: $prep draws)"
+echo "進軍 -> 出陣 screen: taken on press $TRY of $TAP s"
+sleep 5                                 # the screen's opening animation
+tap_until_below 40 4 10 || fail "出陣: no loading screen after 4 presses of $TAP s"
+echo "出陣 -> loading: taken on press $TRY of $TAP s"
+wait_draws 500 90                       # the battle
 echo "in battle; settling 15 s, measuring $MEASURE s"
 # B4S, 2026-12-06 (docs/research/battle-stutter.md): SYSSTAT=1 samples the whole phone every 2 s from here
 # to the end (tools/phone/sysstat_phone.sh: /proc/stat, meminfo, vmstat, pressure, every process's CPU) and
@@ -267,6 +296,8 @@ tail -n +"$first" "$OUT/game.log" | grep -E "^Frame stats" | tail -n 2 | cut -c1
 tail -n +"$first" "$OUT/game.log" | awk '/^GPU profile: [0-9]/ {block = $0; n = 0; next}
   /^ +[0-9.]+ ms\/frame/ && n < 25 {block = block "\n" $0; n++} END {if (block) print block}'
 tail -n +"$first" "$OUT/game.log" | grep -E "Ngs2 stats" | tail -n 1
+# The pad's "Pad input" lines (docs/research/input-path.md): presses received, seen by the game, kept by the latch.
+grep -E "^Pad input|^Runtime: pad:" "$OUT/game.log" | tail -n 4 | cut -c1-420
 # B4S_PACE_VSYNC=1 / BB_GPU_PROFILE=1 with B4S_UPSCALE (docs/research/present-gsr2-pacing.md): the pacing
 # buckets and the display pass (GSR or blit) cost; SFLAT=1: the frames SurfaceFlinger showed, by refreshes.
 tail -n +"$first" "$OUT/game.log" | grep -E "^Pacing:|^GPU profile, display pass" | tail -n 3

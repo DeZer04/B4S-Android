@@ -21,6 +21,7 @@
 #include "runtime.h"
 #include "gpu/bbgpu.h"
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
@@ -141,6 +142,7 @@ static void refresh_ports(uint64_t now) {
 static int is_preferred(SDL_JoystickID id, const char *want);
 static uint64_t now_us(void);
 static int gamepad_active(SDL_Gamepad *g);
+static void pad_watch_track(SDL_Gamepad *g); /* B4S: the event watch follows port 1's gamepad (input-path.md) */
 /* The SDL device id is already held by port 1 or another port's pad. */
 static int claimed_by_other_port(SDL_JoystickID id, int except) {
     for (int p=1;p<PORTS;++p) if (p!=except && ports[p].want[0] && is_preferred(id,ports[p].want)) return 1;
@@ -584,6 +586,7 @@ static SDL_Gamepad *current_gamepad(void) {
     }
     static uint64_t last_presence;
     if (now-last_presence>1000000) { last_presence=now; update_port_presence(); }
+    pad_watch_track(gamepad);
     return gamepad;
 }
 #undef attempts
@@ -726,6 +729,263 @@ static void apply_keyboard(PadData *d, const bool *k, int numkeys) {
     d->right_y=key_axis(d->right_y,key_down(k,numkeys,IN_LOOK_UP),key_down(k,numkeys,IN_LOOK_DOWN));
 }
 
+/* B4S, 2026-12-06 (docs/research/input-path.md): presses and releases between two of the game's reads.
+ * The game reads user 1's pad once a frame (its pad system's move: scePadReadState from a single call
+ * site, image 0xdb3ad3; scePadRead is not imported) and takes its trigger bits from two reads in a row
+ * (on & ~old), so a press that begins and ends between two reads never reaches it: the battle
+ * preparation screen reads every ~55 ms (18 fps), a heavy battle every 70-100 ms, longer than a quick
+ * tap. Every source reports its button changes here when they happen: the on-screen controls (UI
+ * thread, runtime_pad_set_touch), the gamepad and the keyboard (an SDL event watch), the pad file (its
+ * poller thread) and the replay. At the game's read (pad_latch):
+ *  - a button pressed since the last read and already released again is reported down for this read
+ *    (the release is the next read's state);
+ *  - a held button released and pressed again since the last read is reported up for this read.
+ * Each press and each release thus lasts at least one read, in order; a held button is reported as
+ * before. A change shorter than B4S_PAD_MIN_TAP_MS (default 20 ms) is not latched (a thumb on the edge
+ * of an on-screen button).
+ * B4S_PAD_BUFFERED: 1 (default) the latch; 0 no latch, the changes still counted (the stats line's
+ * "missed": the A/B arm); none: no event watch and no pad file poller either (the code before).
+ * B4S_PAD_STATS=0 silences the "Pad input" line (every B4S_PAD_STATS_S, default 10 s, while presses come in).
+ * Host test: tools/bench/pad_latch_test.sh. */
+enum { SRC_TOUCH, SRC_GAMEPAD, SRC_KEYS, SRC_FILE, SRC_REPLAY, SRC_COUNT };
+static const char *const src_names[SRC_COUNT]={"on-screen","gamepad","keyboard","pad file","replay"};
+static int pad_buffered=1;           /* 1 latch, 0 changes counted only, -1 neither (none) */
+static uint64_t min_tap_us=20000;
+static int pad_stats_on=1;
+static uint64_t pad_stats_us=10000000u; /* B4S_PAD_STATS_S: the line's window */
+static pthread_once_t pad_flags_once=PTHREAD_ONCE_INIT;
+static void pad_flags_read(void) {
+    const char *v=getenv("B4S_PAD_BUFFERED");
+    pad_buffered=!v || !*v ? 1 : !strcmp(v,"none") ? -1 : atoi(v) ? 1 : 0;
+    v=getenv("B4S_PAD_MIN_TAP_MS");
+    if (v && *v) { const long ms=atol(v); min_tap_us=ms>0 ? (uint64_t)ms*1000u : 0; }
+    v=getenv("B4S_PAD_STATS");
+    pad_stats_on=!(v && *v=='0');
+    v=getenv("B4S_PAD_STATS_S");
+    if (v && atoi(v)>0) pad_stats_us=(uint64_t)atoi(v)*1000000u;
+}
+static void pad_flags(void) { pthread_once(&pad_flags_once,pad_flags_read); }
+
+/* Under edge_lock, a leaf: no other lock is taken and no SDL function called while it is held (the SDL
+ * event watch runs with SDL's joystick lock held, the game's read with `lock`). */
+static pthread_mutex_t edge_lock=PTHREAD_MUTEX_INITIALIZER;
+static struct {
+    uint32_t src[SRC_COUNT], merged;  /* each source's buttons now; their union */
+    uint32_t down, up;                /* went down / up since the game's last read (latched) */
+    uint32_t fresh, counted;          /* down set by the latest press / the latest press counted */
+    uint64_t down_at[32], up_at[32];  /* when each button last went down / up (us, CLOCK_MONOTONIC) */
+    unsigned received[SRC_COUNT], presses, blips;
+} edges;
+static void edge_note_locked(int src, uint32_t buttons, uint64_t now) {
+    const uint32_t before=edges.src[src];
+    if (buttons==before) return;
+    edges.src[src]=buttons;
+    edges.received[src]+=(unsigned)__builtin_popcount(buttons & ~before);
+    uint32_t merged=0;
+    for (int s=0;s<SRC_COUNT;++s) merged|=edges.src[s];
+    const uint32_t went_down=merged & ~edges.merged, went_up=edges.merged & ~merged;
+    edges.merged=merged;
+    for (uint32_t m=went_down; m; m&=m-1) {
+        const int b=__builtin_ctz(m); const uint32_t bit=1u<<b;
+        if ((edges.up & bit) && now-edges.up_at[b]<min_tap_us) { /* a short gap in a hold */
+            edges.up&=~bit; edges.counted&=~bit; ++edges.blips;
+        } else {
+            ++edges.presses; edges.counted|=bit;
+            if (edges.down & bit) edges.fresh&=~bit; else { edges.down|=bit; edges.fresh|=bit; }
+        }
+        edges.down_at[b]=now;
+    }
+    for (uint32_t m=went_up; m; m&=m-1) {
+        const int b=__builtin_ctz(m); const uint32_t bit=1u<<b;
+        if ((edges.counted & bit) && now-edges.down_at[b]<min_tap_us) { /* down too briefly: a blip */
+            --edges.presses; ++edges.blips;
+            if (edges.fresh & bit) edges.down&=~bit;
+        } else edges.up|=bit;
+        edges.fresh&=~bit; edges.counted&=~bit;
+        edges.up_at[b]=now;
+    }
+}
+static void edge_note(int src, uint32_t buttons, uint64_t now) {
+    pthread_mutex_lock(&edge_lock);
+    edge_note_locked(src,buttons,now);
+    pthread_mutex_unlock(&edge_lock);
+}
+
+/* The SDL event watch: gamepad button and trigger events of port 1's gamepad and keyboard keys, as they
+ * are pushed (on Android from the UI thread that delivers the input, inside SDL's joystick lock). The
+ * tables are filled once from the bindings before the watch is added; the bindings never change after. */
+static _Atomic SDL_JoystickID watch_pad_id;            /* port 1's gamepad (0: none) */
+static uint32_t gp_map[SDL_GAMEPAD_BUTTON_COUNT+2];    /* SDL button, or the two triggers -> PS4 buttons */
+static struct { uint32_t bit; int count; SDL_Scancode keys[MAX_BIND]; } key_map[IN_COUNT];
+static int key_map_count, watch_installed;
+static uint64_t watch_gp_down;                         /* under edge_lock: SDL buttons down (gp_map index) */
+static uint64_t watch_keys_down[SDL_SCANCODE_COUNT/64+1];
+static bool SDLCALL pad_event_watch(void *userdata, SDL_Event *e) {
+    (void)userdata;
+    int button=-1; bool down=false;
+    switch (e->type) {
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP:
+        if (e->gbutton.which!=atomic_load_explicit(&watch_pad_id,memory_order_relaxed) ||
+            e->gbutton.button>=SDL_GAMEPAD_BUTTON_COUNT) return true;
+        button=e->gbutton.button; down=e->gbutton.down;
+        break;
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+        if (e->gaxis.which!=atomic_load_explicit(&watch_pad_id,memory_order_relaxed)) return true;
+        if (e->gaxis.axis==SDL_GAMEPAD_AXIS_LEFT_TRIGGER) button=PAD_LEFT_TRIGGER;
+        else if (e->gaxis.axis==SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) button=PAD_RIGHT_TRIGGER;
+        else return true;
+        down=trigger(e->gaxis.value)>30; /* as sample_host_from */
+        break;
+    case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP: {
+        const unsigned sc=(unsigned)e->key.scancode;
+        if (e->key.repeat || sc>=SDL_SCANCODE_COUNT) return true;
+        const uint64_t now=now_us();
+        pthread_mutex_lock(&edge_lock);
+        if (e->key.down) watch_keys_down[sc/64]|=1ull<<(sc%64); else watch_keys_down[sc/64]&=~(1ull<<(sc%64));
+        uint32_t mask=0;
+        for (int i=0;i<key_map_count;++i)
+            for (int j=0;j<key_map[i].count;++j) {
+                const unsigned k=(unsigned)key_map[i].keys[j];
+                if (k<SDL_SCANCODE_COUNT && (watch_keys_down[k/64]>>(k%64) & 1)) mask|=key_map[i].bit;
+            }
+        edge_note_locked(SRC_KEYS,mask,now);
+        pthread_mutex_unlock(&edge_lock);
+        return true;
+    }
+    default:
+        return true;
+    }
+    const uint64_t now=now_us();
+    pthread_mutex_lock(&edge_lock);
+    if (down) watch_gp_down|=1ull<<button; else watch_gp_down&=~(1ull<<button);
+    uint32_t mask=0;
+    for (uint64_t m=watch_gp_down; m; m&=m-1) mask|=gp_map[__builtin_ctzll(m)];
+    edge_note_locked(SRC_GAMEPAD,mask,now);
+    pthread_mutex_unlock(&edge_lock);
+    return true;
+}
+/* Once SDL's gamepad subsystem is up and the bindings are read; called under lock. */
+static void pad_watch_install(void) {
+    pad_flags();
+    if (watch_installed || pad_buffered<0) return;
+    watch_installed=1;
+    for (int i=IN_CROSS;i<=IN_RIGHT;++i) {
+        const uint32_t bit=i==IN_TOUCHPAD_RIGHT ? BTN_TOUCHPAD : input_buttons[i];
+        for (int j=0;j<bindings[i].pad_count;++j) {
+            const int b=bindings[i].pad[j];
+            if (b>=0 && b<SDL_GAMEPAD_BUTTON_COUNT+2) gp_map[b]|=bit;
+        }
+        if (bindings[i].key_count) {
+            key_map[key_map_count].bit=bit;
+            key_map[key_map_count].count=bindings[i].key_count;
+            memcpy(key_map[key_map_count].keys,bindings[i].keys,sizeof key_map[0].keys);
+            ++key_map_count;
+        }
+    }
+    if (!SDL_AddEventWatch(pad_event_watch,NULL))
+        printf("Runtime: pad: no SDL event watch (%s): gamepad and keyboard presses between the game's reads are not kept\n",
+               SDL_GetError());
+}
+/* Port 1's gamepad changed (or went away): its events count from now on, the old one's held buttons are let
+ * go. Called under lock (from current_gamepad). */
+static void pad_watch_track(SDL_Gamepad *g) {
+    static SDL_JoystickID tracked;
+    const SDL_JoystickID id=g ? SDL_GetGamepadID(g) : 0; /* before edge_lock: SDL takes its own lock */
+    if (id==tracked) return;
+    tracked=id;
+    atomic_store_explicit(&watch_pad_id,id,memory_order_relaxed);
+    pthread_mutex_lock(&edge_lock);
+    watch_gp_down=0;
+    edge_note_locked(SRC_GAMEPAD,0,now_us());
+    pthread_mutex_unlock(&edge_lock);
+}
+
+/* The game's view: what user 1's last read reported, and the stats of the "Pad input" line (under lock). */
+static uint32_t latch_reported;
+static struct {
+    uint64_t start, last_read, gap_sum, gap_max, age_sum, age_max;
+    unsigned reads, gaps, seen, kept_press, kept_release, missed, age_n;
+} pst;
+static struct { unsigned long long received, seen, kept, missed; } pad_totals;
+/* At the game's read of user 1, with d holding the state sampled now (every source merged): applies the
+ * presses and releases seen since the last read (see above); neutral: the settings menu holds the input. */
+static void pad_latch(PadData *d, int neutral) {
+    const uint64_t now=now_us();
+    uint32_t pressed=0, released=0;
+    uint64_t pressed_at[32];
+    if (pad_buffered>=0) {
+        pthread_mutex_lock(&edge_lock);
+        pressed=edges.down; released=edges.up;
+        edges.down=edges.up=edges.fresh=edges.counted=0;
+        for (uint32_t m=pressed; m; m&=m-1) pressed_at[__builtin_ctz(m)]=edges.down_at[__builtin_ctz(m)];
+        pthread_mutex_unlock(&edge_lock);
+    }
+    if (neutral) { latch_reported=0; return; }
+    const uint32_t cur=d->buttons, rep=latch_reported;
+    const uint32_t lone_press=pressed & ~cur & ~rep;   /* pressed and released again since the last read */
+    const uint32_t lone_release=released & cur & rep;  /* released and pressed again since the last read */
+    uint32_t out=cur;
+    if (pad_buffered>0) {
+        out=(cur | lone_press) & ~lone_release;
+        if (lone_press & BTN_L2) d->l2=255;
+        if (lone_press & BTN_R2) d->r2=255;
+        if (lone_release & BTN_L2) d->l2=0;
+        if (lone_release & BTN_R2) d->r2=0;
+        if (lone_release & BTN_TOUCHPAD) { d->touch_count=0; memset(d->touches,0,sizeof d->touches); }
+        pst.kept_press+=(unsigned)__builtin_popcount(lone_press);
+        pst.kept_release+=(unsigned)__builtin_popcount(lone_release);
+    } else pst.missed+=(unsigned)__builtin_popcount(lone_press | lone_release);
+    d->buttons=out;
+    const uint32_t shown=out & ~rep;
+    pst.seen+=(unsigned)__builtin_popcount(shown);
+    for (uint32_t m=shown & pressed; m; m&=m-1) { /* how old the press is when the game gets it */
+        const uint64_t age=now-pressed_at[__builtin_ctz(m)];
+        pst.age_sum+=age; if (age>pst.age_max) pst.age_max=age; ++pst.age_n;
+    }
+    latch_reported=out;
+}
+/* Per read of user 1 (under lock): the read gaps; every B4S_PAD_STATS_S with presses in it, the "Pad input"
+ * line into line (printed by the caller after the lock). */
+static void pad_stats_read(char *line, size_t size) {
+    line[0]=0;
+    const uint64_t now=now_us();
+    if (pst.last_read) {
+        const uint64_t gap=now-pst.last_read;
+        pst.gap_sum+=gap; ++pst.gaps; if (gap>pst.gap_max) pst.gap_max=gap;
+    }
+    pst.last_read=now; ++pst.reads;
+    if (!pst.start) pst.start=now;
+    if (now-pst.start<pad_stats_us) return;
+    unsigned received[SRC_COUNT], presses, blips;
+    pthread_mutex_lock(&edge_lock);
+    memcpy(received,edges.received,sizeof received); presses=edges.presses; blips=edges.blips;
+    memset(edges.received,0,sizeof edges.received); edges.presses=edges.blips=0;
+    pthread_mutex_unlock(&edge_lock);
+    pad_totals.received+=presses; pad_totals.seen+=pst.seen;
+    pad_totals.kept+=pst.kept_press+pst.kept_release; pad_totals.missed+=pst.missed;
+    if (pad_stats_on && (presses || pst.seen || pst.missed)) {
+        const double secs=(double)(now-pst.start)/1e6;
+        char thread[32]="?";
+#if defined(__ANDROID__) || defined(__linux__)
+        pthread_getname_np(pthread_self(),thread,sizeof thread);
+#endif
+        snprintf(line,size,
+                 "Pad input (%.1f s, B4S_PAD_BUFFERED=%s): presses received %u (%s %u, %s %u, %s %u, %s %u, %s %u), "
+                 "seen by the game %u; kept by the latch: %u released before the game's read, %u released and pressed "
+                 "again; missed %u; %u changes under %llu ms ignored; press age at the game's read mean %.1f ms, max "
+                 "%.1f ms (%u); game reads %.1f/s on %s, gap mean %.1f ms, max %.1f ms\n",
+                 secs,pad_buffered>0 ? "1" : pad_buffered==0 ? "0" : "none",presses,
+                 src_names[0],received[0],src_names[1],received[1],src_names[2],received[2],src_names[3],received[3],
+                 src_names[4],received[4],pst.seen,pst.kept_press,pst.kept_release,pst.missed,blips,
+                 (unsigned long long)(min_tap_us/1000u),pst.age_n ? (double)pst.age_sum/pst.age_n/1000.0 : 0.0,
+                 (double)pst.age_max/1000.0,pst.age_n,pst.reads/secs,thread,
+                 pst.gaps ? (double)pst.gap_sum/pst.gaps/1000.0 : 0.0,(double)pst.gap_max/1000.0);
+    }
+    const uint64_t last=pst.last_read;
+    memset(&pst,0,sizeof pst);
+    pst.start=now; pst.last_read=last;
+}
+
 static void sample_host_from(PadData *d, SDL_Gamepad *g, int keyboard, PadCal *cal) {
     memset(d,0,sizeof(*d));
     d->left_x=d->left_y=d->right_x=d->right_y=128;
@@ -735,6 +995,7 @@ static void sample_host_from(PadData *d, SDL_Gamepad *g, int keyboard, PadCal *c
     d->connected=1; d->connected_count=connected_count ? connected_count : 1;
     d->timestamp=now_us();
     if (!bindings_ready) { load_bindings(); bindings_ready=1; }
+    if (keyboard && sdl_ready>0) pad_watch_install(); /* B4S: once (input-path.md) */
     if (bbgpu_overlay_captures_input()) return; /* settings menu open: neutral input */
     int numkeys = 0;
     const bool *k=keyboard && SDL_WasInit(SDL_INIT_VIDEO) ? SDL_GetKeyboardState(&numkeys) : NULL;
@@ -790,23 +1051,33 @@ static void sample_port(PadData *d, int p) {
 static struct { uint32_t buttons; int stick[4]; int touch_side; } injected={0,{-1,-1,-1,-1},-1};
 static int replay_armed;      /* 1 while a BB_PAD_REPLAY recording plays, 2 once it ended */
 static uint64_t replay_start; /* 0: (re)start at the next sample */
-static void read_inject(void) {
-    static const char *path; static int checked; static uint64_t last_check; static struct timespec mtime;
+/* B4S, 2026-12-06 (docs/research/input-path.md): with B4S_PAD_BUFFERED (default) the file is polled by its own
+ * thread every B4S_PAD_FILE_POLL_MS (default 10; 0: at the game's reads, every 20 ms at most, as before), so a
+ * scripted press shorter than the game's frame is seen and latched; the log line gives the time it was
+ * seen (CLOCK_MONOTONIC, s). A change shows in the file's mtime, ctime, size or inode. locked: called from
+ * sample(), under lock. */
+static _Atomic int padfile_poller_on;
+static void read_inject(int locked) {
+    static const char *path; static int checked; static uint64_t last_check; static struct stat last;
+    static int have_last;
     if (!checked) { path=getenv("BB_PAD_FILE"); checked=1; }
     if (!path || !*path) return;
-    uint64_t now=now_us();
-    if (now-last_check<20000) return;
-    last_check=now;
+    const uint64_t now=now_us();
+    if (locked) {
+        if (now-last_check<20000) return;
+        last_check=now;
+    }
     struct stat st;
     if (stat(path,&st)!=0) return;
 #ifdef _WIN32
     /* Whole-second mtimes: the size tells two edits within a second apart. */
-    if (st.st_mtime==mtime.tv_sec && st.st_size==mtime.tv_nsec) return;
-    mtime=(struct timespec){st.st_mtime,(long)st.st_size};
+    if (have_last && st.st_mtime==last.st_mtime && st.st_size==last.st_size) return;
 #else
-    if (st.st_mtim.tv_sec==mtime.tv_sec && st.st_mtim.tv_nsec==mtime.tv_nsec) return;
-    mtime=st.st_mtim;
+    if (have_last && st.st_mtim.tv_sec==last.st_mtim.tv_sec && st.st_mtim.tv_nsec==last.st_mtim.tv_nsec &&
+        st.st_ctim.tv_sec==last.st_ctim.tv_sec && st.st_ctim.tv_nsec==last.st_ctim.tv_nsec &&
+        st.st_size==last.st_size && st.st_ino==last.st_ino) return;
 #endif
+    last=st; have_last=1;
     FILE *f=fopen(path,"r");
     if (!f) return;
     static const struct { const char *name; uint32_t ps; } names[]={
@@ -816,22 +1087,58 @@ static void read_inject(void) {
         {"up",BTN_UP}, {"down",BTN_DOWN}, {"left",BTN_LEFT}, {"right",BTN_RIGHT},
     };
     static const char *sticks[]={"lx=","ly=","rx=","ry="};
-    injected.buttons=0;
-    injected.touch_side=-1;
-    for (int i=0;i<4;++i) injected.stick[i]=-1;
+    uint32_t buttons=0; int touch_side=-1, stick[4]={-1,-1,-1,-1}, replay=0;
     char token[64];
     while (fscanf(f,"%63s",token)==1) {
-        if (!strcmp(token,"replay") && replay_armed!=1) { replay_armed=1; replay_start=0; } /* BB_PAD_REPLAY */
+        if (!strcmp(token,"replay")) replay=1; /* BB_PAD_REPLAY */
         if (!strcmp(token,"touchpad_left") || !strcmp(token,"touchpad_right")) {
-            injected.buttons|=BTN_TOUCHPAD;
-            injected.touch_side=!strcmp(token,"touchpad_right");
+            buttons|=BTN_TOUCHPAD;
+            touch_side=!strcmp(token,"touchpad_right");
         }
-        for (size_t i=0;i<sizeof(names)/sizeof(*names);++i) if (!strcmp(token,names[i].name)) injected.buttons|=names[i].ps;
-        for (int i=0;i<4;++i) if (!strncmp(token,sticks[i],3)) { int v=atoi(token+3); injected.stick[i]=v<0 ? 0 : v>255 ? 255 : v; }
+        for (size_t i=0;i<sizeof(names)/sizeof(*names);++i) if (!strcmp(token,names[i].name)) buttons|=names[i].ps;
+        for (int i=0;i<4;++i) if (!strncmp(token,sticks[i],3)) { int v=atoi(token+3); stick[i]=v<0 ? 0 : v>255 ? 255 : v; }
     }
     fclose(f);
-    printf("Runtime: pad file: buttons 0x%x sticks %d %d %d %d\n",injected.buttons,
-           injected.stick[0],injected.stick[1],injected.stick[2],injected.stick[3]);
+    if (!locked) pthread_mutex_lock(&lock);
+    if (replay && replay_armed!=1) { replay_armed=1; replay_start=0; }
+    injected.buttons=buttons;
+    injected.touch_side=touch_side;
+    for (int i=0;i<4;++i) injected.stick[i]=stick[i];
+    if (pad_buffered>=0) edge_note(SRC_FILE,buttons,now);
+    if (!locked) pthread_mutex_unlock(&lock);
+    printf("Runtime: pad file: buttons 0x%x sticks %d %d %d %d (at %.3f s)\n",buttons,
+           stick[0],stick[1],stick[2],stick[3],(double)now/1e6);
+}
+static void *padfile_poller(void *arg) {
+    const long ms=(long)(intptr_t)arg;
+#if defined(__ANDROID__) || defined(__linux__)
+    pthread_setname_np(pthread_self(),"bb:padfile");
+#endif
+    for (;;) {
+        const struct timespec t={ms/1000,(ms%1000)*1000000L};
+        nanosleep(&t,NULL);
+        read_inject(0);
+    }
+    return NULL;
+}
+/* From pad_init: the poller, when BB_PAD_FILE is set and B4S_PAD_BUFFERED is not none. */
+static void padfile_start(void) {
+    static int started;
+    if (started) return;
+    started=1;
+    const char *path=getenv("BB_PAD_FILE"), *v=getenv("B4S_PAD_FILE_POLL_MS");
+    const long ms=v && *v ? atol(v) : 10;
+    if (!path || !*path || pad_buffered<0 || ms<=0) return;
+    atomic_store(&padfile_poller_on,1); /* before the thread: sample() stops reading the file itself */
+    pthread_t thread;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr,PTHREAD_CREATE_DETACHED);
+    if (pthread_create(&thread,&attr,padfile_poller,(void *)(intptr_t)(ms>1000 ? 1000 : ms))!=0) {
+        atomic_store(&padfile_poller_on,0);
+        printf("Runtime: pad file: no poller thread, read at the game's reads\n");
+    }
+    pthread_attr_destroy(&attr);
 }
 /* BB_PAD_RECORD=<file>: F9 starts and stops recording the pad state (gamepad or keyboard) with
  * the time since F9; BB_PAD_REPLAY=<file> plays such a recording back, started by the token
@@ -891,10 +1198,17 @@ static void replay_sample(PadData *d) {
         replay_next=0;
     }
     const uint32_t ms=(uint32_t)((now_us()-replay_start)/1000);
-    while (replay_next<replay_count && replay[replay_next].ms<=ms) ++replay_next;
+    while (replay_next<replay_count && replay[replay_next].ms<=ms) {
+        /* B4S: every recorded change, also those between two reads, at its recorded time (input-path.md) */
+        if (pad_buffered>=0) edge_note(SRC_REPLAY,replay[replay_next].buttons,replay_start+(uint64_t)replay[replay_next].ms*1000u);
+        ++replay_next;
+    }
     if (!replay_next) return;
     if (replay_next==replay_count && ms>replay[replay_count-1].ms+500) {
-        if (replay_armed==1) { puts("Runtime: pad replay finished"); replay_armed=2; }
+        if (replay_armed==1) {
+            puts("Runtime: pad replay finished"); replay_armed=2;
+            if (pad_buffered>=0) edge_note(SRC_REPLAY,0,now_us());
+        }
         return;
     }
     const PadSample *s=&replay[replay_next-1];
@@ -911,6 +1225,8 @@ void runtime_pad_set_touch(uint32_t buttons, int lx, int ly, int rx, int ry) {
     const int v[4] = {lx, ly, rx, ry};
     for (int i=0;i<4;++i) atomic_store_explicit(&touch_sticks[i], v[i]<-1 ? -1 : v[i]>255 ? 255 : v[i], memory_order_relaxed);
     atomic_store_explicit(&touch_buttons, buttons, memory_order_release);
+    pad_flags();
+    if (pad_buffered>=0) edge_note(SRC_TOUCH, buttons, now_us()); /* B4S: kept until the game's next read (input-path.md) */
 }
 static void touch_merge(PadData *d) {
     const uint32_t buttons=atomic_load_explicit(&touch_buttons, memory_order_acquire);
@@ -942,16 +1258,19 @@ static void touch_ids(PadData *d) {
 }
 static void sample(PadData *d) {
     sample_host(d);
-    if (bbgpu_overlay_captures_input()) return;
+    if (bbgpu_overlay_captures_input()) { pad_latch(d,1); return; }
     record_sample(d);
-    read_inject();
+    if (!atomic_load_explicit(&padfile_poller_on,memory_order_relaxed)) read_inject(1);
     replay_sample(d);
     d->buttons|=injected.buttons;
     touch_merge(d); /* B4S: the app's on-screen controls */
-    if (injected.touch_side>=0) touch_click(d,injected.touch_side);
-    else if ((d->buttons & BTN_TOUCHPAD) && !d->touch_count) touch_click(d,0);
-    if (injected.buttons & BTN_L2) d->l2=255;
-    if (injected.buttons & BTN_R2) d->r2=255;
+    pad_latch(d,0); /* B4S: presses and releases since the last read (input-path.md); last, as late as possible */
+    if (d->buttons & BTN_TOUCHPAD) {
+        if (injected.touch_side>=0) touch_click(d,injected.touch_side);
+        else if (!d->touch_count) touch_click(d,0);
+    }
+    if ((injected.buttons & BTN_L2) && (d->buttons & BTN_L2)) d->l2=255;
+    if ((injected.buttons & BTN_R2) && (d->buttons & BTN_R2)) d->r2=255;
     uint8_t *axes[4]={&d->left_x,&d->left_y,&d->right_x,&d->right_y};
     for (int i=0;i<4;++i) if (injected.stick[i]>=0) *axes[i]=(uint8_t)injected.stick[i];
     touch_ids(d);
@@ -966,6 +1285,19 @@ static ABI int32_t pad_init(void) {
      * a controller is present, allowing keyboard input to drive the game from boot. */
     if (connected_count == 0) connected_count = 1;
     pthread_mutex_unlock(&lock);
+    /* B4S, 2026-12-06 (docs/research/input-path.md): presses between the game's reads. */
+    pad_flags();
+    padfile_start();
+    static int told;
+    if (!told) {
+        told=1;
+        if (pad_buffered>0)
+            printf("Runtime: pad: presses and releases between the game's reads are kept for one read (B4S_PAD_BUFFERED=1; "
+                   "changes under %llu ms ignored)%s\n",(unsigned long long)(min_tap_us/1000u),
+                   atomic_load(&padfile_poller_on) ? "; pad file polled by its own thread" : "");
+        else
+            printf("Runtime: pad: plain sampling at the game's reads (B4S_PAD_BUFFERED=%s)\n",pad_buffered ? "none" : "0");
+    }
     return 0;
 }
 /* Handles are the user ids: 1 is the player's port, 2..4 the split-screen ports while assigned. */
@@ -1003,14 +1335,18 @@ static ABI int32_t pad_close(int32_t handle) {
 static ABI int32_t pad_read_state(int32_t handle, PadData *data) {
     if (!handle_open(handle)) return ERR_INVALID_HANDLE;
     if (!data) return ERR_INVALID_ARG;
+    char line[512];
+    line[0]=0;
     pthread_mutex_lock(&lock);
-    if (handle==PAD_HANDLE) sample(data); else sample_port(data,handle-1);
+    if (handle==PAD_HANDLE) { sample(data); pad_stats_read(line,sizeof line); } else sample_port(data,handle-1);
     ++reads;
     pthread_mutex_unlock(&lock);
+    if (line[0]) fputs(line,stdout);
     flush_port_notifications();
     return 0;
 }
-/* Buffered read: the port samples once per call, so one entry is returned. */
+/* Buffered read: the port samples once per call, so one entry is returned. B4S: the game does not import
+ * scePadRead (only scePadReadState, once a frame); presses between its reads go through pad_latch. */
 static ABI int32_t pad_read(int32_t handle, PadData *data, int32_t count) {
     if (!handle_open(handle)) return ERR_INVALID_HANDLE;
     if (!data || count<1 || count>64) return ERR_INVALID_ARG;
@@ -1058,4 +1394,8 @@ static const RuntimeExport exports[]={
     {"scePadSetLightBar",pad_set_light_bar}, {"scePadResetLightBar",pad_ok_handle},
 };
 uintptr_t runtime_pad_resolve(const char *name) { return RUNTIME_LOOKUP(exports,name); }
-void runtime_pad_report(void) { printf("Runtime: pad reads=%zu, gamepad=%s\n",reads,gamepad ? pad_name_of(gamepad) : "none"); }
+void runtime_pad_report(void) {
+    printf("Runtime: pad reads=%zu, gamepad=%s; presses received %llu, seen by the game %llu, kept by the latch %llu, "
+           "missed %llu (whole 10 s windows)\n",reads,gamepad ? pad_name_of(gamepad) : "none",pad_totals.received,
+           pad_totals.seen,pad_totals.kept,pad_totals.missed);
+}

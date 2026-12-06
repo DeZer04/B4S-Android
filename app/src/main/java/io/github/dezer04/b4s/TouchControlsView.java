@@ -171,13 +171,16 @@ final class TouchControlsView extends View {
         final int lx = leftHeld ? axis(lkx) : -1, ly = leftHeld ? axis(lky) : -1;
         final int rx = rightHeld ? axis(rkx) : -1, ry = rightHeld ? axis(rky) : -1;
         if (bits == sentButtons && lx == sentLx && ly == sentLy && rx == sentRx && ry == sentRy) return;
-        if ((bits & ~sentButtons) != 0 && sentButtons >= 0) performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+        final boolean pressed = (bits & ~sentButtons) != 0 && sentButtons >= 0;
         sentButtons = bits;
         sentLx = lx;
         sentLy = ly;
         sentRx = rx;
         sentRy = ry;
+        // The game first, the buzz after: the haptic call goes to the system (a binder call) and used to delay
+        // every press (docs/research/input-path.md).
         listener.onTouchState(bits, lx, ly, rx, ry);
+        if (pressed) performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
     }
 
     private int buttonAt(float x, float y) {
