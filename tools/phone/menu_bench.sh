@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Menu measurement through the app: app_bench.sh's start (launcher autostart), the touchpad until the main
-# menu (~116 draws), then MEASURE seconds there. Prints fps from the GPU stats lines and the last
+# menu (~116 draws at Kualitas, ~101 at Ringan: 95 or more), then MEASURE seconds there. Prints fps from the GPU stats lines and the last
 # Frame stats / Submit / Present lines.  usage: SERIAL=<ip:port> menu_bench.sh <label> [measure=40] [KEY=VALUE...]
 # The KEY=VALUE arguments become env.txt (with the pad file and GPU stats lines, as app_test.sh env does).
 set -uo pipefail
@@ -56,7 +56,7 @@ for _ in 1 2 3; do
   pad touchpad
   until=$((SECONDS + 40))
   while [ $SECONDS -lt $until ]; do
-    gpu_line | awk '{exit !($5 >= 110)}' && { ok=1; break 2; }
+    gpu_line | awk '{exit !($5 >= 95)}' && { ok=1; break 2; }
     alive || fail "the game ended"
     sleep 1
   done
