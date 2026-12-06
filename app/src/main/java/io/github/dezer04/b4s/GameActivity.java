@@ -172,6 +172,23 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
             else Log.i(TAG, "no display mode at a multiple of 30 Hz: the surface frame rate is left to the system");
         }
         if (AppFiles.thermalGovernor(this)) setenv("B4S_THERMAL_GOV", "1");
+        // B4S FRAMEGEN (FrameGenSetting, docs/research/frame-generation.md): the player's Lossless.dll and the switch;
+        // libbloodframe.so is loaded only then (runtime/gpu/shim/b4s_framegen.cpp). The surface asks for 60 Hz
+        // (or a multiple): the generated frames need refreshes between the real ones (a "30 fps" panel mode would
+        // show none of them).
+        if (FrameGenSetting.on(this)) {
+            if (FrameGenSetting.dll(this).isFile()) {
+                setenv("B4S_FRAMEGEN", "1");
+                setenv("B4S_FRAMEGEN_DLL", FrameGenSetting.dll(this).getPath());
+                if (displayDivisibleBy(60)) setenv("B4S_FRAME_RATE", "60");
+            } else {
+                Log.w(TAG, "frame generation is on but there is no Lossless.dll: off");
+            }
+        }
+        // "Penajam gambar": Snapdragon GSR 1 into the swapchain image instead of the blit (vk_presenter.cpp).
+        if (AppFiles.imageSharpener(this)) setenv("B4S_UPSCALE", "gsr");
+        // "Mode latensi rendah": at most one frame between the game's flip and the display (shim/b4s_pacing.h).
+        if (AppFiles.lowLatency(this)) setenv("B4S_LOW_LATENCY", "1");
         setenv("B4S_DEVICE_INFO", deviceInfo());
         for (Map.Entry<String, String> e : AppFiles.readEnvFile().entrySet()) {
             Log.i(TAG, "env.txt: " + e.getKey() + "=" + e.getValue());
@@ -231,7 +248,11 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
                 .append("; app ").append(BuildConfig.VERSION_NAME).append(" (").append(BuildConfig.VERSION_CODE).append(')')
                 .append("; GPU driver: ").append(AppFiles.driverDescription(this))
                 .append("; frame rate: ").append(AppFiles.frameRateDescription(this))
-                .append("; graphics preset: ").append(AppFiles.presetDescription(this));
+                .append("; graphics preset: ").append(AppFiles.presetDescription(this))
+                .append("; image sharpener (Snapdragon GSR): ").append(AppFiles.imageSharpener(this) ? "on" : "off")
+                .append("; low latency mode: ").append(AppFiles.lowLatency(this) ? "on" : "off")
+                .append("; frame generation: ").append(FrameGenSetting.description(this))
+                .append("; surface: ").append(AppFiles.DISPLAY_NAMES[AppFiles.display(this)]);
         try {
             if (android.os.Build.VERSION.SDK_INT >= 31) {
                 final android.app.GameManager gm = getSystemService(android.app.GameManager.class);
@@ -300,7 +321,7 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
      */
     private void applyDisplayResolution() {
         if (mSurface == null) return;
-        final int lines = AppFiles.DISPLAY_LINES[AppFiles.displayChoice(this)];
+        final int lines = AppFiles.DISPLAY_LINES[AppFiles.display(this)]; // env.txt's B4S_DISPLAY wins (phone tests)
         final android.util.DisplayMetrics m = new android.util.DisplayMetrics();
         getWindowManager().getDefaultDisplay().getRealMetrics(m);
         final int longSide = Math.max(m.widthPixels, m.heightPixels), shortSide = Math.min(m.widthPixels, m.heightPixels);

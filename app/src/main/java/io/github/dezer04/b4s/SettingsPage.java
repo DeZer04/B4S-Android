@@ -15,68 +15,164 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * The Pengaturan tab: the game's settings the launcher sets before each start (GameActivity turns them into
- * the loader's arguments and the native side's environment), then System: "Kirim log", the device info,
- * env.txt (the expert override: its lines come last and win) and preparing the game again.
+ * Pengaturan's rows: the game's settings the launcher sets before each start (GameActivity turns them into
+ * the loader's arguments and the native side's environment), the GPU driver, the game's files (GamePage), and
+ * Lanjutan: Mode aman, "Kirim log", the device info, env.txt (the expert override: its lines come last and win).
+ * B4S, 2026-12-06 (docs/research/launcher-relayout.md): drawn one section at a time into SettingsMenu's frame,
+ * each row a card as in the sibling port's menu; the builders, keys and sheets are the ones of the single list
+ * before, so every setting keeps its saved value.
  */
 final class SettingsPage {
     private final LauncherActivity a;
     private final LinearLayout card;
+    /** Data game's list of the chosen .pkg files and their buttons (the former Game tab). */
+    private final GamePage gamePage;
+    /** The section drawn (SettingsMenu.GRAPHICS, ...). */
+    private int section = SettingsMenu.GRAPHICS;
 
     SettingsPage(LauncherActivity activity) {
         a = activity;
-        card = Ui.card(a);
+        card = new LinearLayout(a);
+        card.setOrientation(LinearLayout.VERTICAL);
+        gamePage = new GamePage(a);
     }
 
     View view() {
         return card;
     }
 
+    /** Draws section `which` (SettingsMenu). */
+    void show(int which) {
+        section = which;
+        refresh();
+    }
+
     void refresh() {
         card.removeAllViews();
-        card.addView(Ui.caption(a, "Grafis"));
+        switch (section) {
+            case SettingsMenu.PERFORMANCE:
+                performanceRows();
+                break;
+            case SettingsMenu.CONTROLS:
+                controlRows();
+                break;
+            case SettingsMenu.DRIVER:
+                driverRows();
+                break;
+            case SettingsMenu.DATA:
+                gameDataRows();
+                break;
+            case SettingsMenu.ADVANCED:
+                advancedRows();
+                break;
+            default:
+                graphicsRows();
+        }
+    }
+
+    private void graphicsRows() {
+        group("Preset");
         card.addView(presetChoice());
         if (AppFiles.presetChoice(a) == AppFiles.PRESET_CUSTOM) {
             card.addView(choice("Resolusi game", "Patch resolusi game untuk preset Kustom; makin kecil makin ringan.",
                     AppFiles.PATCH_NAMES, "patch", AppFiles.patchChoice(a)));
         }
-        card.addView(choice("Resolusi layar", "Ukuran gambar yang dikirim ke layar.", AppFiles.DISPLAY_NAMES, "display",
-                AppFiles.displayChoice(a)));
+        group("Gambar");
+        card.addView(choice("Resolusi layar", "Ukuran gambar yang dikirim ke layar." + envLine("B4S_DISPLAY",
+                AppFiles.DISPLAY_NAMES[AppFiles.display(a)]), AppFiles.DISPLAY_NAMES, "display", AppFiles.displayChoice(a)));
+        // B4S, 2026-12-06: Snapdragon GSR 1 as the last step (B4S_UPSCALE=gsr; docs/research/present-gsr2-pacing.md).
+        card.addView(toggle("Penajam gambar (Snapdragon GSR)", "Tepi gambar game lebih tajam. Dengan Resolusi layar \"Sama dengan "
+                + "game\" hanya menajamkan (paling ringan); dengan 1080p atau Resolusi layar HP gambar juga diperbesar lebih tajam, "
+                + "makin besar makin berat untuk GPU. Paling terasa di preset Ringan.", "gsr", AppFiles.imageSharpener(a)));
+        card.addView(toggle("Film latar menu di resolusi game", "Menu lebih ringan.", "menu_target", AppFiles.menuTarget(a)));
+        group("Frame generation");
+        card.addView(frameGenToggle());
+        card.addView(button("Impor Lossless.dll", FrameGenSetting.status(a), Ui.PLAIN, this::frameGenDll));
+    }
+
+    private void performanceRows() {
+        group("Frame rate");
         card.addView(choice("Frame rate", "Kunci 30 FPS hanya membatasi tampilan: lebih stabil dan lebih dingin, kecepatan game "
                 + "tetap normal walau fps turun.", AppFiles.FPS_NAMES, "fps", AppFiles.fpsChoice(a)));
-        card.addView(driverChoice());
-        card.addView(toggle("Film latar menu di resolusi game", "Menu lebih ringan.", "menu_target", AppFiles.menuTarget(a)));
-
-        card.addView(Ui.caption(a, "Performa"));
-        card.addView(toggle("Mode aman", "Tanpa kode native (librecomp): semua kode game lewat FEX. Jauh lebih lambat; "
-                + "nyalakan hanya kalau game langsung tertutup/crash di HP ini.", "safe_mode", AppFiles.safeMode(a)));
-        card.addView(toggle("Turunkan FPS saat HP panas", "Thermal governor: membatasi frame rate sebelum HP mulai throttle.",
-                "thermal_gov", AppFiles.thermalGovernor(a)));
-        card.addView(toggle("Statistik performa di log", "Baris GPU dan frame per detik di game.log (untuk laporan).",
-                "gpu_stats", AppFiles.gpuStats(a)));
-        card.addView(toggle("Peringatan memori sebelum main", "Ingatkan kalau RAM tersedia kurang dari 3 GB: aplikasi lain "
-                + "yang terbuka bikin battle patah-patah.", "memory_warn", AppFiles.memoryWarning(a)));
-
         // B4S, 2026-12-02 (0.1.2): the game's own 30 fps mode, apart from the cap (AppFiles.FPS_NAMES).
-        card.addView(Ui.caption(a, "Lanjutan"));
         card.addView(toggle("Mode 30 fps bawaan game", "Lebih halus kalau HP selalu kuat 30 fps, tapi game jadi lambat (slow-mo) "
                 + "kalau fps turun di bawah 30 (juga saat HP panas). Otomatis mengunci tampilan ke 30 FPS. Biarkan mati kalau ragu.",
                 "game_fps30", AppFiles.gameFps30(a)));
+        // B4S, 2026-12-06: B4S_LOW_LATENCY=1 (shim/b4s_pacing.h; docs/research/present-gsr2-pacing.md).
+        card.addView(toggle("Mode latensi rendah", "Tombol terasa lebih cepat: paling banyak satu frame antre antara game dan "
+                + "layar. Di HP yang pas-pasan fps bisa sedikit turun.", "low_latency", AppFiles.lowLatency(a)));
+        group("Panas dan memori");
+        card.addView(toggle("Turunkan FPS saat HP panas", "Thermal governor: membatasi frame rate sebelum HP mulai throttle.",
+                "thermal_gov", AppFiles.thermalGovernor(a)));
+        card.addView(toggle("Peringatan memori sebelum main", "Ingatkan kalau RAM tersedia kurang dari 3 GB: aplikasi lain "
+                + "yang terbuka bikin battle patah-patah.", "memory_warn", AppFiles.memoryWarning(a)));
+        // The system's sustained performance mode is an env.txt test only (B4S_SUSTAINED=1, GameActivity.onCreate).
+        if ("1".equals(AppFiles.readEnvFile().get("B4S_SUSTAINED"))) {
+            envNote("env.txt (B4S_SUSTAINED=1): mode performa berkelanjutan sistem diminta saat game mulai.");
+        }
+    }
 
-        card.addView(Ui.caption(a, "Kontrol"));
+    private void controlRows() {
         card.addView(toggle("Tombol sentuh di layar", "Disembunyikan otomatis saat gamepad dipakai.", "touch", AppFiles.touchControls(a)));
         card.addView(toggle("Tukar ○ dan ×", "Tombol × di layar jadi konfirmasi (game Jepang memakai ○).", "swap_confirm",
                 AppFiles.swapConfirm(a)));
+    }
 
-        card.addView(Ui.caption(a, "Sistem"));
+    /** The driver choice (its sheet as before), the same download, import and delete as rows, and what the phone has. */
+    private void driverRows() {
+        card.addView(driverChoice());
+        final List<DriverManager.Installed> installed = AppFiles.hasFileAccess() ? DriverManager.list() : new ArrayList<>();
+        card.addView(button("Unduh driver…", "Daftar build Turnip dari GitHub (" + DriverManager.REPO_URL.replace("https://github.com/", "")
+                + "), termasuk build untuk Adreno 8xx.", Ui.PLAIN, () -> showDownloads(false)));
+        card.addView(button("Impor driver (.zip)", "Paket driver AdrenoTools (zip berisi meta.json dan file .so).", Ui.PLAIN,
+                a::pickDriverZip));
+        if (!installed.isEmpty()) {
+            card.addView(button("Hapus driver…", installed.size() + " driver tambahan di " + AppFiles.customDriverDir() + ".",
+                    Ui.DANGER, () -> deleteDrivers(installed)));
+        }
+        final String gpu = AppFiles.prefs(a).getString("gpu_name", "");
+        final int[] vk = DeviceInfo.systemVulkan(a);
+        final String bundled = AppFiles.bundledDriverName(a);
+        note("GPU: " + (gpu.isEmpty() ? "belum diketahui" : gpu) + " · driver bawaan HP: Vulkan " + vk[0] + "." + vk[1]
+                + " · Turnip bawaan: " + (bundled != null ? bundled : "tidak ada di APK ini") + "\nDriver tambahan disimpan di "
+                + AppFiles.customDriverDir());
+    }
+
+    /** The chosen .pkg files and how they are loaded (GamePage, the former Game tab), then preparing again. */
+    private void gameDataRows() {
+        gamePage.refresh();
+        card.addView(gamePage.view(), cardParams());
+        // Settings about the game's data (how it is read, its cache) go here, before Pemeliharaan.
+        group("Pemeliharaan");
+        card.addView(button("Siapkan Ulang Game", "Membuat ulang boot-linked.bin dan indeks file game.", Ui.PLAIN, () -> a.prepare(true)));
+        note("Folder data: " + AppFiles.dataDir() + " (log di logs/, save di user/)");
+    }
+
+    private void advancedRows() {
+        group("Pemecahan masalah");
+        card.addView(toggle("Mode aman", "Tanpa kode native (librecomp): semua kode game lewat FEX. Jauh lebih lambat; "
+                + "nyalakan hanya kalau game langsung tertutup/crash di HP ini.", "safe_mode", AppFiles.safeMode(a)));
         card.addView(button("Kirim Log", "game.log, info HP dan laporan crash terakhir dalam satu zip.", Ui.PRIMARY, () -> LogShare.share(a)));
         card.addView(button("Salin Info Perangkat", null, Ui.PLAIN, () -> LogShare.copyDeviceInfo(a)));
-        card.addView(button("Opsi Pengujian (env.txt)", "Untuk pengembang: baris KEY=VALUE yang dipakai terakhir saat game mulai.",
-                Ui.PLAIN, this::editEnv));
-        card.addView(button("Siapkan Ulang Game", "Membuat ulang boot-linked.bin dan indeks file game.", Ui.PLAIN, () -> a.prepare(true)));
-        final TextView where = Ui.text(a, "Folder data: " + AppFiles.dataDir() + " (log di logs/, save di user/)", 11.5f, Ui.MUTED);
-        where.setTextIsSelectable(true);
-        card.addView(where, Ui.matchWidth(a.dp(10)));
+        group("Pengujian");
+        card.addView(toggle("Statistik performa di log", "Baris GPU dan frame per detik di game.log (untuk laporan).",
+                "gpu_stats", AppFiles.gpuStats(a)));
+        // The lines env.txt has now: they win over the settings in the other sections (B4S_PRESET, B4S_DISPLAY, ...).
+        final StringBuilder env = new StringBuilder("Untuk pengembang: baris KEY=VALUE yang dipakai terakhir saat game mulai.");
+        final java.util.Map<String, String> lines = AppFiles.readEnvFile();
+        if (!lines.isEmpty()) {
+            env.append("\nAktif (").append(lines.size()).append("): ");
+            int shown = 0;
+            for (java.util.Map.Entry<String, String> e : lines.entrySet()) {
+                if (shown == 6) {
+                    env.append(", …");
+                    break;
+                }
+                env.append(shown++ > 0 ? ", " : "").append(e.getKey()).append('=').append(e.getValue());
+            }
+        }
+        card.addView(button("Opsi Pengujian (env.txt)", env.toString(), Ui.PLAIN, this::editEnv));
+        note("Folder data: " + AppFiles.dataDir() + " (log di logs/, save di user/)");
     }
 
     /** A setting with several values: its name, the current value under it; a tap opens the choices. */
@@ -330,21 +426,96 @@ final class SettingsPage {
         });
     }
 
+    /**
+     * B4S FRAMEGEN (FrameGenSetting, docs/research/frame-generation.md): the switch, with what it does, that it
+     * needs the player's own Lossless.dll and whether this GPU is strong enough. Turned on without the dll it
+     * asks for the dll first.
+     */
+    private View frameGenToggle() {
+        final boolean on = FrameGenSetting.on(a);
+        final boolean have = FrameGenSetting.dll(a).isFile();
+        final String hint = FrameGenSetting.gpuHint(AppFiles.prefs(a).getString("gpu_name", ""));
+        final String about = "Menyisipkan frame buatan di antara frame game: battle 30 FPS tampil ~60 FPS (Lossless Scaling "
+                + "Frame Generation). Hanya untuk HP kuat (Snapdragon 8 Gen 2 / 8 Elite ke atas); di HP lain FPS game justru turun. "
+                + "Gerakan lebih halus, input lag sedikit bertambah, kadang ada artefak di tepi objek atau HUD."
+                + (hint.isEmpty() ? "" : "\n" + hint)
+                + (on && !have ? "\nBelum aktif: impor Lossless.dll dulu." : "")
+                + (FrameGenSetting.libraryPresent(a) ? "" : "\nAPK ini tidak membawa libbloodframe.so: tidak tersedia.");
+        final View row = toggle("Frame generation (eksperimen)", about, "framegen", on);
+        row.setOnClickListener(v -> {
+            if (!on && !have) {
+                new Sheet(a, "Butuh Lossless.dll", "Frame generation memakai shader dari Lossless.dll milik Lossless Scaling "
+                        + "(Steam) kamu sendiri. Aplikasi ini tidak menyertakan atau mengunduh file itu.")
+                        .action("Impor Lossless.dll", null, true, false, () -> {
+                            AppFiles.prefs(a).edit().putBoolean("framegen", true).apply();
+                            refresh();
+                            a.pickFramegenDll();
+                        })
+                        .action("Batal", null, false, false, null).show();
+                return;
+            }
+            AppFiles.prefs(a).edit().putBoolean("framegen", !on).apply();
+            a.refresh();
+            refresh();
+            a.settingChangedNeedsRestart("Frame generation");
+        });
+        return row;
+    }
+
+    /** "Impor Lossless.dll": the picker, or (when one is there) a choice to replace or remove it. */
+    private void frameGenDll() {
+        if (!FrameGenSetting.dll(a).isFile()) {
+            a.pickFramegenDll();
+            return;
+        }
+        new Sheet(a, "Lossless.dll", FrameGenSetting.status(a))
+                .action("Ganti dengan file lain", null, true, false, a::pickFramegenDll)
+                .action("Hapus", "Frame generation tidak aktif sampai ada Lossless.dll lagi.", false, true, () -> {
+                    FrameGenSetting.delete(a);
+                    refresh();
+                })
+                .action("Tutup", null, false, false, null).show();
+    }
+
+    /** A Lossless.dll from the system file picker (LauncherActivity): copied, checked, kept when it is the right one. */
+    void importFramegenDll(android.net.Uri uri) {
+        final android.widget.ProgressBar bar = a.progressBar();
+        bar.setIndeterminate(true);
+        final Sheet sheet = new Sheet(a, "Impor Lossless.dll", "Menyalin dan memeriksa file (tidak dijalankan)…").view(bar)
+                .cancelable(false);
+        sheet.show();
+        new Thread(() -> {
+            final FrameGenSetting.Check r = FrameGenSetting.importDll(a, uri);
+            a.runOnUiThread(() -> {
+                sheet.dismiss();
+                refresh();
+                if (r.problem != null) {
+                    new Sheet(a, "Lossless.dll tidak dipakai", r.problem).action("OK", null, true, false, null).show();
+                    return;
+                }
+                new Sheet(a, "Lossless.dll terpasang", String.format(java.util.Locale.ROOT, "%.1f MB, %s.\nSHA-256 %s",
+                        r.size / 1e6, r.sets, r.sha256))
+                        .paragraph(FrameGenSetting.on(a) ? "Frame generation aktif saat game dimulai berikutnya."
+                                : "Nyalakan \"Frame generation (eksperimen)\" untuk memakainya.")
+                        .action("OK", null, true, false, () -> {
+                            if (FrameGenSetting.on(a)) a.settingChangedNeedsRestart("Frame generation");
+                        }).show();
+            });
+        }, "b4s:framegen-import").start();
+    }
+
     private View toggle(String title, String about, String key, boolean on) {
-        final LinearLayout row = new LinearLayout(a);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, a.dp(8), 0, a.dp(8));
+        final LinearLayout row = cardRow();
         final LinearLayout words = new LinearLayout(a);
         words.setOrientation(LinearLayout.VERTICAL);
         final TextView t = Ui.text(a, title, 14, Ui.TEXT);
         t.setTypeface(Ui.MEDIUM);
         words.addView(t);
-        if (about != null) words.addView(Ui.text(a, about, 12, Ui.MUTED));
+        if (about != null) words.addView(Ui.text(a, about, 12, Ui.SECONDARY), Ui.matchWidth(a.dp(2)));
         final LinearLayout.LayoutParams wp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         wp.rightMargin = a.dp(12);
         row.addView(words, wp);
         row.addView(Ui.toggle(a, on));
-        row.setBackground(Ui.touchBox(a, 0, 0, Ui.RADIUS_CONTROL));
         row.setOnClickListener(v -> {
             AppFiles.prefs(a).edit().putBoolean(key, !on).apply();
             a.refresh();
@@ -353,33 +524,91 @@ final class SettingsPage {
         return row;
     }
 
+    /** A setting with a value: its name, the value in the accent under it, what it does; "›": a tap opens a sheet. */
     private LinearLayout row(String title, String value, String about) {
-        final LinearLayout row = new LinearLayout(a);
-        row.setOrientation(LinearLayout.VERTICAL);
-        row.setPadding(0, a.dp(8), 0, a.dp(8));
-        row.setBackground(Ui.touchBox(a, 0, 0, Ui.RADIUS_CONTROL));
+        final LinearLayout row = cardRow();
+        final LinearLayout words = new LinearLayout(a);
+        words.setOrientation(LinearLayout.VERTICAL);
         final TextView t = Ui.text(a, title, 14, Ui.TEXT);
         t.setTypeface(Ui.MEDIUM);
-        row.addView(t);
+        words.addView(t);
         final TextView v = Ui.text(a, value, 12.5f, Ui.ACCENT_PRESSED);
         v.setTypeface(Typeface.DEFAULT_BOLD);
-        row.addView(v);
-        if (about != null) row.addView(Ui.text(a, about, 12, Ui.MUTED));
-        row.setClickable(true);
+        words.addView(v, Ui.matchWidth(a.dp(1)));
+        if (about != null) words.addView(Ui.text(a, about, 12, Ui.SECONDARY), Ui.matchWidth(a.dp(2)));
+        row.addView(words, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(chevron());
         return row;
     }
 
+    /**
+     * An action as a row of its own (B4S, 2026-12-06: before, a full-width button with a line under it): its name,
+     * in the accent for the main one and red for a removal, what it does under it, and "›".
+     */
     private View button(String label, String about, int style, Runnable run) {
-        final LinearLayout box = new LinearLayout(a);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.addView(Ui.button(a, label, style, v -> run.run()), Ui.matchWidth(0));
-        if (about != null) {
-            final TextView t = Ui.text(a, about, 11.5f, Ui.MUTED);
-            t.setPadding(a.dp(4), a.dp(3), 0, 0);
-            box.addView(t);
-        }
-        box.setLayoutParams(Ui.matchWidth(a.dp(8)));
-        return box;
+        final LinearLayout row = cardRow();
+        final LinearLayout words = new LinearLayout(a);
+        words.setOrientation(LinearLayout.VERTICAL);
+        final TextView t = Ui.text(a, label, 14, style == Ui.PRIMARY ? Ui.ACCENT_PRESSED : style == Ui.DANGER ? Ui.DANGER_TEXT : Ui.TEXT);
+        t.setTypeface(style == Ui.PRIMARY ? Typeface.DEFAULT_BOLD : Ui.MEDIUM);
+        words.addView(t);
+        if (about != null) words.addView(Ui.text(a, about, 12, Ui.SECONDARY), Ui.matchWidth(a.dp(2)));
+        row.addView(words, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(chevron());
+        row.setOnClickListener(v -> run.run());
+        return row;
+    }
+
+    /** A row's card (as the sibling port's settings): rounded, a ripple when tapped, a gap under it. */
+    private LinearLayout cardRow() {
+        final LinearLayout row = new LinearLayout(a);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(a.dp(14), a.dp(11), a.dp(14), a.dp(11));
+        row.setMinimumHeight(a.dp(56));
+        row.setBackground(Ui.touchBox(a, Ui.CARD, 0, Ui.RADIUS_CARD));
+        row.setClickable(true);
+        row.setLayoutParams(cardParams());
+        return row;
+    }
+
+    private LinearLayout.LayoutParams cardParams() {
+        final LinearLayout.LayoutParams p = Ui.matchWidth(0);
+        p.bottomMargin = a.dp(8);
+        return p;
+    }
+
+    private TextView chevron() {
+        final TextView v = Ui.text(a, "›", 20, Ui.MUTED);
+        v.setPadding(a.dp(12), 0, 0, a.dp(2));
+        return v;
+    }
+
+    /** A heading over a group of rows in one section. */
+    private void group(String title) {
+        final TextView caption = Ui.caption(a, title);
+        caption.setPadding(a.dp(4), card.getChildCount() > 0 ? a.dp(10) : a.dp(2), 0, a.dp(6));
+        card.addView(caption);
+    }
+
+    /** Small dim text under the rows (paths, what the phone has), selectable. */
+    private void note(String text) {
+        final TextView v = Ui.text(a, text, 11.5f, Ui.MUTED);
+        v.setTextIsSelectable(true);
+        v.setPadding(a.dp(4), a.dp(4), a.dp(4), 0);
+        card.addView(v, Ui.matchWidth(0));
+    }
+
+    /** A line env.txt sets that wins over this section's settings, in amber. */
+    private void envNote(String text) {
+        final TextView v = Ui.text(a, text, 12, Ui.PENDING);
+        v.setBackground(Ui.box(a, Ui.PENDING_BG, 0, Ui.RADIUS_CONTROL));
+        v.setPadding(a.dp(12), a.dp(8), a.dp(12), a.dp(8));
+        card.addView(v, cardParams());
+    }
+
+    /** "\nenv.txt (KEY) memakai VALUE." when env.txt sets KEY (it wins over the saved choice), else "". */
+    private static String envLine(String key, String value) {
+        return AppFiles.readEnvFile().containsKey(key) ? "\nenv.txt (" + key + ") memakai " + value + "." : "";
     }
 
     /** env.txt in a plain editor: what the developer asks a tester to add, without a PC. */

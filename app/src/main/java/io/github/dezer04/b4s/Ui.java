@@ -13,6 +13,7 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -40,6 +41,7 @@ final class Ui {
     static final int SUCCESS = 0xFF46C37B;
     static final int PENDING = 0xFFF5B942;
     static final int DANGER_TEXT = 0xFFFF7A7F;
+    static final int PENDING_BG = 0x26F5B942;
 
     static final float RADIUS_WINDOW = 18, RADIUS_CARD = 12, RADIUS_CONTROL = 10, RADIUS_PILL = 999;
     static final Typeface MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
@@ -90,23 +92,45 @@ final class Ui {
 
     /** A rounded button: primary (accent fill), plain (raised), or danger (red text). */
     static LinearLayout button(Context c, String label, int style, View.OnClickListener onClick) {
+        return button(c, 0, label, style, onClick);
+    }
+
+    /** The same with a line icon before its name (`iconRes` 0: none), as the sibling port's buttons. */
+    static LinearLayout button(Context c, int iconRes, String label, int style, View.OnClickListener onClick) {
         final LinearLayout row = new LinearLayout(c);
         row.setGravity(Gravity.CENTER);
         row.setPadding(dp(c, 18), dp(c, 10), dp(c, 18), dp(c, 10));
         row.setMinimumHeight(dp(c, 46));
         row.setBackground(touchBox(c, style == PRIMARY ? ACCENT : RAISED, style == PRIMARY ? 0 : BORDER, RADIUS_CONTROL + 2));
-        final TextView name = text(c, label, 14.5f, style == DANGER ? DANGER_TEXT : style == PRIMARY ? Color.WHITE : TEXT);
+        final int color = style == DANGER ? DANGER_TEXT : style == PRIMARY ? Color.WHITE : TEXT;
+        if (iconRes != 0) row.addView(icon(c, iconRes, color, 18));
+        final TextView name = text(c, label, 14.5f, color);
         name.setTypeface(MEDIUM);
         name.setGravity(Gravity.CENTER);
-        row.addView(name);
+        final LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        p.leftMargin = iconRes != 0 ? dp(c, 9) : 0;
+        row.addView(name, p);
         row.setClickable(true);
         row.setOnClickListener(onClick);
         return row;
     }
 
-    /** The label of a button made by {@link #button}. */
+    /** A line icon (res/drawable ic_*, Feather's shapes) tinted `tint`, `sizeDp` square. */
+    static ImageView icon(Context c, int drawable, int tint, float sizeDp) {
+        final ImageView v = new ImageView(c);
+        v.setImageResource(drawable);
+        v.setImageTintList(ColorStateList.valueOf(tint));
+        v.setLayoutParams(new LinearLayout.LayoutParams(dp(c, sizeDp), dp(c, sizeDp)));
+        return v;
+    }
+
+    /** The label of a button made by {@link #button} (after its icon, when it has one). */
     static TextView label(LinearLayout button) {
-        return (TextView) button.getChildAt(0);
+        for (int i = 0; i < button.getChildCount(); i++) {
+            if (button.getChildAt(i) instanceof TextView) return (TextView) button.getChildAt(i);
+        }
+        return null;
     }
 
     /** A switch drawn as a rounded track with a knob (the accent when on). */

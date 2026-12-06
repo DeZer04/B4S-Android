@@ -6,8 +6,7 @@ import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.database.Cursor;
-import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
+import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
@@ -23,7 +22,6 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
@@ -52,10 +50,11 @@ import io.github.dezer04.b4s.boot.BootStatus;
 import io.github.dezer04.b4s.pkg.GamePreparer;
 
 /**
- * The start screen, for testers without a PC: the game (its icon and title from the player's own files), its
- * state and Play, and three tabs: Game (choose the .pkg files, read them in place or unpack them once,
- * prepare), Pengaturan (settings, "Kirim log", Mode aman, env.txt) and Tentang (version, credits, licenses).
- * Laid out like the sibling port's launcher (U3Wii-Android). Everything the game needs is made here from the
+ * The start screen, for testers without a PC, in three pages laid out like the sibling port's launcher
+ * (U3Wii-Android; B4S, 2026-12-06, docs/research/launcher-relayout.md): Beranda (HomePage: the game's art from the
+ * player's own files, Main and the state), Pengaturan (SettingsMenu: the settings by section, the GPU driver,
+ * the .pkg files to choose, read in place or unpack once, and prepare; Mode aman, "Kirim log", env.txt) and
+ * Tentang (version, credits, licenses, the last crash). Everything the game needs is made here from the
  * player's files (GamePreparer, BootLinker); nothing needs a PC.
  *
  * Scripted phone tests (tools/phone/app_test.sh, app_bench.sh) push a game folder and start the game with
@@ -64,33 +63,43 @@ import io.github.dezer04.b4s.pkg.GamePreparer;
 public final class LauncherActivity extends Activity {
     private static final int REQUEST_PKGS = 1;
     private static final int REQUEST_DRIVER_ZIP = 2;
-    private static final int TAB_GAME = 0, TAB_SETTINGS = 1, TAB_ABOUT = 2;
+    private static final int REQUEST_FRAMEGEN_DLL = 3; // B4S FRAMEGEN: the player's Lossless.dll
+    /** The pages: the bar at the top in portrait, the rail on the left in landscape. */
+    static final int TAB_HOME = 0, TAB_SETTINGS = 1, TAB_ABOUT = 2;
+    private static final String[] TAB_NAMES = {"Beranda", "Pengaturan", "Tentang"};
+    private static final int[] TAB_ICONS = {R.drawable.ic_home, R.drawable.ic_sliders, R.drawable.ic_info};
     /** Not owned by anyone yet; the About tab says so. */
     static final String SOURCE_URL = "";
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private FrameLayout root;
-    private LinearLayout card, tabs, tabBar, tabBody;
-    private ImageView icon;
+    /** The pages' buttons, and the open page beside or under them (arrange). */
+    private LinearLayout nav;
+    private FrameLayout body;
     private TextView status;
     private LinearLayout primary;
     /** "Main Ulang": shown while a game still runs in the background (Lanjutkan brings that one back). */
     private LinearLayout restart;
-    private int tab = TAB_GAME;
+    private int tab = TAB_HOME;
     private boolean landscapeLayout;
     /** A preparation or a file check runs: no Play, no second one. */
     private boolean busy;
     private boolean waitingAccess;
-    private GamePage gamePage;
+    private HomePage home;
     private SettingsPage settingsPage;
+    private SettingsMenu settingsMenu;
     private AboutPage aboutPage;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(page());
-        // The GPU's name, for the driver choice and the notices (a GLES context: off the main thread, once).
-        new Thread(() -> DeviceInfo.gpuName(this), "b4s:gpu-name").start();
+        // The GPU's name, for the driver choice and the notices (a GLES context: off the main thread, once); Beranda
+        // shows the driver it gives once it is known.
+        new Thread(() -> {
+            DeviceInfo.gpuName(this);
+            runOnUiThread(this::refresh);
+        }, "b4s:gpu-name").start();
     }
 
     @Override
@@ -183,12 +192,11 @@ public final class LauncherActivity extends Activity {
         status.setTextColor((st == State.READY || alive) && !busy ? Ui.SUCCESS : Ui.SECONDARY);
         Ui.label(primary).setText(button);
         primary.setAlpha(busy ? 0.4f : 1f);
-        showIcon();
-        if (gamePage != null) gamePage.refresh();
-        if (settingsPage != null && tab == TAB_SETTINGS) settingsPage.refresh();
+        if (home != null && tab == TAB_HOME) home.refresh();
+        if (settingsMenu != null && tab == TAB_SETTINGS) settingsMenu.refresh();
     }
 
-    private void onPrimary() {
+    void onPrimary() {
         if (busy) return;
         if (gameProcess() != 0) {
             launch(); // the running game, as it was (GameActivity is singleTask)
@@ -209,111 +217,59 @@ public final class LauncherActivity extends Activity {
         }
     }
 
-    // --- the page -------------------------------------------------------------------------------------
+    // --- the page: the navigation and the open page ------------------------------------------------------
 
     private View page() {
-        card = Ui.card(this);
-        card.setGravity(Gravity.CENTER_HORIZONTAL);
-        card.setPadding(dp(22), dp(20), dp(22), dp(18));
-        card.setElevation(dp(8));
-        icon = new ImageView(this);
-        icon.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        icon.setClipToOutline(true);
-        icon.setBackground(Ui.box(this, Ui.RAISED, Ui.BORDER, Ui.RADIUS_CARD));
-        card.addView(icon, new LinearLayout.LayoutParams(dp(112), dp(112)));
-        final TextView title = Ui.text(this, "Sengoku Basara 4 Sumeragi", 22, Ui.TEXT);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setGravity(Gravity.CENTER);
-        card.addView(title, Ui.matchWidth(dp(12)));
-        final TextView sub = Ui.text(this, "戦国BASARA4 皇  ·  PS4 " + AppFiles.TITLE_ID + "  ·  update 01.02", 12.5f, Ui.MUTED);
-        sub.setGravity(Gravity.CENTER);
-        card.addView(sub, Ui.matchWidth(dp(2)));
-        final TextView author = Ui.text(this, "Port Android oleh DeZer04", 13, Ui.ACCENT);
-        author.setTypeface(Typeface.DEFAULT_BOLD);
-        author.setGravity(Gravity.CENTER);
-        author.setOnClickListener(v -> showTab(TAB_ABOUT));
-        card.addView(author, Ui.matchWidth(dp(6)));
-        final TextView version = Ui.text(this, "B4S-Android v" + BuildConfig.VERSION_NAME + " (build " + BuildConfig.VERSION_CODE + ")",
-                12, Ui.MUTED);
-        version.setGravity(Gravity.CENTER);
-        card.addView(version, Ui.matchWidth(dp(2)));
-        primary = Ui.button(this, "Main", Ui.PRIMARY, v -> onPrimary());
-        card.addView(primary, Ui.matchWidth(dp(16)));
-        restart = Ui.button(this, "Main Ulang", Ui.PLAIN, v -> confirmRestart());
-        restart.setVisibility(View.GONE);
-        card.addView(restart, Ui.matchWidth(dp(8)));
-        status = Ui.text(this, "", 13, Ui.SECONDARY);
-        status.setGravity(Gravity.CENTER);
-        card.addView(status, Ui.matchWidth(dp(10)));
-        final TextView log = Ui.text(this, "Ada masalah? Kirim Log", 12.5f, Ui.MUTED);
-        log.setGravity(Gravity.CENTER);
-        log.setPadding(0, dp(8), 0, dp(2));
-        log.setOnClickListener(v -> LogShare.share(this));
-        card.addView(log, Ui.matchWidth(0));
-
-        gamePage = new GamePage(this);
+        home = new HomePage(this);
+        primary = home.primary;
+        restart = home.restart;
+        status = home.status;
         settingsPage = new SettingsPage(this);
+        settingsMenu = new SettingsMenu(this, settingsPage);
         aboutPage = new AboutPage(this);
-        tabs = new LinearLayout(this);
-        tabs.setOrientation(LinearLayout.VERTICAL);
-        tabBar = new LinearLayout(this);
-        tabs.addView(tabBar, Ui.matchWidth(0));
-        tabBody = new LinearLayout(this);
-        tabBody.setOrientation(LinearLayout.VERTICAL);
-        tabs.addView(tabBody, Ui.matchWidth(dp(10)));
-        showTab(tab);
-
+        nav = new LinearLayout(this);
+        body = new FrameLayout(this);
         root = new FrameLayout(this);
         root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[] {0xFF2A1114, Ui.BG, Ui.BG}));
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             final android.graphics.Insets bars = insets.getInsets(android.view.WindowInsets.Type.systemBars()
                     | android.view.WindowInsets.Type.displayCutout());
-            v.setPadding(bars.left + dp(16), bars.top + dp(16), bars.right + dp(16), bars.bottom + dp(16));
+            v.setPadding(bars.left + dp(16), bars.top + dp(12), bars.right + dp(16), bars.bottom + dp(12));
             return insets;
         });
         arrange(getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE);
         return root;
     }
 
-    /** Portrait: one column (the card, the tabs under it). Landscape: the card on the left, the tabs beside it. */
+    /**
+     * Portrait: the pages' bar at the top, the open page under it. Landscape: a rail on the left, the page beside
+     * it. The pages keep their views and only lay them out again (a preparation's sheet carries on).
+     */
     private void arrange(boolean landscape) {
         landscapeLayout = landscape;
-        for (View v : new View[] {card, tabs}) {
-            if (v.getParent() instanceof ViewGroup) ((ViewGroup) v.getParent()).removeView(v);
-        }
+        HomePage.detach(nav);
+        HomePage.detach(body);
         root.removeAllViews();
-        final int width = getResources().getDisplayMetrics().widthPixels;
-        if (!landscape) {
-            final ScrollView scroll = scrolling();
-            final LinearLayout column = new LinearLayout(this);
-            column.setOrientation(LinearLayout.VERTICAL);
-            column.setGravity(Gravity.CENTER_HORIZONTAL);
-            scroll.addView(column, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            final int w = Math.min(dp(460), width - dp(32));
-            column.addView(card, new LinearLayout.LayoutParams(w, ViewGroup.LayoutParams.WRAP_CONTENT));
-            final LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(w, ViewGroup.LayoutParams.WRAP_CONTENT);
-            p.topMargin = dp(14);
-            column.addView(tabs, p);
-            root.addView(scroll);
-            return;
+        final LinearLayout frame = new LinearLayout(this);
+        nav.setOrientation(landscape ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        nav.setPadding(dp(landscape ? 6 : 3), dp(landscape ? 6 : 3), dp(landscape ? 6 : 3), dp(landscape ? 6 : 3));
+        nav.setBackground(landscape ? Ui.box(this, Ui.CARD, Ui.BORDER, Ui.RADIUS_WINDOW) : Ui.box(this, Ui.RAISED, Ui.BORDER, Ui.RADIUS_PILL));
+        if (landscape) {
+            frame.addView(nav, new LinearLayout.LayoutParams(dp(80), ViewGroup.LayoutParams.WRAP_CONTENT));
+            final LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+            bp.leftMargin = dp(14);
+            frame.addView(body, bp);
+        } else {
+            frame.setOrientation(LinearLayout.VERTICAL);
+            frame.setGravity(Gravity.CENTER_HORIZONTAL);
+            final int w = Math.min(dp(520), getResources().getDisplayMetrics().widthPixels - dp(32));
+            frame.addView(nav, new LinearLayout.LayoutParams(w, ViewGroup.LayoutParams.WRAP_CONTENT));
+            final LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+            bp.topMargin = dp(12);
+            frame.addView(body, bp);
         }
-        final LinearLayout row = new LinearLayout(this);
-        row.setGravity(Gravity.CENTER_HORIZONTAL);
-        final ScrollView left = scrolling();
-        final LinearLayout leftColumn = new LinearLayout(this);
-        leftColumn.setOrientation(LinearLayout.VERTICAL);
-        leftColumn.setGravity(Gravity.CENTER);
-        left.addView(leftColumn, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        leftColumn.addView(card, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        final int leftWidth = Math.min(dp(380), Math.round(width * 0.40f));
-        row.addView(left, new LinearLayout.LayoutParams(leftWidth, ViewGroup.LayoutParams.MATCH_PARENT));
-        final ScrollView right = scrolling();
-        right.addView(tabs, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        final LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(Math.min(dp(560), width - leftWidth - dp(64)),
-                ViewGroup.LayoutParams.MATCH_PARENT);
-        rp.leftMargin = dp(20);
-        row.addView(right, rp);
-        root.addView(row, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        root.addView(frame, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        showTab(tab);
     }
 
     private ScrollView scrolling() {
@@ -324,33 +280,67 @@ public final class LauncherActivity extends Activity {
         return s;
     }
 
+    /** Opens page `which` (TAB_HOME, TAB_SETTINGS, TAB_ABOUT), laid out for the phone's shape, and marks it. */
     void showTab(int which) {
         tab = which;
-        tabBar.removeAllViews();
-        tabBar.addView(Ui.segments(this, new String[] {"Game", "Pengaturan", "Tentang"}, which, this::showTab),
-                Ui.matchWidth(0));
-        final View page = which == TAB_GAME ? gamePage.view() : which == TAB_SETTINGS ? settingsPage.view() : aboutPage.view();
-        if (which == TAB_SETTINGS) settingsPage.refresh();
-        tabBody.removeAllViews();
-        if (page.getParent() instanceof ViewGroup) ((ViewGroup) page.getParent()).removeView(page);
-        tabBody.addView(page, Ui.matchWidth(0));
+        drawNav();
+        body.removeAllViews();
+        final View page;
+        if (which == TAB_SETTINGS) {
+            page = settingsMenu.view(landscapeLayout);
+        } else if (which == TAB_ABOUT) {
+            final ScrollView scroll = scrolling();
+            final LinearLayout column = new LinearLayout(this);
+            column.setOrientation(LinearLayout.VERTICAL);
+            column.setGravity(Gravity.CENTER_HORIZONTAL);
+            HomePage.detach(aboutPage.view());
+            final int w = Math.min(dp(600), getResources().getDisplayMetrics().widthPixels - dp(landscapeLayout ? 150 : 32));
+            column.addView(aboutPage.view(), new LinearLayout.LayoutParams(w, ViewGroup.LayoutParams.WRAP_CONTENT));
+            scroll.addView(column, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            page = scroll;
+        } else {
+            home.refresh();
+            page = home.view(landscapeLayout);
+        }
+        body.addView(page, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
-    /** The game's own icon once it is known (from its files), else the app's. */
-    private void showIcon() {
-        final File f = AppFiles.iconFile(this);
-        Bitmap b = null;
-        if (f.isFile()) {
-            final BitmapFactory.Options o = new BitmapFactory.Options();
-            o.inSampleSize = 2;
-            b = BitmapFactory.decodeFile(f.getPath(), o);
-        }
-        if (b != null) {
-            icon.setImageBitmap(b);
-            icon.setImageTintList(null);
-        } else {
-            icon.setImageResource(R.drawable.ic_launcher_foreground);
-            icon.setImageTintList(ColorStateList.valueOf(Ui.ACCENT));
+    /** Pengaturan, opened at `section` (SettingsMenu: a status row on Beranda). */
+    void openSettings(int section) {
+        showTab(TAB_SETTINGS);
+        settingsMenu.show(section);
+    }
+
+    /** The pages' buttons: portrait a rounded bar (icon and name side by side), landscape a rail (icon over name). */
+    private void drawNav() {
+        nav.removeAllViews();
+        for (int i = 0; i < TAB_NAMES.length; i++) {
+            final int which = i;
+            final boolean open = i == tab;
+            final LinearLayout item = new LinearLayout(this);
+            item.setOrientation(landscapeLayout ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+            item.setGravity(Gravity.CENTER);
+            final float radius = landscapeLayout ? Ui.RADIUS_CARD : Ui.RADIUS_PILL;
+            item.setBackground(open ? Ui.box(this, Ui.ACCENT, 0, radius) : Ui.touchBox(this, 0, 0, radius));
+            final int color = open ? Color.WHITE : Ui.SECONDARY;
+            item.addView(Ui.icon(this, TAB_ICONS[i], color, 18));
+            final TextView name = Ui.text(this, TAB_NAMES[i], landscapeLayout ? 11 : 13, color);
+            name.setTypeface(open ? Typeface.DEFAULT_BOLD : Ui.MEDIUM);
+            name.setSingleLine(true);
+            final LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (landscapeLayout) np.topMargin = dp(4);
+            else np.leftMargin = dp(7);
+            item.addView(name, np);
+            item.setContentDescription(TAB_NAMES[i]);
+            item.setOnClickListener(v -> {
+                if (which != tab) showTab(which);
+            });
+            final LinearLayout.LayoutParams ip = landscapeLayout
+                    ? new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(62))
+                    : new LinearLayout.LayoutParams(0, dp(40), 1f);
+            if (landscapeLayout && i > 0) ip.topMargin = dp(6);
+            nav.addView(item, ip);
         }
     }
 
@@ -416,11 +406,32 @@ public final class LauncherActivity extends Activity {
         }
     }
 
+    /**
+     * B4S FRAMEGEN (Pengaturan > Grafis > Impor Lossless.dll): the player's own Lossless.dll through the system file
+     * picker (Storage Access Framework, no storage permission needed); SettingsPage copies and checks it.
+     */
+    void pickFramegenDll() {
+        final Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        i.putExtra(DocumentsContract.EXTRA_INITIAL_URI,
+                DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Download"));
+        try {
+            startActivityForResult(i, REQUEST_FRAMEGEN_DLL);
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, "HP ini tidak punya pemilih file.", Toast.LENGTH_LONG).show();
+        }
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQUEST_DRIVER_ZIP && resultCode == RESULT_OK && data != null && data.getData() != null) {
             settingsPage.importZip(data.getData());
+            return;
+        }
+        if (requestCode == REQUEST_FRAMEGEN_DLL && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            settingsPage.importFramegenDll(data.getData());
             return;
         }
         if (requestCode != REQUEST_PKGS || resultCode != RESULT_OK || data == null) return;
@@ -529,7 +540,6 @@ public final class LauncherActivity extends Activity {
             s.action("Tutup", null, false, false, null);
         }
         s.show();
-        showTab(TAB_GAME);
     }
 
     /** Forgets every chosen package (their grants too); what was prepared stays until the next preparation. */
@@ -843,7 +853,7 @@ public final class LauncherActivity extends Activity {
                 busy = false;
                 refresh();
                 if (problem != null) {
-                    new Sheet(this, "File .pkg tidak ditemukan", problem + " Pilih file-nya lagi di tab Game, lalu siapkan ulang.")
+                    new Sheet(this, "File .pkg tidak ditemukan", problem + " Pilih file-nya lagi di Pengaturan > Data game, lalu siapkan ulang.")
                             .action("Pilih File", null, true, false, this::pickPackages)
                             .action("Tutup", null, false, false, null).show();
                     return;
@@ -867,7 +877,21 @@ public final class LauncherActivity extends Activity {
     }
 
     /** Available memory under which Main shows the memory notice first (decimal GB, as the notice says it). */
-    private static final long MEMORY_WARN_BYTES = 3_000_000_000L;
+    static final long MEMORY_WARN_BYTES = 3_000_000_000L;
+
+    /** The memory now (ActivityManager), or null. */
+    static android.app.ActivityManager.MemoryInfo memoryInfo(android.content.Context c) {
+        final android.app.ActivityManager am = c.getSystemService(android.app.ActivityManager.class);
+        if (am == null) return null;
+        final android.app.ActivityManager.MemoryInfo info = new android.app.ActivityManager.MemoryInfo();
+        am.getMemoryInfo(info);
+        return info;
+    }
+
+    /** Little memory free: under MEMORY_WARN_BYTES, or the system's low-memory flag (the notice before Main, Beranda). */
+    static boolean memoryLow(android.app.ActivityManager.MemoryInfo info) {
+        return info.lowMemory || info.availMem < MEMORY_WARN_BYTES;
+    }
 
     /**
      * B4S, 2026-12-06 (docs/research/memory-footprint.md): with little memory free the phone reclaims it in the
@@ -882,14 +906,8 @@ public final class LauncherActivity extends Activity {
             launch();
             return;
         }
-        final android.app.ActivityManager am = getSystemService(android.app.ActivityManager.class);
-        if (am == null) {
-            launch();
-            return;
-        }
-        final android.app.ActivityManager.MemoryInfo info = new android.app.ActivityManager.MemoryInfo();
-        am.getMemoryInfo(info);
-        if (!info.lowMemory && info.availMem >= MEMORY_WARN_BYTES) {
+        final android.app.ActivityManager.MemoryInfo info = memoryInfo(this);
+        if (info == null || !memoryLow(info)) {
             launch();
             return;
         }
@@ -928,7 +946,7 @@ public final class LauncherActivity extends Activity {
     }
 
     /** Ends the game in the background (after asking) and starts a new one. */
-    private void confirmRestart() {
+    void confirmRestart() {
         final int pid = gameProcess();
         if (pid == 0) {
             refresh();

@@ -73,7 +73,8 @@ final class AppFiles {
     static final String[] PRESET_ABOUT = {
             "540p, bayangan 512, semua efek (tampilan bawaan). Untuk HP kelas atas (Snapdragon 8 Gen 1 ke atas).",
             "Kualitas tanpa pantulan air langsung, motion blur sederhana. Untuk Snapdragon 7s Gen 2 (Poco X6) dan sekelasnya.",
-            "Seimbang di 480p, tanpa motion blur, depth of field, bloom dan god rays. Untuk HP yang lebih lemah atau cepat panas.",
+            "Seimbang di 480p, tanpa motion blur, depth of field, bloom dan god rays. Untuk HP yang lebih lemah atau cepat panas. "
+                    + "Nyalakan Penajam gambar (GSR) supaya 480p tidak terlalu buram; biayanya kecil.",
             "Pilih sendiri resolusi game dan patch-nya (untuk penguji)."};
     static final String[] PRESET_FILES = {"patches-540p-shadow512.bin", "patches-540p-shadow512-mobile.bin",
             "patches-480p-shadow512-mobile-max.bin", null};
@@ -259,6 +260,25 @@ final class AppFiles {
         return clamp(prefs(c).getInt("display", DISPLAY_GAME), DISPLAY_LINES.length);
     }
 
+    /** env.txt's B4S_DISPLAY values, DISPLAY_NAMES' order (scripted tests pick the surface size without the screen). */
+    static final String[] DISPLAY_KEYS = {"720", "540", "1080", "screen", "game"};
+
+    /**
+     * B4S, 2026-12-06 (docs/research/present-gsr2-pacing.md): the display choice in force: env.txt's B4S_DISPLAY (720,
+     * 540, 1080, screen, game; tools/phone/battle_bench.sh <label> 120 B4S_DISPLAY=screen) when it names one, else the
+     * saved choice.
+     */
+    static int display(Context c) {
+        final String value = readEnvFile().get("B4S_DISPLAY");
+        if (value != null) {
+            for (int i = 0; i < DISPLAY_KEYS.length; i++) {
+                if (DISPLAY_KEYS[i].equals(value.toLowerCase(Locale.ROOT))) return i;
+            }
+            Log.w(TAG, "env.txt: unknown B4S_DISPLAY " + value);
+        }
+        return displayChoice(c);
+    }
+
     static int fpsChoice(Context c) {
         return clamp(prefs(c).getInt("fps", 0), FPS_NAMES.length);
     }
@@ -283,6 +303,23 @@ final class AppFiles {
     /** The menus' background movie target at the game's resolution (prepareMenuTargetMod). */
     static boolean menuTarget(Context c) {
         return prefs(c).getBoolean("menu_target", true);
+    }
+
+    /**
+     * B4S, 2026-12-06 (docs/research/present-gsr2-pacing.md): "Penajam gambar" (B4S_UPSCALE=gsr), Snapdragon GSR 1 as
+     * the presenter's last step: sharpens at the game's size ("Sama dengan game"), upscales and sharpens to a larger
+     * surface (1080p, the screen's own). Off by default.
+     */
+    static boolean imageSharpener(Context c) {
+        return prefs(c).getBoolean("gsr", false);
+    }
+
+    /**
+     * B4S, 2026-12-06 (docs/research/present-gsr2-pacing.md): "Mode latensi rendah" (B4S_LOW_LATENCY=1, shim/b4s_pacing.h):
+     * at most one frame between the game's flip and the display. Off by default.
+     */
+    static boolean lowLatency(Context c) {
+        return prefs(c).getBoolean("low_latency", false);
     }
 
     /** b4s/perf_android.c: lower the frame cap as the phone nears throttling. */

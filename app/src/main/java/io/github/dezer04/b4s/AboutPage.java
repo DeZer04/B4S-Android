@@ -15,7 +15,8 @@ import java.nio.charset.StandardCharsets;
 
 /**
  * The Tentang tab: the version (for matching reports to builds), who made what (the repository's NOTICE.md,
- * shown in full from the APK's assets), the source link, and that no game data is included.
+ * shown in full from the APK's assets), "Kirim log" and the last crash's report, the source link, and that no
+ * game data is included. Release notes: none in the repository yet (docs/research/launcher-relayout.md).
  */
 final class AboutPage {
     private final LauncherActivity a;
@@ -25,8 +26,13 @@ final class AboutPage {
         a = activity;
         card = Ui.card(a);
         final File recomp = new File(a.getApplicationInfo().nativeLibraryDir, "librecomp.so");
-        card.addView(credit("Versi", "B4S-Android " + BuildConfig.VERSION_NAME + " (build " + BuildConfig.VERSION_CODE + ", "
-                + BuildConfig.BUILD_TYPE + ")"));
+        // B4S, 2026-12-06 (docs/research/launcher-relayout.md): the version as the page's header, as the sibling port's.
+        final TextView app = Ui.text(a, "B4S-Android", 20, Ui.TEXT);
+        app.setTypeface(Typeface.DEFAULT_BOLD);
+        card.addView(app);
+        card.addView(Ui.text(a, "Sengoku Basara 4 Sumeragi untuk Android  ·  v" + BuildConfig.VERSION_NAME + " (build "
+                + BuildConfig.VERSION_CODE + ", " + BuildConfig.BUILD_TYPE + ")", 12.5f, Ui.SECONDARY));
+        card.addView(Ui.line(a));
         card.addView(credit("Kode game native", recomp.isFile() ? "librecomp.so, " + Math.round(recomp.length() / 1e6) + " MB"
                 : "tidak ada (FEX saja)"));
         card.addView(credit("Port Android", "DeZer04"));
@@ -36,10 +42,18 @@ final class AboutPage {
         card.addView(credit("Suara Ngs2, patch dan perbaikan", "Razz (basara4-native-pc)"));
         card.addView(credit("CPU x86-64 di ARM", "FEX-Emu (MIT)"));
         card.addView(credit("Driver GPU", "Mesa Turnip (MIT): build bawaan oleh Vauzi; unduhan dari whitebelyash/AdrenoToolsDrivers"));
+        // B4S FRAMEGEN: libbloodframe.so, loaded only with frame generation on (FrameGenSetting); no Lossless.dll inside.
+        card.addView(credit("Frame generation (opsional)", "Bloodframe (ducvd89, MIT) · lsfg-vk (PancakeTAS, MIT) via fork Android "
+                + "GameNative (Ragnarok93, MIT) · dxbc (zlib) · pe-parse (MIT) · volk (MIT). Tidak berafiliasi dengan Lossless "
+                + "Scaling; Lossless.dll tidak disertakan, pakai milikmu sendiri."));
+        card.addView(credit("Ikon launcher", "Feather (Cole Bemis, MIT)"));
         card.addView(credit("Lainnya", "SDL3 (zlib) · libadrenotools (BSD-2) · LibAtrac9 (MIT) · "
-                + "Vulkan-Headers · VMA · Boost · robin-map · AMD FidelityFX · Dear ImGui · sirit · xbyak · miniz · magic_enum · "
+                + "Vulkan-Headers · VMA · Boost · robin-map · AMD FidelityFX · Snapdragon GSR (Qualcomm, BSD-3) · Dear ImGui · "
+                + "sirit · xbyak · miniz · magic_enum · "
                 + "half · DejaVu · LLVM libc++ · pembaca .pkg mengikuti shadPS4 (GPL-2.0-or-later)"));
         card.addView(button("Lisensi & Kredit Lengkap", this::showNotice));
+        card.addView(button(R.drawable.ic_share, "Kirim Log", () -> LogShare.share(a)));
+        card.addView(button("Laporan Crash Terakhir", this::showCrash));
         card.addView(button(LauncherActivity.SOURCE_URL.isEmpty() ? "Kode Sumber (segera)" : "Kode Sumber", () -> {
             if (LauncherActivity.SOURCE_URL.isEmpty()) {
                 new Sheet(a, "Kode sumber", "Kode sumber (GPL) akan dipublikasikan bersama rilis publik. Untuk sekarang tanyakan "
@@ -73,9 +87,36 @@ final class AboutPage {
     }
 
     private View button(String label, Runnable run) {
-        final LinearLayout b = Ui.button(a, label, Ui.PLAIN, v -> run.run());
+        return button(0, label, run);
+    }
+
+    private View button(int icon, String label, Runnable run) {
+        final LinearLayout b = Ui.button(a, icon, label, Ui.PLAIN, v -> run.run());
         b.setLayoutParams(Ui.matchWidth(a.dp(8)));
         return b;
+    }
+
+    /**
+     * The last game run's report (CrashReport: last_crash.txt in the app's files, also in "Kirim log"), with the
+     * tail of game.log; or that there is none.
+     */
+    private void showCrash() {
+        final File report = new File(CrashReport.dir(a), "last_crash.txt");
+        final String text = report.isFile() ? AppFiles.readText(report) : null;
+        if (text == null || text.trim().isEmpty()) {
+            new Sheet(a, "Laporan crash", "Belum ada laporan crash: game belum pernah tertutup tiba-tiba di HP ini.")
+                    .action("OK", null, true, false, null).show();
+            return;
+        }
+        final Sheet s = new Sheet(a, "Laporan crash terakhir", new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm",
+                java.util.Locale.ROOT).format(new java.util.Date(report.lastModified())));
+        final TextView t = Ui.text(a, text.length() > 4000 ? text.substring(0, 4000) + "\n…" : text, 11, Ui.SECONDARY);
+        t.setTypeface(Typeface.MONOSPACE);
+        t.setTextIsSelectable(true);
+        s.view(t);
+        final String tail = AppFiles.hasFileAccess() ? AppFiles.logTail(8) : null;
+        if (tail != null) s.note("game.log:\n" + tail);
+        s.action("Kirim Log", null, true, false, () -> LogShare.share(a)).action("Tutup", null, false, false, null).show();
     }
 
     /** NOTICE.md from the APK (app/build.gradle copyNotice), as plain text. */

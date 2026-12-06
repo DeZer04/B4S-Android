@@ -11,8 +11,9 @@ import java.io.File;
 import io.github.dezer04.b4s.pkg.GamePreparer;
 
 /**
- * The Game tab: the chosen .pkg files (base game, update 01.02, DLC) with their title, version and size, how
- * the game is loaded (read in place or unpacked), and the buttons to choose files and prepare the game.
+ * Pengaturan > Data game (the Game tab up to 0.1.3): the chosen .pkg files (base game, update 01.02, DLC) with
+ * their title, version and size, how the game is loaded (read in place or unpacked), and the buttons to choose
+ * files and the way they are loaded. Preparing again is the section's own row under it (SettingsPage).
  */
 final class GamePage {
     private final LauncherActivity a;
@@ -23,7 +24,10 @@ final class GamePage {
 
     GamePage(LauncherActivity activity) {
         a = activity;
-        card = Ui.card(a);
+        card = new LinearLayout(a);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(Ui.box(a, Ui.CARD, 0, Ui.RADIUS_CARD));
+        card.setPadding(a.dp(14), a.dp(12), a.dp(14), a.dp(12));
         card.addView(Ui.text(a, "Pakai file .pkg (fake-signed) dari game milikmu sendiri: game dasar CUSA01159, update "
                 + "01.02 (wajib) dan DLC (opsional). Pilih beberapa file sekaligus. Aplikasi ini tidak berisi data game.",
                 13, Ui.SECONDARY));
@@ -63,12 +67,10 @@ final class GamePage {
         }
 
         final boolean any = !s.pkgs.isEmpty();
-        actions.addView(button(any ? "Pilih File .pkg Lagi" : "Pilih File .pkg", any ? Ui.PLAIN : Ui.PRIMARY, a::pickPackages));
+        actions.addView(button(R.drawable.ic_folder, any ? "Pilih File .pkg Lagi" : "Pilih File .pkg", any ? Ui.PLAIN : Ui.PRIMARY,
+                a::pickPackages));
         if (kind == GameSource.Kind.PACKAGES && s.base() != null && s.update() != null) {
             actions.addView(button("Ganti Cara Memuat", Ui.PLAIN, () -> a.prepare(false)));
-            actions.addView(button("Siapkan Ulang", Ui.PLAIN, () -> a.prepare(true)));
-        } else if (kind == GameSource.Kind.FOLDER) {
-            actions.addView(button("Buat Ulang boot-linked.bin", Ui.PLAIN, () -> a.prepare(true)));
         }
         if (any) {
             actions.addView(button("Hapus Pilihan File", Ui.DANGER, () -> new Sheet(a, "Hapus pilihan file?",
@@ -117,7 +119,11 @@ final class GamePage {
     }
 
     private View button(String label, int style, Runnable run) {
-        final LinearLayout b = Ui.button(a, label, style, v -> {
+        return button(0, label, style, run);
+    }
+
+    private View button(int icon, String label, int style, Runnable run) {
+        final LinearLayout b = Ui.button(a, icon, label, style, v -> {
             if (!a.busy()) run.run();
         });
         b.setLayoutParams(Ui.matchWidth(a.dp(8)));
