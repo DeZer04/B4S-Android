@@ -1312,6 +1312,9 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                             !stream.empty()) {
                             const auto start = std::chrono::steady_clock::now();
                             u32 drawn = 0, ready = 0;
+                            if (rasterizer) {
+                                rasterizer->NativeRunBegin(); // design doc §19.7: stream copies reused in the run
+                            }
                             for (std::size_t at = 0; rasterizer && at < stream.size();) {
                                 const auto* packet = reinterpret_cast<const PM4Header*>(stream.data() + at);
                                 const std::size_t words = packet->type3.NumWords() + 1;
@@ -1366,6 +1369,9 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                                     break;
                                 }
                                 at += words;
+                            }
+                            if (rasterizer) {
+                                rasterizer->NativeRunEnd();
                             }
                             BbNdraw::NativeRunDone(
                                 drawn, ready,

@@ -26,6 +26,9 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#if defined(__linux__) || defined(__ANDROID__)
+#include <sys/mman.h>
+#endif
 
 #include "common/types.h"
 #include "video_core/amdgpu/regs.h"
@@ -37,6 +40,7 @@ namespace {
 static_assert(kCtx == AmdGpu::Regs::ContextRegWordOffset && kSh == AmdGpu::Regs::ShRegWordOffset &&
                   kUc == AmdGpu::Regs::UconfigRegWordOffset,
               "bbport_ndraw_walk.h register word offsets");
+static_assert(kSlotNopMagic == Walk::kSlotNopMagic, "the 'NDSL' NOP");
 static_assert(sizeof(AmdGpu::Image) == 32 && sizeof(AmdGpu::Sampler) == 16 && sizeof(AmdGpu::Buffer) == 16,
               "T#, S#, V# sizes");
 constexpr u32 Ctx = kCtx, Sh = kSh, Uc = kUc;
@@ -107,35 +111,55 @@ void Refuse(u64 pass) {
 }
 
 // B4S_NDRAW_NATIVE=mesh: per context (the render thread that builds its runs) a ring for the runs' PM4 and one for
-// their tables and InputResourceOffsets copies, 4 MB each. A battle frame takes some 0.1-0.3 MB of each per
-// context, so a run's memory is used again some 15-40 frames later; it is read until its command buffer has been
-// decoded (the game keeps one frame in flight). A run that does not fit in an eighth of a ring goes to the executor.
-constexpr std::size_t kMeshRingDwords = 1u << 20;
+// their tables and InputResourceOffsets copies. A run is read until its command buffer has been decoded (the game
+// keeps one frame in flight; the draw-preparation workers read it before the GPU command thread does), so its
+// memory must not come back within a few frames. Measured 2026-12-06 (Poco X6, Osaka): with 4 MB rings 23-28 wraps
+// per 5 s, some within 4 frames of each other. Now each ring starts at 4 MB inside a 64 MB reservation (pages are
+// only committed when written) and doubles whenever it would wrap less than kGrowFrames frames after its previous
+// wrap (NativeRing): it settles at the size of kGrowFrames frames or more of its context's use. A run that does not
+// fit in an eighth of a ring goes to the executor.
+constexpr std::size_t kMeshRingDwords = 1u << 20;          // 4 MB to start with
+constexpr std::size_t kMeshRingReserveDwords = 16u << 20; // 64 MB reserved per ring
+constexpr u32 kGrowFrames = 8;
+constexpr u32 kMinWrapFrames = NativeRing::kEarlyWrapFrames;
 struct MeshRings {
     std::once_flag once;
-    std::unique_ptr<u32[]> stream_memory, table_memory;
     NativeRing stream, tables;
-    u32 wraps_seen = 0, wrap_frame = 0; // the last wrap of either ring and the frame number it happened in
+    u32 wraps_seen = 0, early_seen = 0, grows_seen = 0; // the rings' counts already added to the stats
 };
-// A ring that wraps within this many frames of its previous wrap reuses memory a run may still be read from (the
-// stats line counts it; expected never: a battle frame takes a small part of a ring).
-constexpr u32 kMinWrapFrames = 4;
 MeshRings g_mesh[4];
-// The rings' bounds, set once per context before its first marker: NativeStream (any thread) checks a marker's
-// pointer against them; NativeSlot its InputResourceOffsets copies.
+// The rings' bounds (their whole reservations), set once per context before its first marker: NativeStream (any
+// thread) checks a marker's pointer against them; NativeSlot its InputResourceOffsets copies.
 std::atomic<u64> g_mesh_stream_lo[4], g_mesh_stream_hi[4], g_mesh_table_lo[4], g_mesh_table_hi[4];
+// The rings' sizes now (bytes, both rings of a context) and the fewest frames between two wraps of a ring in the
+// stats window (~0: none), for the stats line.
+std::atomic<u64> g_mesh_ring_bytes[4];
+std::atomic<u32> g_mesh_min_gap{~0u};
+u32* ReserveRing() {
+#if defined(__linux__) || defined(__ANDROID__)
+    void* p = mmap(nullptr, 4 * kMeshRingReserveDwords, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (p != MAP_FAILED) {
+        return static_cast<u32*>(p);
+    }
+#endif
+    return new u32[kMeshRingReserveDwords]; // never freed (as the mapping): the rings live until exit
+}
 MeshRings& MeshRingsFor(u32 context) {
     MeshRings& r = g_mesh[context & 3];
     std::call_once(r.once, [&] {
-        r.stream_memory.reset(new u32[kMeshRingDwords]);
-        r.table_memory.reset(new u32[kMeshRingDwords]);
-        r.stream = {r.stream_memory.get(), kMeshRingDwords, 0};
-        r.tables = {r.table_memory.get(), kMeshRingDwords, 0};
-        const u64 s = reinterpret_cast<u64>(r.stream_memory.get()), t = reinterpret_cast<u64>(r.table_memory.get());
-        g_mesh_stream_hi[context & 3].store(s + 4 * kMeshRingDwords, std::memory_order_relaxed);
+        for (NativeRing* ring : {&r.stream, &r.tables}) {
+            ring->base = ReserveRing();
+            ring->dwords = kMeshRingDwords;
+            ring->reserve = kMeshRingReserveDwords;
+            ring->grow_frames = kGrowFrames;
+        }
+        const u64 s = reinterpret_cast<u64>(r.stream.base), t = reinterpret_cast<u64>(r.tables.base);
+        g_mesh_stream_hi[context & 3].store(s + 4 * kMeshRingReserveDwords, std::memory_order_relaxed);
         g_mesh_stream_lo[context & 3].store(s, std::memory_order_release);
-        g_mesh_table_hi[context & 3].store(t + 4 * kMeshRingDwords, std::memory_order_relaxed);
+        g_mesh_table_hi[context & 3].store(t + 4 * kMeshRingReserveDwords, std::memory_order_relaxed);
         g_mesh_table_lo[context & 3].store(t, std::memory_order_release);
+        g_mesh_ring_bytes[context & 3].store(8 * kMeshRingDwords, std::memory_order_relaxed);
     });
     return r;
 }
@@ -151,7 +175,13 @@ bool InMeshTables(u64 address, u64 bytes) {
 // The render threads' builds (b4s_ndraw_build_run) and the decoder's replays: counts for the stats line.
 std::atomic<u64> mesh_built_runs, mesh_built_post, mesh_built_mesh, mesh_build_ns, mesh_build_failed,
     mesh_build_failed_draws, mesh_replayed_runs, mesh_replayed_draws, mesh_prepared, mesh_replay_ns, mesh_bad_markers,
-    mesh_ring_wraps, mesh_ring_early_wraps;
+    mesh_ring_wraps, mesh_ring_early_wraps, mesh_ring_grows;
+// §19.5: native draws by path through Rasterizer::Draw (count, time), why they had no prepared state, how many bound
+// in the slot layout; §19.6: texture sets from the memo in the slot layout (0 missed, 1 hit).
+std::atomic<u64> native_path_draws[NumNativePaths], native_path_ns[NumNativePaths], native_prep_miss[NumPrepMiss],
+    native_slot_layout_draws, slot_texture_sets[2];
+// §19.7: stream copies of the native runs: reused, their bytes, made.
+std::atomic<u64> stream_reused, stream_reused_bytes, stream_copied;
 // The replay of a version-4 run (GPU command thread): inside a draw, and the draw's pass for the slot layout.
 bool g_in_native;
 SlotDraw g_native_slot{};
@@ -232,6 +262,7 @@ extern "C" int b4s_ndraw_build_run(std::uint64_t srender, std::uint64_t gfx, std
     }
     const auto start = std::chrono::steady_clock::now();
     MeshRings& rings = MeshRingsFor(context);
+    rings.stream.frame = rings.tables.frame = Rd<u32>(srender + 0x6789c); // sRender's frame number
     struct Buffers {
         std::vector<Expected> draws;
         std::vector<RegCheck> checks;
@@ -257,9 +288,9 @@ extern "C" int b4s_ndraw_build_run(std::uint64_t srender, std::uint64_t gfx, std
     walk->invalid_counter = &walks_invalid;
     walk->srender = srender;
     walk->context = context;
-    if (M2()) {
-        walk->slot_refs = &b.slots;
-    }
+    // Every native draw gets its 'NDSL' NOP (its pass and InputResourceOffsets copies), also with B4S_NDRAW_SLOT=0:
+    // the identity fast paths read it (§19.4), the slot layout only when M2().
+    walk->slot_refs = &b.slots;
     // The objects are the ones the executor would read right now; a fault ends the build (the run goes to it).
     sigjmp_buf recover;
     sigjmp_buf* const outer = runtime_fault_recover;
@@ -281,14 +312,25 @@ extern "C" int b4s_ndraw_build_run(std::uint64_t srender, std::uint64_t gfx, std
         return 0;
     }
     std::memcpy(out, b.stream.data(), 4 * b.stream.size());
-    if (const u32 wraps = rings.stream.wraps + rings.tables.wraps; wraps != rings.wraps_seen) {
-        const u32 frame = Rd<u32>(srender + 0x6789c); // sRender's frame number
-        mesh_ring_wraps.fetch_add(1, std::memory_order_relaxed);
-        if (rings.wraps_seen && frame - rings.wrap_frame < kMinWrapFrames) {
-            mesh_ring_early_wraps.fetch_add(1, std::memory_order_relaxed);
+    // The rings' own counts (NativeRing: per ring, a wrap within kMinWrapFrames of that ring's previous one is early).
+    if (const u32 wraps = rings.stream.wraps + rings.tables.wraps,
+        early = rings.stream.early_wraps + rings.tables.early_wraps, grows = rings.stream.grows + rings.tables.grows;
+        wraps != rings.wraps_seen || early != rings.early_seen || grows != rings.grows_seen) {
+        mesh_ring_wraps.fetch_add(wraps - rings.wraps_seen, std::memory_order_relaxed);
+        mesh_ring_early_wraps.fetch_add(early - rings.early_seen, std::memory_order_relaxed);
+        mesh_ring_grows.fetch_add(grows - rings.grows_seen, std::memory_order_relaxed);
+        if (wraps != rings.wraps_seen) {
+            const u32 gap = std::min(rings.stream.wraps ? rings.stream.last_gap : ~0u,
+                                     rings.tables.wraps ? rings.tables.last_gap : ~0u);
+            for (u32 seen = g_mesh_min_gap.load(std::memory_order_relaxed);
+                 gap < seen && !g_mesh_min_gap.compare_exchange_weak(seen, gap, std::memory_order_relaxed);) {
+            }
         }
         rings.wraps_seen = wraps;
-        rings.wrap_frame = frame;
+        rings.early_seen = early;
+        rings.grows_seen = grows;
+        g_mesh_ring_bytes[context & 3].store(4 * u64(rings.stream.dwords + rings.tables.dwords),
+                                             std::memory_order_relaxed);
     }
     *stream_out = reinterpret_cast<std::uint64_t>(out);
     *dwords_out = std::uint32_t(b.stream.size());
@@ -377,27 +419,79 @@ std::span<const u32> NativeStream(const u32* payload, u32 dwords) {
     return {reinterpret_cast<const u32*>(address), n};
 }
 
-void NativeSlot(const u32* data, u32 dwords) {
+bool ReadSlotNop(const u32* data, u32 dwords, SlotDraw& draw) {
     constexpr u32 bytes = Shader::SlotLayout::IroBytes;
     if (dwords < Walk::kSlotNopDwords - 1 || data[0] != Walk::kSlotNopMagic) {
-        return;
+        return false;
     }
     const u64 pass = data[1] | u64(data[2]) << 32;
     const u64 iro[2] = {data[3] | u64(data[4]) << 32, data[5] | u64(data[6]) << 32};
     if (!InMeshTables(iro[0], bytes) || !InMeshTables(iro[1], bytes)) {
-        g_native_slot_set = false;
-        return;
+        return false;
     }
     // Runs repeat their pass: the layouts are built again only when the pass or its tables change.
-    if (g_native_slot.pass != pass ||
-        std::memcmp(g_native_slot.layouts[0].iro.data(), reinterpret_cast<const void*>(iro[0]), bytes) ||
-        std::memcmp(g_native_slot.layouts[1].iro.data(), reinterpret_cast<const void*>(iro[1]), bytes)) {
-        g_native_slot.pass = pass;
+    if (draw.pass != pass ||
+        std::memcmp(draw.layouts[0].iro.data(), reinterpret_cast<const void*>(iro[0]), bytes) ||
+        std::memcmp(draw.layouts[1].iro.data(), reinterpret_cast<const void*>(iro[1]), bytes)) {
+        draw.pass = pass;
         for (u32 stage = 0; stage < 2; ++stage) { // Shader::SlotStage: 0 the VS object, 1 PS
-            g_native_slot.layouts[stage].Set(reinterpret_cast<const u8*>(iro[stage]), bytes, stage);
+            draw.layouts[stage].Set(reinterpret_cast<const u8*>(iro[stage]), bytes, stage);
         }
     }
-    g_native_slot_set = true;
+    // The walk's flag (Walk::Emit, kSlotRingOnly): no global-table pointer in either stage's IRO (+0xc), and no PS
+    // left bound from before the run.
+    draw.ring_only = (data[7] & Walk::kSlotRingOnly) != 0;
+    draw.tag = reinterpret_cast<u64>(data);
+    return true;
+}
+
+bool SlotWanted(const SlotDraw& draw) {
+    return M2() && !Refused(draw.pass);
+}
+
+const SlotDraw* CurrentNativeSlot() {
+    return g_in_native && g_native_slot_set ? &g_native_slot : nullptr;
+}
+
+bool InNativeDraw() {
+    return g_in_native;
+}
+
+bool FastPaths() {
+    static const bool on = [] {
+        const bool fast = Mesh() && EnvOn("B4S_NDRAW_FAST", true);
+        if (Mesh()) {
+            std::printf("GPU: B4S_NDRAW_NATIVE=mesh: identity fast paths for native draws %s (design doc §19)\n",
+                        fast ? "on (B4S_NDRAW_FAST=0: off)" : "off (B4S_NDRAW_FAST=0)");
+        }
+        return fast;
+    }();
+    return on;
+}
+
+void CountNativeDraw(NativePath path, u64 ns, bool slot_layout, NativePrepMiss miss) {
+    native_path_draws[path].fetch_add(1, std::memory_order_relaxed);
+    native_path_ns[path].fetch_add(ns, std::memory_order_relaxed);
+    native_slot_layout_draws.fetch_add(slot_layout, std::memory_order_relaxed);
+    if (path == PathUnprepared) {
+        native_prep_miss[miss].fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+void CountSlotTextureSet(bool hit) {
+    slot_texture_sets[hit ? 1 : 0].fetch_add(1, std::memory_order_relaxed);
+}
+
+void AddStreamReuse(u64 reused, u64 bytes, u64 copied) {
+    stream_reused.fetch_add(reused, std::memory_order_relaxed);
+    stream_reused_bytes.fetch_add(bytes, std::memory_order_relaxed);
+    stream_copied.fetch_add(copied, std::memory_order_relaxed);
+}
+
+void NativeSlot(const u32* data, u32 dwords) {
+    if (dwords >= Walk::kSlotNopDwords - 1 && data[0] == Walk::kSlotNopMagic) { // other NOPs (size hints) leave it
+        g_native_slot_set = ReadSlotNop(data, dwords, g_native_slot);
+    }
 }
 
 void BeginNativeDraw() {
@@ -750,6 +844,14 @@ void Report(double frames, double seconds) {
                   mesh = mesh_built_mesh.exchange(0), build_ns = mesh_build_ns.exchange(0);
         const u64 replayed = mesh_replayed_draws.exchange(0), prepared = mesh_prepared.exchange(0),
                   replay_ns = mesh_replay_ns.exchange(0);
+        double ring_mb = 0;
+        for (const auto& bytes : g_mesh_ring_bytes) {
+            ring_mb += double(bytes.load(std::memory_order_relaxed)) / (1 << 20);
+        }
+        char gap_text[24] = "-";
+        if (const u32 gap = g_mesh_min_gap.exchange(~0u); gap != ~0u) {
+            std::snprintf(gap_text, sizeof gap_text, "%u", gap);
+        }
         u64 guest[6] = {}; // b4s/ndraw_stats.cpp: native runs, draws; executor runs, draws; border-colour entries
         if (b4s_ndraw_guest_counts) {
             b4s_ndraw_guest_counts(guest);
@@ -758,8 +860,9 @@ void Report(double frames, double seconds) {
                     "(post %.1f, mesh %.1f), %.2f us/draw (%.2f ms a frame); left to the executor: %.1f runs/frame "
                     "(%.1f draws), of them %.1f runs (%.1f draws) the walk did not build, and %.1f entries/frame with a "
                     "border colour table; GPU thread: %.1f runs/frame, %.1f draws/frame replayed, %.1f %% with a "
-                    "prepared pipeline ready, %.2f us/draw (the draws included); %llu bad markers; rings wrapped %llu "
-                    "times (%llu within %u frames of the previous wrap: memory reused too early)\n",
+                    "prepared pipeline ready, %.2f us/draw (the draws included); %llu bad markers; rings %.1f MB (grew "
+                    "%llu times), wrapped %llu times (%llu within %u frames of that ring's previous wrap: memory reused "
+                    "too early; fewest frames between two wraps of a ring %s)\n",
                     built / frames, (post + mesh) / frames, post / frames, mesh / frames,
                     post + mesh ? 1e-3 * double(build_ns) / double(post + mesh) : 0.0, 1e-6 * double(build_ns) / frames,
                     guest[2] / frames, guest[3] / frames, mesh_build_failed.exchange(0) / frames,
@@ -767,9 +870,36 @@ void Report(double frames, double seconds) {
                     mesh_replayed_runs.exchange(0) / frames, replayed / frames,
                     replayed ? 100.0 * double(prepared) / double(replayed) : 0.0,
                     replayed ? 1e-3 * double(replay_ns) / double(replayed) : 0.0,
-                    static_cast<unsigned long long>(mesh_bad_markers.exchange(0)),
+                    static_cast<unsigned long long>(mesh_bad_markers.exchange(0)), ring_mb,
+                    static_cast<unsigned long long>(mesh_ring_grows.exchange(0)),
                     static_cast<unsigned long long>(mesh_ring_wraps.exchange(0)),
-                    static_cast<unsigned long long>(mesh_ring_early_wraps.exchange(0)), kMinWrapFrames);
+                    static_cast<unsigned long long>(mesh_ring_early_wraps.exchange(0)), kMinWrapFrames, gap_text);
+        u64 n[NumNativePaths], t[NumNativePaths], miss[NumPrepMiss];
+        u64 all = 0;
+        for (int i = 0; i < NumNativePaths; ++i) {
+            n[i] = native_path_draws[i].exchange(0);
+            t[i] = native_path_ns[i].exchange(0);
+            all += n[i];
+        }
+        for (int i = 0; i < NumPrepMiss; ++i) {
+            miss[i] = native_prep_miss[i].exchange(0);
+        }
+        const auto us = [&](int i) { return n[i] ? 1e-3 * double(t[i]) / double(n[i]) : 0.0; };
+        const u64 sets_hit = slot_texture_sets[1].exchange(0), sets_missed = slot_texture_sets[0].exchange(0);
+        std::printf("Native draw paths (B4S_NDRAW_FAST%s): per frame %.1f draws, %.1f in the slot layout; identity "
+                    "(prepared, user data from the worker) %.1f at %.2f us/draw; prepared %.1f at %.2f us/draw; not "
+                    "prepared %.1f at %.2f us/draw; skipped %.1f; Rasterizer::Draw %.2f us/draw over all; no prepared "
+                    "state: no prepared draw %.1f, worker not there yet %.1f, unavailable %.1f, registers differ %.1f, other layout "
+                    "%.1f, user data, program or pipeline differ %.1f; slot-layout texture sets from the memo %.1f of %.1f; "
+                    "stream copies in the runs: %.1f reused (%.1f KB), %.1f made\n",
+                    FastPaths() ? "" : "=0", all / frames, native_slot_layout_draws.exchange(0) / frames,
+                    n[PathIdentity] / frames, us(PathIdentity), n[PathPrepared] / frames, us(PathPrepared),
+                    n[PathUnprepared] / frames, us(PathUnprepared), n[PathSkipped] / frames,
+                    all ? 1e-3 * double(t[0] + t[1] + t[2] + t[3]) / double(all) : 0.0, miss[MissNone] / frames,
+                    miss[MissPending] / frames, miss[MissUnavailable] / frames, miss[MissChecksum] / frames,
+                    miss[MissSlot] / frames, miss[MissVerify] / frames, sets_hit / frames,
+                    (sets_hit + sets_missed) / frames, stream_reused.exchange(0) / frames,
+                    stream_reused_bytes.exchange(0) / frames / 1024.0, stream_copied.exchange(0) / frames);
     } else if (GetMode() == Mode::Native) {
         std::printf("Native runs (B4S_NDRAW_NATIVE=%s): %.1f runs/frame, %.1f draws/frame drawn from their objects "
                     "(compared below with the rest)\n",

@@ -141,6 +141,28 @@ public:
     /// Attempts to obtain a buffer without modifying the cache contents.
     [[nodiscard]] std::pair<const Buffer*, u64> ObtainBufferForImage(VAddr device_addr, u32 size);
 
+    /// B4S B4S_NDRAW_NATIVE=mesh (docs/research/ndraw-native-design.md §19.7): between BeginStreamReuse and
+    /// EndStreamReuse (one native run, on the GPU command thread) a read-only range already copied into the stream
+    /// ring during this run, in this submission, is bound from that copy again instead of being copied once more.
+    /// A run holds registers, NOPs and draws only: no command between its draws writes guest memory (WRITE_DATA,
+    /// DMA, labels), and a binding the GPU writes (is_written) ends the reuse for the rest of the run.
+    void BeginStreamReuse() noexcept {
+        ++stream_reuse_epoch;
+        stream_reuse = true;
+    }
+    void EndStreamReuse() noexcept {
+        stream_reuse = false;
+    }
+    struct StreamReuseStats {
+        u64 reused, reused_bytes, copied;
+    };
+    /// The counts since the last call (the GPU command thread).
+    StreamReuseStats TakeStreamReuseStats() noexcept {
+        const StreamReuseStats out{stream_reused, stream_reused_bytes, stream_copied_in_runs};
+        stream_reused = stream_reused_bytes = stream_copied_in_runs = 0;
+        return out;
+    }
+
     /// engine BB_GUEST_IN_PLACE: where a command processor write (WRITE_DATA) the GPU performs in
     /// stream order lands: the arena over the game's memory, if the range is bound there in place.
     /// Not counted as a GPU write of the block (those move blocks to VRAM): it is CPU data, as a PC
@@ -212,6 +234,19 @@ public:
     }
 
 private:
+    /// B4S §19.7: the stream copies of the current native run (BeginStreamReuse), direct-mapped by range.
+    struct StreamReuse {
+        VAddr addr = 0;
+        u32 size = 0;
+        u64 epoch = 0;
+        u64 tick = 0;
+        u64 offset = 0;
+    };
+    std::array<StreamReuse, 256> stream_reuse_memo{};
+    u64 stream_reuse_epoch = 1;
+    bool stream_reuse = false;
+    u64 stream_reused = 0, stream_reused_bytes = 0, stream_copied_in_runs = 0;
+
     struct ArenaBinds {
         const Buffer* arena;
         boost::container::small_vector<vk::SparseMemoryBind, 32> binds;

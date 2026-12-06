@@ -129,18 +129,46 @@ struct SlotRef {
 
 /// Host memory for a native run's tables and streams: a ring reused from its start when it is full (sized for
 /// many frames: what a run points at is read until its command buffer has been decoded).
+///
+/// Growth (B4S_NDRAW_NATIVE=mesh, design doc §19.2): with `reserve` > `dwords` (memory reserved behind the ring)
+/// and `grow_frames` set, a wrap that would come less than grow_frames frames after the ring's previous wrap (or
+/// its first allocation) doubles `dwords` instead and the allocation goes on past the old end: memory is reused
+/// only once a wrap takes at least grow_frames frames, or when the reserve is used up. `frame` is the frame number
+/// the owner sets before it allocates. A wrap within kEarlyWrapFrames frames of the previous one is counted
+/// (early_wraps: memory a run may still be read from; expected never).
 struct NativeRing {
     std::uint32_t* base = nullptr;
     std::size_t dwords = 0, at = 0;
     std::uint32_t wraps = 0; // times the ring started again from its base
+    std::size_t reserve = 0; // dwords reserved at base (0: dwords, no growth)
+    std::uint32_t grow_frames = 0, frame = 0;
+    std::uint32_t last_wrap_frame = 0, last_gap = ~0u; // the frame of the last wrap, frames between the last two
+    std::uint32_t grows = 0, early_wraps = 0;
+    bool started = false;
+    static constexpr std::uint32_t kEarlyWrapFrames = 4;
     std::uint32_t* Alloc(std::size_t n) {
         n = (n + 3) & ~std::size_t(3);
         if (!base || n > dwords / 8) {
             return nullptr;
         }
+        if (!started) {
+            started = true;
+            last_wrap_frame = frame;
+        }
         if (at + n > dwords) {
-            at = 0;
-            ++wraps;
+            const std::uint32_t gap = frame - last_wrap_frame;
+            if (gap < grow_frames && dwords * 2 <= reserve) {
+                dwords *= 2; // the rest of the reserve: nothing there has been handed out yet
+                ++grows;
+            } else {
+                if (wraps && gap < kEarlyWrapFrames) {
+                    ++early_wraps;
+                }
+                at = 0;
+                ++wraps;
+                last_wrap_frame = frame;
+                last_gap = gap;
+            }
         }
         std::uint32_t* p = base + at;
         at += n;
@@ -284,6 +312,7 @@ struct Walk {
     // pass's objects (VS + PS; 0 when the binding is not one the slot layout covers).
     std::vector<SlotRef>* slot_refs = nullptr;
     std::uint64_t slot_pass = 0, slot_vso = 0, slot_pso = 0;
+    bool slot_ps = false; // the bound pass's PS object has a shader
     // A game-form run met something it does not model (a draw type other than 0/1/3, a border colour table, a draw
     // without the CUE's user data, a table the ring could not take): the run must go to the executor.
     bool unsupported = false;
@@ -493,10 +522,22 @@ struct Walk {
                 slot_iro = reinterpret_cast<std::uint64_t>(iro);
             }
             const std::uint64_t ps_iro = slot_iro + 4 * kIroDwords;
+            // kSlotRingOnly (design doc §19.4): every pointer the bound stages' SRT walks can follow is a table of
+            // this run. The VS's user data and shader are always written in the run (a fresh CUE: SetVsShader marks
+            // them dirty); the PS's when the pass has a PS shader; without one the PS is off only if this run wrote
+            // SPI_SHADER_PGM_LO_PS = 0 (else the PS of the work before the run is still bound). And neither
+            // InputResourceOffsets has the global-table pointer (+0xc), which points at game memory.
+            const auto* vs_iro_bytes = reinterpret_cast<const std::uint8_t*>(slot_iro);
+            const auto* ps_iro_bytes = reinterpret_cast<const std::uint8_t*>(ps_iro);
+            const int ps_reg = kTrackedSlot[kSh + 0x08];
+            const bool ps_off = ps_reg >= 0 && emitted[ps_reg] && emitted_value[ps_reg] == 0;
+            const bool ring_only =
+                vs_iro_bytes[0xc] == 0xff && (slot_ps ? ps_iro_bytes[0xc] == 0xff : ps_off);
             stream->insert(stream->end(), {0xC0001000u | ((kSlotNopDwords - 2) << 16), kSlotNopMagic,
                                            std::uint32_t(ref.pass), std::uint32_t(ref.pass >> 32),
                                            std::uint32_t(slot_iro), std::uint32_t(slot_iro >> 32),
-                                           std::uint32_t(ps_iro), std::uint32_t(ps_iro >> 32)});
+                                           std::uint32_t(ps_iro), std::uint32_t(ps_iro >> 32),
+                                           ring_only ? kSlotRingOnly : 0u});
         }
         const std::uint32_t n = e.type == 3 ? instances : 1;
         if (!instances_emitted || instances_value != n) {
@@ -517,7 +558,8 @@ struct Walk {
     // The private NOP ahead of a game-form draw: its pass and host copies of the VS and PS objects'
     // InputResourceOffsets tables (bbport_ndraw.cpp NativeSlot), so the GPU thread reads no game object.
     static constexpr std::uint32_t kSlotNopMagic = 0x4E44534Cu; // 'NDSL'
-    static constexpr std::uint32_t kSlotNopDwords = 8;          // header + 7
+    static constexpr std::uint32_t kSlotNopDwords = 9;          // header + 8: magic, pass, VS IRO, PS IRO, flags
+    static constexpr std::uint32_t kSlotRingOnly = 1;           // flags: see Emit (§19.4)
     static constexpr std::uint32_t kIroDwords = 0xdc / 4;
     std::int32_t last_slot = -1;
     std::uint64_t slot_iro = 0;
@@ -526,6 +568,7 @@ struct Walk {
     void Binding(std::uint64_t B) {
         draw_sharps.clear();
         slot_pass = 0;
+        slot_ps = false;
         if (!B) {
             return;
         }
@@ -565,6 +608,7 @@ struct Walk {
             lcue_ok = false;
         }
         const std::uint64_t ps = Rd<std::uint64_t>(pso + 0x18);
+        slot_ps = ps != 0;
         lcue.SetPsShader(ps, pso + 0x20); // 0xeef5a0 (the shader registers: preDraw, LcueOut::VsShader/PsShader)
         const std::uint64_t list = Rd<std::uint64_t>(P + 8);
         const std::uint32_t g0 = Rd<std::uint32_t>(P + 0x10), g1 = Rd<std::uint32_t>(P + 0x14),

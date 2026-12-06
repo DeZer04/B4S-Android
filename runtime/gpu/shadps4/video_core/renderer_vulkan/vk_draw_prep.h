@@ -81,6 +81,14 @@ struct PreparedDraw {
     std::atomic<u32> state{Pending};
     u64 reg_checksum{};
     GraphicsPipelineKey key{};
+    /// B4S B4S_NDRAW_NATIVE=mesh (design doc §19.3): the 'NDSL' NOP (BbNdraw::SlotDraw::tag) of the native draw this
+    /// was prepared for in the API-slot layout; 0: prepared in the sequential layout. The GPU command thread uses a
+    /// prepared draw only when its own choice matches.
+    u64 slot_tag{};
+    /// B4S §19.4: std::hash of `key`, computed by the worker (key_hash_valid), so the GPU command thread's lookup
+    /// does not hash the key again.
+    u64 key_hash{};
+    bool key_hash_valid{};
     u32 num_stages{};
     std::array<PreparedStage, MaxShaderStages> stages{};
     PreparedVertexInputs vertex{};

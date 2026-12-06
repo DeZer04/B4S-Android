@@ -51,6 +51,8 @@ constexpr std::uint32_t MarkerDwords = 11;
 constexpr std::uint32_t MarkerVersion = 2;       // a run the executor writes PM4 for
 constexpr std::uint32_t MarkerNativeVersion = 3; // a run drawn from its objects (B4S_NDRAW_NATIVE=1, m2)
 constexpr std::uint32_t MarkerMeshVersion = 4;   // a run built on the render thread (B4S_NDRAW_NATIVE=mesh)
+/// The first data dword of a version-4 run's private NOP ahead of each native draw ('NDSL', Walk::kSlotNopMagic).
+constexpr std::uint32_t kSlotNopMagic = 0x4E44534Cu;
 
 /// The decoder reached a marker: `payload` = the NOP's data block, `dwords` long. For a native run (version 3), the
 /// PM4 the executor would have written for it (registers, user data, NUM_INSTANCES, DRAW_INDEX_AUTO per draw): the
@@ -87,7 +89,44 @@ bool M2();
 struct SlotDraw {
     std::uint64_t pass;            ///< the game's pass object (binding +8): what a fallback refuses
     Shader::SlotLayout layouts[2]; ///< by slot stage: 0 the VS object's table (+0x34), 1 the PS object's (+0x20)
+    /// =mesh (design doc §19): where the draw's 'NDSL' NOP is in its stream ring. Each native draw has its own, so
+    /// the draw-preparation workers and the GPU command thread recognise the same draw by it (PreparedDraw::slot_tag).
+    std::uint64_t tag = 0;
+    /// Neither stage's InputResourceOffsets has the global-table pointer (+0xc = 0xff): every pointer the stages'
+    /// SRT walk follows is a table of the run, in ring memory that does not change before the ring comes back
+    /// (§19.2), so the flattened user data is a function of the user-data registers alone (§19.4).
+    bool ring_only = false;
 };
+/// Reads an 'NDSL' NOP of a version-4 run (the decoder, and the draw-preparation workers with their own `draw`):
+/// true and `draw` updated (its layouts rebuilt only when the pass or its tables change) when it is one with both
+/// InputResourceOffsets copies in a ring; false otherwise.
+bool ReadSlotNop(const std::uint32_t* data, std::uint32_t dwords, SlotDraw& draw);
+/// Whether a native draw of =mesh with this 'NDSL' binds in the slot layout (=mesh without B4S_NDRAW_SLOT=0, and
+/// its pass not refused). Any thread.
+bool SlotWanted(const SlotDraw& draw);
+/// The GPU command thread inside a version-4 run: the current draw's 'NDSL' (whatever the layout), else null.
+const SlotDraw* CurrentNativeSlot();
+/// The GPU command thread: inside a draw of a version-4 run.
+bool InNativeDraw();
+/// B4S_NDRAW_FAST (design doc §19; default on with =mesh, =0 off): the identity fast paths for native draws.
+bool FastPaths();
+
+/// §19.5: how a native draw went through Rasterizer::Draw (the stats line "Native draw paths"), and its time.
+enum NativePath : int {
+    PathIdentity,     ///< prepared pipeline, flattened user data taken from the worker (ring-only, §19.4)
+    PathPrepared,     ///< prepared pipeline, flattened user data walked and compared as in the PM4 path
+    PathUnprepared,   ///< selected on the GPU command thread (RefreshGraphicsKey)
+    PathSkipped,      ///< FilterDraw took it, or no pipeline
+    NumNativePaths
+};
+/// Why a native draw had no prepared state to use.
+enum NativePrepMiss : int { MissNone, MissPending, MissUnavailable, MissChecksum, MissSlot, MissVerify, NumPrepMiss };
+void CountNativeDraw(NativePath path, std::uint64_t ns, bool slot_layout, NativePrepMiss miss);
+/// §19.6: a texture set from the memo in the slot layout (BindTexturesFromSet with serials), or not.
+void CountSlotTextureSet(bool hit);
+/// §19.7: stream copies the native runs reused (and their bytes), and those they made (the GPU command thread, per
+/// submission).
+void AddStreamReuse(std::uint64_t reused, std::uint64_t bytes, std::uint64_t copied);
 /// The current draw's (after OnDraw), when it is a native draw of =m2/=mesh whose pass has not been refused; else
 /// null.
 const SlotDraw* CurrentSlotDraw();

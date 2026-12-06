@@ -397,7 +397,18 @@ private:
     /// draw goes the M1 way; a pass that does not fit is refused); after BindResources, its descriptors moved
     /// to the slot layout's bindings (false: they do not match its table); right before the bind is recorded,
     /// set 0 from the descriptor-set cache.
-    const GraphicsPipeline* SelectSlotPipeline(const BbNdraw::SlotDraw& draw);
+    /// B4S =mesh (design doc §19.3/19.4): `prepared` is this draw's when the workers prepared it in the slot layout,
+    /// `trust_flat` as for PipelineCache::GetGraphicsPipeline.
+    const GraphicsPipeline* SelectSlotPipeline(const BbNdraw::SlotDraw& draw, const PreparedDraw* prepared = nullptr,
+                                               bool trust_flat = false);
+
+public:
+    /// B4S =mesh (design doc §19.7): the decoder around the packets of one version-4 run (liverpool.cpp): stream
+    /// copies made in the run are reused by its later draws (BufferCache::BeginStreamReuse).
+    void NativeRunBegin();
+    void NativeRunEnd();
+
+private:
     bool PrepareSlotSets(const GraphicsPipeline* pipeline);
     vk::DescriptorSet AcquireSlotSet0(const GraphicsPipeline* pipeline);
     void ForceAnisotropy(AmdGpu::Sampler& sharp, bool is_depth) const;
@@ -411,6 +422,7 @@ private:
         const void* backing = nullptr;
         VideoCore::SubresourceRange range;
         bool proxy = false; ///< sampled from the scene proxy (view: SampleProxy on each use)
+        u64 serial = 0;     ///< B4S §19.6: the view's serial (the slot layout's set-0 cache key), 0 for a proxy
     };
     struct TextureSet {
         u64 key = 0;

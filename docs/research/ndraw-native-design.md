@@ -984,3 +984,328 @@ or later.
    the marker's DCB space, TA_BC_BASE_ADDR pointing there.
 6. `=1`/`=m2`: retire them (`=mesh` covers the post class with draw preparation kept and the size hints), or port both
    fixes to them.
+
+## 19. Stage 2: making `=mesh` faster than the PM4 path (2026-12-06, agent FAST): built, not run on the phone
+
+Starting point, Poco X6, Osaka battle, 2026-12-06 (`build/phone-logs/20261206-*`):
+
+| Run | FPS | GPU thread µs/draw | Native draws (µs/draw in the replay) | Prepared |
+|---|---|---|---|---|
+| default PM4 (`bat-C`) | 26.2 | 14.5-14.7 | - | ~77 % |
+| `=mesh B4S_NDRAW_SLOT=0` (`nd-mesh0`) | 26.0 | 14.47 | 1,500 of 1,569 (15.58) | 76.5 % |
+| `=mesh`, slot layout (`nd-mesh`) | 25.3 | 18.78 | 1,500 (19.56) | 7 K used / 183 K not, per 5 s |
+
+The same `nd-mesh0` log shows the recording thread spending 21 ms of each frame on about 20,770 guest copies
+(`Submit:` line, "ordered tasks"), next to 11.8 ms of commands: about 14 copies per draw. Each copy is a small
+read-only range (constants, index ranges, small vertex buffers) put into the stream ring (`ObtainBuffer`'s
+stream path, ranges up to 128 KB).
+
+Everything below is behind `B4S_NDRAW_NATIVE=mesh`, except §19.1, which is a fix that is always on.
+`B4S_NDRAW_FAST=0` turns §19.3-19.7 off for an A/B; then `=mesh` behaves as on 2026-12-06, apart from §19.2 and the
+extra flag dword of §19.4.
+
+### 19.1 Fix: slot-layout pipelines poisoned the shader cache (always on)
+
+**What happened (phone, 2026-12-06).**
+- `nd-mesh` saved new pipelines.
+- The next two starts without the native env died in the warm-up, before "Shaders: … loaded". The crash was
+  SIGSEGV in `libvulkan_freedreno.so` on SDLThread (`20261206-d15-default`, `-d15-pool`).
+- A start with an empty cache was fine (`d15-freshcache`). `nd-mesh0` added one pipeline and the start after it was
+  fine too.
+
+**Root cause (read in the code; consistent with the logs).**
+- `GraphicsPipeline` decides the slot layout from the runtime infos it gets (`CheckSlotLayout`).
+- The warm-up (`PreparePreload`, `LoadGraphicsPipeline`) passed `sel.runtime_infos`. `LoadPipelineStage` never sets
+  those, so at start-up they are defaults, with the slot layout off.
+- A stored slot-layout pipeline was therefore rebuilt in the sequential layout (one push set) over SPIR-V translated
+  for the slot layout (sets 0 and 1). The driver crashed on that layout mismatch.
+- A second hazard: a slot permutation is stored under its permutation index (`<hash>_<perm>.meta/.spv`). In another
+  session that index can belong to a sequential permutation, so its files could be replaced.
+
+**Fix** (`vk_pipeline_serialization.cpp`, `vk_pipeline_cache.cpp`):
+- Slot-layout permutations are never stored: no meta (`RegisterShaderMeta`), no SPIR-V (`CompileModule`). Their
+  pipelines are not stored either (`AnySlotStage`; also on the `BB_ASYNC_PIPELINES` path).
+- Why not store them with their request: the slot table belongs to one pass's InputResourceOffsets, and the
+  program's Info holds only the table of the pass drawn last. The warm-up has no request to rebuild from.
+- They are translated again in each `=mesh` session. The driver's own `pipeline.bin` still keeps their binaries,
+  so the cost is the GCN-to-SPIR-V translation of about 100-200 permutations in the first battle.
+- `LoadShaderMeta` rejects a meta with the slot flag, as builds before this fix wrote them. Their pipelines count
+  as stale and are skipped, so **an existing poisoned cache starts normally**: the sequential pipelines load and
+  the slot ones are left out.
+- The warm-up builds every pipeline with empty runtime infos, never `sel`'s. They are not used when preloading
+  except for the slot check, so a slot layout can no longer come from stale values.
+
+**Start-up guard** (`runtime/gpu/shim/bbport_cache_guard.h`, called in `PipelineCache`'s constructor):
+- Before the warm-up, a marker file `warmup.inprogress` (holding the archive folder's path) goes into the cache
+  directory. It is removed once the warm-up and the driver-cache load (`pipeline.bin`) are done.
+- A marker found at start means the previous start died in between. That start's archive folder (`<serial><suffix>`)
+  and `pipeline.bin` are renamed to `*.bad`, replacing an older `.bad`, so one is kept. One line is logged:
+  `Shaders: the previous start died while loading the shader cache …: set aside (…), starting with an empty cache`.
+  Then the start goes on empty.
+- Cost: a player who force-closes the app during the 5-6 s warm-up loses the cache once, and it is rebuilt while
+  playing.
+- Test: `tools/ndraw/test/test_cache_guard.cpp` (28 checks): clean start; death in the warm-up; one `.bad` kept;
+  another shader set's folder named in the marker; a marker naming a path outside the cache directory; an empty
+  marker.
+
+### 19.2 Ring sizing (task 1)
+
+- **Before:** the rings had a fixed 4 MB each. `nd-mesh` showed 23-28 wraps per 5 s.
+- **A counting bug:** the early-wrap stat shared one record between a context's two rings. A stream-ring wrap 2
+  frames after a table-ring wrap therefore counted as early.
+- **Now** (`NativeRing` in `bbport_ndraw_walk.h`; `MeshRings` in `bbport_ndraw.cpp`):
+  - Each ring starts at 4 MB inside a 64 MB reservation (`mmap` with `MAP_NORESERVE`: pages are committed only when
+    written).
+  - A wrap that would come less than `kGrowFrames` = 8 frames after that ring's previous wrap (or after its first
+    use) doubles the ring instead. The allocation then goes on past the old end, so nothing is reused.
+  - A ring settles at 8 frames or more of its context's use. Memory comes back only when a wrap takes 8 frames or
+    more (twice the 4-frame limit), or when the 64 MB reserve is used up.
+  - Early wraps are counted per ring.
+  - The frame number is `sRender +0x6789c`, read before the walk.
+- **Stats line, Native mesh:** `rings X MB (grew G times), wrapped W times (Z within 4 frames of that ring's previous
+  wrap …; fewest frames between two wraps of a ring F)`. Expected: Z = 0 and F ≥ 8.
+- **Memory:** about 1 MB per frame per busy ring at most, so about 8-16 MB per busy ring and 20-50 MB committed in all
+  (estimate).
+- **Test:** `test_ring.cpp` (13 checks):
+  - growth to 8 frames' worth;
+  - no allocation overlapping memory handed out in the last 8 frames;
+  - early wraps counted once the reserve is exhausted;
+  - a ring without a reserve (`=1`) wraps as before;
+  - the one-eighth limit.
+
+### 19.3 Draw preparation for slot-layout draws (task 2, §18.10 item 3)
+
+- The workers (`vk_draw_prep.cpp`) read each run's `'NDSL'` NOP as the decoder does (`BbNdraw::ReadSlotNop`, shared
+  with `NativeSlot`). When the draw binds in the slot layout (`SlotWanted`: M2 on and the pass not refused), they set
+  `Shader::slot_request` around `PrepareGraphicsPipeline`.
+- `PreparedDraw::slot_tag` records the NOP's address, which is unique per native draw.
+- The GPU thread (`Rasterizer::Draw`) uses a prepared draw only when the layouts agree:
+  - a slot-layout draw only if its `slot_tag` is its own `'NDSL'` (passed through `SelectSlotPipeline`);
+  - a sequential-layout draw only if `slot_tag` is 0.
+  - So a pass refused between preparation and decode never gets a slot pipeline the PM4 way.
+- The worker's Info copy takes the slot table from `info_template` when the request's IRO matches. Without that,
+  `GetSlotState` was Unknown and no permutation ever matched.
+- `TryPreparedPipeline` returns null for a slot-prepared pipeline without a Handle, as the regular path does.
+- Under `=mesh`, "Draw preparation: used" now counts prepared draws actually used, in either layout. It used to
+  count "ready and registers matched".
+
+### 19.4 Pipeline by identity (task 3, first part)
+
+What `TryPreparedPipeline` costs on a prepared draw (pm4-cpu-path.md §2.9: about 8 % of the thread, about
+1.2 µs/draw):
+- the SRT walk (`RefreshFlatBuf`, a bytecode interpreter on arm64);
+- the compare of the flattened user data;
+- XXH3 of the 300-byte key.
+
+The register checksum already says the worker saw the same registers, so the same user-data pointers. For a native
+draw, those pointers lead into the run's table ring, which does not change for 8 frames (§19.2). Then the walk's
+result is a function of the registers alone.
+
+**The ring-only flag.**
+- The walk now adds a flags dword to each `'NDSL'` (9 dwords). Bit 0 is ring-only (`Walk::Emit`), set when:
+  - neither stage's InputResourceOffsets has the global-table pointer (+0xc = 0xff), the one pointer the LCUE writes
+    that leads into game memory (`[cue+0x58]`);
+  - and no PS is left bound from before the run. The VS is always rewritten in a run (fresh CUE); the PS is
+    rewritten when the pass has a PS shader; without one, only if the run wrote `SPI_SHADER_PGM_LO_PS = 0`.
+- The fetch shader pointer (+4) is code, read by the fetch-shader parse, not by the SRT walk.
+
+**On a ring-only native draw with a prepared draw whose registers matched** (`B4S_NDRAW_FAST`), `TryPreparedPipeline`:
+- keeps the program-hash check;
+- takes the worker's flattened user data as it is (a copy into the program's Info), skipping the SRT walk and the
+  compare;
+- looks the key up with the hash the worker computed (`PreparedDraw::key_hash`).
+
+Everything after that is unchanged: FilterDraw, `DrawRecord`, upscaler and scene detection, fast clears, depth copies.
+
+**Test:** `test_walk.cpp CheckRingOnly`. At every native draw with the flag:
+- every pointer field the stages' IROs name for the SRT walk (+5/+6 VS, +7..+0xb both) points into the run's ring;
+- the IROs have no global-table field;
+- no PS from before the run is bound.
+
+Results: 0 failures. The walk-only run had 2,668 ring-only draws and 9,936 pointers checked. The three
+executor-checked seeds had 9,293 / 8,986 / 7,844 ring-only draws.
+
+The test IROs set +0xc at random. How many battle draws are ring-only shows on the phone ("identity" in §19.8).
+
+### 19.5 Per-path counters
+
+`Rasterizer::Draw` times each native draw, from its start to the end of `DrawRecord`, with `__rdtsc`, which is
+`cntvct_el0` in ns on arm64. It sorts the draw into one of four paths:
+- **identity:** prepared, with the worker's user data;
+- **prepared:** user data walked and compared;
+- **not prepared:** `RefreshGraphicsKey` on the GPU thread;
+- **skipped:** FilterDraw, or no pipeline.
+
+For each draw that was not prepared it records why:
+- no prepared draw;
+- the worker was not there yet (Pending);
+- unavailable;
+- registers differ;
+- the other layout;
+- user data, program or pipeline differ.
+
+### 19.6 Bind skipping (task 3, second part)
+
+- The texture-set memo (`BindTexturesFromSet`) skips the per-image resolution when the same T# hashes (from the
+  prepared stage) come back. It validates each image as before:
+  - backing, `needs_rebind`, `is_target`, `IsUpToDate`;
+  - scene proxies;
+  - FSR and upscaler redirects.
+- The memo used to be off in the slot layout, because the descriptor-set cache needs the views' serials.
+- Now each memo entry keeps its view's serial. Under `B4S_NDRAW_FAST` the memo also serves slot-layout draws, and
+  gives serial 0 (a one-shot set 0) to an image the draw also binds as storage.
+- With M2's set-0 cache, a slot-layout draw whose textures repeat now skips the resolution and the set write.
+- Samplers already had a memo (`sampler_memo`, `BB_PM4_FASTPATH`).
+
+### 19.7 Vertex, index and constant buffer identity: stream copies reused within a run (task 3, third part)
+
+**What it does.** Between the packets of one version-4 run (liverpool.cpp brackets it: `Rasterizer::NativeRunBegin`
+/ `End`), `BufferCache::ObtainBuffer`'s stream path binds a range already copied earlier in the same run, in the
+same submission, from that copy. It covers:
+- constant buffers: the shaders' embedded constants and per-pass constants repeat for every draw of a pass;
+- vertex buffers, for submeshes of one mesh;
+- index ranges, when the same range is drawn twice.
+
+**Why it is exact:**
+- A run holds registers, NOPs and draws only. No WRITE_DATA, DMA, label or CE packet comes between its draws, so no
+  command changes guest memory there.
+- A binding the GPU writes (`is_written`) ends the reuse for the rest of the run (an epoch).
+- The ring keeps a submission's space until the GPU has finished it. The memo checks the scheduler tick, so a copy
+  is never reused across a submission.
+- `IsRegionGpuModified` is still checked before the memo.
+
+**What it does not cover:** a CPU write into a submitted frame's memory between two draws of the same run. The game's
+frame memory rotates every third frame, so this is not expected; `B4S_NDRAW_FAST=0` rules it out.
+
+The draw-time host-copy source notes are unchanged: a later WRITE_DATA still waits for the first copy.
+
+### 19.8 Expected numbers (estimates, not measured)
+
+| Step | `=mesh` GPU thread µs/draw | Notes |
+|---|---|---|
+| 2026-12-06 `=mesh` (slot) | 18.8 | measured |
+| + §19.3 slot draws prepared | ~14.5-15 | as `=mesh B4S_NDRAW_SLOT=0` (14.47); prepared share 75-80 % |
+| + §19.4 identity | -0.6 to -1.2 on prepared ring-only draws | most of `TryPreparedPipeline`; the share of ring-only draws is unknown |
+| + §19.6 texture sets in the slot layout | -0.3 to -0.8 on hits | the PM4-layout path already had it |
+| + §19.7 stream copies reused | -1 to -2.5 | if 30-50 % of the ~14 copies per draw repeat within a run; each copy costs the GPU thread 0.2-0.4 µs (reserve, closure, source note) |
+| all | **~11-12.5** | against 14.5 for the PM4 path: 15-25 % less GPU thread time |
+
+The recording thread loses about 30-50 % of its 21 ms of copies, roughly 7-10 ms a frame. It was busy about
+37 ms of a 38 ms frame.
+
+FPS stays capped by the GPU (about 37 ms a frame of Adreno work). Expect 26 to 27 fps, plus fewer frame-time spikes
+from the recording thread.
+
+`=mesh B4S_NDRAW_SLOT=0` with the fast paths gets §19.4 and §19.7, not §19.3 or §19.6.
+
+### 19.9 Verified and inferred
+
+**Verified offline:**
+- **Builds:** rn4qsla, NDK r28c, 0 warnings.
+  - All of §19: `~/ag/fast/out/libmain.so`, sha256 `10715a16…5891`, md5 `9e0e0fe0…b109f8`.
+  - The cache fix of §19.1 alone, on HEAD 6716d30: `~/ag/fast/out-cachefix/libmain.so`, sha256 `b9efb33d…3dc2b`,
+    md5 `ab6d5539…db4e6`.
+- **`tools/ndraw/test/run.sh`, all passed, with `GAME_CODE`:**
+  - the new `test_cache_guard` and `test_ring`;
+  - `test_walk`'s ring-only check: 0 failures over 1,500 + 1,500 + 60 chunks against the game's executor, plus 400
+    chunks of the walk alone;
+  - all earlier tests: guest side, marker, desc cache, LCUE and viewports against the game's code, and the walk
+    against the executor (32.6 M registers compared, 0 differences).
+
+**Read, not tested** (they need the renderer and Vulkan):
+- the serialization skip and the preload rejection;
+- the guard's call site;
+- the workers' slot request;
+- the identity path;
+- the texture-set serials;
+- the stream reuse;
+- the per-path timing.
+
+**Inferred:**
+- the root cause of the crash: read in the code; it fits all four logs, but the driver's crash site was not
+  symbolized;
+- every number in §19.8;
+- the share of ring-only draws in battle;
+- that no CPU write lands in a submitted frame's constants between two draws of one run.
+
+### 19.10 Phone test plan
+
+All runs use the dev15 defaults: the swapchain kept, `BB_PRESENT_UNLOCKED=2`, `BB_FRAME_STATS=1`, the draw pipe off,
+Osaka battle, 3 minutes. The libmain is `10715a16…` (§19.9) or later.
+
+1. **Cache fix, first, with no native env.**
+   - Start with the cache the 2026-12-06 `=mesh` run left, without deleting it.
+   - Expect: a normal start, "Shaders: N pipelines loaded", and no "previous start died" line.
+2. **`B4S_NDRAW_NATIVE=mesh`:** the main arm.
+   - Native mesh line: Z = 0, F ≥ 8, the rings' MB, 0 bad markers.
+   - Native draw paths line: identity plus prepared at 75 % or more of the draws, and the µs/draw per path.
+   - Draw preparation line: used about as high as in arm 4.
+   - Submit line: guest copies per frame well below 20,770.
+   - Frame stats: GPU thread µs/draw, the target being below the default's 14.5.
+   - Screenshots as in §18.8.
+3. **Restart with no native env** (the cache after a `=mesh` run): expect a normal start. This is the regression
+   test for §19.1.
+4. **Default, no native env,** on the same APK and in the same session: the PM4 reference (FPS, µs/draw, Draw
+   preparation).
+5. **`=mesh B4S_NDRAW_FAST=0`:** the 2026-12-06 behaviour with the new rings. It isolates what §19.3-19.7 bring.
+   Expect about 18.8 µs/draw again.
+6. **`=mesh B4S_NDRAW_SLOT=0`:** fast paths in the sequential layout (§19.4 and §19.7 only).
+7. **`=mesh B4S_NDRAW_COMPARE=1`:** the executor's runs after native runs still match 100 %.
+8. **`=shadow`:** a sanity check, 100 % matched (this path is unchanged).
+9. **Optional, the guard:** force-close the app during the warm-up (the first seconds after the start), then start
+   again. Expect the "previous start died … set aside" line, a working start, and `*.bad` next to the cache.
+
+**Stats lines to read:**
+- `Native mesh (B4S_NDRAW_NATIVE=mesh): …`, with the new ring part (§19.2).
+- `Native draw paths (B4S_NDRAW_FAST): per frame D draws, S in the slot layout; identity N at U us/draw; prepared …;
+  not prepared …; skipped …; Rasterizer::Draw U us/draw over all; no prepared state: no prepared draw …, worker not
+  there yet …, unavailable …, registers differ …, other layout …, user data, program or pipeline differ …;
+  slot-layout texture sets from the memo H of M; stream copies in the runs: R reused (K KB), C made`.
+  - If "worker not there yet" is large, the workers are the limit, not the GPU thread.
+  - If "identity" is small next to "prepared", most passes use the global table.
+- `M2 (B4S_NDRAW_NATIVE=mesh): …`: the slot-layout draws, set-0 hits and rebinds.
+- `Draw preparation: …` and `Frame stats: … GPU thread … us/draw`.
+- `Submit: … recording thread: commands …, ordered tasks … (… guest copies …)`.
+
+### 19.11 Remaining
+
+1. The phone runs of §19.10.
+2. If "worker not there yet" dominates the draws that were not prepared: let workers start a buffer once the scanner
+   has *started* it, not finished it. The worker needs only the previous buffers' deltas and the start checksum.
+3. Type-4 clears and type-5 references natively (§18.10 item 4). Not done this round. The draws are few (about 10
+   clears and 54 others per frame), but their executor runs split the native runs, and with them the stream reuse
+   of §19.7.
+4. A memo for draws that were not prepared, if they stay at about 20 %. It needs an exact key for the registers
+   outside the run, so it is not done.
+5. Slot-layout pipelines are not stored in the shader cache (§19.1). To store them, the meta would need the pass's
+   InputResourceOffsets table and the warm-up a slot request per pipeline.
+
+**Files changed this round:**
+- `runtime/gpu/shadps4/video_core/renderer_vulkan/`: `vk_pipeline_serialization.cpp`, `vk_pipeline_cache.{h,cpp}`,
+  `vk_draw_prep.{h,cpp}`, `vk_rasterizer.{h,cpp}`;
+- `runtime/gpu/shadps4/video_core/buffer_cache/buffer_cache.{h,cpp}`;
+- `runtime/gpu/shadps4/video_core/amdgpu/liverpool.cpp`;
+- `runtime/gpu/shim/`: `bbport_ndraw.{h,cpp}`, `bbport_ndraw_walk.h`, and the new `bbport_cache_guard.h`;
+- tests: `tools/ndraw/test/run.sh`, `test_walk.cpp`, and the new `test_cache_guard.cpp` and `test_ring.cpp`.
+
+`vk_presenter.cpp`, `vk_scheduler.cpp` and `vk_swapchain.cpp` are untouched.
+
+### 19.12 Phone results (2026-12-06, Poco X6, Osaka battle, dev17/dev18)
+
+Logs: `build/phone-logs/20261206-f17-*` and `20261206-d18-*` (not in git).
+
+- **Cache fix (dev17, the shader cache that crashed dev15):** started normally, "418 pipelines loaded from the
+  cache", no crash. dev18 started normally on it four more times.
+- **`=mesh` (fast paths on):** 24.9 fps, GPU thread 14.6-14.8 µs/draw overall (the PM4 path 14.5-15.7).
+  - "Native draw paths": identity 1,249 draws/frame at 13.5 µs/draw; not prepared 251 at 21.3 µs/draw, all "worker
+    not there yet".
+  - Texture sets from the memo 98 %; stream copies reused 14,810/frame (7 MB), 5,579 made.
+  - Rings 24 MB, grew 0 times, 0 early wraps, fewest frames between two wraps 14; 0 bad markers.
+  - Screenshot identical to the PM4 path.
+- **`=mesh B4S_NDRAW_COMPARE=1`:** 100.0 % of the executor's draws after native runs matched (clear 10, other 54 per
+  frame), mismatches: none.
+- **`=mesh B4S_NDRAW_FAST=0`:** 22.5 µs/draw, so the fast paths save about 7.7 µs per native draw. With FAST=0 the
+  slot draws are also not prepared ("other layout" 1,252/frame).
+- **Conclusion:** `=mesh` now costs the same as the PM4 path, not less (estimate was 11-12.5). The next step is
+  §19.11's: let the workers reach the draws before the GPU thread does, so the 17 % "worker not there yet" draws
+  (21 µs) get the identity path too.

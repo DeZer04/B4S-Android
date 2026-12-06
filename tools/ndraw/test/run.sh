@@ -89,6 +89,10 @@ clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -I"$ROOT/r
   -I"$ROOT/third_party/deps/Vulkan-Headers/include" \
   "$ROOT/runtime/gpu/shim/bbport_desc_cache.cpp" "$HERE/test_desc_cache.cpp" -o "$OUT/test_desc_cache"
 "$OUT/test_desc_cache"
+echo "== The shader cache's start-up guard (a warm-up that died sets the cache aside)"
+clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -I"$ROOT/runtime/gpu/shim" \
+  "$HERE/test_cache_guard.cpp" -o "$OUT/test_cache_guard"
+"$OUT/test_cache_guard" "$OUT"
 echo "== B4S_NDRAW_NATIVE=1: the run splitting"
 clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -DB4S_NDRAW_TEST \
   -I"$ROOT/runtime/b4s" -I"$ROOT/runtime/recomp/include" \
@@ -103,6 +107,9 @@ echo "== B4S_NDRAW_NATIVE=mesh: the walk's native runs decoded against its own e
 clang++ -std=c++20 -O2 -g -Wall -Wextra -Werror -Wno-unused-parameter -I"$ROOT/runtime/gpu/shim" \
   "$HERE/test_walk.cpp" -o "$OUT/test_walk"
 "$OUT/test_walk" - 400 1
+echo "== B4S_NDRAW_NATIVE=mesh: the rings' growth (no memory back within a few frames)"
+clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -I"$ROOT/runtime/gpu/shim"   "$HERE/test_ring.cpp" -o "$OUT/test_ring"
+"$OUT/test_ring"
 
 echo "== B4S_NDRAW_NATIVE: viewports and scissors against the game's own 0xdc02a0"
 if [ -n "${GAME_CODE:-}" ]; then

@@ -116,6 +116,7 @@ struct DrawState {
     u64 index_base;
     u32 cb_extent[8], db_extent;
     u64 slot_pass, slot_iro[2]; // the private slot NOP ahead of the draw (0: none)
+    u32 slot_flags;             // its flags (Walk::kSlotRingOnly)
     std::vector<u32> ctx, sh;   // context registers 0..0x3ff, SH registers 0..0xff
     u32 prim;                   // uconfig 0x242
 };
@@ -123,6 +124,7 @@ struct Decoder {
     std::vector<u32> regs = std::vector<u32>(0x10000, kSentinel);
     u32 cb_extent[8], db_extent = kSentinel, instances = 1, index_type = kSentinel, index_size = kSentinel;
     u64 index_base = ~0ull, slot_pass = 0, slot_iro[2] = {};
+    u32 slot_flags = 0;
     std::vector<DrawState> draws;
     int bad = 0;
     u64 packets = 0; // type-3 packets decoded (what the GPU command thread applies one by one)
@@ -131,12 +133,12 @@ struct Decoder {
     }
     void Snapshot(bool indexed, u32 count, u32 start, u32 max_size, u32 initiator) {
         DrawState d{indexed, count, start, max_size, initiator, instances, index_type, index_size, index_base, {},
-                    db_extent, slot_pass, {slot_iro[0], slot_iro[1]}, {}, {}, regs[kUc + 0x242]};
+                    db_extent, slot_pass, {slot_iro[0], slot_iro[1]}, slot_flags, {}, {}, regs[kUc + 0x242]};
         std::memcpy(d.cb_extent, cb_extent, sizeof cb_extent);
         d.ctx.assign(regs.begin() + kCtx, regs.begin() + kCtx + 0x400);
         d.sh.assign(regs.begin() + kSh, regs.begin() + kSh + 0x100);
         draws.push_back(std::move(d));
-        slot_pass = 0, slot_iro[0] = slot_iro[1] = 0;
+        slot_pass = 0, slot_iro[0] = slot_iro[1] = 0, slot_flags = 0;
     }
     void Run(const u32* p, std::size_t n) {
         for (std::size_t at = 0; at < n;) {
@@ -156,10 +158,11 @@ struct Decoder {
             ++packets;
             switch (op) {
             case 0x10: // NOP: the slot NOP (the size hints are read at their target packets, as liverpool.cpp does)
-                if (count + 1 >= 7 && b[0] == Walk::kSlotNopMagic) {
+                if (count + 1 >= Walk::kSlotNopDwords - 1 && b[0] == Walk::kSlotNopMagic) {
                     slot_pass = b[1] | u64(b[2]) << 32;
                     slot_iro[0] = b[3] | u64(b[4]) << 32;
                     slot_iro[1] = b[5] | u64(b[6]) << 32;
+                    slot_flags = b[7];
                 }
                 break;
             case 0x69: { // SET_CONTEXT_REG, with liverpool.cpp's size hints
@@ -819,6 +822,57 @@ void CheckSame(const WalkOut& w, const Decoder& game, const Decoder& native, con
     }
 }
 
+// B4S_NDRAW_NATIVE=mesh, design doc §19.4 (the identity path takes a worker's flattened user data as it is when the
+// draw's 'NDSL' says ring-only): at each native draw, every user-data pointer the stages' InputResourceOffsets name
+// for the SRT walk (+5/+6 VS only, +7..+0xb both) points into the run's table ring, and the global-table field +0xc
+// is the only other pointer the walk can follow: with it 0xff (ring_only) nothing outside the ring is reachable, with
+// it set its SGPRs hold the CUE's global table.
+u64 ring_only_draws = 0, ring_pointers = 0;
+void CheckRingOnly(const Decoder& native, u64 ring_lo, u64 ring_hi, u64 global_table, int chunk) {
+    for (std::size_t k = 0; k < native.draws.size(); ++k) {
+        const DrawState& n = native.draws[k];
+        if (!n.slot_iro[0] || !n.slot_iro[1]) {
+            Fail("ring-only: no slot NOP", chunk, k, 0, 0, 0);
+            continue;
+        }
+        const u8* iro[2] = {reinterpret_cast<const u8*>(n.slot_iro[0]), reinterpret_cast<const u8*>(n.slot_iro[1])};
+        const bool ring_only = (n.slot_flags & Walk::kSlotRingOnly) != 0;
+        ring_only_draws += ring_only;
+        if (!ring_only) {
+            continue;
+        }
+        if (iro[0][0xc] != 0xff) {
+            Fail("ring-only: the VS IRO has the global-table pointer", chunk, k, 0, 0xff, iro[0][0xc]);
+        }
+        for (u32 st = 0; st < 2; ++st) { // 0 VS (SH 0x4c..), 1 PS (SH 0x0c..)
+            if (st == 1 && n.sh[0x08] == 0) {
+                continue; // no PS bound (this run wrote SPI_SHADER_PGM_LO_PS = 0)
+            }
+            if (st == 1 && n.sh[0x08] == kSentinel) {
+                Fail("ring-only: a PS from before the run may be bound", chunk, k, 0x08, 0, n.sh[0x08]);
+                continue;
+            }
+            if (st == 1 && iro[1][0xc] != 0xff) {
+                Fail("ring-only: the PS IRO has the global-table pointer", chunk, k, 0, 0xff, iro[1][0xc]);
+            }
+            const u32 base = st == 0 ? 0x4c : 0x0c;
+            const auto pair = [&](u32 sgpr) { return u64(n.sh[base + sgpr]) | u64(n.sh[base + sgpr + 1]) << 32; };
+            for (u32 field = st == 0 ? 5 : 7; field <= 0xb; ++field) {
+                const u32 sgpr = iro[st][field];
+                if (sgpr == 0xff || sgpr + 1 >= 16) {
+                    continue;
+                }
+                ++ring_pointers;
+                const u64 p = pair(sgpr);
+                if (p < ring_lo || p >= ring_hi) {
+                    Fail("ring-only: a table pointer outside the ring", chunk, k, base + sgpr, ring_lo, p);
+                }
+            }
+            (void)global_table;
+        }
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -911,6 +965,8 @@ int main(int argc, char** argv) {
             native_packets += decoded.packets;
             failures += decoded.bad;
             CheckExpected(expect, decoded, c); // the emission round trip
+            CheckRingOnly(decoded, reinterpret_cast<u64>(ring_memory.get()),
+                          reinterpret_cast<u64>(ring_memory.get() + (1u << 22)), game.globals.global_table, c);
             if (blob) { // (b) against the executor on the same run
                 const std::vector<u32> pm4 = game.Execute(list, b - a, context);
                 pm4_dwords += pm4.size();
@@ -931,6 +987,7 @@ int main(int argc, char** argv) {
     std::printf("%s: %d chunks (seed %u)%s; %llu native runs (%llu draws; per draw %.1f PM4 dwords, %.1f packets built%s), %llu "
                 "native-class entries left to the executor for a border colour table; %llu whole-chunk draws "
                 "(post %llu, clear %llu, mesh %llu, other %llu); %llu draws, %llu registers and %llu tables compared; "
+                "ring-only (no global-table pointer) %llu native draws, %llu table pointers checked in the ring; "
                 "%d failures\n",
                 failures ? "FAILED" : "passed", chunks, seed,
                 blob ? " against the game's executor 0xdbf170" : " (no blob: the walk only)", (unsigned long long)runs,
@@ -938,6 +995,7 @@ int main(int argc, char** argv) {
                 native_draws ? double(native_packets) / double(native_draws) : 0.0, executor, (unsigned long long)border_runs, (unsigned long long)whole_draws, (unsigned long long)classes[ClassPost],
                 (unsigned long long)classes[ClassClear], (unsigned long long)classes[ClassMesh], (unsigned long long)classes[ClassOther],
                 (unsigned long long)compared_draws, (unsigned long long)compared_regs,
-                (unsigned long long)compared_tables, failures);
+                (unsigned long long)compared_tables, (unsigned long long)ring_only_draws,
+                (unsigned long long)ring_pointers, failures);
     return failures ? 1 : 0;
 }

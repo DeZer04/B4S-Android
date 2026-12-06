@@ -1059,6 +1059,9 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
     if (is_written && !shadows.empty()) {
         DropShadows(device_addr, size);
     }
+    if (is_written && stream_reuse) [[unlikely]] {
+        ++stream_reuse_epoch; // B4S §19.7: the GPU writes something in this run: no copy of it is reused
+    }
     if (GuestInPlace() &&
         (is_written || size > STREAM_THRESHOLD || IsRegionGpuModified(device_addr, size))) {
         const u64 first_block = device_addr >> block_shift;
@@ -1113,6 +1116,19 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
         // guest-visible fences wait for it (Scheduler::WaitHostCopies).
         if (!stream_buffer.mapped_data.empty() &&
             !BbToggle::Disabled(BbToggle::DeferredStreamCopies)) {
+            // B4S §19.7: inside a native run, a range copied earlier in the run (same submission: the ring keeps
+            // its space until the GPU finished it) is bound from that copy.
+            StreamReuse* memo = nullptr;
+            if (stream_reuse) [[unlikely]] {
+                memo = &stream_reuse_memo[((device_addr >> 4) ^ (device_addr >> 13) ^ (u64(size) << 3)) %
+                                          stream_reuse_memo.size()];
+                if (memo->epoch == stream_reuse_epoch && memo->addr == device_addr && memo->size == size &&
+                    memo->tick == scheduler.CurrentTick()) {
+                    ++stream_reused;
+                    stream_reused_bytes += size;
+                    return {&stream_buffer, memo->offset};
+                }
+            }
             if (const auto offset = stream_buffer.Reserve(size, instance.UniformMinAlignment())) {
                 SmallGuestCopy({
                     .run = &RunGuestCopy,
@@ -1122,6 +1138,10 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
                     .size = size,
                     .extra = reinterpret_cast<u64>(static_cast<Buffer*>(&stream_buffer)),
                 });
+                if (memo) {
+                    *memo = {device_addr, size, stream_reuse_epoch, scheduler.CurrentTick(), *offset};
+                    ++stream_copied_in_runs;
+                }
                 TraceBinding(device_addr, size, false, 3);
                 return {&stream_buffer, *offset};
             }

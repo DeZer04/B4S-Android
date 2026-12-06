@@ -14,7 +14,9 @@
 #include <thread>
 #include <unordered_set>
 
+#include "bbport_cache_guard.h"
 #include "bbport_pm4_fast.h"
+#include "common/elf_info.h"
 #include "common/hash.h"
 #include "common/io_file.h"
 #include "common/path_util.h"
@@ -45,6 +47,17 @@ using Shader::Output;
 using Shader::SwStage;
 
 constexpr static auto SpirvVersion1_6 = 0x00010600U;
+
+/// B4S: whether a selection's stages are in the slot layout (nDraw native). Such pipelines, their permutations'
+/// metas and SPIR-V are not stored in the shader cache (vk_pipeline_serialization.cpp RegisterShaderMeta).
+static bool AnySlotStage(const PipelineSelection& selection) {
+    for (u32 i = 0; i < MaxShaderStages; ++i) {
+        if (selection.infos[i] && selection.runtime_infos[i].slot_layout.Enabled()) {
+            return true;
+        }
+    }
+    return false;
+}
 
 constexpr static std::array DescriptorHeapSizes = {
     vk::DescriptorPoolSize{vk::DescriptorType::eUniformBuffer, 512},
@@ -430,6 +443,23 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
                  profile.b4s_shader_flags, Shader::B4sDefaultShaderFlags,
                  Shader::B4sShaderCacheSuffix(profile.b4s_shader_flags));
     }
+    // B4S: the start-up guard (bbport_cache_guard.h): a marker from here until the driver cache is loaded below. A
+    // marker left by the previous start means it died in the warm-up or the driver cache load (a cache the driver
+    // crashes on, or the app closed while loading): that start's cache folder and pipeline.bin go aside as *.bad
+    // and this start begins with an empty cache. The folder name is DataBase::Open's.
+    const auto cache_dir = Common::FS::GetUserPath(Common::FS::PathType::CacheDir);
+    {
+        const auto archive =
+            cache_dir / (std::string{Common::ElfInfo::Instance().GameSerial()} +
+                         Shader::B4sShaderCacheSuffix(Shader::B4sShaderFlagsFromEnv()));
+        std::string aside;
+        if (BbCacheGuard::Begin(cache_dir, archive, cache_dir / "pipeline.bin", &aside)) {
+            std::printf("Shaders: the previous start died while loading the shader cache (warm-up or driver cache): "
+                        "set aside (%s), starting with an empty cache\n",
+                        aside.c_str());
+            std::fflush(stdout);
+        }
+    }
     WarmUp();
 
     // engine: persist the driver's pipeline cache in the game's user/cache directory. Without
@@ -478,6 +508,7 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
     LOG_INFO(Render_Vulkan, "Pipeline cache: {} ({} bytes loaded)",
              Common::FS::PathToUTF8String(pipeline_cache_path), initial_data.size());
     fprintf(stderr, "[PERF] Loaded pipeline cache: %zu bytes\n", initial_data.size());
+    BbCacheGuard::End(cache_dir); // B4S: the warm-up and the driver cache load are done
 }
 
 struct PipelineCache::PendingPipeline {
@@ -487,6 +518,7 @@ struct PipelineCache::PendingPipeline {
     std::unique_ptr<GraphicsPipeline> pipeline;
     GraphicsPipeline::SerializationSupport sdata{};
     std::array<vk::ShaderModule, MaxShaderStages> modules{};
+    bool slot_layout = false; ///< B4S: not stored in the shader cache (AnySlotStage)
 };
 
 bool PipelineCache::PipelineCompilersIdle() {
@@ -580,7 +612,7 @@ bool PipelineCache::PrepareGraphicsPipeline(PipelineSelection& worker_sel) {
     return RefreshGraphicsKey(worker_sel) && !worker_sel.worker->failed;
 }
 
-const GraphicsPipeline* PipelineCache::TryPreparedPipeline(const PreparedDraw& prepared) {
+const GraphicsPipeline* PipelineCache::TryPreparedPipeline(const PreparedDraw& prepared, bool trust_flat) {
     if (prepared.state.load(std::memory_order_acquire) != PreparedDraw::Ready ||
         prepared.reg_checksum != liverpool->gfx_reg_checksum) {
         return nullptr;
@@ -602,6 +634,15 @@ const GraphicsPipeline* PipelineCache::TryPreparedPipeline(const PreparedDraw& p
         auto& info = const_cast<Program*>(stage.program)->info;
         info.pgm_base = params.Base();
         info.user_data = params.user_data;
+        if (trust_flat) {
+            // B4S §19.4: the registers matched (the checksum chain), so the user data is the worker's: the same
+            // pointers into the run's ring tables, which have not changed since (§19.2). Its walk is taken as it is.
+            if (info.pgm_base != stage.pgm_base || info.srt_info.flattened_bufsize_dw != stage.flat_size) {
+                return nullptr;
+            }
+            info.flattened_ud_buf.assign(stage.flat, stage.flat + stage.flat_size);
+            continue;
+        }
         info.RefreshFlatBuf();
         if (info.pgm_base != stage.pgm_base || info.flattened_ud_buf.size() != stage.flat_size ||
             std::memcmp(info.flattened_ud_buf.data(), stage.flat,
@@ -609,8 +650,18 @@ const GraphicsPipeline* PipelineCache::TryPreparedPipeline(const PreparedDraw& p
             return nullptr;
         }
     }
-    const auto it = graphics_pipelines.find(prepared.key);
-    return it != graphics_pipelines.end() ? it->second.get() : nullptr;
+    // B4S §19.4: the key's hash from the worker (the 300-byte key is not hashed again here)
+    const auto it = prepared.key_hash_valid ? graphics_pipelines.find(prepared.key, prepared.key_hash)
+                                            : graphics_pipelines.find(prepared.key);
+    if (it == graphics_pipelines.end()) {
+        return nullptr;
+    }
+    // B4S §19.3: a pipeline asked for in the slot layout whose stages do not fit it has no Handle; the regular path
+    // returns null for it (SelectSlotPipeline then refuses the pass), so this does too.
+    if (prepared.slot_tag && (!it->second || !it->second->Handle())) {
+        return nullptr;
+    }
+    return it->second.get();
 }
 
 namespace {
@@ -655,15 +706,17 @@ void NoteDrawTarget(const AmdGpu::Regs& regs) {
 
 const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectParams params,
                                                            const PreparedDraw* prepared,
-                                                           bool indirect) {
+                                                           bool indirect, bool trust_prepared_flat) {
     // The process exits through std::_Exit() when the window closes, so the destructor never
     // runs; persist the driver cache here, while no compiler worker is using it.
     MaybeSavePipelineCache();
     used_prepared = nullptr;
+    used_trusted_flat = false;
     NoteDrawTarget(liverpool->regs);
     if (prepared) {
-        if (const auto* pipeline = TryPreparedPipeline(*prepared)) {
+        if (const auto* pipeline = TryPreparedPipeline(*prepared, trust_prepared_flat)) {
             used_prepared = prepared;
+            used_trusted_flat = trust_prepared_flat;
             return pipeline;
         }
     }
@@ -712,6 +765,7 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
         }
         auto job = std::make_shared<PendingPipeline>();
         job->modules = sel.modules;
+        job->slot_layout = AnySlotStage(sel);
         pending_graphics.emplace(sel.graphics_key, job);
         ++async_started;
         ++g_bb_compiles;
@@ -742,7 +796,9 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
             instance, scheduler, desc_heap, profile, sel.graphics_key, *pipeline_cache, sel.infos,
             sel.runtime_infos, sel.fetch_shader, sel.modules, sdata, false);
 
-        RegisterPipelineData(sel.graphics_key, pipeline_hash, sdata);
+        if (!AnySlotStage(sel)) { // B4S: slot-layout pipelines are not stored (AnySlotStage)
+            RegisterPipelineData(sel.graphics_key, pipeline_hash, sdata);
+        }
         ++num_new_pipelines;
 
         if (EmulatorSettings.IsShaderCollect()) {
@@ -764,7 +820,9 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
 const GraphicsPipeline* PipelineCache::FinishPipeline(const GraphicsPipelineKey& key,
                                                       PendingPipeline& job) {
     const auto pipeline_hash = std::hash<GraphicsPipelineKey>{}(key);
-    RegisterPipelineData(key, pipeline_hash, job.sdata);
+    if (!job.slot_layout) { // B4S: slot-layout pipelines are not stored (AnySlotStage)
+        RegisterPipelineData(key, pipeline_hash, job.sdata);
+    }
     ++num_new_pipelines;
     if (EmulatorSettings.IsShaderCollect()) {
         for (const vk::ShaderModule module : job.modules) {
@@ -1215,7 +1273,11 @@ vk::ShaderModule PipelineCache::CompileModule(Shader::Info& info, Shader::Runtim
         module = CompileSPV(spv, instance.GetDevice());
     }
 
-    RegisterShaderBinary(std::move(spv), info.pgm_hash, perm_idx);
+    // B4S: a permutation in the slot layout is not stored (RegisterShaderMeta): its SPIR-V would take the file of
+    // the sequential permutation another session saved at this index.
+    if (!runtime_info.slot_layout.Enabled()) {
+        RegisterShaderBinary(std::move(spv), info.pgm_hash, perm_idx);
+    }
 
     const auto name = GetShaderName(info.hw_stage, info.pgm_hash, perm_idx);
     Vulkan::SetObjectName(instance.GetDevice(), module, name);
@@ -1243,6 +1305,13 @@ PipelineCache::Result PipelineCache::GetProgram(PipelineSelection& sel, HwStage 
         const Program* program = found_program->second.get();
         auto [it_info, new_info] = worker.infos.try_emplace(program, *program->info_template);
         auto& info = it_info->second.info;
+        // B4S =mesh (design doc §19.3): a draw in the slot layout needs the binding table of its IRO in the Info the
+        // specialization is made from (GetSlotState), as the program's has it once the GPU thread translated the
+        // permutation (AdoptSlotState into info_template, under programs_mutex): this worker's copy may predate it.
+        if (runtime_info.slot_layout.Enabled() && info.slot_iro_hash != runtime_info.slot_layout.iro_hash &&
+            program->info_template->slot_iro_hash == runtime_info.slot_layout.iro_hash) {
+            Shader::AdoptSlotState(info, *program->info_template);
+        }
         info.pgm_base = params.Base();
         info.user_data = params.user_data;
         // The walk of resource tables and the fetch shader parse read guest memory through

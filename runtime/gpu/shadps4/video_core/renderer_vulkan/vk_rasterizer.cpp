@@ -1563,6 +1563,22 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const PreparedDraw* pre
     if (ndraw_shadow) {
         BbNdraw::OnDraw(Regs(), is_indexed, index_offset);
     }
+    // B4S =mesh (design doc §19.5): a native draw's path through here and its time (the "Native draw paths" line).
+    struct NativeDrawTimer {
+        u64 start = 0;
+        BbNdraw::NativePath path = BbNdraw::PathSkipped;
+        BbNdraw::NativePrepMiss miss = BbNdraw::MissNone;
+        bool slot_layout = false;
+        ~NativeDrawTimer() {
+            if (start) {
+                BbNdraw::CountNativeDraw(path, __rdtsc() - start, slot_layout, miss);
+            }
+        }
+    } native_timer;
+    const bool native = ndraw_shadow && BbNdraw::InNativeDraw();
+    if (native) {
+        native_timer.start = __rdtsc() | 1;
+    }
     if (pipelined && !FilterDrawPasses() &&
         !BbToggle::Disabled(BbToggle::PipelinedMemoryWrites)) {
         PostDraw(nullptr, nullptr, false, 0);
@@ -1579,20 +1595,48 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const PreparedDraw* pre
     // B4S B4S_NDRAW_NATIVE=m2: a native post-class draw in LIFT's API-slot layout (SelectSlotPipeline; null: the
     // M1 way below, with the pipeline the PM4 path would select).
     const GraphicsPipeline* pipeline = nullptr;
+    // B4S =mesh (§19.3, §19.4): a draw the workers prepared in the slot layout is used only by a draw that binds in
+    // it (the same 'NDSL'), one prepared in the sequential layout only by a draw that does not; a native draw whose
+    // SRT walk reads only its run's ring tables takes the prepared flattened user data as it is.
+    const BbNdraw::SlotDraw* native_slot = native ? BbNdraw::CurrentNativeSlot() : nullptr;
+    const bool trust_flat = native_slot && native_slot->ring_only && BbNdraw::FastPaths();
+    const BbNdraw::SlotDraw* slot = nullptr;
     if (ndraw_shadow && BbNdraw::M2()) {
-        if (const BbNdraw::SlotDraw* slot = BbNdraw::CurrentSlotDraw()) {
-            pipeline = SelectSlotPipeline(*slot);
+        if ((slot = BbNdraw::CurrentSlotDraw())) {
+            pipeline = SelectSlotPipeline(*slot, prepared && prepared->slot_tag == slot->tag ? prepared : nullptr,
+                                          trust_flat);
         }
     }
-    const bool slot_pipeline = pipeline != nullptr; // B4S M2/mesh: not the prepared pipeline (Count below)
+    const bool slot_pipeline = pipeline != nullptr; // B4S M2/mesh: Count below
     if (!pipeline) {
-        pipeline = pipeline_cache.GetGraphicsPipeline({}, prepared);
+        pipeline = pipeline_cache.GetGraphicsPipeline({}, prepared && prepared->slot_tag == 0 ? prepared : nullptr,
+                                                      false, trust_flat);
     }
     const PreparedDraw* used_prepared = pipeline_cache.UsedPrepared();
     if (prepared) {
-        draw_prep->Count(pipeline != nullptr && !slot_pipeline &&
-                         prepared->state.load(std::memory_order_acquire) == PreparedDraw::Ready &&
-                         prepared->reg_checksum == liverpool->gfx_reg_checksum);
+        // B4S =mesh: a prepared draw used, in either layout (the PM4 path's count otherwise, unchanged)
+        draw_prep->Count(BbNdraw::Mesh() ? pipeline != nullptr && used_prepared != nullptr
+                                         : pipeline != nullptr && !slot_pipeline &&
+                                               prepared->state.load(std::memory_order_acquire) ==
+                                                   PreparedDraw::Ready &&
+                                               prepared->reg_checksum == liverpool->gfx_reg_checksum);
+    }
+    if (native && pipeline) {
+        native_timer.slot_layout = slot_pipeline;
+        if (used_prepared) {
+            native_timer.path =
+                pipeline_cache.UsedTrustedFlat() ? BbNdraw::PathIdentity : BbNdraw::PathPrepared;
+        } else {
+            native_timer.path = BbNdraw::PathUnprepared;
+            const u32 state = prepared ? prepared->state.load(std::memory_order_acquire) : 0;
+            const u64 wanted_tag = slot_pipeline && slot ? slot->tag : 0;
+            native_timer.miss = !prepared                                  ? BbNdraw::MissNone
+                                : state == PreparedDraw::Pending           ? BbNdraw::MissPending
+                                : state == PreparedDraw::Unavailable       ? BbNdraw::MissUnavailable
+                                : prepared->reg_checksum != liverpool->gfx_reg_checksum ? BbNdraw::MissChecksum
+                                : prepared->slot_tag != wanted_tag         ? BbNdraw::MissSlot
+                                                                           : BbNdraw::MissVerify;
+        }
     }
     if (!pipeline) {
         return;
@@ -2343,6 +2387,10 @@ void Rasterizer::MaybeEarlySubmit() {
 
 void Rasterizer::OnSubmit() {
     DrainDrawPipe();
+    if (BbNdraw::FastPaths()) { // B4S =mesh §19.7: the stream copies the native runs reused
+        const auto reuse = buffer_cache.TakeStreamReuseStats();
+        BbNdraw::AddStreamReuse(reuse.reused, reuse.reused_bytes, reuse.copied);
+    }
     if (fault_process_pending) {
         fault_process_pending = false;
         buffer_cache.ProcessFaultBuffer();
@@ -2617,10 +2665,12 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
 // SlotFor). RuntimeInfo::Initialize takes them from Shader::slot_request while GetGraphicsPipeline builds the stages'
 // runtime infos: the stages are translated in the slot layout (a permutation of their own) and the pipeline key
 // differs from the PM4 path's. Null: this draw goes the M1 way; a pass whose stages do not fit is also refused.
-const GraphicsPipeline* Rasterizer::SelectSlotPipeline(const BbNdraw::SlotDraw& draw) {
+const GraphicsPipeline* Rasterizer::SelectSlotPipeline(const BbNdraw::SlotDraw& draw, const PreparedDraw* prepared,
+                                                       bool trust_flat) {
     const Shader::SlotRequest request{{&draw.layouts[0], &draw.layouts[1], nullptr, nullptr}};
     Shader::slot_request = &request;
-    const GraphicsPipeline* pipeline = pipeline_cache.GetGraphicsPipeline({}, nullptr);
+    // B4S =mesh (§19.3): the workers prepared this draw with the same slot request (PreparedDraw::slot_tag)
+    const GraphicsPipeline* pipeline = pipeline_cache.GetGraphicsPipeline({}, prepared, false, trust_flat);
     Shader::slot_request = nullptr;
     if (pipeline && pipeline->SlotLayout()) {
         slot_pass = draw.pass;
@@ -2637,6 +2687,16 @@ const GraphicsPipeline* Rasterizer::SelectSlotPipeline(const BbNdraw::SlotDraw& 
                                       : fit == Fit::Unsupported ? BbNdraw::Fallback::Unsupported
                                                                 : BbNdraw::Fallback::NoPipeline);
     return nullptr;
+}
+
+void Rasterizer::NativeRunBegin() {
+    if (BbNdraw::FastPaths()) {
+        buffer_cache.BeginStreamReuse();
+    }
+}
+
+void Rasterizer::NativeRunEnd() {
+    buffer_cache.EndStreamReuse();
 }
 
 // B4S M2: BindResources wrote the draw's descriptors in the sequential layout (per stage in GetStages order: its
@@ -3984,7 +4044,7 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
             }
             if (set_ok && binding_index < resolved.size()) {
                 resolved[binding_index] = {image_id, *image_view.image_view, image.backing,
-                                           desc.view_info.range};
+                                           desc.view_info.range, false, image_view.serial};
                 set_ok = !is_storage && !binding.force_general && !binding.is_target;
             }
         }
@@ -4159,7 +4219,10 @@ Rasterizer::BeginSignature Rasterizer::MakeBeginSignature(const GraphicsPipeline
 bool Rasterizer::BindTexturesFromSet(const Shader::Info& stage, const PreparedStage* prepared,
                                      u32 first_image_idx, bool& barrier, TextureSet*& slot) {
     const u32 count = static_cast<u32>(stage.images.size());
-    if (!prepared || count == 0 || count > TextureSet::MaxImages || collect_serials ||
+    // B4S =mesh (design doc §19.6): in the slot layout too (collect_serials), the views' serials kept with the set
+    // (not with stand-in null views: a memoized null entry binds no view, as BindTextures would not there)
+    const bool serials = collect_serials && BbNdraw::FastPaths() && !null_resources->Active();
+    if (!prepared || count == 0 || count > TextureSet::MaxImages || (collect_serials && !serials) ||
         BbToggle::Disabled(BbToggle::TextureSetMemo) || FrameCapture::Active()) {
         return false;
     }
@@ -4182,6 +4245,9 @@ bool Rasterizer::BindTexturesFromSet(const Shader::Info& stage, const PreparedSt
     if (!match) {
         ++texture_set_why[set.key != key ? 0 : set.generation != generation ? 1 : 3];
         ++texture_set_misses;
+        if (serials) {
+            BbNdraw::CountSlotTextureSet(false);
+        }
         set.key = key;
         set.stage = &stage;
         set.count = 0;
@@ -4209,16 +4275,25 @@ bool Rasterizer::BindTexturesFromSet(const Shader::Info& stage, const PreparedSt
             (upscaler->Enabled() && upscaler->RedirectsSampled(entry.id))) {
             ++texture_set_why[2];
             ++texture_set_misses;
+            if (serials) {
+                BbNdraw::CountSlotTextureSet(false);
+            }
             set.generation = ~0ull;
             return false;
         }
     }
     ++texture_set_hits;
+    if (serials) {
+        BbNdraw::CountSlotTextureSet(true);
+    }
     slot = nullptr;
     for (u32 i = 0; i < count; ++i) {
         const auto& entry = set.entries[i];
         if (!entry.id) {
             image_infos.emplace_back(VK_NULL_HANDLE, VK_NULL_HANDLE, vk::ImageLayout::eGeneral);
+            if (serials) {
+                image_serials.push_back(0);
+            }
             continue;
         }
         texture_cache.MarkFound(entry.id);
@@ -4229,6 +4304,9 @@ bool Rasterizer::BindTexturesFromSet(const Shader::Info& stage, const PreparedSt
         if (entry.proxy) {
             image_infos.emplace_back(VK_NULL_HANDLE, entry.view,
                                      scene_targets->PrepareSample(image, entry.range.base.level));
+            if (serials) {
+                image_serials.push_back(0); // SceneTargets proxies have no serial
+            }
             ++proxy_samples;
             continue;
         }
@@ -4238,6 +4316,10 @@ bool Rasterizer::BindTexturesFromSet(const Shader::Info& stage, const PreparedSt
         barrier |= runtime.Transit(&image, new_layout, vk::PipelineStageFlagBits2::eAllCommands,
                                    vk::AccessFlagBits2::eShaderRead, entry.range);
         image_infos.emplace_back(VK_NULL_HANDLE, entry.view, image.backing->state.layout);
+        if (serials) {
+            // as BindTextures: 0 (a one-shot set 0) for an image this draw also binds otherwise
+            image_serials.push_back(image.binding.force_general ? 0 : entry.serial);
+        }
     }
     (void)first_image_idx;
     return true;

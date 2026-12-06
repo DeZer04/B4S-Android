@@ -106,10 +106,20 @@ void RegisterShaderMeta(const Shader::Info& info,
         return;
     }
 
+    // B4S: a permutation in the slot layout (nDraw native, B4S_NDRAW_NATIVE=m2/mesh) is not stored. Its stage
+    // binds by the table of one pass's InputResourceOffsets, which the program's Info holds only while that pass
+    // is drawn, and the warm-up has no slot request to rebuild its pipeline from: rebuilt in the sequential
+    // layout over slot-layout SPIR-V it crashed the driver at every later start (Poco X6, 2026-12-06). Stored at
+    // its permutation index it could also replace the sequential permutation another session saved there.
+    // These permutations are translated again in each native session (design doc §19.1).
+    if (spec.runtime_info.slot_layout.Enabled()) {
+        return;
+    }
+
     Serialization::Archive ar;
     Serialization::Writer meta{ar};
 
-    const bool slot_layout = spec.runtime_info.slot_layout.Enabled();
+    const bool slot_layout = false; // see above: never stored in the slot layout
     meta.Write(Serialization::ShaderMetaVersion | (slot_layout ? Serialization::SlotMetaFlag : 0u));
     meta.Write(Serialization::ShaderBinaryVersion);
 
@@ -164,6 +174,12 @@ bool LoadShaderMeta(Serialization::Archive& ar, Shader::Info& info,
     meta.Read(meta_version);
     const bool slot_layout = (meta_version & Serialization::SlotMetaFlag) != 0;
     meta_version &= ~Serialization::SlotMetaFlag;
+    // B4S: a slot-layout permutation (stored by builds before 2026-12-06; RegisterShaderMeta no longer stores
+    // them) is never loaded: a pipeline of it would be rebuilt in the sequential layout over slot-layout SPIR-V,
+    // which crashed the driver in the warm-up. Its pipeline is skipped like a stale one.
+    if (slot_layout) {
+        return false;
+    }
     const bool valid_meta_version =
         sharps ? (meta_version == Serialization::ShaderMetaVersion ||
                   meta_version == Serialization::PcShaderMetaVersion || meta_version == 8u)
@@ -351,9 +367,12 @@ bool PipelineCache::LoadGraphicsPipeline(Serialization::Archive& ar) {
         }
     }
 
+    // B4S: built from its serialized data; not the selection's runtime infos (not this pipeline's: see
+    // PreparePreload)
+    static const std::array<Shader::RuntimeInfo, MaxShaderStages> preload_runtime_infos{};
     auto pipeline = std::make_unique<GraphicsPipeline>(
         instance, scheduler, desc_heap, profile, sel.graphics_key, *pipeline_cache, sel.infos,
-        sel.runtime_infos, sel.fetch_shader, sel.modules, sdata, true);
+        preload_runtime_infos, sel.fetch_shader, sel.modules, sdata, true);
     const auto [it, is_new] = graphics_pipelines.try_emplace(sel.graphics_key);
     ASSERT(is_new);
     it.value() = std::move(pipeline);
@@ -649,7 +668,9 @@ bool PipelineCache::PreparePreload(Serialization::Archive& ar, bool compute, Pre
         job.gkey = sel.graphics_key;
     }
     job.infos = sel.infos;
-    job.runtime_infos = sel.runtime_infos;
+    // B4S: a preloaded pipeline is built from its serialized data; the selection's runtime infos are not its own
+    // (LoadPipelineStage does not set them), and GraphicsPipeline must never take a slot layout from them.
+    job.runtime_infos = {};
     job.fetch = sel.fetch_shader;
     job.modules = sel.modules;
     reset();
@@ -885,7 +906,7 @@ void PipelineCache::PrebuildFromRecipe() {
                            std::ios::binary};
         u32 versions[2]{};
         if (meta.read(reinterpret_cast<char*>(versions), sizeof(versions)) &&
-            (versions[0] & ~Serialization::SlotMetaFlag) == Serialization::ShaderMetaVersion &&
+            versions[0] == Serialization::ShaderMetaVersion && // B4S: a slot-layout meta is never loaded
             versions[1] == Serialization::ShaderBinaryVersion) {
             own.insert(pgm);
         }

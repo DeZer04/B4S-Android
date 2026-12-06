@@ -138,21 +138,27 @@ public:
     bool LoadPipelineStage(Serialization::Archive& ar, size_t stage);
 
     /// `indirect`: the draw's arguments are in memory (bbport: never skipped while compiling).
+    /// B4S `trust_prepared_flat` (B4S_NDRAW_NATIVE=mesh, design doc §19.4): a native draw whose SRT walk reads only
+    /// its run's ring tables: with the registers matched, a prepared draw's flattened user data is taken as it is.
     const GraphicsPipeline* GetGraphicsPipeline(const DrawIndirectParams params = {},
                                                 const PreparedDraw* prepared = nullptr,
-                                                bool indirect = false);
+                                                bool indirect = false, bool trust_prepared_flat = false);
 
     /// engine: worker side of draw preparation: selects the pipeline key for `sel.regs` without
     /// creating anything. False when a program or permutation does not exist yet.
     bool PrepareGraphicsPipeline(PipelineSelection& sel);
 
     /// engine: GPU-thread side: the pipeline for a prepared draw after checking that registers
-    /// and flattened user data match; null to take the regular path.
-    const GraphicsPipeline* TryPreparedPipeline(const PreparedDraw& prepared);
+    /// and flattened user data match; null to take the regular path. B4S `trust_flat`: see GetGraphicsPipeline.
+    const GraphicsPipeline* TryPreparedPipeline(const PreparedDraw& prepared, bool trust_flat = false);
 
     /// engine: the prepared draw the last GetGraphicsPipeline used, or null (regular path).
     [[nodiscard]] const PreparedDraw* UsedPrepared() const noexcept {
         return used_prepared;
+    }
+    /// B4S §19.4: whether the last GetGraphicsPipeline took the prepared draw's flattened user data as it was.
+    [[nodiscard]] bool UsedTrustedFlat() const noexcept {
+        return used_trusted_flat;
     }
 
     /// B4S M2: the GPU thread's selection state as the last GetGraphicsPipeline left it (its stages' Infos
@@ -230,6 +236,7 @@ private:
     std::shared_mutex programs_mutex;
     u64 prepared_hits = 0, prepared_misses = 0;
     const PreparedDraw* used_prepared = nullptr;
+    bool used_trusted_flat = false; ///< B4S §19.4
     tsl::robin_map<ComputePipelineKey, std::unique_ptr<ComputePipeline>> compute_pipelines;
     tsl::robin_map<GraphicsPipelineKey, std::unique_ptr<GraphicsPipeline>> graphics_pipelines;
     PipelineSelection sel{}; ///< GPU thread selection state

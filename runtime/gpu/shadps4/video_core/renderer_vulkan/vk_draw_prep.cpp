@@ -11,6 +11,7 @@
 #include "bbport_threads.h"
 #include "bbport_toggles.h"
 #include "common/thread.h"
+#include "shader_recompiler/runtime_info.h"
 #include "video_core/amdgpu/liverpool.h"
 #include "video_core/amdgpu/pm4_cmds.h"
 #include "video_core/renderer_vulkan/vk_draw_prep.h"
@@ -409,6 +410,14 @@ void DrawPreparation::WorkerLoop(std::stop_token stop, u32 index) {
     sel.worker = &prep_worker;
     FlatArena arena;
     std::vector<std::shared_ptr<Submission>> path;
+    // B4S B4S_NDRAW_NATIVE=mesh (design doc §19.3): the 'NDSL' NOP ahead of the next native draw, read as the GPU
+    // command thread reads it (BbNdraw::NativeSlot); its slot request goes to the pipeline selection when the draw
+    // binds in the API-slot layout, so slot-layout draws are prepared too.
+    // B4S_NDRAW_FAST=0 turns this off with the other fast paths (the 2026-12-06 behaviour, for an A/B).
+    const bool mesh = BbNdraw::Mesh() && BbNdraw::FastPaths();
+    const bool hash_keys = BbNdraw::FastPaths();
+    BbNdraw::SlotDraw slot{};
+    bool slot_set = false;
 
     // The nearest scanned buffer the GPU thread has not reached and no worker has claimed.
     const auto claimable = [&]() -> std::shared_ptr<Submission> {
@@ -455,11 +464,23 @@ void DrawPreparation::WorkerLoop(std::stop_token stop, u32 index) {
         u64 checksum = target->start_checksum;
         u32 ordinal = 0;
         arena = FlatArena{};
+        slot_set = false;
         ForEachPacketNative(target->commands, [&](const AmdGpu::PM4Header* header) {
             AmdGpu::Liverpool::ApplyGraphicsRegisterPacket(*regs, header, checksum);
+            if (mesh && header->type3.opcode == AmdGpu::PM4ItOpcode::Nop) {
+                const auto* data = reinterpret_cast<const u32*>(header) + 1;
+                const u32 words = header->type3.NumWords();
+                if (words >= 1 && data[0] == BbNdraw::kSlotNopMagic) { // other NOPs (size hints) leave it
+                    slot_set = BbNdraw::ReadSlotNop(data, words, slot);
+                }
+                return;
+            }
             if (!IsDirectDraw(header->type3.opcode)) {
                 return;
             }
+            // A native draw's 'NDSL' is for this draw only (the GPU command thread's EndNativeDraw).
+            const bool slot_layout = slot_set && BbNdraw::SlotWanted(slot);
+            slot_set = false;
             // Past the GPU thread the draws are no longer worth preparing.
             if (ordinal < target->num_draws &&
                 target->seq >= gpu_seq.load(std::memory_order_acquire)) {
@@ -467,9 +488,16 @@ void DrawPreparation::WorkerLoop(std::stop_token stop, u32 index) {
                 prep_worker.stages.clear();
                 prep_worker.failed = false;
                 sel.draw_indirect_params = {};
-                if (pipeline_cache.PrepareGraphicsPipeline(sel)) {
+                const Shader::SlotRequest request{{&slot.layouts[0], &slot.layouts[1], nullptr, nullptr}};
+                Shader::slot_request = slot_layout ? &request : nullptr;
+                const bool prepared = pipeline_cache.PrepareGraphicsPipeline(sel);
+                Shader::slot_request = nullptr;
+                if (prepared) {
                     draw.reg_checksum = checksum;
                     draw.key = sel.graphics_key;
+                    draw.slot_tag = slot_layout ? slot.tag : 0;
+                    draw.key_hash_valid = hash_keys;
+                    draw.key_hash = hash_keys ? std::hash<GraphicsPipelineKey>{}(sel.graphics_key) : 0;
                     draw.num_stages = static_cast<u32>(prep_worker.stages.size());
                     for (u32 i = 0; i < draw.num_stages; ++i) {
                         const auto& stage = prep_worker.stages[i];
