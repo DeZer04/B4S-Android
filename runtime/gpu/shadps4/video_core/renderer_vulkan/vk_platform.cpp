@@ -13,6 +13,7 @@
 #define VK_USE_PLATFORM_XLIB_KHR
 #endif
 
+#include <algorithm>
 #include <vector>
 #include <fmt/ranges.h>
 
@@ -316,10 +317,28 @@ vk::UniqueInstance CreateInstance(Frontend::WindowSystemType window_type, bool e
             : vk::ResultValue(vk::Result::eSuccess, VK_API_VERSION_1_0);
     ASSERT_MSG(available_version_result == vk::Result::eSuccess,
                "Failed to query Vulkan API version: {}", vk::to_string(available_version_result));
+#ifdef B4S_ANDROID
+    // B4S, 2026-12-07: Android's own loader reports instance version 1.1 up to Android 12 (1.3 from
+    // Android 13), whatever the driver offers. A Snapdragon 732G tester on Android 12 stopped here with
+    // Turnip, which offers 1.3/1.4. Since Vulkan 1.1 an application may ask for a higher apiVersion than
+    // the instance reports: the loader passes it to a driver above 1.0, and device-level 1.3 commands come
+    // from the driver through vkGetDeviceProcAddr. So ask for 1.3 anyway; Instance checks the device's own
+    // version next (and stops there, with the same message, on a driver that really has 1.1 only).
+    const u32 requested_version = std::max(available_version, TargetVulkanApiVersion);
+    if (available_version < TargetVulkanApiVersion) {
+        LOG_WARNING(Render_Vulkan,
+                    "The Vulkan loader reports instance version {}.{} (Android 12 or older); asking the "
+                    "driver for {}.{}, its device version is checked next",
+                    VK_VERSION_MAJOR(available_version), VK_VERSION_MINOR(available_version),
+                    VK_VERSION_MAJOR(TargetVulkanApiVersion), VK_VERSION_MINOR(TargetVulkanApiVersion));
+    }
+#else
     ASSERT_MSG(available_version >= TargetVulkanApiVersion,
                "Vulkan {}.{} is required, but only {}.{} is supported by instance!",
                VK_VERSION_MAJOR(TargetVulkanApiVersion), VK_VERSION_MINOR(TargetVulkanApiVersion),
                VK_VERSION_MAJOR(available_version), VK_VERSION_MINOR(available_version));
+    const u32 requested_version = available_version;
+#endif
 
     const auto layers = GetInstanceLayers(enable_validation, enable_crash_diagnostic);
     auto extensions = GetLayerExtensions(GetInstanceExtensions(window_type, true), layers);
@@ -333,7 +352,7 @@ vk::UniqueInstance CreateInstance(Frontend::WindowSystemType window_type, bool e
         .applicationVersion = VK_MAKE_VERSION(1, 0, 0),
         .pEngineName = "shadPS4 Vulkan",
         .engineVersion = VK_MAKE_VERSION(1, 0, 0),
-        .apiVersion = available_version,
+        .apiVersion = requested_version,
     };
 
     const std::string extensions_string = fmt::format("{}", fmt::join(extensions, ", "));

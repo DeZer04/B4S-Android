@@ -1012,6 +1012,12 @@ void Instance::CollectToolingInfo() const {
         // Intel: Causes crash on start.
         return;
     }
+    // B4S: vkGetPhysicalDeviceToolProperties is instance-level Vulkan 1.3, which Android's loader up to
+    // Android 12 does not have (the instance is made at 1.3 anyway: vk_platform.cpp).
+    if (!VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceToolProperties) {
+        LOG_INFO(Render_Vulkan, "Vulkan tool properties: not offered by this loader");
+        return;
+    }
     const auto [tools_result, tools] = physical_device.getToolProperties();
     if (tools_result != vk::Result::eSuccess) {
         LOG_ERROR(Render_Vulkan, "Could not get Vulkan tool properties: {}",
