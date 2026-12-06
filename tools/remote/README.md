@@ -92,6 +92,6 @@ The shared tree then holds every agent's applied changes: commit them to git fro
 ## Rules on rn4qsla
 
 - Builds only under the build lock, outputs only under `~/ag/<agent>/`.
-- Game-derived files (the difftest's boot image, the lifter's generated C) stay on the host under `~/ag/recomp/`
+- Game-derived files (the difftest's boot image, the lifter's C output) stay on the host under `~/ag/recomp/`
   (tools/recomp/difftest/README.md), never in git.
-- Compile the lifter's generated code with `-g0` and few jobs at a time: the host has 23 GB.
+- Compile the lifter's C output with `-g0` and few jobs at a time: the host has 23 GB.

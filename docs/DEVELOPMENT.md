@@ -158,7 +158,7 @@ The owner's heavy builds run this script on a second PC over SSH: [tools/remote/
 ## 6. Game files from your own dump
 
 Never commit, upload or attach game files: no `eboot.bin`, `.pkg`, `sce_sys`, `sce_module`, `boot-linked.bin`,
-archives, screenshots of game data used as references, dumps or generated code from the game. `.gitignore`
+archives, screenshots of game data used as references, dumps, or C or modules made from the game's code. `.gitignore`
 keeps `build/`, `*.pkg` and `boot*.bin` out; keep game-derived files under `build/` or outside the repository.
 
 You need Sengoku Basara 4 Sumeragi (Japan, CUSA01159) and update 01.02, dumped from your own console as
@@ -193,7 +193,7 @@ What is in `/sdcard/B4S`:
 | `basara.ini` | optional: the PC port's settings file |
 
 The bundled boot files are checked to hold no game bytes (`tools/app/boottest/check_bundled.py`, run by
-`tools/app/boottest/sync_assets.sh` when they are regenerated). Details: [boot-on-device.md](research/boot-on-device.md),
+`tools/app/boottest/sync_assets.sh` when they are made again). Details: [boot-on-device.md](research/boot-on-device.md),
 [launcher-pkg.md](research/launcher-pkg.md).
 
 ## 7. Testing on a phone
@@ -285,14 +285,14 @@ frame caps from its settings): `GameActivity.prepareEnvironment`. env.txt overri
 ## 9. The static recompiler
 
 Regenerating `librecomp.so` needs your own game binary (the v1.02 `eboot.bin`, or `boot-linked.bin` for the
-linked modules). The generated C and the module are derived from the game: keep them in `build/recomp/` or
+linked modules). The lifter's C output and the module are derived from the game: keep them in `build/recomp/` or
 outside the repository, never commit them. The bundled module is the release `recomp-all6c`.
 
 | Tool | What |
 |---|---|
 | `tools/recomp/census.py [eboot.bin]` | counts what a lifter must handle (instruction mix, branches, jump tables); prints numbers only |
 | `tools/recomp/lifter/lift.py --eboot eboot.bin [--image boot-linked.bin] --funcs all --out build/recomp/all` | x86-64 → C following `runtime/recomp/include/b4s_recomp.h` ([lifter README](../tools/recomp/lifter/README.md)) |
-| `tools/recomp/build_module.sh <dir> [out.so]` | compiles the generated C with the NDK into the module the runtime loads (`B4S_RECOMP=<module>`) |
+| `tools/recomp/build_module.sh <dir> [out.so]` | compiles the lifter's C output with the NDK into the module the runtime loads (`B4S_RECOMP=<module>`) |
 | `tools/recomp/difftest/` | runs each original function natively on an x86-64 Linux host and its C translation on the same inputs, and compares registers, flags, vector state and memory ([difftest README](../tools/recomp/difftest/README.md)) |
 | `tools/recomp/bridge_test/` | the runtime bridge's unit tests (x86-64 and arm64) |
 
@@ -324,8 +324,8 @@ Plan, census and status: [static-recomp-plan.md](research/static-recomp-plan.md)
 ## 11. Contributing
 
 - **No game data**, anywhere: not in commits, releases, issues or attachments (section 6). This includes
-  dumps, templates made from the game's imagery (such as `menu_check.py`'s), and anything generated from the
-  game's code. `librecomp.so` is the one exception, distributed by the owner as a release asset.
+  dumps, templates made from the game's imagery (such as `menu_check.py`'s), and anything made from the game's
+  code. `librecomp.so` is the one exception, distributed by the owner as a release asset.
 - **No files over 100 MB** in git (GitHub's limit); large binaries go to release assets. No secrets or keys.
 - **FEX changes** go into `patches/fex/` as patch files (applied by `fetch_deps.sh` and `build_fexcore.sh`);
   never commit `third_party/FEX` itself. The same for other fetched trees: update `fetch_deps.sh` (version and
