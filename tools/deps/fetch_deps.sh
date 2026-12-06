@@ -4,12 +4,15 @@
 # there at the right version is left alone; a part found at another version stops the script (move it away
 # to fetch it again).
 #
-#   bash tools/deps/fetch_deps.sh [fex] [deps] [ext] [driver] [k11] [recomp]    (no argument: fex deps ext driver)
+#   bash tools/deps/fetch_deps.sh [fex] [deps] [ext] [driver] [k11] [recomp] [framegen] [deflate]
+#                                                                 (no argument: fex deps ext driver deflate)
 #
 #   fex     third_party/FEX: FEX-Emu tag FEX-2611.1 (4f9c1f1), with the 8 submodules FEXCore uses (shallow),
 #           and patches/fex/*.patch applied (patches/fex/README.md; tools/fex/build_fexcore.sh applies them too)
 #   deps    third_party/deps: Vulkan-Headers v1.4.367, VulkanMemoryAllocator v3.5.0, robin-map v1.4.1 (shallow
-#           git checkouts) and the Boost 1.88.0 headers (boost/ and LICENSE_1_0.txt of the release tarball)
+#           git checkouts), the Boost 1.88.0 headers (boost/ and LICENSE_1_0.txt of the release tarball) and
+#           Snapdragon GSR 1's GLSL shader with its LICENSE (BSD-3-Clause, SnapdragonStudios/snapdragon-gsr
+#           @ d926f07, two files from the commit, not the 213 MB repository; B4S_UPSCALE=gsr, vk_presenter.cpp)
 #   ext     third_party/ext: the trees runtime/CMakeLists.txt takes from sibling folders on the owner's PC
 #           (PCPORT_REPO, SDL3_SOURCE, ADRENOTOOLS_SOURCE); tools/app/build_apk.ps1 uses this folder when it
 #           exists, tools/app/build_native_linux.sh with EXT=<this folder>:
@@ -21,6 +24,12 @@
 #   k11     third_party/drivers/k11mch1-turnip-v26-r8: the adb tests' fallback Turnip (tools/phone/run_gpu.sh k11)
 #   recomp  build/librecomp/librecomp.so: the recompiled game code the APK bundles, from this repository's
 #           release recomp-all6c (needs gh, logged in with access to the repository); build_apk.ps1 stages it
+#   framegen third_party/ext/bloodframe: Bloodframe (ducvd89/bloodframe @ c290275, MIT; lsfg-vk 1.0 by
+#           PancakeTAS via GameNative's Android fork) with the three submodules its library links: dxbc
+#           (zlib; PancakeTAS/dxbc is gone, so from its copy GameNative/dxbc at the same commit), pe-parse
+#           (MIT) and volk (MIT). Checked against the SHA-256 of the checked-out files. Source code only:
+#           the frame generation shaders come from the player's own Lossless.dll at run time and are never
+#           fetched or bundled (docs/research/frame-generation.md). Built by tools/framegen/build_bloodframe.sh.
 #
 # Downloads are checked against the SHA-256 of the owner's copies and kept in build/downloads.
 # Needs git, curl, tar, unzip and sha256sum (all in Git for Windows). ROOT=<dir> puts everything under another
@@ -118,6 +127,19 @@ deps() {
       boost_1_88_0/LICENSE_1_0.txt boost_1_88_0/boost < "$CACHE/boost_1_88_0.tar.gz"
     mv "$d/boost.part" "$d/boost"
   fi
+  # Snapdragon Game Super Resolution 1 (spatial, one fragment pass; BSD-3-Clause): the presenter's optional
+  # upscale/sharpen pass (B4S_UPSCALE=gsr; runtime/gpu/compat/sgsr_vulkan.cmake makes the Vulkan variant at
+  # build time). Only the shader and the license, at the pinned commit, each checked by its SHA-256.
+  local gsr=$d/snapdragon-gsr commit=d926f074bcb9d714e179f1ce0fcb9ee2eeb5074e
+  local raw=https://raw.githubusercontent.com/SnapdragonStudios/snapdragon-gsr/$commit
+  local shader=sgsr/v1/include/glsl/sgsr1_shader_mobile_edge_direction.frag
+  download sgsr-${commit:0:7}-edge_direction.frag "$raw/$shader" \
+    0863ca68eaf10909ae5cf8455fb077497f80437580aa8e291aaca7529061934d
+  download sgsr-${commit:0:7}-LICENSE "$raw/LICENSE" bc496633d3db8c6ca1362216ec382d361b69c7d5518acd6bbfd91503febfb3ef
+  mkdir -p "$gsr/$(dirname "$shader")"
+  cp "$CACHE/sgsr-${commit:0:7}-edge_direction.frag" "$gsr/$shader"
+  cp "$CACHE/sgsr-${commit:0:7}-LICENSE" "$gsr/LICENSE"
+  echo "$gsr: Snapdragon GSR 1 shader @ ${commit:0:7}"
 }
 
 ext() {
@@ -186,11 +208,56 @@ recomp() {
   echo "$sum  $dir/librecomp.so" | sha256sum -c --quiet - || stop "$dir/librecomp.so: SHA-256 differs from $sum"
 }
 
-[ $# -gt 0 ] || set -- fex deps ext driver
+# tree_sha256 <git checkout>: SHA-256 over its checked-out regular files, submodules included ("<sha256> *<path>"
+# per file, sorted by path, as `sha256sum -b` prints it on Linux and in Git for Windows alike). Symlinks and
+# uninitialized submodules are left out (Windows checks symlinks out as plain files).
+tree_sha256() {
+  (cd "$1" && git ls-files -s -z --recurse-submodules | tr '\0' '\n' |
+    awk '$1 ~ /^100(644|755)$/ {sub(/^[^\t]*\t/, ""); print}' | LC_ALL=C sort | tr '\n' '\0' |
+    xargs -0 sha256sum -b | sha256sum | cut -c1-64)
+}
+
+framegen() {
+  local dir=$ROOT/third_party/ext/bloodframe sum=014f8dee4d130e27005364ac3d9b7830fa1781f7a3e1160398bcd37306cd289f
+  git_at "$dir" https://github.com/ducvd89/bloodframe.git - c29027555cfa8c9fc73c20f03816230becb9f469
+  # The library's submodules at the commits Bloodframe pins (not toml11: the fork's config file, not built).
+  # PancakeTAS/dxbc no longer exists; GameNative/dxbc has the pinned commit (78ab59a, zlib).
+  git -C "$dir" submodule init -q -- thirdparty/dxbc thirdparty/pe-parse thirdparty/volk
+  git -C "$dir" config submodule.thirdparty/dxbc.url https://github.com/GameNative/dxbc.git
+  git -C "$dir" -c core.autocrlf=false -c core.longpaths=true \
+    submodule update -q --depth 1 -- thirdparty/dxbc thirdparty/pe-parse thirdparty/volk
+  local want sub
+  for want in thirdparty/dxbc:78ab59a8aaeb43cd1b0a5e91ba86722433a10b78 \
+    thirdparty/pe-parse:31ac5966503689d5693cd9fb520bd525a8710e17 thirdparty/volk:be3dbd49bf77052665e96b6c7484af855e7e5f67; do
+    sub=$(git -C "$dir/${want%%:*}" rev-parse HEAD)
+    [ "$sub" = "${want#*:}" ] || stop "$dir/${want%%:*} is at $sub, expected ${want#*:}"
+  done
+  local have
+  have=$(tree_sha256 "$dir")
+  [ "$have" = "$sum" ] || stop "$dir: files differ from the pinned tree (SHA-256 $have, expected $sum; local changes?)"
+  echo "$dir: Bloodframe c290275 with dxbc, pe-parse, volk (tree SHA-256 ${sum:0:12}…)"
+}
+
+# --- deflate (PKGFAST, 2026-12-06) ------------------------------------------------------------------------------
+# third_party/deps/libdeflate: libdeflate v1.25 (ebiggers/libdeflate @ c8c56a2, MIT), the fast whole-buffer zlib
+# decoder the .pkg reader uses for its compressed 64 KiB blocks (runtime/b4s/pkgfs.c, B4S_PKG_INFLATE;
+# runtime/b4s/pkgfs.cmake builds its decompression files; without it pkgfs.c uses zlib only). Checked against the
+# SHA-256 of the checked-out files.
+deflate() {
+  local dir=$ROOT/third_party/deps/libdeflate sum=a1673a9dd69e8dfefbab622f280b7c432e5ac1ef842fc3dee1d5e2936571668c
+  git_at "$dir" https://github.com/ebiggers/libdeflate.git v1.25 c8c56a20f8f621e6a966b716b31f1dedab6a41e3
+  local have
+  have=$(tree_sha256 "$dir")
+  [ "$have" = "$sum" ] || stop "$dir: files differ from the pinned tree (SHA-256 $have, expected $sum; local changes?)"
+  echo "$dir: libdeflate v1.25 (tree SHA-256 ${sum:0:12}…)"
+}
+# --- end deflate -------------------------------------------------------------------------------------------------
+
+[ $# -gt 0 ] || set -- fex deps ext driver deflate
 for part in "$@"; do
   case "$part" in
-    fex|deps|ext|driver|k11|recomp) "$part" ;;
-    *) stop "unknown part '$part' (fex deps ext driver k11 recomp)" ;;
+    fex|deps|ext|driver|k11|recomp|framegen|deflate) "$part" ;;
+    *) stop "unknown part '$part' (fex deps ext driver k11 recomp framegen deflate)" ;;
   esac
 done
 echo "done: $*"

@@ -57,6 +57,8 @@ using SystemError = std::system_error;
 #endif
 
 #ifdef B4S_ANDROID
+#include "b4s_pacing.h" // B4S_PACE_VSYNC: refresh reads and present intervals
+#include "video_core/renderer_vulkan/host_passes/gsr_pass.h" // B4S_UPSCALE=gsr
 extern "C" void b4s_perf_frame(void); // B4S: b4s/perf_android.c
 #endif
 
@@ -79,6 +81,204 @@ static bool FastPresent() {
 /// B4S: the last display buffer's size (fast present path; one presenter. Not a member: the
 /// header is in the GNM and VideoOut libraries too).
 static vk::Extent2D game_image_size{};
+
+extern bool g_b4s_display_timing; // B4S: VK_GOOGLE_display_timing is enabled (vk_instance.cpp)
+
+/// B4S, 2026-12-06 (docs/research/present-gsr2-pacing.md): B4S_UPSCALE, the fast path's last step, the game
+/// frame into the swapchain image. Unset (or blit): the linear blit. gsr (gsr1, sgsr; gsr2 and sgsr2 too, see
+/// below): Snapdragon GSR 1 with edge direction, a fragment pass into the swapchain image: upscale and sharpen
+/// when the surface is larger than the frame, sharpen only at the same size (the launcher's "Sama dengan
+/// game"). gsr-plain: without edge direction. Not on the legacy path (FSR 1 already scales there) or for HDR.
+enum class Upscale { Blit, Gsr, GsrPlain };
+static Upscale UpscaleMode() {
+    static const Upscale mode = [] {
+        const char* env = std::getenv("B4S_UPSCALE");
+        const std::string value = env ? env : "";
+        Upscale m = Upscale::Blit;
+        if (value == "gsr" || value == "gsr1" || value == "sgsr" || value == "gsr2" || value == "sgsr2") {
+            m = Upscale::Gsr;
+        } else if (value == "gsr-plain" || value == "gsr1-plain") {
+            m = Upscale::GsrPlain;
+        } else if (!value.empty() && value != "blit" && value != "off" && value != "none" && value != "0") {
+            std::printf("B4S: B4S_UPSCALE=%s unknown (gsr, gsr-plain, blit): the linear blit\n", value.c_str());
+        }
+        if (value == "gsr2" || value == "sgsr2") {
+            std::printf("B4S: B4S_UPSCALE=%s: Snapdragon GSR 2 is a temporal upscaler (it needs the game's depth, "
+                        "motion vectors and camera jitter, which a flipped display buffer does not carry): "
+                        "Snapdragon GSR 1, the spatial one, is used\n",
+                        value.c_str());
+        }
+        if (m != Upscale::Blit && !FastPresent()) {
+            std::printf("B4S: B4S_UPSCALE=%s: only on the fast present path (B4S_PRESENT=legacy has FSR 1)\n",
+                        value.c_str());
+            m = Upscale::Blit;
+        }
+        if (m != Upscale::Blit && !HostPasses::GsrPass::BuiltIn()) {
+            std::printf("B4S: B4S_UPSCALE=%s: Snapdragon GSR is not in this build (third_party/deps/"
+                        "snapdragon-gsr was missing; tools/deps/fetch_deps.sh deps): the linear blit\n",
+                        value.c_str());
+            m = Upscale::Blit;
+        }
+        if (m != Upscale::Blit) {
+            std::printf("B4S: present upscale: Snapdragon GSR 1%s (Qualcomm, BSD-3-Clause) into the swapchain "
+                        "image: upscale and sharpen to a larger surface, sharpen only at the game's size\n",
+                        m == Upscale::Gsr ? " with edge direction" : "");
+        }
+        std::fflush(stdout);
+        return m;
+    }();
+    return mode;
+}
+
+/// B4S: the present thread's GSR pass (for the swapchain's format; reset with the presenter).
+static std::unique_ptr<HostPasses::GsrPass> gsr_pass;
+static bool gsr_failed = false;
+
+/// B4S: the GSR pass for `format`, made on first use and again when the swapchain's format changes. False
+/// (the blit) when it cannot be made; that is logged once.
+static bool GsrReady(vk::Device device, vk::Format format) {
+    if (gsr_failed) {
+        return false;
+    }
+    if (gsr_pass && gsr_pass->Ready() && gsr_pass->Format() == format) {
+        return true;
+    }
+    if (!gsr_pass) {
+        gsr_pass = std::make_unique<HostPasses::GsrPass>();
+    }
+    if (!gsr_pass->Create(device, format,
+                          UpscaleMode() == Upscale::GsrPlain ? HostPasses::GsrPass::Variant::Plain
+                                                             : HostPasses::GsrPass::Variant::EdgeDirection)) {
+        gsr_failed = true;
+        std::printf("B4S: Snapdragon GSR pass could not be made for %s: the linear blit\n",
+                    vk::to_string(format).c_str());
+        std::fflush(stdout);
+        return false;
+    }
+    return true;
+}
+
+/// B4S (BB_GPU_PROFILE): the display pass's GPU time, the GSR draw or the blit into the swapchain image. It
+/// runs in the present submission, which the profiler (the draw scheduler's) does not see: timestamps of its
+/// own, read when the slot comes round again (8 presents later), printed every 5 s next to the profile as
+/// "GPU profile, display pass: ... presenter: GSR ..." (or "... presenter: linear blit ...").
+class DisplayPassTimer {
+public:
+    explicit DisplayPassTimer(const Instance& instance) : device{instance.GetDevice()} {
+        period_ns = instance.GetPhysicalDevice().getProperties().limits.timestampPeriod;
+        auto [result, created] = device.createQueryPoolUnique(vk::QueryPoolCreateInfo{
+            .queryType = vk::QueryType::eTimestamp,
+            .queryCount = Slots * 2,
+        });
+        if (result == vk::Result::eSuccess) {
+            pool = std::move(created);
+        }
+    }
+
+    /// The slot timed for this present (~0u: none); its first timestamp is recorded.
+    u32 Begin(vk::CommandBuffer cmdbuf) {
+        if (!pool) {
+            return ~0u;
+        }
+        const u32 slot = next;
+        if (pending[slot] && !Collect(slot)) {
+            return ~0u; // still in flight: this present goes untimed
+        }
+        next = (next + 1) % Slots;
+        cmdbuf.resetQueryPool(*pool, slot * 2, 2);
+        cmdbuf.writeTimestamp2(vk::PipelineStageFlagBits2::eAllCommands, *pool, slot * 2);
+        return slot;
+    }
+
+    void End(vk::CommandBuffer cmdbuf, u32 slot, bool gsr, vk::Extent2D in, vk::Extent2D out) {
+        if (slot == ~0u) {
+            return;
+        }
+        cmdbuf.writeTimestamp2(vk::PipelineStageFlagBits2::eAllCommands, *pool, slot * 2 + 1);
+        pending[slot] = true;
+        kinds[slot] = gsr ? 1 : 0;
+        sizes[gsr ? 1 : 0] = {in, out};
+        Report();
+    }
+
+private:
+    static constexpr u32 Slots = 8;
+
+    bool Collect(u32 slot) {
+        std::array<u64, 2> stamps{};
+        const vk::Result result =
+            device.getQueryPoolResults(*pool, slot * 2, 2, sizeof(stamps), stamps.data(), sizeof(u64),
+                                       vk::QueryResultFlagBits::e64);
+        if (result == vk::Result::eNotReady) {
+            return false;
+        }
+        pending[slot] = false;
+        if (result == vk::Result::eSuccess && stamps[1] >= stamps[0]) {
+            total_ms[kinds[slot]] += double(stamps[1] - stamps[0]) * period_ns / 1e6;
+            ++frames[kinds[slot]];
+        }
+        return true;
+    }
+
+    void Report() {
+        const auto now = std::chrono::steady_clock::now();
+        if (window.time_since_epoch().count() == 0) {
+            window = now;
+            return;
+        }
+        if (now - window < std::chrono::seconds(5)) {
+            return;
+        }
+        window = now;
+        for (int k = 1; k >= 0; --k) {
+            if (!frames[k]) {
+                continue;
+            }
+            const auto& [in, out] = sizes[k];
+            std::printf("GPU profile, display pass: %.3f ms/frame over %llu frames: presenter: %s %ux%u -> %ux%u\n",
+                        total_ms[k] / double(frames[k]), static_cast<unsigned long long>(frames[k]),
+                        k == 0                                ? "linear blit"
+                        : UpscaleMode() == Upscale::GsrPlain ? "GSR 1"
+                                                              : "GSR 1 with edge direction",
+                        in.width, in.height, out.width, out.height);
+            total_ms[k] = 0;
+            frames[k] = 0;
+        }
+        std::fflush(stdout);
+    }
+
+    vk::Device device;
+    vk::UniqueQueryPool pool{};
+    double period_ns = 1.0;
+    u32 next = 0;
+    std::array<bool, Slots> pending{};
+    std::array<u8, Slots> kinds{};
+    std::array<std::pair<vk::Extent2D, vk::Extent2D>, 2> sizes{};
+    double total_ms[2]{};
+    u64 frames[2]{};
+    std::chrono::steady_clock::time_point window{};
+};
+static std::unique_ptr<DisplayPassTimer> display_timer;
+
+/// B4S_PACE_VSYNC: the display's refresh period from VK_GOOGLE_display_timing twice a second, so a panel that
+/// switches rate mid-session (121.58 -> 60.70 Hz in a tester's log) re-paces the cap within half a second
+/// (b4s_pacing.h; the Choreographer's callback is usually first). A binder call to SurfaceFlinger: not per
+/// frame. On the present thread, like the swapchain's own reads.
+static void ReadDisplayRefresh(vk::Device device, vk::SwapchainKHR handle) {
+    if (!B4sPacing::Enabled() || !g_b4s_display_timing || !handle) {
+        return;
+    }
+    static int64_t last = 0;
+    const int64_t now = B4sPacing::NowNs();
+    if (last && now - last < 500'000'000) {
+        return;
+    }
+    last = now;
+    vk::RefreshCycleDurationGOOGLE refresh{};
+    if (device.getRefreshCycleDurationGOOGLE(handle, &refresh) == vk::Result::eSuccess) {
+        B4sPacing::NoteRefresh(refresh.refreshDuration, "VK_GOOGLE_display_timing");
+    }
+}
 #endif
 
 bool CanBlitToSwapchain(const vk::PhysicalDevice physical_device, vk::Format format) {
@@ -385,6 +585,10 @@ Presenter::~Presenter() {
     draw_scheduler.Finish();
     present_scheduler.Finish();
     flip_scheduler.Finish();
+#ifdef B4S_ANDROID
+    gsr_pass.reset();      // B4S: before the device goes
+    display_timer.reset();
+#endif
     Check(draw_scheduler.CommandBuffer().reset());
     Check(present_scheduler.CommandBuffer().reset());
     Check(flip_scheduler.CommandBuffer().reset());
@@ -794,8 +998,9 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
         const char* env = std::getenv("BB_FRAMES_AHEAD");
 #ifdef B4S_ANDROID
         // B4S: two on the phone: CPU and GPU overlap better (battle on the Poco X6 at the game's
-        // 540p: ~15 -> ~19 FPS, GPU busy 55 -> 74 %); three gained nothing more.
-        constexpr u32 default_ahead = 2;
+        // 540p: ~15 -> ~19 FPS, GPU busy 55 -> 74 %); three gained nothing more. B4S_LOW_LATENCY=1: one
+        // (a frame less between the game and the display; b4s_pacing.h).
+        const u32 default_ahead = B4sPacing::DefaultFramesAhead();
 #else
         constexpr u32 default_ahead = 1;
 #endif
@@ -992,6 +1197,11 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     // B4S (BB_FRAME_STATS): vkAcquireNextImageKHR's time ("Present:" line).
     const auto acquire_start = std::chrono::steady_clock::now();
     const bool acquired_image = swapchain.AcquireNextImage();
+#ifdef B4S_ANDROID
+    if (B4sPacing::LatencyStats()) { // B4S PRESENT: the "Latency:" line's acquire (a full swapchain waits here)
+        B4sPacing::NoteAcquire((std::chrono::steady_clock::now() - acquire_start).count());
+    }
+#endif
     if (BbStats::enabled) {
         auto& s = Scheduler::submit_stats;
         const u64 ns = u64((std::chrono::steady_clock::now() - acquire_start).count());
@@ -1046,85 +1256,200 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
             .baseArrayLayer = 0,
             .layerCount = VK_REMAINING_ARRAY_LAYERS,
         };
-        const std::array pre_barriers{
-            vk::ImageMemoryBarrier{
-                .srcAccessMask = vk::AccessFlagBits::eNone,
-                .dstAccessMask = vk::AccessFlagBits::eTransferWrite,
-                .oldLayout = vk::ImageLayout::eUndefined,
-                .newLayout = vk::ImageLayout::eTransferDstOptimal,
-                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .image = swapchain_image,
-                .subresourceRange = color_range,
-            },
-            vk::ImageMemoryBarrier{
-                .srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
-                .dstAccessMask = vk::AccessFlagBits::eTransferRead,
-                .oldLayout = vk::ImageLayout::eGeneral,
-                .newLayout = vk::ImageLayout::eTransferSrcOptimal,
-                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .image = frame->image,
-                .subresourceRange = color_range,
-            },
-        };
-        cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands,
-                               vk::PipelineStageFlagBits::eTransfer, vk::DependencyFlagBits::eByRegion,
-                               {}, {}, pre_barriers);
         // B4S: the black bars only when the frame leaves some (the app's "game resolution"
         // surface has the frame's shape: the blit covers it all).
         const vk::Rect2D fit = FitImage(s32(frame->width), s32(frame->height), s32(extent.width),
                                         s32(extent.height));
-        if (fit.offset.x != 0 || fit.offset.y != 0 || fit.extent.width != extent.width ||
-            fit.extent.height != extent.height) {
-            const vk::ClearColorValue black{std::array<float, 4>{0.0f, 0.0f, 0.0f, 1.0f}};
-            cmdbuf.clearColorImage(swapchain_image, vk::ImageLayout::eTransferDstOptimal, black,
-                                   color_range);
-            const vk::MemoryBarrier clear_done{
-                .srcAccessMask = vk::AccessFlagBits::eTransferWrite,
-                .dstAccessMask = vk::AccessFlagBits::eTransferWrite,
-            };
-            cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
-                                   vk::PipelineStageFlagBits::eTransfer,
-                                   vk::DependencyFlagBits::eByRegion, clear_done, {}, {});
-        }
-        cmdbuf.blitImage(frame->image, vk::ImageLayout::eTransferSrcOptimal, swapchain_image,
-                         vk::ImageLayout::eTransferDstOptimal,
-                         MakeImageBlitFit(frame->width, frame->height, extent.width, extent.height),
-                         vk::Filter::eLinear);
-        if (VideoCore::ConsumeGameOnlyScreenshotRequests() != 0) {
-            CaptureScreenshot(instance, scheduler, cmdbuf, *frame);
-        }
+        const bool bars = fit.offset.x != 0 || fit.offset.y != 0 || fit.extent.width != extent.width ||
+                          fit.extent.height != extent.height;
         // engine: the settings menu / FPS counter over the frame, at display resolution.
         const bool overlay = BbOverlay::Visible();
-        const std::array post_barriers{
-            vk::ImageMemoryBarrier{
-                .srcAccessMask = vk::AccessFlagBits::eTransferWrite,
-                .dstAccessMask = overlay ? vk::AccessFlagBits::eColorAttachmentRead |
-                                               vk::AccessFlagBits::eColorAttachmentWrite
-                                         : vk::AccessFlagBits::eNone,
-                .oldLayout = vk::ImageLayout::eTransferDstOptimal,
-                .newLayout = overlay ? vk::ImageLayout::eColorAttachmentOptimal
-                                     : vk::ImageLayout::ePresentSrcKHR,
-                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .image = swapchain_image,
-                .subresourceRange = color_range,
-            },
-            vk::ImageMemoryBarrier{
-                .srcAccessMask = vk::AccessFlagBits::eTransferRead,
-                .dstAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
-                .oldLayout = vk::ImageLayout::eTransferSrcOptimal,
-                .newLayout = vk::ImageLayout::eGeneral,
-                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .image = frame->image,
-                .subresourceRange = color_range,
-            },
-        };
-        cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
-                               vk::PipelineStageFlagBits::eAllCommands,
-                               vk::DependencyFlagBits::eByRegion, {}, {}, post_barriers);
+#ifdef B4S_ANDROID
+        // B4S_UPSCALE=gsr (docs/research/present-gsr2-pacing.md): Snapdragon GSR 1 draws the frame into the
+        // swapchain image instead of the blit, when the frame is not larger than its place there (no
+        // downscale) and not HDR. BB_GPU_PROFILE times this pass, GSR or blit ("GPU profile, display pass").
+        const bool gsr = UpscaleMode() != Upscale::Blit && !frame->is_hdr &&
+                         fit.extent.width >= frame->width && fit.extent.height >= frame->height &&
+                         GsrReady(instance.GetDevice(), swapchain.GetSurfaceFormat().format);
+        if (GpuProfiler::Get() && !display_timer) {
+            display_timer = std::make_unique<DisplayPassTimer>(instance);
+        }
+        u32 timer_slot = ~0u;
+#else
+        constexpr bool gsr = false;
+#endif
+        if (gsr) {
+#ifdef B4S_ANDROID
+            const std::array gsr_pre{
+                vk::ImageMemoryBarrier{
+                    .srcAccessMask = vk::AccessFlagBits::eNone,
+                    .dstAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
+                    .oldLayout = vk::ImageLayout::eUndefined,
+                    .newLayout = vk::ImageLayout::eColorAttachmentOptimal,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .image = swapchain_image,
+                    .subresourceRange = color_range,
+                },
+                vk::ImageMemoryBarrier{
+                    .srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
+                    .dstAccessMask = vk::AccessFlagBits::eShaderRead,
+                    .oldLayout = vk::ImageLayout::eGeneral,
+                    .newLayout = vk::ImageLayout::eShaderReadOnlyOptimal,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .image = frame->image,
+                    .subresourceRange = color_range,
+                },
+            };
+            cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands,
+                                   vk::PipelineStageFlagBits::eColorAttachmentOutput |
+                                       vk::PipelineStageFlagBits::eFragmentShader,
+                                   vk::DependencyFlagBits::eByRegion, {}, {}, gsr_pre);
+            if (display_timer) {
+                timer_slot = display_timer->Begin(cmdbuf);
+            }
+            gsr_pass->Render(cmdbuf, frame->image_view, vk::ImageLayout::eShaderReadOnlyOptimal,
+                             {frame->width, frame->height}, swapchain.ImageView(), extent, fit, bars);
+            if (display_timer) {
+                display_timer->End(cmdbuf, timer_slot, true, {frame->width, frame->height}, fit.extent);
+            }
+            // The game-only screenshot reads the frame image (game size, before GSR) as a transfer source.
+            vk::ImageLayout frame_layout = vk::ImageLayout::eShaderReadOnlyOptimal;
+            vk::AccessFlags frame_access = vk::AccessFlagBits::eShaderRead;
+            if (VideoCore::ConsumeGameOnlyScreenshotRequests() != 0) {
+                const vk::ImageMemoryBarrier to_copy{
+                    .srcAccessMask = vk::AccessFlagBits::eShaderRead,
+                    .dstAccessMask = vk::AccessFlagBits::eTransferRead,
+                    .oldLayout = frame_layout,
+                    .newLayout = vk::ImageLayout::eTransferSrcOptimal,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .image = frame->image,
+                    .subresourceRange = color_range,
+                };
+                cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eFragmentShader,
+                                       vk::PipelineStageFlagBits::eTransfer,
+                                       vk::DependencyFlagBits::eByRegion, {}, {}, to_copy);
+                CaptureScreenshot(instance, scheduler, cmdbuf, *frame);
+                frame_layout = vk::ImageLayout::eTransferSrcOptimal;
+                frame_access = vk::AccessFlagBits::eTransferRead;
+            }
+            const std::array gsr_post{
+                vk::ImageMemoryBarrier{
+                    .srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
+                    .dstAccessMask = overlay ? vk::AccessFlagBits::eColorAttachmentRead |
+                                                   vk::AccessFlagBits::eColorAttachmentWrite
+                                             : vk::AccessFlagBits::eNone,
+                    .oldLayout = vk::ImageLayout::eColorAttachmentOptimal,
+                    .newLayout = overlay ? vk::ImageLayout::eColorAttachmentOptimal
+                                         : vk::ImageLayout::ePresentSrcKHR,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .image = swapchain_image,
+                    .subresourceRange = color_range,
+                },
+                vk::ImageMemoryBarrier{
+                    .srcAccessMask = frame_access,
+                    .dstAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
+                    .oldLayout = frame_layout,
+                    .newLayout = vk::ImageLayout::eGeneral,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .image = frame->image,
+                    .subresourceRange = color_range,
+                },
+            };
+            cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eColorAttachmentOutput |
+                                       vk::PipelineStageFlagBits::eFragmentShader |
+                                       vk::PipelineStageFlagBits::eTransfer,
+                                   vk::PipelineStageFlagBits::eAllCommands,
+                                   vk::DependencyFlagBits::eByRegion, {}, {}, gsr_post);
+#endif
+        } else {
+            const std::array pre_barriers{
+                vk::ImageMemoryBarrier{
+                    .srcAccessMask = vk::AccessFlagBits::eNone,
+                    .dstAccessMask = vk::AccessFlagBits::eTransferWrite,
+                    .oldLayout = vk::ImageLayout::eUndefined,
+                    .newLayout = vk::ImageLayout::eTransferDstOptimal,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .image = swapchain_image,
+                    .subresourceRange = color_range,
+                },
+                vk::ImageMemoryBarrier{
+                    .srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
+                    .dstAccessMask = vk::AccessFlagBits::eTransferRead,
+                    .oldLayout = vk::ImageLayout::eGeneral,
+                    .newLayout = vk::ImageLayout::eTransferSrcOptimal,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .image = frame->image,
+                    .subresourceRange = color_range,
+                },
+            };
+            cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands,
+                                   vk::PipelineStageFlagBits::eTransfer,
+                                   vk::DependencyFlagBits::eByRegion, {}, {}, pre_barriers);
+#ifdef B4S_ANDROID
+            if (display_timer) {
+                timer_slot = display_timer->Begin(cmdbuf);
+            }
+#endif
+            if (bars) {
+                const vk::ClearColorValue black{std::array<float, 4>{0.0f, 0.0f, 0.0f, 1.0f}};
+                cmdbuf.clearColorImage(swapchain_image, vk::ImageLayout::eTransferDstOptimal, black,
+                                       color_range);
+                const vk::MemoryBarrier clear_done{
+                    .srcAccessMask = vk::AccessFlagBits::eTransferWrite,
+                    .dstAccessMask = vk::AccessFlagBits::eTransferWrite,
+                };
+                cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
+                                       vk::PipelineStageFlagBits::eTransfer,
+                                       vk::DependencyFlagBits::eByRegion, clear_done, {}, {});
+            }
+            cmdbuf.blitImage(frame->image, vk::ImageLayout::eTransferSrcOptimal, swapchain_image,
+                             vk::ImageLayout::eTransferDstOptimal,
+                             MakeImageBlitFit(frame->width, frame->height, extent.width, extent.height),
+                             vk::Filter::eLinear);
+#ifdef B4S_ANDROID
+            if (display_timer) {
+                display_timer->End(cmdbuf, timer_slot, false, {frame->width, frame->height}, fit.extent);
+            }
+#endif
+            if (VideoCore::ConsumeGameOnlyScreenshotRequests() != 0) {
+                CaptureScreenshot(instance, scheduler, cmdbuf, *frame);
+            }
+            const std::array post_barriers{
+                vk::ImageMemoryBarrier{
+                    .srcAccessMask = vk::AccessFlagBits::eTransferWrite,
+                    .dstAccessMask = overlay ? vk::AccessFlagBits::eColorAttachmentRead |
+                                                   vk::AccessFlagBits::eColorAttachmentWrite
+                                             : vk::AccessFlagBits::eNone,
+                    .oldLayout = vk::ImageLayout::eTransferDstOptimal,
+                    .newLayout = overlay ? vk::ImageLayout::eColorAttachmentOptimal
+                                         : vk::ImageLayout::ePresentSrcKHR,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .image = swapchain_image,
+                    .subresourceRange = color_range,
+                },
+                vk::ImageMemoryBarrier{
+                    .srcAccessMask = vk::AccessFlagBits::eTransferRead,
+                    .dstAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
+                    .oldLayout = vk::ImageLayout::eTransferSrcOptimal,
+                    .newLayout = vk::ImageLayout::eGeneral,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .image = frame->image,
+                    .subresourceRange = color_range,
+                },
+            };
+            cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
+                                   vk::PipelineStageFlagBits::eAllCommands,
+                                   vk::DependencyFlagBits::eByRegion, {}, {}, post_barriers);
+        }
         if (overlay) {
             BbOverlay::Render(cmdbuf, swapchain.ImageView(), extent);
             const vk::ImageMemoryBarrier to_present{
@@ -1163,6 +1488,9 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     // Present to swapchain.
     const u64 latency_id = !is_reusing_frame && is_game_frame ? frame->latency_id : 0;
     LowLatency::WatchGpu(latency_id, frame->ready_semaphore, frame->ready_tick);
+#ifdef B4S_ANDROID
+    ReadDisplayRefresh(instance.GetDevice(), swapchain.GetHandle()); // B4S_PACE_VSYNC only
+#endif
     // B4S (BB_PRESENT_UNLOCKED=1): vkQueuePresentKHR took 13 ms in menus and 30-50 ms in battle on
     // the Poco X6 (Turnip) under Scheduler::submit_mutex, which the game's submissions need too
     // (the recording thread waited 8-41 ms a frame for it: 2026-12-02 man2). With a queue of its
@@ -1270,6 +1598,11 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         }
         LowLatency::PresentEnd(latency_id);
     }
+#ifdef B4S_ANDROID
+    if (!is_reusing_frame && is_game_frame) {
+        B4sPacing::OnPresent(); // B4S_PACE_VSYNC: the "Pacing:" line's presents
+    }
+#endif
 
     free_frame();
     if (!is_reusing_frame && is_game_frame) {

@@ -8,7 +8,8 @@
 # (they must sit in the app's nativeLibraryDir: app/build.gradle keeps useLegacyPackaging), and the
 # bundled Turnip (third_party\drivers\vauzi-710-v4.6, Mesa, MIT) to build\app-native\assets\gpu_driver.
 # The librecomp.so of -Recomp (default build\librecomp\librecomp.so, from tools\deps\fetch_deps.sh recomp) is
-# staged too when it exists; without it the APK runs all of the game's code under FEX.
+# staged too when it exists; without it the APK runs all of the game's code under FEX. So is
+# build\bloodframe\libbloodframe.so (tools\framegen\build_bloodframe.sh), the optional frame generation.
 # apk: gradle (offline, AGP 8.13.1 / Gradle 9.1 as the sibling ports), signed with the debug key unless
 # -Signing names a properties file (b4s.keystore, b4s.keystorePassword, b4s.keyAlias). -Online lets
 # Gradle download what it lacks (the first build on a new PC).
@@ -113,6 +114,13 @@ function Stage {
         Copy-Item $rc (Join-Path $libDir 'librecomp.so')
         "bundled librecomp.so ($([int]((Get-Item $rc).Length / 1MB)) MB)"
     } else { "no librecomp.so ($rc missing): the game's code runs under FEX only" }
+    # B4S FRAMEGEN: the optional frame generation library (Bloodframe, MIT; tools/framegen/build_bloodframe.sh),
+    # loaded only when the player turns it on with their own Lossless.dll. Without it the setting stays off.
+    $bf = Join-Path $root 'build\bloodframe\libbloodframe.so'
+    if (Test-Path $bf) {
+        Copy-Item $bf (Join-Path $libDir 'libbloodframe.so')
+        "bundled libbloodframe.so ($([int]((Get-Item $bf).Length / 1KB)) KB)"
+    } else { "no libbloodframe.so ($bf missing): frame generation unavailable in this APK" }
     # The Turnip build the Poco X6 runs (Adreno 710, docs/devices/poco-x6-turnip-test.md); the app copies it
     # to its private files (adrenotools can only dlopen from there). -Driver picks another .so.
     $drv = if ($Driver) { $Driver } else { Join-Path $root 'third_party\drivers\vauzi-710-v4.6\libvulkan_freedreno.so' }

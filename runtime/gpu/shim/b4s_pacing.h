@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// B4S, 2026-12-06 (docs/research/present-gsr2-pacing.md): present pacing and latency.
+//
+// B4S_PACE_VSYNC=1 (default off): the frame cap paced on whole display refresh periods. A 30 fps cap paced at
+// 33.33 ms on a 121.38 Hz panel shows most frames for 4 refreshes (32.95 ms) and about every 22nd for 5 (judder,
+// an 8 Elite tester's "slow" battle); paced at the nearest whole number of refresh periods instead (4 x 8.24 =
+// 32.95 ms, 30.35 fps; 2 periods at 60 Hz) every frame spans the same number of refreshes. The game's variable
+// time step absorbs the 1 % rate difference.
+//   - The refresh period: VK_GOOGLE_display_timing (the presenter reads it twice a second) and the Choreographer's
+//     refresh-rate callback (a panel switching rate mid-session, 121.58 -> 60.70 Hz in a tester's log).
+//   - The phase: the Choreographer's vsync time (sampled four times a second on a thread of its own): flips are
+//     released B4S_PACE_VSYNC_PHASE_US (default 500) after a vsync, so every frame meets the same latch.
+//   - No display-time hold: the swapchain's desired present time is the present itself (NoDisplayHold).
+//   - The proof: the "Pacing:" line every 5 s, flips, presents and (with display timing feedback) frames shown,
+//     each by how many refresh periods it lasted.
+//
+// B4S_LOW_LATENCY=1 (default off; the launcher's "Mode latensi rendah"): at most one frame between the game's
+// flip and the display. The GPU command thread holds the next flip until the previous one is presented (the
+// game cannot run a frame ahead behind the cap), BB_FRAMES_AHEAD defaults to 1, the swapchain gets its minimum
+// image count and MAILBOX (else FIFO_RELAXED) when the surface offers it, and no desired present time delays a
+// frame. The 30 fps cap and B4S_PACE_VSYNC keep working.
+//
+// The "Latency:" line (every 5 s with BB_FRAME_STATS=1, B4S_LOW_LATENCY=1 or B4S_PACE_VSYNC=1): flips queued
+// at each flip, flip -> cap release -> present returned -> shown (display timing), in ms and in frames.
+
+#pragma once
+
+#include <cstdint>
+
+namespace B4sPacing {
+
+/// B4S_PACE_VSYNC=1.
+bool Enabled();
+/// B4S_LOW_LATENCY=1.
+bool LowLatency();
+/// The "Latency:" line: BB_FRAME_STATS=1, B4S_LOW_LATENCY=1 or B4S_PACE_VSYNC=1.
+bool LatencyStats();
+/// vk_swapchain.cpp: the desired present time is the present itself (no hold) with B4S_LOW_LATENCY or
+/// B4S_PACE_VSYNC (the cap already releases each frame at its time; a hold only queues frames).
+bool NoDisplayHold();
+/// vk_swapchain.cpp: images over the surface's minimum (1; 0 with B4S_LOW_LATENCY).
+uint32_t ExtraSwapchainImages();
+/// vk_swapchain.cpp FindPresentMode: B4S_PRESENT_MODE when set, else with B4S_LOW_LATENCY "mailbox" (or
+/// "fifo_relaxed") when the surface offers it, else null (the usual choice).
+const char* PresentModeRequest(bool mailbox_offered, bool fifo_relaxed_offered);
+/// vk_presenter.cpp: BB_FRAMES_AHEAD's default (2; 1 with B4S_LOW_LATENCY).
+uint32_t DefaultFramesAhead();
+
+/// Starts the vsync source (the Choreographer thread) once, when B4S_PACE_VSYNC is on.
+void Start();
+/// CLOCK_MONOTONIC (steady_clock, the Choreographer's and display timing's clock) in ns.
+int64_t NowNs();
+/// The cap's period for `fps` in ns (0: no cap): the nearest whole number of refresh periods to 1/fps when
+/// enabled and the refresh is known, else 1/fps (the old pacing).
+uint64_t PeriodNs(uint32_t fps);
+/// `slot_ns` moved to the nearest vsync + phase, when enabled and a recent vsync is known; else unchanged.
+int64_t Snap(int64_t slot_ns);
+/// A refresh period read somewhere (VK_GOOGLE_display_timing, the Choreographer); a mode change is logged.
+void NoteRefresh(uint64_t period_ns, const char* source);
+/// The VideoOut present thread released a flip under the cap `fps` (0: none). Prints the "Pacing:" and
+/// "Latency:" lines every 5 s.
+void OnFlip(uint32_t fps);
+/// The presenter's vkQueuePresentKHR returned for a game frame.
+void OnPresent();
+
+// The "Latency:" line's inputs (each from one thread).
+/// GPU command thread: a flip queued; `earlier` flips were still waiting for the cap or their present.
+void NoteFlipQueued(uint32_t earlier);
+/// GPU command thread: B4S_LOW_LATENCY held the flip for `ns` until the previous one was presented.
+void NoteFlipHeld(int64_t ns);
+/// Present thread: vkAcquireNextImageKHR took `ns`.
+void NoteAcquire(int64_t ns);
+/// Present thread: a game frame's flip (queued at flip_ns, released by the cap at release_ns) was presented
+/// (vkQueuePresentKHR returned at returned_ns).
+void NotePresented(int64_t flip_ns, int64_t release_ns, int64_t returned_ns);
+
+} // namespace B4sPacing
+
+extern "C" {
+/// For the swapchain's display-timing pacing (vk_swapchain.cpp PacedPresentTime): the period to step its
+/// desired present times by, the same as the cap's (B4sPacing::PeriodNs).
+uint64_t bbgpu_pace_period_ns(unsigned fps);
+/// For vk_swapchain.cpp NoteDisplayTiming: a frame's actualPresentTime (VK_GOOGLE_display_timing) and when its
+/// vkQueuePresentKHR returned (0: unknown): the "Pacing:" line's "shown" buckets, the "Latency:" line's
+/// present -> shown.
+void bbgpu_pace_note_shown(uint64_t actual_present_ns, uint64_t present_returned_ns);
+/// The last known display refresh period in ns (0: unknown).
+uint64_t bbgpu_display_refresh_ns(void);
+}

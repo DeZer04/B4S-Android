@@ -55,6 +55,7 @@ GoldHEN cheat data (GPL-3.0, with its own attribution terms).
 | Boost | BSL-1.0 | `third_party/deps/boost` |
 | robin-map | MIT | `third_party/deps/robin-map` |
 | AMD FidelityFX (FSR-Vulkan) | MIT (see its NOTICE.md for the distribution boundary) | `runtime/gpu/third_party/fsr-vulkan` |
+| Snapdragon Game Super Resolution 1 (SnapdragonStudios/snapdragon-gsr @ `d926f07`), the presenter's "Penajam gambar" pass, compiled into libmain.so | BSD-3-Clause (below) | `third_party/deps/snapdragon-gsr` (fetched by `tools/deps/fetch_deps.sh deps`; made into its Vulkan variant by `runtime/gpu/compat/sgsr_vulkan.cmake`) |
 | Dear ImGui | MIT | `runtime/gpu/third_party/imgui` |
 | sirit, SPIRV-Headers | their own licenses | `runtime/gpu/third_party/sirit` |
 | xbyak | BSD-3-Clause | `runtime/gpu/third_party/xbyak` |
@@ -63,8 +64,148 @@ GoldHEN cheat data (GPL-3.0, with its own attribution terms).
 | half | MIT | `runtime/gpu/third_party/half` |
 | DejaVu Sans font | Bitstream Vera / DejaVu license | `runtime/gpu/third_party/fonts` |
 | LLVM libc++ (static, from the Android NDK) | Apache-2.0 with LLVM exceptions | the NDK |
+| Feather icons (Cole Bemis), the launcher's line icons (see below) | MIT | `app/src/main/res/drawable/ic_*.xml` |
+| **Bloodframe** (ducvd89/bloodframe @ `c290275`): `libbloodframe.so` in the APK, the optional frame generation, loaded only when it is on; Lossless Scaling Frame Generation 3.1 on Vulkan, based on **lsfg-vk 1.0** by PancakeTAS via **GameNative's Android fork** (lsfg-vk-android) by Ragnarok93 | MIT (below) | `third_party/ext/bloodframe` (`tools/deps/fetch_deps.sh framegen`, built by `tools/framegen/build_bloodframe.sh`); the host side is B4S-Android's own `runtime/gpu/shim/b4s_framegen.cpp` |
+| dxbc (in libbloodframe.so; from GameNative/dxbc @ `78ab59a`, PancakeTAS's repository being gone) | zlib (below) | `third_party/ext/bloodframe/thirdparty/dxbc` |
+| pe-parse (in libbloodframe.so) | MIT (below) | `third_party/ext/bloodframe/thirdparty/pe-parse` |
+| volk (in libbloodframe.so) | MIT (below) | `third_party/ext/bloodframe/thirdparty/volk` |
 
 Each component's own license file is in its folder (or in the folder it is used from).
+
+### Snapdragon Game Super Resolution
+
+The APK carries Snapdragon GSR 1's fragment shader, compiled to SPIR-V. Its license:
+
+```
+Copyright (c) 2023, Qualcomm Innovation Center, Inc. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice,
+   this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its contributors
+   may be used to endorse or promote products derived from this software
+   without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+```
+
+The shader file itself carries "Copyright (c) 2025, Qualcomm Innovation Center, Inc." under the same
+license (SPDX BSD-3-Clause). B4S-Android is not endorsed by Qualcomm; "Snapdragon GSR" in the launcher
+names the technique.
+
+### Frame generation (Bloodframe) and Lossless Scaling
+
+`libbloodframe.so` is loaded only when the player turns frame generation on and has imported their own
+`Lossless.dll`. **Lossless Scaling and its `Lossless.dll` are not included and never redistributed**: the
+player supplies the file from their own copy of Lossless Scaling (Steam app 993090); the launcher copies it
+into the app's private storage after checking its headers, and the library reads the frame generation shaders
+out of it as data, never running it. B4S-Android is not affiliated with Lossless Scaling (THS) or with lsfg-vk;
+"Lossless Scaling" names the product the feature is compatible with. Licenses of what is in the library:
+
+```
+Bloodframe / lsfg-vk (MIT)
+Copyright (c) 2025 lsfg-vk
+Copyright (c) 2026 Cid (ducvd89), for the changes and additions of Bloodframe
+
+pe-parse (MIT)
+Copyright (c) 2013 Andrew Ruef
+
+volk (MIT)
+Copyright (c) 2018-2025 Arseny Kapoulkine
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+```
+dxbc (zlib/libpng license)
+Copyright (c) 2017 Philip Rebohle
+Copyright (c) 2019 Joshua Ashton
+Copyright (c) 2019 Robin Kertels
+Copyright (c) 2023 Jeffrey Ellison
+
+This software is provided 'as-is', without any express or implied
+warranty. In no event will the authors be held liable for any damages
+arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the following restrictions:
+
+- The origin of this software must not be misrepresented; you must not
+  claim that you wrote the original software. If you use this software
+  in a product, an acknowledgment in the product documentation would be
+  appreciated but is not required.
+
+- Altered source versions must be plainly marked as such, and must not
+  be misrepresented as being the original software.
+
+- This notice may not be removed or altered from any source distribution.
+```
+
+### Feather icons
+
+The launcher's line icons `ic_home`, `ic_info`, `ic_sliders`, `ic_graphics`, `ic_performance`, `ic_gpu`,
+`ic_folder`, `ic_tool` and `ic_share` in `app/src/main/res/drawable` are Feather's home, info, sliders, image,
+activity, cpu, folder, tool and share-2 (<https://github.com/feathericons/feather>), written as Android vector
+path data with the shapes unchanged (the same files as the sibling port U3Wii-Android's where it has them);
+`ic_controls` and `ic_play` are drawn for the sibling port.
+
+```
+The MIT License (MIT)
+
+Copyright (c) 2013-2023 Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
 
 ## License of the combination
 

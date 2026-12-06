@@ -20,6 +20,9 @@
 #include "video_core/renderer_vulkan/vk_platform.h"
 
 #include <vk_mem_alloc.h>
+#ifdef B4S_ANDROID
+#include "b4s_framegen.h" // B4S FRAMEGEN: the device extensions it needs, when on
+#endif
 
 namespace Vulkan {
 
@@ -429,6 +432,14 @@ bool Instance::CreateDevice(bool presentation) {
     // B4S: present timestamps for frame pacing (vk_swapchain.cpp; Android's loader implements the
     // extension for every driver). A global, not a member: vk_instance.h is in most of the renderer.
     g_b4s_display_timing = presentation && add_extension(VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME);
+    // B4S FRAMEGEN (b4s_framegen.h): only with frame generation on, the interop with Bloodframe's own device:
+    // AHardwareBuffer images (which need VK_EXT_queue_family_foreign) and SYNC_FD semaphores.
+    if (presentation && B4sFramegen::Wanted()) {
+        const bool ahb = add_extension(VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME) &&
+                         add_extension("VK_ANDROID_external_memory_android_hardware_buffer");
+        const bool sync_fd = add_extension(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME);
+        B4sFramegen::SetDeviceSupport(ahb, sync_fd);
+    }
 #endif
     // bbport: low latency (BB_LOW_LATENCY=auto|on|boost|off): NVIDIA Reflex, else AMD Anti-Lag 2.
     if (presentation && LowLatency::Wanted(GetVendorID())) {

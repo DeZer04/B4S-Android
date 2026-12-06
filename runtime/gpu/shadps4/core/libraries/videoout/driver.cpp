@@ -51,6 +51,7 @@ extern std::atomic<u32> g_bb_compiles;
 } // namespace Vulkan
 
 #ifdef B4S_ANDROID
+#include "b4s_pacing.h" // B4S_PACE_VSYNC: the cap on whole display refresh periods
 // B4S: a frame cap on top of the limit below, changed at run time: B4S_FRAME_CAP at start (the
 // app's "30 fps" option), then the thermal governor (b4s/perf_android.c). The swapchain paces its
 // presents to it (vk_swapchain.cpp, VK_GOOGLE_display_timing).
@@ -66,6 +67,24 @@ extern "C" unsigned bbgpu_frame_cap(void) {
 extern "C" void bbgpu_set_frame_cap(unsigned fps) {
     g_b4s_frame_cap.store(std::min(fps, 120u), std::memory_order_relaxed);
 }
+
+// B4S PRESENT, 2026-12-06 (b4s_pacing.h, docs/research/present-gsr2-pacing.md): flips queued and not yet
+// presented, for B4S_LOW_LATENCY's hold and the "Latency:" line, and when each request was queued (in step with
+// `requests`, under the driver's mutex) and taken by the cap. One driver; not members, to leave driver.h alone.
+#include <condition_variable>
+#include <deque>
+namespace {
+bool TrackFlips() {
+    static const bool track = B4sPacing::LatencyStats();
+    return track;
+}
+std::mutex g_inflight_mutex;
+std::condition_variable g_inflight_cv;
+u32 g_inflight = 0;               ///< under g_inflight_mutex
+std::deque<int64_t> g_flip_times; ///< under the driver's mutex
+int64_t g_taken_flip_ns = 0;      ///< PresentThread only: the request it took last
+int64_t g_taken_release_ns = 0;
+} // namespace
 #endif
 
 namespace Libraries::VideoOut {
@@ -407,10 +426,30 @@ void VideoOutDriver::Flip(const Request& req) {
         std::fflush(stderr);
     }
     // Update HDR status before presenting, then present the frame (bbport: on the swap thread).
+#ifdef B4S_ANDROID
+    // B4S PRESENT: when the flip was queued and released (g_taken_*), and the in-flight count dropped once its
+    // present returned (B4S_LOW_LATENCY's hold waits for that).
+    RunPresenter([this, frame = req.frame, hdr = req.port->is_hdr, flip_ns = g_taken_flip_ns,
+                  release_ns = g_taken_release_ns] {
+        presenter->SetHDR(hdr);
+        presenter->Present(frame);
+        if (TrackFlips()) {
+            B4sPacing::NotePresented(flip_ns, release_ns, B4sPacing::NowNs());
+            {
+                std::scoped_lock lock{g_inflight_mutex};
+                if (g_inflight) {
+                    --g_inflight;
+                }
+            }
+            g_inflight_cv.notify_all();
+        }
+    });
+#else
     RunPresenter([this, frame = req.frame, hdr = req.port->is_hdr] {
         presenter->SetHDR(hdr);
         presenter->Present(frame);
     });
+#endif
     Vulkan::FrameCapture::OnFlip(req.index >= 0 ? req.port->buffer_slots[req.index].address_left
                                                 : 0);
 
@@ -838,6 +877,25 @@ void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_
         frame = presenter->PrepareFrame(group, buffer.address_left);
     }
 
+#ifdef B4S_ANDROID
+    // B4S_LOW_LATENCY=1 (b4s_pacing.h): this thread (the GPU command thread for EOP flips and for the others,
+    // SubmitFlip) holds the flip until the previous one is presented. The game then cannot render a frame
+    // ahead while the cap holds the last one: each frame queued there is a frame time of input latency (33 ms
+    // at 30 fps; 0.1.3 testers had 1-2 queued). The frame's own GPU work (PrepareFrame) is already submitted. At
+    // most 100 ms: a present that never comes (a lost surface) does not stop the game.
+    if (TrackFlips()) {
+        std::unique_lock lock{g_inflight_mutex};
+        if (B4sPacing::LowLatency()) {
+            const int64_t start = B4sPacing::NowNs();
+            if (g_inflight != 0) {
+                g_inflight_cv.wait_for(lock, std::chrono::milliseconds(100), [] { return g_inflight == 0; });
+            }
+            B4sPacing::NoteFlipHeld(B4sPacing::NowNs() - start);
+        }
+        B4sPacing::NoteFlipQueued(g_inflight);
+        ++g_inflight;
+    }
+#endif
     {
         std::scoped_lock lock{mutex};
         requests.push({
@@ -847,11 +905,35 @@ void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_
             .index = index,
             .eop = is_eop,
         });
+#ifdef B4S_ANDROID
+        if (TrackFlips()) {
+            g_flip_times.push_back(B4sPacing::NowNs());
+        }
+#endif
     }
     request_cv.notify_one();
 }
 
 namespace {
+/// The next flip slot after one taken at `now`: one period on (no drift), never more than a period behind.
+/// B4S: with B4S_PACE_VSYNC=1 the period is whole refresh periods (B4sPacing::PeriodNs) and the slot sits on
+/// the vsync grid (B4sPacing::Snap), so a flip that waits for its slot leaves at the same point of a
+/// refresh every time.
+std::chrono::steady_clock::time_point NextFlipSlot(std::chrono::steady_clock::time_point next_flip,
+                                                   std::chrono::steady_clock::time_point now,
+                                                   std::chrono::nanoseconds frame_period) {
+    auto slot = std::max(next_flip + frame_period, now - frame_period);
+#ifdef B4S_ANDROID
+    if (B4sPacing::Enabled()) {
+        using Clock = std::chrono::steady_clock;
+        const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(slot.time_since_epoch());
+        slot = Clock::time_point(std::chrono::duration_cast<Clock::duration>(
+            std::chrono::nanoseconds(B4sPacing::Snap(ns.count()))));
+    }
+#endif
+    return slot;
+}
+
 /// SacredFire: a flip slot is kept to well under a millisecond. Windows sleeps in steps of the
 /// timer resolution (1 ms at best, SDL's request): the last stretch is waited out in a yield loop.
 void SleepUntilPrecise(std::chrono::steady_clock::time_point deadline) {
@@ -900,12 +982,22 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
     auto next_flip = std::chrono::steady_clock::now();
     std::printf("VideoOut: vblank %u Hz, frame limit %u FPS\n",
                 EmulatorSettings.GetVblankFrequency(), current_limit());
+#ifdef B4S_ANDROID
+    B4sPacing::Start(); // B4S_PACE_VSYNC=1 only: the Choreographer thread (vsync phase, rate changes)
+#endif
 
     const auto receive_request = [this] -> Request {
         std::scoped_lock lk{mutex};
         if (!requests.empty()) {
             const auto request = requests.front();
             requests.pop();
+#ifdef B4S_ANDROID
+            if (TrackFlips() && !g_flip_times.empty()) { // B4S PRESENT: the "Latency:" line
+                g_taken_flip_ns = g_flip_times.front();
+                g_flip_times.pop_front();
+                g_taken_release_ns = B4sPacing::NowNs();
+            }
+#endif
             return request;
         }
         return {};
@@ -913,8 +1005,13 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
 
     while (!token.stop_requested()) {
         const u32 frame_limit = current_limit();
+#ifdef B4S_ANDROID
+        // B4S: 1/limit, or with B4S_PACE_VSYNC=1 the nearest whole number of display refresh periods.
+        const auto frame_period = std::chrono::nanoseconds(B4sPacing::PeriodNs(frame_limit));
+#else
         const auto frame_period = frame_limit ? std::chrono::nanoseconds(1000000000 / frame_limit)
                                               : std::chrono::nanoseconds(0);
+#endif
         // bbport: with a frame limit, uncapped limit (0), or uncapped presets a queued flip is presented as soon
         // as it arrives and its slot allows (no limit: at once), between vblanks, instead of on
         // the next vblank tick.
@@ -935,7 +1032,7 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
         if (flip_slot && (immediate_flips || vblank_status.count % (main_port.flip_rate + 1) == 0)) {
             const auto request = receive_request();
             if (request && frame_limit) {
-                next_flip = std::max(next_flip + frame_period, now - frame_period);
+                next_flip = NextFlipSlot(next_flip, now, frame_period);
             }
             if (!request) {
                 if (timer.GetTotalWait().count() < 0) { // Dont draw too fast
@@ -947,6 +1044,9 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
                 }
             } else {
                 Flip(request);
+#ifdef B4S_ANDROID
+                B4sPacing::OnFlip(frame_limit); // B4S_PACE_VSYNC: the "Pacing:" line
+#endif
                 FRAME_END;
             }
         }
@@ -996,8 +1096,11 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
             const auto now = std::chrono::steady_clock::now();
             const auto request = receive_request();
             if (request) {
-                next_flip = std::max(next_flip + frame_period, now - frame_period);
+                next_flip = NextFlipSlot(next_flip, now, frame_period);
                 Flip(request);
+#ifdef B4S_ANDROID
+                B4sPacing::OnFlip(frame_limit); // B4S_PACE_VSYNC: the "Pacing:" line
+#endif
                 FRAME_END;
             }
         }

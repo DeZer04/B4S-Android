@@ -21,6 +21,8 @@
 #include <atomic>
 #include <chrono>
 #include <ctime>
+#include "b4s_framegen.h" // B4S FRAMEGEN: optional frame generation at present time (B4S_FRAMEGEN=1)
+#include "b4s_pacing.h" // B4S PRESENT: B4S_LOW_LATENCY, B4S_PACE_VSYNC, the Pacing/Latency lines
 #include "bbport_toggles.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h" // B4S: Scheduler::submit_stats
 /// B4S: the frame cap in force (0: none): B4S_FRAME_CAP, then the thermal governor (driver.cpp).
@@ -72,6 +74,13 @@ u64 PacedPresentTime(vk::Device device, vk::SwapchainKHR swapchain, u32 fps) {
     timespec now_ts{};
     clock_gettime(CLOCK_MONOTONIC, &now_ts);
     const u64 now = u64(now_ts.tv_sec) * 1'000'000'000ull + u64(now_ts.tv_nsec);
+    // B4S PRESENT (b4s_pacing.h): B4S_LOW_LATENCY / B4S_PACE_VSYNC: no hold. The cap already releases each
+    // frame at its time; this rhythm of its own held frames past it and kept frames queued (an 8 Elite showed
+    // them 68 ms after their present returned). The presentID still brings the display times back.
+    if (B4sPacing::NoDisplayHold()) {
+        pace_target_ns = 0;
+        return now;
+    }
     const u64 period = 1'000'000'000ull / fps;
     // The next slot is one period after the last. A frame late by less than half a period keeps
     // the rhythm (shown at once); one later than that starts a new rhythm from now.
@@ -149,6 +158,7 @@ void NoteDisplayTiming(vk::Device device, vk::SwapchainKHR swapchain, u32 presen
         }
         last_shown_ns = t.actualPresentTime;
         const auto& [id, returned] = present_returns[t.presentID % present_returns.size()];
+        bbgpu_pace_note_shown(t.actualPresentTime, id == t.presentID ? returned : 0); // B4S PRESENT
         if (id == t.presentID && returned) {
             if (t.actualPresentTime <= returned) {
                 s.shown_before_return.fetch_add(1, relaxed);
@@ -190,6 +200,9 @@ Swapchain::Swapchain(const Instance& instance_, const Frontend::WindowSDL& windo
 
 Swapchain::~Swapchain() {
     Destroy();
+#ifdef B4S_ANDROID
+    B4sFramegen::Shutdown(); // B4S FRAMEGEN: its context and images on this device (idle after Destroy)
+#endif
     if (surface) {
         instance.GetInstance().destroySurfaceKHR(surface);
     }
@@ -363,6 +376,19 @@ void Swapchain::Create(u32 width_, u32 height_) {
     SetupImages();
     RefreshSemaphores();
 #ifdef B4S_ANDROID
+    // B4S FRAMEGEN: the new swapchain's images (a new size rebuilds its context, off this thread).
+    if (B4sFramegen::Wanted()) {
+        std::vector<VkImage> raw;
+        for (const vk::Image image : images) {
+            raw.push_back(static_cast<VkImage>(image));
+        }
+        B4sFramegen::OnSwapchain(
+            {VULKAN_HPP_DEFAULT_DISPATCHER.vkGetInstanceProcAddr, static_cast<VkInstance>(instance.GetInstance()),
+             static_cast<VkPhysicalDevice>(instance.GetPhysicalDevice()), static_cast<VkDevice>(instance.GetDevice()),
+             static_cast<VkQueue>(instance.GetPresentQueue()), instance.GetPresentQueueFamilyIndex()},
+            {static_cast<VkSwapchainKHR>(swapchain), raw.data(), image_count,
+             static_cast<VkFormat>(format.format), static_cast<VkExtent2D>(extent), g_b4s_display_timing});
+    }
     if (BbStats::enabled) {
         Scheduler::submit_stats.recreates.fetch_add(1, std::memory_order_relaxed);
         AddNs(Scheduler::submit_stats.recreate_ns, create_start);
@@ -477,7 +503,20 @@ bool Swapchain::Present(u64 present_id) {
         .pPresentIds = &present_id,
     };
     const void* present_next = present_id && instance.IsPresentIdEnabled() ? &present_ids : nullptr;
+    vk::Semaphore wait_semaphore = present_ready[image_index];
 #ifdef B4S_ANDROID
+    // B4S FRAMEGEN (b4s_framegen.h, B4S_FRAMEGEN=1): the frames generated between the last real frame and this
+    // one are presented first (FIFO, one refresh or more each); this one then waits for frame generation's copy
+    // of it. Not with the engine's own FSR 3 frame generation (basara.ini framegen).
+    B4sFramegen::RealPresent fg_real{};
+    const bool framegen =
+        B4sFramegen::Wanted() &&
+        BbSettings::Get().framegen.load(std::memory_order_relaxed) == BbSettings::FrameGenOff &&
+        B4sFramegen::BeforePresent(image_index, static_cast<VkSemaphore>(present_ready[image_index]),
+                                   bbgpu_frame_cap(), &fg_real);
+    if (framegen) {
+        wait_semaphore = vk::Semaphore{fg_real.wait};
+    }
     // B4S: frame pacing. With a frame cap (B4S_FRAME_CAP, the app's 30 fps option, or the thermal
     // governor) each present carries the earliest time to show it, one period after the last, so
     // the compositor shows frames at an even rhythm instead of on whichever vsync the GPU finished
@@ -492,7 +531,17 @@ bool Swapchain::Present(u64 present_id) {
         const char* env = std::getenv("B4S_PACE");
         return !env || env[0] != '0';
     }();
-    if (pace && g_b4s_display_timing) {
+    if (framegen) {
+        // B4S FRAMEGEN: FIFO with the automatic timestamp (desiredPresentTime 0: Android sets none); the
+        // presentID only, for its queue-depth check.
+        if (fg_real.present_id) {
+            present_time.desiredPresentTime = fg_real.desired_ns;
+            present_time.presentID = fg_real.present_id;
+            present_next = &present_times;
+        }
+    } else if (pace && g_b4s_display_timing && !B4sFramegen::Wanted()) {
+        // (Not while frame generation may run: an explicit time stays on Android's window and its queued
+        // generated frames would then be dropped for the real ones behind them.)
         present_time.desiredPresentTime =
             PacedPresentTime(instance.GetDevice(), swapchain, bbgpu_frame_cap());
         if (present_time.desiredPresentTime) {
@@ -504,7 +553,7 @@ bool Swapchain::Present(u64 present_id) {
     const vk::PresentInfoKHR present_info = {
         .pNext = present_next,
         .waitSemaphoreCount = 1,
-        .pWaitSemaphores = &present_ready[image_index],
+        .pWaitSemaphores = &wait_semaphore,
         .swapchainCount = 1,
         .pSwapchains = &swapchain,
         .pImageIndices = &image_index,
@@ -550,7 +599,9 @@ bool Swapchain::Present(u64 present_id) {
             result = vk::Result::eSuccess;
         }
     }
-    if (BbStats::enabled && present_time.desiredPresentTime && result == vk::Result::eSuccess) {
+    // B4S PRESENT: also for the Latency/Pacing lines (BB_FRAME_STATS, B4S_LOW_LATENCY, B4S_PACE_VSYNC).
+    if ((BbStats::enabled || B4sPacing::LatencyStats()) && present_time.desiredPresentTime &&
+        result == vk::Result::eSuccess) {
         NoteDisplayTiming(instance.GetDevice(), swapchain, present_time.presentID);
     }
 #endif
@@ -680,11 +731,28 @@ void Swapchain::FindPresentMode() {
         return;
     }
 
+#ifdef B4S_ANDROID
+    // B4S FRAMEGEN: generated frames are queued together with their real frame, each with its own time; FIFO
+    // keeps them all (MAILBOX would let the real frame replace the generated one before it is shown, and an
+    // unlocked limit's IMMEDIATE the same). B4S_PRESENT_MODE and the fps limit do not apply while it is on.
+    if (B4sFramegen::Wanted()) {
+        present_mode = vk::PresentModeKHR::eFifo;
+        std::fprintf(stderr, "[VULKAN] Frame generation (B4S_FRAMEGEN=1): Present Mode FIFO.\n");
+        return;
+    }
+#endif
     // B4S: B4S_PRESENT_MODE=mailbox|fifo_relaxed|immediate|fifo picks the mode outright when the
     // surface offers it (the app's env.txt). FIFO at the 60 fps limit rounds every frame up to a
     // whole vsync: on the Poco X6 a battle frame that renders at ~28 fps headless showed at a flat
     // 20.9 (3 vsyncs). MAILBOX or FIFO_RELAXED present it when ready; the frame limit still paces.
-    if (const char* want = std::getenv("B4S_PRESENT_MODE"); want && *want) {
+#ifdef B4S_ANDROID
+    // B4S PRESENT: B4S_LOW_LATENCY=1 asks for MAILBOX (else FIFO_RELAXED) when B4S_PRESENT_MODE does not say.
+    const char* const want_mode = B4sPacing::PresentModeRequest(has_mode(vk::PresentModeKHR::eMailbox),
+                                                                has_mode(vk::PresentModeKHR::eFifoRelaxed));
+#else
+    const char* const want_mode = std::getenv("B4S_PRESENT_MODE");
+#endif
+    if (const char* want = want_mode; want && *want) {
         const std::string w{want};
         const vk::PresentModeKHR m = w == "mailbox"        ? vk::PresentModeKHR::eMailbox
                                      : w == "fifo_relaxed" ? vk::PresentModeKHR::eFifoRelaxed
@@ -767,7 +835,15 @@ void Swapchain::SetSurfaceProperties() {
     // Select number of images in swap chain, we prefer one buffer in the background to work on
     // Engine: frame generation presents two images per game frame: one more to work on.
     const bool framegen = BbSettings::Get().framegen.load() != BbSettings::FrameGenOff;
+#ifdef B4S_ANDROID
+    // B4S PRESENT: B4S_LOW_LATENCY=1: the surface's minimum, no image to queue a frame ahead in.
+    image_count = capabilities.minImageCount + (framegen ? 2 : B4sPacing::ExtraSwapchainImages());
+#else
     image_count = capabilities.minImageCount + (framegen ? 2 : 1);
+#endif
+#ifdef B4S_ANDROID
+    image_count += B4sFramegen::ExtraImages(); // B4S FRAMEGEN: one per generated frame queued with a real one
+#endif
     if (capabilities.maxImageCount > 0) {
         image_count = std::min(image_count, capabilities.maxImageCount);
     }
@@ -804,6 +880,9 @@ void Swapchain::Destroy() {
         LOG_WARNING(Render_Vulkan, "Failed to wait for device to become idle: {}",
                     vk::to_string(wait_result));
     }
+#ifdef B4S_ANDROID
+    B4sFramegen::OnSwapchainDestroyed(); // B4S FRAMEGEN: its semaphores for these images
+#endif
 
     for (auto& image_view : images_view) {
         device.destroyImageView(image_view);

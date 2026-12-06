@@ -104,6 +104,38 @@ foreach(BPP IN ITEMS 8 16 32 64 96 128)
   add_host_shader(tiling.comp tiling_micro_${BPP}_comp BITS_PER_PIXEL=${BPP} IS_MACRO_TILED=0)
   add_host_shader(tiling.comp tiling_macro_${BPP}_comp BITS_PER_PIXEL=${BPP} IS_MACRO_TILED=1)
 endforeach()
+# B4S, 2026-12-06: Snapdragon GSR 1 (B4S_UPSCALE=gsr, host_passes/gsr_pass.cpp), made from the upstream shader
+# that tools/deps/fetch_deps.sh deps fetches (compat/sgsr_vulkan.cmake). Without it the pass is left out and
+# B4S_UPSCALE=gsr says so in the log.
+set(B4S_SGSR_UPSTREAM ${B4S_DEPS}/snapdragon-gsr/sgsr/v1/include/glsl/sgsr1_shader_mobile_edge_direction.frag)
+if(EXISTS ${B4S_SGSR_UPSTREAM})
+  set(B4S_SGSR_GLSL ${SHADER_DIR}/sgsr1_vulkan.frag)
+  add_custom_command(OUTPUT ${B4S_SGSR_GLSL}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${SHADER_DIR}
+    COMMAND ${CMAKE_COMMAND} -DINPUT=${B4S_SGSR_UPSTREAM} -DOUTPUT=${B4S_SGSR_GLSL}
+            -P ${BBGPU_DIR}/compat/sgsr_vulkan.cmake
+    DEPENDS ${B4S_SGSR_UPSTREAM} ${BBGPU_DIR}/compat/sgsr_vulkan.cmake VERBATIM)
+  foreach(VARIANT IN ITEMS sgsr1_edge_frag sgsr1_frag)
+    set(OUT ${SHADER_DIR}/${VARIANT}.h)
+    string(TOUPPER ${VARIANT} SYMBOL)
+    set(EDGE "")
+    if(VARIANT STREQUAL "sgsr1_edge_frag")
+      set(EDGE -DUseEdgeDirection)
+    endif()
+    add_custom_command(OUTPUT ${OUT}
+      COMMAND ${B4S_GLSLC} --target-env=vulkan1.3 -mfmt=c -o ${OUT}.inc -DUseUniformBlock ${EDGE} ${B4S_SGSR_GLSL}
+      COMMAND ${CMAKE_COMMAND} -DINPUT=${OUT}.inc -DOUTPUT=${OUT} -DSYMBOL=${SYMBOL}
+              -P ${BBGPU_DIR}/compat/wrap_spirv_header.cmake
+      DEPENDS ${B4S_SGSR_GLSL} ${BBGPU_DIR}/compat/wrap_spirv_header.cmake VERBATIM)
+    list(APPEND SHADER_HEADERS ${OUT})
+  endforeach()
+  add_host_shader(sgsr1.vert sgsr1_vert)
+  set(B4S_HAVE_SGSR ON)
+else()
+  message(WARNING "${B4S_SGSR_UPSTREAM} is missing (bash tools/deps/fetch_deps.sh deps): "
+                  "the Snapdragon GSR present pass (B4S_UPSCALE=gsr) is left out of this build")
+  set(B4S_HAVE_SGSR OFF)
+endif()
 add_custom_target(b4s_host_shaders DEPENDS ${SHADER_HEADERS})
 
 # ---- the renderer library ----
@@ -138,6 +170,9 @@ target_include_directories(bbgpu PRIVATE
   ${BBGPU_DIR}/third_party/imgui ${BBGPU_DIR}/third_party/imgui/backends)
 target_compile_definitions(bbgpu PRIVATE BOOST_ASIO_STANDALONE NDEBUG IMGUI_IMPL_VULKAN_NO_PROTOTYPES
   BB_FONT_PATH="${BBGPU_DIR}/third_party/fonts/DejaVuSans.ttf" B4S_ANDROID=1)
+if(B4S_HAVE_SGSR)
+  target_compile_definitions(bbgpu PRIVATE B4S_HAVE_SGSR=1) # host_passes/gsr_pass.cpp
+endif()
 target_compile_options(bbgpu PRIVATE
   "$<$<COMPILE_LANGUAGE:CXX>:-include${BBGPU_DIR}/compat/b4s_gpu_compat.h>"
   "$<$<COMPILE_LANGUAGE:CXX>:-include${B4S_ROOT}/patches/fex/compat/atomic_ref_compat.h>"
