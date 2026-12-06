@@ -7,10 +7,17 @@
 # stage: the stripped libmain.so and libadrenotools' hook libraries go to build\app-native\jniLibs
 # (they must sit in the app's nativeLibraryDir: app/build.gradle keeps useLegacyPackaging), and the
 # bundled Turnip (third_party\drivers\vauzi-710-v4.6, Mesa, MIT) to build\app-native\assets\gpu_driver.
+# The librecomp.so of -Recomp (default build\librecomp\librecomp.so, from tools\deps\fetch_deps.sh recomp) is
+# staged too when it exists; without it the APK runs all of the game's code under FEX.
 # apk: gradle (offline, AGP 8.13.1 / Gradle 9.1 as the sibling ports), signed with the debug key unless
-# -Signing names a properties file (b4s.keystore, b4s.keystorePassword, b4s.keyAlias).
+# -Signing names a properties file (b4s.keystore, b4s.keystorePassword, b4s.keyAlias). -Online lets
+# Gradle download what it lacks (the first build on a new PC).
 # Output: build\apk\b4s-<version>-android-arm64.apk
 #
+# Tools: the defaults are the owner's paths; elsewhere pass -Ndk, -Cmake, -Ninja, -JavaHome, -Gradle, or put
+# cmake, ninja and gradle on PATH (JAVA_HOME from the environment). The sources outside the repository
+# (krixsan's PC port, SDL 3.4.4, libadrenotools) come from third_party\ext when it exists
+# (tools\deps\fetch_deps.sh; -Ext another folder), else from the CMake defaults (the owner's sibling trees).
 # This PC is short on RAM: keep -Jobs at 2 (each renderer object takes up to ~1 GB to compile).
 param(
     [ValidateSet('configure', 'build', 'stage', 'apk', 'all')][string]$Mode = 'all',
@@ -19,26 +26,51 @@ param(
     [int]$Code = 1,
     [string]$Signing = '',
     [string]$Ndk = 'E:\Installers\andr_1\ndk\28.2.13676358',
-    [string]$Driver = ''
+    [string]$Driver = '',
+    [string]$Recomp = '',
+    [string]$Ext = '',
+    [string]$Cmake = '',
+    [string]$Ninja = '',
+    [string]$JavaHome = '',
+    [string]$Gradle = '',
+    [switch]$Online
 )
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 $u3 = 'F:\basara_work\U3Wii-Android\third_party'
-$cmake = Join-Path $u3 'cmake\bin\cmake.exe'
-$ninja = Join-Path $u3 'ninja\ninja.exe'
+# A tool: the given path, else the owner's, else the one on PATH (looked up before PATH is narrowed below).
+function Tool([string]$given, [string]$owner, [string]$name) {
+    if ($given) { return $given }
+    if (Test-Path $owner) { return $owner }
+    $c = Get-Command $name -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($c) { return $c.Source }
+    return ''
+}
+$cmake = Tool $Cmake (Join-Path $u3 'cmake\bin\cmake.exe') 'cmake'
+$ninja = Tool $Ninja (Join-Path $u3 'ninja\ninja.exe') 'ninja'
+$gradle = Tool $Gradle (Join-Path $env:USERPROFILE '.gradle\wrapper\dists\gradle-9.1.0-all\7wzd0jkjit61aq2p43wpjgij9\gradle-9.1.0\bin\gradle.bat') 'gradle'
+$extDir = if ($Ext) { $Ext } elseif (Test-Path (Join-Path $root 'third_party\ext')) { Join-Path $root 'third_party\ext' } else { '' }
 $bd = Join-Path $root 'build\app-android'
 $native = Join-Path $root 'build\app-native'
 $logs = Join-Path $root 'build\app-logs'
 function P([string]$p) { [IO.Path]::GetFullPath($p).Replace('\', '/') }
 New-Item -ItemType Directory -Force $logs | Out-Null
-$env:PATH = "$(Split-Path $cmake);$(Split-Path $ninja);$env:SystemRoot\System32;$env:SystemRoot"
+$toolDirs = @($cmake, $ninja) | Where-Object { $_ } | ForEach-Object { Split-Path $_ }
+$env:PATH = (@($toolDirs) + "$env:SystemRoot\System32", $env:SystemRoot) -join ';'
 
 function Configure {
-    if (-not (Test-Path (Join-Path $Ndk 'build\cmake\android.toolchain.cmake'))) { throw "NDK not found: $Ndk" }
+    if (-not (Test-Path (Join-Path $Ndk 'build\cmake\android.toolchain.cmake'))) { throw "NDK not found: $Ndk (-Ndk)" }
+    if (-not $cmake -or -not $ninja) { throw 'cmake or ninja not found (-Cmake, -Ninja, or put them on PATH)' }
     $a = @('-S', (P (Join-Path $root 'runtime')), '-B', (P $bd), '-G', 'Ninja', "-DCMAKE_MAKE_PROGRAM=$(P $ninja)",
         "-DCMAKE_TOOLCHAIN_FILE=$(P (Join-Path $Ndk 'build\cmake\android.toolchain.cmake'))",
         '-DANDROID_ABI=arm64-v8a', '-DANDROID_PLATFORM=android-30', '-DANDROID_STL=c++_static',
         '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_POSITION_INDEPENDENT_CODE=ON', '-DB4S_APP=ON')
+    if ($extDir) {
+        $a += "-DPCPORT_REPO=$(P (Join-Path $extDir 'Basara-4-Sumeragi-Native-PC'))",
+            "-DSDL3_INCLUDE=$(P (Join-Path $extDir 'SDL\include'))", "-DSDL3_SOURCE=$(P (Join-Path $extDir 'SDL'))",
+            "-DADRENOTOOLS_SOURCE=$(P (Join-Path $extDir 'libadrenotools'))"
+        "sources outside the repository from $extDir"
+    }
     $ErrorActionPreference = 'Continue'
     & $cmake @a 2>&1 | ForEach-Object { "$_" } | Out-File (Join-Path $logs 'configure.log') -Encoding utf8
     $rc = $LASTEXITCODE
@@ -52,6 +84,7 @@ function Build {
     $freeMb = [int]($os.FreePhysicalMemory / 1KB)
     "free memory: $freeMb MB, jobs $Jobs"
     if ($freeMb -lt 1200 -and $Jobs -gt 1) { "low memory: building with 1 job"; $script:Jobs = 1 }
+    if (-not $cmake) { throw 'cmake not found (-Cmake, or put it on PATH)' }
     $ErrorActionPreference = 'Continue'
     & $cmake --build $bd --target b4s_main main_hook file_redirect_hook gsl_alloc_hook hook_impl --parallel $Jobs 2>&1 |
         ForEach-Object { "$_" } | Out-File (Join-Path $logs 'build.log') -Encoding utf8
@@ -74,6 +107,12 @@ function Stage {
         & $strip --strip-unneeded -o (Join-Path $libDir $h) $src.FullName
         "hook $h"
     }
+    # The recompiled game code (release recomp-all6c; already stripped).
+    $rc = if ($Recomp) { $Recomp } else { Join-Path $root 'build\librecomp\librecomp.so' }
+    if (Test-Path $rc) {
+        Copy-Item $rc (Join-Path $libDir 'librecomp.so')
+        "bundled librecomp.so ($([int]((Get-Item $rc).Length / 1MB)) MB)"
+    } else { "no librecomp.so ($rc missing): the game's code runs under FEX only" }
     # The Turnip build the Poco X6 runs (Adreno 710, docs/devices/poco-x6-turnip-test.md); the app copies it
     # to its private files (adrenotools can only dlopen from there). -Driver picks another .so.
     $drv = if ($Driver) { $Driver } else { Join-Path $root 'third_party\drivers\vauzi-710-v4.6\libvulkan_freedreno.so' }
@@ -87,11 +126,13 @@ function Stage {
 }
 
 function Apk {
-    $env:JAVA_HOME = 'E:\Installers\andr\jbr'
-    $gradle = Join-Path $env:USERPROFILE '.gradle\wrapper\dists\gradle-9.1.0-all\7wzd0jkjit61aq2p43wpjgij9\gradle-9.1.0\bin\gradle.bat'
-    if (-not (Test-Path $gradle)) { throw "Gradle 9.1 not found: $gradle" }
+    if ($JavaHome) { $env:JAVA_HOME = $JavaHome }
+    elseif (Test-Path 'E:\Installers\andr\jbr') { $env:JAVA_HOME = 'E:\Installers\andr\jbr' }
+    elseif (-not $env:JAVA_HOME) { throw 'no JDK: pass -JavaHome (JDK 17 or newer) or set JAVA_HOME' }
+    if (-not $gradle) { throw 'Gradle 9.1 not found (-Gradle <gradle.bat>, or gradle on PATH)' }
     $t = Get-Date
-    $gargs = @('--offline', 'assembleRelease', "-Pb4sVersionCode=$Code", "-Pb4sVersionName=$Version")
+    $gargs = @('assembleRelease', "-Pb4sVersionCode=$Code", "-Pb4sVersionName=$Version")
+    if (-not $Online) { $gargs = @('--offline') + $gargs }
     if ($Signing) { $gargs += "-Pb4sSigning=$(P $Signing)" }
     Push-Location (Join-Path $root 'app')
     $ErrorActionPreference = 'Continue'

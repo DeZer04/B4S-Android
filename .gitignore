@@ -14,6 +14,8 @@ __pycache__/
 .gradle/
 local.properties
 
-# Upstream trees kept outside this repo (FEX has its own git; deps are release snapshots)
+# Upstream trees kept outside this repo (FEX has its own git; deps are release snapshots); all of them, and
+# the PC port, SDL and libadrenotools in third_party/ext, come from tools/deps/fetch_deps.sh
 third_party/FEX/
 third_party/deps/
+third_party/ext/

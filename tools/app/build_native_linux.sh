@@ -6,21 +6,32 @@
 #
 #   WS=~/ag/b4s-ps4 JOBS=8 NDK=~/android-ndk-r28c bash tools/app/build_native_linux.sh
 #
-# Expected under $WS/src (a copy of the Windows tree's sources, no build outputs):
+# Expected under $WS/src (a copy of the Windows tree's sources, no build outputs; tools/remote/README.md):
 #   B4S-Android/{runtime,patches,third_party/FEX,third_party/deps}
 #   pcport/third_party/LibAtrac9            (from krixsan's Basara-4-Sumeragi-Native-PC)
 #   u3wii/third_party/deps/SDL, u3wii/third_party/src/libadrenotools   (from U3Wii-Android)
+# Or straight from a clone after tools/deps/fetch_deps.sh (WS then only holds build/ and out/):
+#   WS=~/b4s-ws B4S=$PWD EXT=$PWD/third_party/ext bash tools/app/build_native_linux.sh
+# (B4S: the repository; EXT: fetch_deps.sh's third_party/ext; PCPORT, SDL, ADRENOTOOLS: each tree on its own.)
 # FEXCore is built first, with tools/fex/build_fexcore.sh's options (its patches are already in the copied
-# FEX tree), plus -std=gnu++20 ahead of the forced include: CMake 3.28's compiler check compiles with
-# CMAKE_CXX_FLAGS in the default C++17, where atomic_ref_compat.h's memory_order:: names do not exist
-# (the Windows CMake 4.3 leaves them out of that check; FEX's own targets are C++20 either way).
+# FEX tree, or applied by fetch_deps.sh), including -std=gnu++20 ahead of the forced include: CMake's compiler
+# check compiles with CMAKE_CXX_FLAGS in the default C++17, where atomic_ref_compat.h's memory_order:: names do
+# not exist (FEX's own targets are C++20 either way).
 # Outputs: $WS/build/{fex-android,app-android} and the stripped .so files in $WS/out.
 set -euo pipefail
 WS=${WS:?workspace}
 JOBS=${JOBS:-8}
 NDK=${NDK:-$HOME/android-ndk-r28c}
 SRC=$WS/src
-B=$SRC/B4S-Android
+B=${B4S:-$SRC/B4S-Android}
+if [ -n "${EXT:-}" ]; then
+  PCPORT=${PCPORT:-$EXT/Basara-4-Sumeragi-Native-PC}
+  SDL=${SDL:-$EXT/SDL}
+  ADRENOTOOLS=${ADRENOTOOLS:-$EXT/libadrenotools}
+fi
+PCPORT=${PCPORT:-$SRC/pcport}
+SDL=${SDL:-$SRC/u3wii/third_party/deps/SDL}
+ADRENOTOOLS=${ADRENOTOOLS:-$SRC/u3wii/third_party/src/libadrenotools}
 FEX=$B/third_party/FEX
 FEX_OUT=$WS/build/fex-android
 APP_OUT=$WS/build/app-android
@@ -29,6 +40,7 @@ TOOLCHAIN=$NDK/build/cmake/android.toolchain.cmake
 LAUNCHER=()
 command -v ccache >/dev/null && LAUNCHER=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
 start=$(date +%s)
+mkdir -p "$WS/build" # the logs below go there before cmake creates anything
 
 echo "== FEXCore ($FEX_OUT)"
 # B4S, 2026-12-01: FEXCore's own C++ for ARMv8.2 like the runtime (runtime/CMakeLists.txt): LSE atomics
@@ -65,10 +77,10 @@ if [ ! -f "$APP_OUT/build.ninja" ]; then
     -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" \
     -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-30 -DANDROID_STL=c++_static \
     -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DB4S_APP=ON \
-    -DPCPORT_REPO="$SRC/pcport" \
-    -DSDL3_INCLUDE="$SRC/u3wii/third_party/deps/SDL/include" \
-    -DSDL3_SOURCE="$SRC/u3wii/third_party/deps/SDL" \
-    -DADRENOTOOLS_SOURCE="$SRC/u3wii/third_party/src/libadrenotools" \
+    -DPCPORT_REPO="$PCPORT" \
+    -DSDL3_INCLUDE="$SDL/include" \
+    -DSDL3_SOURCE="$SDL" \
+    -DADRENOTOOLS_SOURCE="$ADRENOTOOLS" \
     -DFEX_BUILD="$FEX_OUT" \
     "${LAUNCHER[@]}" > "$WS/build/app-configure.log" 2>&1 || { tail -40 "$WS/build/app-configure.log"; exit 1; }
 fi
