@@ -214,7 +214,7 @@ output bit for bit:**
   registry locks and the voice walk a few % more. ATRAC9 decoding and the game's effects stay.
 - **Feeders:** about −1 point of a core and ~350 fewer wakes a second.
 - **Not done:** ATRAC9 decoding (LibAtrac9 is upstream code, read-only here). Its per-decoder rebuild of the global
-  tables is a candidate for a later round with a vendored copy.
+  tables is a candidate for a later round with a vendored copy. (2026-12-07: done without touching LibAtrac9, §10.)
 
 ## 6. Expected effect of the budget (inferred)
 
@@ -406,3 +406,102 @@ failed`, 16 checks each. `tools/bench/game_speed_test.sh` now links `cpu_cores.c
 restored and the added ones removed). libmain md5 `8af63c28852e45a6065d1a645d064d23`, sha256
 `91a883a1df8eb4302de461546b2c3e87398f9ce812acd75e239e911bf20f38fd`, 0 warnings. It is copied to
 `build/coreclass/libmain.so` and is in the dev28 APK.
+
+## 10. Cutscene sound on throttled phones, ATRAC9 decoder setup (2026-12-07, agent AUDIOFIX, offline)
+
+**Report:** a tester's Redmi Note 13 Pro 5G (Snapdragon 7s Gen 2, the X6's SoC, big cores throttled to 1.19 GHz)
+plays the cutscenes with crackling, broken-up sound ("brebet"). The cutscenes are `nativePS4/movie/evm*_50.mp4`:
+H.264 High 1920x1080 at 29.97 fps and AAC LC 5.1 at 48 kHz, ~10.8 Mbit/s (ffprobe on evm009_50 and evm101_50). No
+log from that phone yet.
+
+**The movie's sound path (defaults: `B4S_NGS2=graph`, so `B4S_MOVIE_SOUND=off`):** MediaCodec on the `AvDecoder`
+host thread → the host audio queue → the game's 16 audio buffers (`PromoteAudio`) → `sceAvPlayerGetAudioData` on
+the game's `uMovie soundDecodeThread` → the game's PCM16 streaming voice in the Ngs2 graph → `AudioOutThread`'s
+render → `sceAudioOutOutput` → the port ring (50 ms prefill) → the feeder → SDL/AAudio.
+
+**Causes found (code reading, most likely first):**
+1. **The sound was decoded only as fast as the game took pictures.** `avplayer_android.cpp` feeds both decoders
+   from one extractor in file order, and a sample waited until its decoder had an input buffer free. The event
+   movies interleave 10 pictures (333 ms) with 16 AAC frames (341 ms). The video decoder's input is full whenever
+   the decoded pictures wait for the game (16 host + 8 game frames), and uMovie takes one picture per game update
+   (phone-test-plan §7f: the menu background ran at the menu's ~15 fps, lag growing 1.6 → 2.8 s). Below 29.97
+   updates a second the demuxer stood on the next video sample and the sound behind it came at the game's update
+   rate. The game's movie voice plays in real time, and a PCM streaming voice with nothing queued writes silence
+   (`ngs2_run_sampler`), so once the ~1 s lead was used up the sound ran dry again and again. The PC port's FFmpeg
+   demuxer never waits on one stream for the other (phone-test-plan §7a).
+   **Fix (default on):** while the video decoder's input is full and less than ~1 s (48 chunks) of decoded sound
+   waits on the host, video samples are read into host memory and fed to the video decoder in order as it takes
+   input. `B4S_AVPLAYER_HOLD_MB=<MB>` caps it (default 32, ~24 s of picture lag at 10.8 Mbit/s; `0` = the old
+   way). The pictures are the same samples in the same order. The picture still lags on a slow phone (unchanged);
+   the sound no longer waits for it.
+2. **A long stall of the game's sound thread lost the AudioOut cushion for good.** `output_port` restarted the
+   cadence at "now" when a call came more than 8 periods (42.7 ms) late, so the frames the device played meanwhile
+   were never rendered back. The ring stayed that much under its prefill, and the next small delay ran it dry. An
+   underrun plays a fade, silence and a new 50 ms prefill. On a throttled phone that stalls often, that is
+   crackling across all sound, not only in cutscenes.
+   **Fix (default on):** after such a stall the cadence restarts as many whole periods in the past as the ring is
+   short of its prefill, and that many calls return at once. The game renders the cushion back, never more than
+   the prefill, so the latency does not grow. `B4S_AUDIO_REFILL=0` = the old restart. `BB_AUDIO_STATS` adds
+   `cushion refilled N (x ms)`.
+3. **`uMovie soundDecodeThread` ran at the app's nice -4**, as an equal of the movie's busiest threads (main,
+   AvDecoder, the GPU path). A late refill of the game's movie voice is a gap.
+   **Fix:** it joins the sound threads (`B4S_AUDIO_THREADS` default `AudioOutThread,sSound::Update*,uMovie sound*`,
+   nice -10 as `B4S_AUDIO_NICE`). It needs little CPU.
+4. **Found on the way (not crackle): the cutscenes lost their dialogue.** Android's AAC decoder outputs all six
+   channels of a 5.1 stream unless told otherwise, and the conversion kept front left and right only. In evm009_50
+   the centre channel (the voices) is the loudest: -25.7 dB RMS, against -33 for the fronts.
+   **Fix:** 5.1 and 7.1 are mixed down as the PC port's FFmpeg resampler does: its default matrix, scaled for 16-bit
+   output so it cannot clip, with LFE left out. The channel order comes from Android's channel masks. Stereo and mono
+   are unchanged. The `[AvPlayer] ...: audio N ch (mask 0x..)` line shows what the decoder gives.
+
+**Looked at, not changed:**
+- **`kAudioLeadMs` (200 ms gate in GetAudioData).** The 2026-12-01 stats have the game pulling 24-62 ms ahead of
+  the player's clock, under the gate. The player's clock also runs ahead of uMovie's own clock (started at Resume)
+  by the time from Start to the prefill pause.
+- **`kSoundLateMs`.** Used only with `B4S_MOVIE_SOUND=clock` (legacy).
+- **Thread placement.** On the 7s Gen 2 all four A78s count as fast, so the narrow placement (≤ 2 fast cores,
+  `AudioOutThread` on the slow ones) does not apply. HyperOS refuses affinity after the start anyway. Nice values
+  are the lever left.
+- **A deeper prefill only during movies.** It would add the same delay to the movie's sound against its picture,
+  which is already ~100 ms behind (ring + device queue). `BB_AUDIO_PREFILL_MS=100` exists as an arm if the stats
+  still show underruns.
+
+**ATRAC9 decoder setup.** LibAtrac9 lives in krixsan's clone (`$PCPORT_REPO/third_party/LibAtrac9`, built by
+`runtime/CMakeLists.txt`), not in this repository. Its `InitDecoder` rebuilds every global table (1,022 sin/cos for
+the IMDCT, the shuffle tables, the windows, every Huffman lookup, the gradient curves) for each decoder. Here a
+decoder is made per ATRAC9 voice start, per stream block, per retry of a starved stream, per waveform probe
+(`ParseWaveform*`, `CalcWaveformBlock` on the game's threads), and per AJM instance reset. The upstream clone stays
+untouched, and so do the CMake files. Instead, `b4s_atrac9_init` in `runtime_ngs2_graph.c` calls `InitDecoder` the
+first time each frame size is seen, which builds the tables. After that it does only the per-handle part, copied from
+`decinit.c` (MIT, credited there). Configs the library would refuse or read out of bounds still go to the library.
+`runtime_ajm.c` uses it too. `B4S_AT9_INIT=full` = the library every time. This also ends the rewriting of tables
+other threads are decoding with.
+
+**Tests (local WSL Ubuntu 24.04, clang 18, x86-64; rn4qsla was offline):**
+- `tools/bench/atrac9_init_test.sh` (new):
+  - `SAME: 33792 configs (8448 set up without InitDecoder, 25344 refused by both), handle bytes equal`.
+  - `SAME: global tables as first built 6d3d77b2468b9f41, after 33792 rebuilds 6d3d77b2468b9f41`.
+  - Decoder setup, calloc and free included: **25.4 µs → 1.34 µs**.
+- `tools/bench/ngs2_lean_test.sh`: `SAME: the lean render is bit-exact (2b71259cdf5049c6)`, the same hash as in §5.
+  64.1 → 36.3 µs per render (−43 %).
+- AvPlayer has no host test (NDK MediaCodec). It compiles cleanly with the app's flags.
+
+**Phone checks (env.txt):**
+```
+BB_AUDIO_STATS=1               # per port every 5 s: underruns, queue below a device pull, cushion refilled
+BB_AVPLAYER_STATS=1            # per second in a movie: audio queued host/game, "game's sound polls empty",
+                               # "video held N samples", codec input full, picture lag (drift)
+B4S_NGS2_STATS=1               # every 10 s: render ms/s, ATRAC9 decode ms/s, "ATRAC9 decoders set up N/s
+                               # (M/s by InitDecoder)" (M stays ~0 after the first seconds; B4S_AT9_INIT=full: M = N)
+```
+- Arms on a throttled X6 (play a cutscene, e.g. the first story stage's, warm phone):
+  - default;
+  - `B4S_AVPLAYER_HOLD_MB=0` (cause 1 back);
+  - `B4S_AUDIO_REFILL=0` (cause 2 back);
+  - `B4S_AUDIO_THREADS=AudioOutThread,sSound::Update*` (cause 3 back);
+  - `B4S_AT9_INIT=full`.
+- **Cause 1 confirmed** if, with HOLD_MB=0, `game's sound polls empty` climbs and `audio ... queued host 0 game 0`
+  shows while `codec input full: video` is high and the drift grows. With the default, `video held` should be
+  non-zero there and the empty polls near 0.
+- **Cause 2:** `underruns` and `cushion refilled` per 5 s, and `buffers/5s` against `expected`.
+- `B4S_AUDIO_LEAN=1` belongs in this A/B too (§5): it cuts the render that stalls.

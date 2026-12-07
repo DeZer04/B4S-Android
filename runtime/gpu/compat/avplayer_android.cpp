@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
@@ -93,6 +94,26 @@ u32 HostVideoFrames() {
 }
 constexpr size_t kHostAudioChunks = 192; // ~4 s of AAC frames; full: the oldest goes (never waits)
 
+// B4S, 2026-12-07: the movie's sound no longer waits for the game to take pictures. One extractor feeds both
+// decoders in file order (the event movies interleave ~10 pictures, 333 ms, with 16 AAC frames, 341 ms), and a
+// sample waited until its decoder had an input buffer free. The video decoder's input fills whenever the decoded
+// pictures wait for the game (16 host + 8 game frames), and uMovie takes one picture per game update: below the
+// movie's 29.97 updates a second (a throttled phone in a cutscene) the pictures fall behind, the demuxer stood on the
+// next video sample, and the sound behind it was decoded only as fast as the game took pictures. The game's movie
+// voice plays in real time, so once the ~1 s ahead was used up it ran dry again and again: crackling, choppy sound.
+// Now, while the video decoder's input is full and less than kHoldAudioChunks (~1 s) of decoded sound waits on the
+// host, video samples are read into host memory (up to B4S_AVPLAYER_HOLD_MB, default 32 MB, ~24 s of a 10.8 Mbit/s
+// event movie; 0: the old way) and fed to the video decoder in order as it takes input, so the demuxer reaches the
+// sound behind them. The pictures are unchanged (same samples, same order); BB_AVPLAYER_STATS shows "video held".
+constexpr size_t kHoldAudioChunks = 48;
+size_t HoldBytes() {
+    static const size_t bytes = [] {
+        const char* env = std::getenv("B4S_AVPLAYER_HOLD_MB");
+        return size_t(env ? std::clamp(std::atoi(env), 0, 256) : 32) << 20;
+    }();
+    return bytes;
+}
+
 // B4S, 2026-12-01: who plays the movie's sound (B4S_MOVIE_SOUND):
 //   clock (default): the decoder thread hands each decoded chunk to the runtime's movie audio when
 //     the playback clock reaches it. op_01's sound thread (uMovie soundDecodeThread) takes 84 chunks
@@ -156,6 +177,8 @@ bool StatsOn() {
 struct Stats {
     std::atomic<u32> decoded{0}, delivered{0}, dropped{0}, late{0}, audio_chunks{0}, audio_delivered{0};
     std::atomic<u32> sound_played{0}, sound_skipped{0}, audio_overflow{0};
+    std::atomic<u32> audio_empty{0}, audio_early{0}; // B4S: GetAudioData calls that found nothing / only later sound
+    std::atomic<u32> held{0}, held_max{0};          // B4S: video samples held on the host (HoldBytes)
     std::atomic<u32> polls{0}, poll_bursts{0}, polls_early{0}, polls_empty{0};
     std::atomic<u64> last_poll_ns{0}, poll_gap_max_ns{0};
     std::atomic<s32> poll_tid{0};
@@ -258,6 +281,13 @@ public:
     std::deque<HostFrame> host_video_ready;
     std::deque<HostAudio> host_audio;
     std::deque<HostAudio> host_sound; // MovieSound::Clock: decoded, not yet played (decoder thread only)
+    // B4S: video samples read ahead of the video decoder's input (HoldBytes; decoder thread only).
+    struct HeldSample {
+        std::vector<u8> data;
+        u64 time_us;
+    };
+    std::deque<HeldSample> held_video;
+    size_t held_bytes = 0;
     Stats stats;
     u64 stats_window_ns = 0, last_video_out_ns = 0;
 
@@ -338,7 +368,63 @@ public:
     void PromoteAudio();
     void PlaySound();
     void ReportStats(bool force);
+    bool HoldVideoSample(bool sound_running);
+    bool FeedHeldVideo(AMediaCodec* vcodec);
 };
+
+// B4S (HoldBytes): the extractor's current sample, a video one whose decoder has no input buffer free, into
+// held_video, while the sound runs low; false: it stays where it is (the demuxer waits, as before).
+bool Player::HoldVideoSample(bool sound_running) {
+    if (!sound_running || !HoldBytes()) {
+        return false;
+    }
+    {
+        std::scoped_lock lock{mutex};
+        if (host_audio.size() >= kHoldAudioChunks) {
+            return false;
+        }
+    }
+    const ssize_t size = AMediaExtractor_getSampleSize(extractor);
+    if (size < 0 || held_bytes + size_t(size) > HoldBytes()) {
+        return false;
+    }
+    HeldSample sample{std::vector<u8>(size_t(size)),
+                      u64(std::max<s64>(AMediaExtractor_getSampleTime(extractor), 0))};
+    const ssize_t n = size ? AMediaExtractor_readSampleData(extractor, sample.data.data(), sample.data.size()) : 0;
+    sample.data.resize(size_t(std::max<ssize_t>(n, 0)));
+    held_bytes += sample.data.size();
+    held_video.push_back(std::move(sample));
+    AMediaExtractor_advance(extractor);
+    const u32 depth = u32(held_video.size());
+    stats.held.fetch_add(1, std::memory_order_relaxed);
+    if (depth > stats.held_max.load(std::memory_order_relaxed)) {
+        stats.held_max.store(depth, std::memory_order_relaxed);
+    }
+    return true;
+}
+
+// B4S (HoldBytes): held video samples into the video decoder, oldest first, while it has input buffers free.
+bool Player::FeedHeldVideo(AMediaCodec* vcodec) {
+    bool fed = false;
+    while (vcodec && !held_video.empty()) {
+        const ssize_t in = AMediaCodec_dequeueInputBuffer(vcodec, 0);
+        if (in < 0) {
+            break;
+        }
+        size_t capacity = 0;
+        u8* buffer = AMediaCodec_getInputBuffer(vcodec, size_t(in), &capacity);
+        const HeldSample& sample = held_video.front();
+        const size_t n = buffer ? std::min(capacity, sample.data.size()) : 0;
+        if (n) {
+            std::memcpy(buffer, sample.data.data(), n);
+        }
+        AMediaCodec_queueInputBuffer(vcodec, size_t(in), 0, n, sample.time_us, 0);
+        held_bytes -= sample.data.size();
+        held_video.pop_front();
+        fed = true;
+    }
+    return fed;
+}
 
 void Player::PromoteVideo() {
     for (;;) {
@@ -475,7 +561,8 @@ void Player::ReportStats(bool force) {
                 "(max %u) game %zu (min %u), drift %lld ms; polls %u (under 8 ms apart %u, max gap %.1f ms, "
                 "early %u, empty %u); audio chunks %u, delivered %u, queued host %zu "
                 "game %zu, lead %lld ms, overflow %u; sound played %u, skipped %u; codec input full: "
-                "video %u, audio %u\n",
+                "video %u, audio %u; game's sound polls empty %u, early %u; video held %zu samples (%zu KB, "
+                "%u this window, max %u)\n",
                 path.c_str(), static_cast<unsigned long long>(CurrentTime()), decoded,
                 stats.out_gap_max_ns.exchange(0) / 1e6, stats.read_max_ns.exchange(0) / 1e6,
                 decoded ? copy_ns / 1e6 / decoded : 0.0, stats.copy_max_ns.exchange(0) / 1e6,
@@ -488,7 +575,8 @@ void Player::ReportStats(bool force) {
                 stats.audio_delivered.exchange(0), host_a, guest_a,
                 static_cast<long long>(stats.audio_lead_ms.load()), stats.audio_overflow.exchange(0),
                 stats.sound_played.exchange(0), stats.sound_skipped.exchange(0), stats.input_full_video.exchange(0),
-                stats.input_full_audio.exchange(0));
+                stats.input_full_audio.exchange(0), stats.audio_empty.exchange(0), stats.audio_early.exchange(0),
+                held_video.size(), held_bytes >> 10, stats.held.exchange(0), stats.held_max.exchange(0));
     PrintPollThread(stats);
     std::fflush(stdout);
 }
@@ -639,6 +727,7 @@ void Player::DecodeThread() {
         layout.v_offset = layout.u_offset + 1;
     }
     s32 pcm_encoding = kPcmEncoding16Bit;
+    u32 audio_mask = 0; // B4S: the output's channel mask (0: not given)
     bool input_eos = false, video_eos = !vcodec, audio_eos = !acodec;
     bool video_eos_queued = !vcodec, audio_eos_queued = !acodec; // end of input sent to the decoder
     s64 first_video_us = -1, first_audio_us = -1;
@@ -653,11 +742,15 @@ void Player::DecodeThread() {
         bool progress = false;
 
         // Demux: the next sample into its decoder; at the end, end of input to each decoder (as
-        // soon as it has an input buffer free).
+        // soon as it has an input buffer free). B4S: held video samples go first (HoldBytes).
+        if (FeedHeldVideo(vcodec)) {
+            progress = true;
+        }
+        const bool sound_running = acodec && !audio_eos && !audio_eos_queued;
         if (input_eos) {
             for (auto [codec, queued] : {std::pair{vcodec, &video_eos_queued},
                                          std::pair{acodec, &audio_eos_queued}}) {
-                if (codec && !*queued) {
+                if (codec && !*queued && !(codec == vcodec && !held_video.empty())) {
                     if (const ssize_t in = AMediaCodec_dequeueInputBuffer(codec, 0); in >= 0) {
                         AMediaCodec_queueInputBuffer(codec, size_t(in), 0, 0, 0,
                                                      AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM);
@@ -678,6 +771,13 @@ void Player::DecodeThread() {
                 if (!codec) {
                     AMediaExtractor_advance(extractor);
                     progress = true;
+                } else if (codec == vcodec && !held_video.empty()) {
+                    // B4S: behind the held ones (the decoder takes its samples in order), or wait.
+                    if (HoldVideoSample(sound_running)) {
+                        progress = true;
+                    } else {
+                        stats.input_full_video.fetch_add(1, std::memory_order_relaxed);
+                    }
                 } else if (const ssize_t in = AMediaCodec_dequeueInputBuffer(codec, 0); in >= 0) {
                     size_t capacity = 0;
                     u8* buffer = AMediaCodec_getInputBuffer(codec, size_t(in), &capacity);
@@ -690,6 +790,8 @@ void Player::DecodeThread() {
                                                  u64(AMediaExtractor_getSampleTime(extractor)), 0);
                     AMediaExtractor_advance(extractor);
                     progress = true;
+                } else if (codec == vcodec && HoldVideoSample(sound_running)) {
+                    progress = true; // B4S: the demuxer moves on to the sound behind it
                 } else {
                     (codec == vcodec ? stats.input_full_video : stats.input_full_audio)
                         .fetch_add(1, std::memory_order_relaxed);
@@ -789,7 +891,43 @@ void Player::DecodeThread() {
                     const size_t sample_bytes = pcm_encoding == kPcmEncodingFloat ? 4 : 2;
                     const size_t frames = size_t(info.size) / (sample_bytes * in_channels);
                     pcm.resize(frames * 2);
-                    for (size_t f = 0; f < frames; ++f) {
+                    // B4S, 2026-12-07: 5.1 and 7.1 mixed down instead of keeping front left and right only.
+                    // The event movies (evm*_50.mp4) carry 5.1 AAC whose centre channel holds the dialogue
+                    // (evm009_50: centre -25.7 dB RMS, fronts -33), and Android's AAC decoder outputs the
+                    // stream's channels unless told otherwise ("audio 6 ch" in the log): the cutscenes lost their
+                    // voices. The mix is the PC port's (FFmpeg swresample's default 5.1/7.1 -> stereo matrix,
+                    // scaled for 16-bit output so it cannot clip): L = (FL + 0.707 C + 0.707 BL [+ 0.707 SL]) / sum,
+                    // LFE left out. Channel order as Android's masks: FL FR C LFE BL|SL BR|SR [SL SR] (the masks in
+                    // AudioFormat's bits, 0xFC 5.1, 0x183C 5.1 side, 0x18FC 7.1, or in audio_channel_mask_t's).
+                    const bool surround =
+                        (in_channels == 6 && (audio_mask == 0 || audio_mask == 0xFC || audio_mask == 0x183C ||
+                                              audio_mask == 0x3F || audio_mask == 0x60F)) ||
+                        (in_channels == 8 && (audio_mask == 0 || audio_mask == 0x18FC || audio_mask == 0x63F));
+                    for (size_t f = 0; surround && f < frames; ++f) {
+                        float s[8];
+                        for (u32 c = 0; c < in_channels; ++c) {
+                            const size_t at = f * in_channels + c;
+                            if (sample_bytes == 4) {
+                                float x;
+                                std::memcpy(&x, data + at * 4, 4);
+                                s[c] = std::clamp(x, -1.0f, 1.0f) * 32767.0f;
+                            } else {
+                                s16 v;
+                                std::memcpy(&v, data + at * 2, 2);
+                                s[c] = float(v);
+                            }
+                        }
+                        constexpr float kSide = 0.70710678f;
+                        const float scale = 1.0f / (1.0f + (in_channels == 8 ? 3.0f : 2.0f) * kSide);
+                        float l = s[0] + kSide * (s[2] + s[4]), r = s[1] + kSide * (s[2] + s[5]);
+                        if (in_channels == 8) {
+                            l += kSide * s[6];
+                            r += kSide * s[7];
+                        }
+                        pcm[f * 2] = s16(std::clamp(std::lrint(l * scale), -32768l, 32767l));
+                        pcm[f * 2 + 1] = s16(std::clamp(std::lrint(r * scale), -32768l, 32767l));
+                    }
+                    for (size_t f = 0; !surround && f < frames; ++f) {
                         for (u32 c = 0; c < 2; ++c) {
                             const u32 from = std::min(c, in_channels - 1);
                             const size_t at = f * in_channels + from;
@@ -833,9 +971,10 @@ void Player::DecodeThread() {
                 audio_channels = u32(FormatInt(format, AMEDIAFORMAT_KEY_CHANNEL_COUNT, 2));
                 audio_rate = u32(FormatInt(format, AMEDIAFORMAT_KEY_SAMPLE_RATE, 48000));
                 pcm_encoding = FormatInt(format, AMEDIAFORMAT_KEY_PCM_ENCODING, kPcmEncoding16Bit);
+                audio_mask = u32(FormatInt(format, AMEDIAFORMAT_KEY_CHANNEL_MASK, 0));
                 if (Trace() || audio_rate != 48000) {
-                    std::printf("[AvPlayer] %s: audio %u ch, %u Hz, encoding %d\n", path.c_str(),
-                                audio_channels, audio_rate, pcm_encoding);
+                    std::printf("[AvPlayer] %s: audio %u ch (mask %#x), %u Hz, encoding %d\n", path.c_str(),
+                                audio_channels, audio_mask, audio_rate, pcm_encoding);
                 }
                 AMediaFormat_delete(format);
                 progress = true;
@@ -881,6 +1020,8 @@ void Player::DecodeThread() {
     }
 
     ReportStats(true);
+    held_video.clear(); // B4S: the samples read ahead (HoldBytes) go with the decoder
+    held_bytes = 0;
     for (AMediaCodec* codec : {vcodec, acodec}) {
         if (codec) {
             AMediaCodec_stop(codec);
@@ -1369,6 +1510,9 @@ bool PS4_SYSV_ABI GetAudioData(AvPlayerHandle handle, AvPlayerFrameInfo* info) {
     {
         std::scoped_lock lock{p->mutex};
         if (p->audio_ready.empty() || p->audio_ready.front().timestamp > now + kAudioLeadMs) {
+            // B4S: nothing decoded for the game's movie voice (it runs dry) / only sound for later.
+            (p->audio_ready.empty() ? p->stats.audio_empty : p->stats.audio_early)
+                .fetch_add(1, std::memory_order_relaxed);
             return false;
         }
         if (p->audio_current) {

@@ -11,6 +11,9 @@
 #include <pthread.h>
 #include "third_party/LibAtrac9/C/src/libatrac9.h"
 #include "log.h"
+/* B4S, 2026-12-07: Atrac9InitDecoder without rebuilding LibAtrac9's global tables after their first build
+ * (runtime_ngs2_graph.c; B4S_AT9_INIT=full for the library's own every time). */
+int b4s_atrac9_init(void *handle, unsigned char *config);
 
 #define ERR_INVALID_CONTEXT ((int32_t)0x80930002)
 #define ERR_INVALID_INSTANCE ((int32_t)0x80930003)
@@ -146,7 +149,7 @@ static ABI void *job_inline(void *buffer, const void *data, uint64_t size, const
 static void at9_reset(Instance *in) {
     if (in->handle) Atrac9ReleaseHandle(in->handle);
     in->handle=Atrac9GetHandle();
-    in->initialized = Atrac9InitDecoder(in->handle,in->config)==0;
+    in->initialized = b4s_atrac9_init(in->handle,in->config)==0;
     if (in->initialized) Atrac9GetCodecInfo(in->handle,&in->info);
     in->frames=0; in->superframe_remain=(uint32_t)in->info.superframeSize;
     if (in->initialized) {

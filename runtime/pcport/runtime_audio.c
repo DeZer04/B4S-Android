@@ -56,6 +56,8 @@ typedef struct {
     uint64_t stat_start_ns, stat_last_ns, stat_max_gap_ns; /* BB_AUDIO_STATS */
     unsigned stat_starved, stat_buffers; int stat_min_queued;
     unsigned stat_low;              /* B4S: times the feeder found less than one device pull queued */
+    uint32_t refill_owed;           /* B4S: periods returned at once after a stall (audio_refill_periods) */
+    unsigned stat_refills; uint64_t stat_refill_frames;
     uint32_t call_count;
     /* Producer/consumer ring (stereo float) and the feeder thread that owns the SDL stream. */
     float ring[AUDIO_RING_FRAMES * 2];
@@ -510,6 +512,23 @@ static ABI int32_t audio_close(int32_t handle) {
     pthread_mutex_unlock(&table_lock);
     return p ? 0 : error;
 }
+/* B4S, 2026-12-07: a stall of the game's sound thread longer than 8 periods (42.7 ms: preempted on a busy or
+ * throttled core, a slow render) restarted the port's cadence at "now", so the frames the device played meanwhile
+ * were never made up: the ring's cushion (BB_AUDIO_PREFILL_MS, 50 ms) stayed that much lower for good, and the next
+ * small delay ran it dry. An underrun then plays a fade, silence and a new prefill (>= 50 ms of gap): one long stall
+ * became a dropout later, and on a phone that stalls often, crackling. Now the restarted cadence starts as many
+ * whole periods in the past as the ring is short of its prefill, and that many calls return at once: the game
+ * renders the cushion back (at most the prefill, 120 ms at most: the latency never grows past what the prefill set;
+ * stalls up to 8 periods were already caught up this way). Only for ports with a feeder (a device).
+ * B4S_AUDIO_REFILL=0: the old restart. BB_AUDIO_STATS counts them ("cushion refilled"). The port lock is held. */
+static uint32_t audio_refill_periods(Port *p) {
+    static int on=-1;
+    if (on<0) { const char *e=getenv("B4S_AUDIO_REFILL"); on=!(e && e[0]=='0'); }
+    if (!on || !p->stream || !p->feeder_running || p->ring_avail>=p->prefill_frames || p->frames<=0) return 0;
+    const uint32_t periods=(p->prefill_frames-p->ring_avail)/(uint32_t)p->frames;
+    if (periods) { ++p->stat_refills; p->stat_refill_frames+=(uint64_t)periods*(uint64_t)p->frames; }
+    return periods;
+}
 /* `pace`: wait for this port's next period. sceAudioOutOutputs waits once for all its ports. */
 static int32_t output_port(int32_t handle, const void *data, int pace) {
     int32_t error=0;
@@ -592,17 +611,22 @@ static int32_t output_port(int32_t handle, const void *data, int pace) {
                 if (queued==0) ++p->stat_starved;
             }
             if (now-p->stat_start_ns>=5000000000u) {
-                printf("Audio stats port %d: %u buffers/5s (expected %u), max gap %.2f ms, min queued %d bytes, starved %u, underruns %u, queue below a device pull %u\n",
+                printf("Audio stats port %d: %u buffers/5s (expected %u), max gap %.2f ms, min queued %d bytes, starved %u, underruns %u, queue below a device pull %u, cushion refilled %u (%.0f ms)\n",
                        (int)(p-ports),p->stat_buffers,(unsigned)(5u*48000u/(unsigned)p->frames),p->stat_max_gap_ns/1e6,
-                       p->stat_min_queued,p->stat_starved,p->underruns,p->stat_low);
+                       p->stat_min_queued,p->stat_starved,p->underruns,p->stat_low,p->stat_refills,
+                       (double)p->stat_refill_frames/48.0);
                 p->stat_start_ns=now; p->stat_max_gap_ns=0; p->stat_starved=0; p->stat_buffers=0; p->stat_min_queued=1<<30;
-                p->stat_low=0;
+                p->stat_low=0; p->stat_refills=0; p->stat_refill_frames=0;
             }
         }
         if (pace) {
             uint64_t now=now_ns();
-            if (!p->next_deadline_ns || now>p->next_deadline_ns+8*period) p->next_deadline_ns=now; /* start or stall: restart cadence */
-            else {
+            if (!p->next_deadline_ns) p->next_deadline_ns=now; /* start */
+            else if (p->refill_owed) --p->refill_owed; /* B4S: the cushion after a stall, at once (above) */
+            else if (now>p->next_deadline_ns+8*period) { /* stall: restart cadence (B4S: owing the cushion) */
+                p->refill_owed=audio_refill_periods(p);
+                p->next_deadline_ns=now-(uint64_t)p->refill_owed*period;
+            } else {
                 /* B4S: sleep without the port lock. The feeder takes it every 4 ms to top up the
                  * device queue and used to wait out this sleep (up to a period) each time. */
                 const uint64_t deadline=p->next_deadline_ns;

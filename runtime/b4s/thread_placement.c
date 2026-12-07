@@ -318,7 +318,7 @@ void b4s_perf_named_thread(const char *name); /* b4s/perf_android.c: the ADPF hi
  *    labels wait for their copies), the presenter's two threads, the GPU signal and pending-op threads (they write
  *    the labels the game waits on), the optional texture-bind and draw-record helpers;
  *  - game main: the game's main thread ("main", b4s/loader.c; Linux calls it SDLThread);
- *  - sound: B4S_AUDIO_THREADS (AudioOutThread, sSound::Update*) and the AudioOut feeders once they are named
+ *  - sound: B4S_AUDIO_THREADS (AudioOutThread, sSound::Update*, uMovie sound*) and the AudioOut feeders once named
  *    (bb:AudioFeed<port>: B4S_AUDIO_LEAN=1 or B4S_THREAD_BUDGET=1, pcport/runtime_audio.c);
  *  - helpers: the draw-preparation workers and their scanner (speculative, SCHED_IDLE: vk_draw_prep.cpp);
  *  - background (B4S_BUDGET_BG): threads nothing waits on per frame;
@@ -353,13 +353,18 @@ static const char *const role_names[ROLE_COUNT] = {"unnamed", "GPU path", "game 
 #define BACKGROUND_ROLE "DelayJobThread,Trophy registe*,Storage access*,shadPS4:Pipelin*,bbFreeCheck,bb:pgo,B4S:recomp," \
                         "b4s:perf,b4s:headroom,bb:TuTrace"
 #define FEEDER_ROLE "bb:AudioFeed*"
+/* B4S, 2026-12-07: with "uMovie sound*" (the game's 'uMovie soundDecodeThread', 15 characters "uMovie soundDec"): it
+ * takes the movie's sound from AvPlayer, ~47 chunks a second, and refills the game's movie voice with it. At the
+ * app's -4 it competed as an equal with the movie's busiest threads (main, AvDecoder, the GPU path) on a throttled
+ * phone, and a late refill is a gap in the cutscene's sound. It needs little CPU. */
+#define AUDIO_THREADS "AudioOutThread,sSound::Update*,uMovie sound*"
 
 static pthread_once_t roles_once = PTHREAD_ONCE_INIT;
 static char audio_list[256], gpu_list[384], bg_list[384];
 static int nice_audio;
 static void roles_init(void) {
     const char *env = getenv("B4S_AUDIO_THREADS");
-    snprintf(audio_list, sizeof audio_list, "%s", env ? env : "AudioOutThread,sSound::Update*");
+    snprintf(audio_list, sizeof audio_list, "%s", env ? env : AUDIO_THREADS);
     const char *n = getenv("B4S_AUDIO_NICE");
     nice_audio = n ? atoi(n) : -10;
     if (!strcmp(audio_list, "none")) nice_audio = 0;
@@ -553,7 +558,8 @@ static void budget_report(void) {
  * CPU but must not wait: sceAudioOutOutput's 5.3 ms periods and the Ngs2 mix are on them, and in
  * battle (15-19 fps, big cores capped at 1.5 GHz) every core is busy. B4S_AUDIO_THREADS=<names>
  * ("none": off), B4S_AUDIO_NICE=<nice> (default -10; Android lets an app go down to -20).
- * B4S, 2026-12-06: the AudioOut feeders too once named (bb:AudioFeed*, B4S_AUDIO_LEAN / B4S_THREAD_BUDGET). */
+ * B4S, 2026-12-06: the AudioOut feeders too once named (bb:AudioFeed*, B4S_AUDIO_LEAN / B4S_THREAD_BUDGET).
+ * B4S, 2026-12-07: and the game's movie sound thread (AUDIO_THREADS). */
 static void audio_priority(const char *name, int role) {
     static int logged;
     pthread_once(&roles_once, roles_init);

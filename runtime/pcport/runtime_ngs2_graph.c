@@ -55,6 +55,8 @@
 #include <string.h>
 #include <time.h>
 #include "third_party/LibAtrac9/C/src/libatrac9.h"
+#include "third_party/LibAtrac9/C/src/decinit.h" /* B4S: b4s_atrac9_init (below) */
+#include "third_party/LibAtrac9/C/src/tables.h"
 
 #define ORBIS_OK 0
 #define NGS2_INVALID_SYSTEM_HANDLE ((int32_t)0x804A0230)
@@ -130,6 +132,7 @@ static int ngs2_stats_on(void) {
 }
 static uint64_t ngs2_stats_t0, ngs2_stats_renders, ngs2_stats_live, ngs2_stats_voices, ngs2_stats_render_ns;
 static uint64_t ngs2_stats_fx_calls, ngs2_stats_fx_ns, ngs2_stats_at9_frames, ngs2_stats_at9_ns;
+static uint64_t ngs2_stats_at9_setups, ngs2_stats_at9_library; /* B4S, 2026-12-07: b4s_atrac9_init calls, InitDecoder's */
 static void ngs2_stats_add(uint64_t *counter, uint64_t value) { __atomic_fetch_add(counter, value, __ATOMIC_RELAXED); }
 static void ngs2_stats_report(void) {
     static pthread_mutex_t report_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -145,13 +148,15 @@ static void ngs2_stats_report(void) {
     const uint64_t fx_ns = __atomic_exchange_n(&ngs2_stats_fx_ns, 0, __ATOMIC_RELAXED);
     const uint64_t at9_frames = __atomic_exchange_n(&ngs2_stats_at9_frames, 0, __ATOMIC_RELAXED);
     const uint64_t at9_ns = __atomic_exchange_n(&ngs2_stats_at9_ns, 0, __ATOMIC_RELAXED);
+    const uint64_t at9_setups = __atomic_exchange_n(&ngs2_stats_at9_setups, 0, __ATOMIC_RELAXED);
+    const uint64_t at9_library = __atomic_exchange_n(&ngs2_stats_at9_library, 0, __ATOMIC_RELAXED);
     ngs2_stats_t0 = now;
     pthread_mutex_unlock(&report_lock);
     fprintf(stderr, "Ngs2 stats: %.0f renders/s, %.1f playing voices of %.0f; render %.0f ms/s: game effects %.0f (%.0f calls/s), "
-                    "ATRAC9 decode %.0f (%.0f frames/s), the rest %.0f\n",
+                    "ATRAC9 decode %.0f (%.0f frames/s), the rest %.0f; ATRAC9 decoders set up %.1f/s (%.1f/s by InitDecoder)\n",
             renders / s, renders ? (double)live / renders : 0.0, renders ? (double)voices / renders : 0.0, render_ns / 1e6 / s,
             fx_ns / 1e6 / s, fx_calls / s, at9_ns / 1e6 / s, at9_frames / s,
-            ((double)render_ns - (double)fx_ns - (double)at9_ns) / 1e6 / s);
+            ((double)render_ns - (double)fx_ns - (double)at9_ns) / 1e6 / s, at9_setups / s, at9_library / s);
 }
 
 /* ---- B4S: guest pointer probe ----
@@ -592,6 +597,74 @@ static ABI int32_t ngs2_rack_voice(void *rack, uint32_t index, uintptr_t *out) {
     *out=(uintptr_t)&r->voices[index];
     return ORBIS_OK;
 }
+/* ---- B4S, 2026-12-07: LibAtrac9 decoders without rebuilding the library's tables ----
+ * LibAtrac9's InitDecoder (decinit.c; krixsan's copy @ 9fa72fd, read-only here) sets up the handle, then rebuilds
+ * global tables that do not depend on it: the IMDCT sine/cosine and shuffle tables of all nine sizes (1,022 sin and
+ * cos), the windows of the stream's frame size, every Huffman lookup table and the gradient curves. A decoder is made
+ * for every ATRAC9 voice start, stream block and waveform probe here (and per AJM instance reset), so that ran many
+ * times a second on AudioOutThread and the game's threads, rewriting tables other threads were decoding with (with
+ * the same values). b4s_atrac9_init calls InitDecoder the first time a frame size (64/128/256 samples) is seen, which
+ * builds the tables; afterwards it does only InitDecoder's per-handle part: InitConfigData, ReadConfigData and
+ * InitFrame/InitBlock/InitChannel copied from decinit.c (MIT, Copyright (c) 2018 Alex Barney), the same fields with
+ * the same values. A config InitDecoder would refuse or read out of bounds (header, validation bit, channel config
+ * 6-7) still goes to InitDecoder. tools/bench/atrac9_init_test.c compares both, byte for byte, over the configs.
+ * B4S_AT9_INIT=full: InitDecoder every time, as before. */
+static int at9_init_full = -1;
+static unsigned at9_tables_built; /* bit (frame samples power - 6): InitDecoder has built the tables for it */
+int b4s_atrac9_init(void *handle, unsigned char *config) {
+    if (at9_init_full < 0) { const char *e = getenv("B4S_AT9_INIT"); at9_init_full = e && !strcmp(e, "full"); }
+    const unsigned rate_index = config[1] >> 4, channel_index = (config[1] >> 1) & 7;
+    const int power = SamplingRateIndexToFrameSamplesPower[rate_index]; /* 6..8 */
+    const unsigned bit = 1u << (power - 6);
+    if (at9_init_full || config[0] != 0xFE || (config[1] & 1) || channel_index >= 6 ||
+        !(__atomic_load_n(&at9_tables_built, __ATOMIC_ACQUIRE) & bit)) {
+        if (ngs2_stats_state == 1) { ngs2_stats_add(&ngs2_stats_at9_setups, 1); ngs2_stats_add(&ngs2_stats_at9_library, 1); }
+        const int rc = Atrac9InitDecoder(handle, config);
+        if (rc == ERR_SUCCESS) __atomic_fetch_or(&at9_tables_built, bit, __ATOMIC_RELEASE);
+        return rc;
+    }
+    if (ngs2_stats_state == 1) ngs2_stats_add(&ngs2_stats_at9_setups, 1); /* B4S_NGS2_STATS */
+    Atrac9Handle *h = handle;
+    ConfigData *c = &h->Config; /* InitConfigData, ReadConfigData (the bit reader's fields, MSB first) */
+    memcpy(c->ConfigData, config, CONFIG_DATA_SIZE);
+    c->SampleRateIndex = (int)rate_index;
+    c->ChannelConfigIndex = (int)channel_index;
+    c->FrameBytes = (config[2] << 3 | config[3] >> 5) + 1;
+    c->SuperframeIndex = (config[3] >> 3) & 3;
+    c->FramesPerSuperframe = 1 << c->SuperframeIndex;
+    c->SuperframeBytes = c->FrameBytes << c->SuperframeIndex;
+    c->ChannelConfig = ChannelConfigs[c->ChannelConfigIndex];
+    c->ChannelCount = c->ChannelConfig.ChannelCount;
+    c->SampleRate = SampleRates[c->SampleRateIndex];
+    c->HighSampleRate = c->SampleRateIndex > 7;
+    c->FrameSamplesPower = power;
+    c->FrameSamples = 1 << power;
+    c->SuperframeSamples = c->FrameSamples * c->FramesPerSuperframe;
+    Frame *frame = &h->Frame; /* InitFrame, InitBlock, InitChannel */
+    frame->Config = c;
+    int channel_num = 0;
+    for (int i = 0; i < c->ChannelConfig.BlockCount; ++i) {
+        Block *block = &frame->Blocks[i];
+        block->Frame = frame;
+        block->BlockIndex = i;
+        block->Config = c;
+        block->BlockType = (BlockType)c->ChannelConfig.Types[i];
+        block->ChannelCount = block->BlockType == Mono || block->BlockType == LFE ? 1 : block->BlockType == Stereo ? 2 : 0;
+        for (int k = 0; k < block->ChannelCount; ++k) {
+            Channel *channel = &block->Channels[k];
+            channel->Block = block;
+            channel->Frame = frame;
+            channel->Config = c;
+            channel->ChannelIndex = k;
+            channel->Mdct.Bits = power;
+            frame->Channels[channel_num++] = channel;
+        }
+    }
+    h->Wlength = 16; /* Atrac9InitDecoder's */
+    h->Initialized = 1;
+    return ERR_SUCCESS;
+}
+
 /* ---- ATRAC9 sampler voices (LibAtrac9, as AJM uses) ---- */
 /* A streaming voice drops the block it finished; the next queued one becomes the current block. */
 static void ngs2_pop_block(Ngs2Voice *v) {
@@ -650,7 +723,7 @@ static int ngs2_at9_open(Ngs2Voice *v) {
     }
     v->at9=Atrac9GetHandle();
     int init_rc=0;
-    if (!v->at9 || (init_rc=Atrac9InitDecoder(v->at9,(unsigned char *)&config))) {
+    if (!v->at9 || (init_rc=b4s_atrac9_init(v->at9,(unsigned char *)&config))) {
         ngs2_log("ngs2.at9_init_failed rack=%#x/%u voice=%u config=%#x rc=%d",v->rack->id,v->rack->serial,v->index,config,init_rc);
         if (v->at9) Atrac9ReleaseHandle(v->at9);
         v->at9=NULL; v->wave_type=0; /* undecodable: the voice stays silent */
@@ -1536,7 +1609,7 @@ static int32_t ngs2_parse(const unsigned char *data, uint64_t size, Ngs2Waveform
     info->delay_samples=fact_delay;
     if (info->type==0x40 && config) {
         void *probe=Atrac9GetHandle();
-        if (probe && !Atrac9InitDecoder(probe,(unsigned char *)&config)) {
+        if (probe && !b4s_atrac9_init(probe,(unsigned char *)&config)) {
             Atrac9CodecInfo ci; Atrac9GetCodecInfo(probe,&ci);
             info->unit_samples=(uint32_t)ci.frameSamples;
             info->units_per_frame=(uint32_t)ci.framesInSuperframe;
@@ -1644,7 +1717,7 @@ static ABI int32_t ngs2_calc_block(const void *format, uint32_t position, uint32
     } else if (f[0]==0x40 && f[3]) {
         void *probe=Atrac9GetHandle(); Atrac9CodecInfo ci;
         unsigned char config[4]; memcpy(config,&f[3],4);
-        if (!probe || Atrac9InitDecoder(probe,config)) result=NGS2_INVALID_WAVEFORM_DATA;
+        if (!probe || b4s_atrac9_init(probe,config)) result=NGS2_INVALID_WAVEFORM_DATA;
         else {
             Atrac9GetCodecInfo(probe,&ci);
             uint64_t per_superframe=(uint64_t)ci.frameSamples*(uint64_t)ci.framesInSuperframe;
