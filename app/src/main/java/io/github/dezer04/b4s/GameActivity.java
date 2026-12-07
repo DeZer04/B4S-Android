@@ -202,12 +202,22 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         // "Penajam gambar": Snapdragon GSR 1 into the swapchain image instead of the blit (vk_presenter.cpp).
         if (AppFiles.imageSharpener(this)) setenv("B4S_UPSCALE", "gsr");
         // "Mode latensi rendah": at most one frame between the game's flip and the display (shim/b4s_pacing.h).
-        setenv("B4S_LOW_LATENCY", AppFiles.lowLatency(this) && !bifrost() ? "1" : "0");
-        // B4S, 2026-12-07: a Bifrost Mali with PanVK hung entering every battle with MAILBOX and the low-latency image count;
-        // FIFO without it, and pixel shaders without subgroup operations, played (DeviceInfo.bifrostMali). env.txt wins.
-        if (bifrost()) {
+        setenv("B4S_LOW_LATENCY", AppFiles.lowLatency(this) && !mali() ? "1" : "0");
+        // B4S, 2026-12-07: Malis with PanVK hung entering battles with MAILBOX and the low-latency image count (a G52 with
+        // faux123, a G615 with JimVulkan r10). FIFO without it, pixel shaders without subgroup operations and the driver's
+        // own present thread played: the G615 23 minutes, 22-29 fps. env.txt wins.
+        if (mali()) {
             setenv("B4S_PRESENT_MODE", "fifo");
             setenv("B4S_FRAG_SUBGROUP", "off");
+            setenv("PANVK_ANDROID_PRESENT_THREAD", "1");
+        }
+        // B4S, 2026-12-07: Mesa's own shader cache in the app's cache folder. Without it Turnip and PanVK printed "Failed to
+        // create /data/.cache for shader cache (Permission denied)---disabling": every start compiled the driver's shaders
+        // again. env.txt wins.
+        final File mesaCache = new File(getCacheDir(), "mesa_shader_cache");
+        if (mesaCache.isDirectory() || mesaCache.mkdirs()) {
+            setenv("MESA_SHADER_CACHE_DIR", mesaCache.getPath());
+            setenv("MESA_SHADER_CACHE_MAX_SIZE", "512M");
         }
         // "Kualitas tekstur": the low-memory texture mode (video_core/texture_cache/tex_mem.h; env.txt's line wins).
         setenv("B4S_TEX_MEM", AppFiles.TEX_MEM_KEYS[AppFiles.texMemChoice(this)]);
@@ -266,8 +276,8 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
      * B4S_DEVICE_INFO): the Android game mode, sustained performance mode, cores reserved for the
      * foreground app, the thermal status, the display's refresh rates.
      */
-    private boolean bifrost() {
-        return DeviceInfo.bifrostMali(AppFiles.prefs(this).getString("gpu_name", null));
+    private boolean mali() {
+        return DeviceInfo.isMali(AppFiles.prefs(this).getString("gpu_name", null));
     }
 
     private String deviceInfo() {
@@ -281,8 +291,8 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
                 .append("; texture quality: ").append(AppFiles.texMemDescription(this))
                 .append("; anisotropy: ").append(AppFiles.anisoCap4(this) ? "4x cap (Ringan / Super Ringan)" : "the game's own")
                 .append("; image sharpener (Snapdragon GSR): ").append(AppFiles.imageSharpener(this) ? "on" : "off")
-                .append("; low latency mode: ").append(AppFiles.lowLatency(this) && !bifrost() ? "on" : "off")
-                .append(bifrost() ? " (Bifrost Mali: FIFO, pixel shaders without subgroups)" : "")
+                .append("; low latency mode: ").append(AppFiles.lowLatency(this) && !mali() ? "on" : "off")
+                .append(mali() ? " (Mali: FIFO, pixel shaders without subgroups, PanVK present thread)" : "")
                 .append("; frame generation: ").append(FrameGenSetting.description(this))
                 .append("; surface: ").append(AppFiles.DISPLAY_NAMES[AppFiles.display(this)]);
         try {
