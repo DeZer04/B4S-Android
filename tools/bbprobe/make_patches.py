@@ -337,7 +337,7 @@ def menu_res_patch(bp, image):
 # FEX (once per battle start); check_patches.py --module reports it. The block (rcx and rdx are free: neither is read
 # before it is written again or the function returns):
 #   mov rax,[r12]; mov eax,[rax+0x40db8]           ; the stage number (inferred), not rewritten
-#   mov rcx,[rip+sEffect pointer]; mov rcx,[rcx]
+#   mov rcx,[rip+sEffect pointer]                  ; the sEffect object (the game: lea rax,[rip+..]; mov rax,[rax])
 #   [mov dword [rcx+0x1a0], volume]
 #   [movabs rdx,(near, far) * K; mov [rcx+0x234+8*type],rdx]          x3
 #   movabs rdx,(cull, cull^2)       ; min(20000, N), or 20000 without --effect-cull-max (the game's own override)
@@ -380,8 +380,10 @@ def effect_patches(bp, image, volume, cull_max, lod_scale):
     if defaults != sorted(defaults, reverse=True):
         raise SystemExit(f'sEffect cull distances {defaults} are not longest first')
     code = bytearray(bytes.fromhex('49 8b 04 24 8b 80 b8 0d 04 00'))      # mov rax,[r12]; mov eax,[rax+0x40db8]
-    code += bytes.fromhex('48 8b 0d') + struct.pack('<i', seffect - (at + len(code) + 7))  # mov rcx,[rip+sEffect]
-    code += bytes.fromhex('48 8b 09')                                    # mov rcx,[rcx]
+    # mov rcx,[rip+sEffect pointer]: the object itself, as the game's lea rax,[rip+..]; mov rax,[rax]. B4S, 2026-12-07:
+    # dev35 dereferenced it once more (mov rcx,[rcx]), so the stores below went into whatever the object's first qword
+    # points to; a Redmi Note 13 Pro's dev35 log died hashing a "string" pointer that held (6000.0f, 36e6f).
+    code += bytes.fromhex('48 8b 0d') + struct.pack('<i', seffect - (at + len(code) + 7))
     notes = []
     if volume != 'high':
         code += bytes.fromhex('c7 81 a0 01 00 00') + struct.pack('<I', EFFECT_VOLUMES[volume])
