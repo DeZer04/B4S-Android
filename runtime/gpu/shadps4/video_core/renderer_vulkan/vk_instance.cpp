@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <cstdio>
+#include <unordered_map>
+#include <vector>
 #include <boost/container/static_vector.hpp>
 #include <fmt/format.h>
 #include <fmt/ranges.h>
@@ -32,6 +34,55 @@ bool g_b4s_display_timing = false;
 #endif
 
 namespace {
+
+/// B4S, 2026-12-07: every feature the device chain asks for that the driver does not report is left out, one line per
+/// struct with the field numbers (counted from the first VkBool32 after pNext). A Mali-G52 tester's PanVK refused the
+/// whole device with ErrorFeatureNotPresent (Mesa checks every struct in the chain), and the renderer then stopped on a
+/// null device. Where the driver reports everything asked for, nothing changes.
+template <typename... Ts>
+void DropUnsupportedFeatures(vk::PhysicalDevice physical_device, vk::StructureChain<Ts...>& chain) {
+    const std::unordered_map<VkStructureType, size_t> sizes{
+        {static_cast<VkStructureType>(Ts::structureType), sizeof(Ts)}...};
+    std::vector<VkBaseOutStructure*> asked;
+    std::vector<std::vector<u8>> reported;
+    auto* head = reinterpret_cast<VkBaseOutStructure*>(&chain.template get<vk::DeviceCreateInfo>());
+    for (auto* s = head->pNext; s; s = s->pNext) {
+        const auto it = sizes.find(s->sType);
+        if (it == sizes.end()) {
+            return;
+        }
+        asked.push_back(s);
+        auto& copy = reported.emplace_back(it->second, u8{0});
+        reinterpret_cast<VkBaseOutStructure*>(copy.data())->sType = s->sType;
+    }
+    if (asked.empty() || asked[0]->sType != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 ||
+        !VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceFeatures2) {
+        return;
+    }
+    for (size_t i = 0; i + 1 < reported.size(); ++i) {
+        reinterpret_cast<VkBaseOutStructure*>(reported[i].data())->pNext =
+            reinterpret_cast<VkBaseOutStructure*>(reported[i + 1].data());
+    }
+    VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceFeatures2(
+        static_cast<VkPhysicalDevice>(physical_device),
+        reinterpret_cast<VkPhysicalDeviceFeatures2*>(reported[0].data()));
+    for (size_t i = 0; i < asked.size(); ++i) {
+        const size_t count = (sizes.at(asked[i]->sType) - sizeof(VkBaseOutStructure)) / sizeof(VkBool32);
+        auto* want = reinterpret_cast<VkBool32*>(reinterpret_cast<u8*>(asked[i]) + sizeof(VkBaseOutStructure));
+        const auto* have = reinterpret_cast<const VkBool32*>(reported[i].data() + sizeof(VkBaseOutStructure));
+        std::string dropped;
+        for (size_t f = 0; f < count; ++f) {
+            if (want[f] && !have[f]) {
+                want[f] = VK_FALSE;
+                dropped += fmt::format(" {}", f);
+            }
+        }
+        if (!dropped.empty()) {
+            LOG_WARNING(Render_Vulkan, "Features the driver does not report, left out: {} fields{}",
+                        vk::to_string(static_cast<vk::StructureType>(asked[i]->sType)), dropped);
+        }
+    }
+}
 
 /// engine BB_VRAM_LIMIT_MB=N (tests): the driver's VRAM budget taken as at most N MiB, at startup
 /// and while the game runs, so the texture collector and VRAM copies behave as on a smaller card
@@ -206,7 +257,10 @@ Instance::Instance(const Frontend::WindowSystemInfo& window_info, s32 physical_d
                VK_VERSION_MAJOR(TargetVulkanApiVersion), VK_VERSION_MINOR(TargetVulkanApiVersion),
                VK_VERSION_MAJOR(properties.apiVersion), VK_VERSION_MINOR(properties.apiVersion));
 
-    CreateDevice(window_info.type != Frontend::WindowSystemType::Headless);
+    // B4S: a device that cannot be made stops here with its reason, not later on a null device.
+    const bool device_created = CreateDevice(window_info.type != Frontend::WindowSystemType::Headless);
+    ASSERT_MSG(device_created, "Failed to create the Vulkan device: the GPU driver lacks something the renderer "
+               "needs (see the lines above)");
     CollectPhysicalMemoryInfo();
     CollectImageFormatInfo();
     CollectToolingInfo();
@@ -769,6 +823,7 @@ bool Instance::CreateDevice(bool presentation) {
         device_chain.unlink<vk::PhysicalDeviceAntiLagFeaturesAMD>();
     }
 
+    DropUnsupportedFeatures(physical_device, device_chain);
     auto [device_result, dev] = physical_device.createDeviceUnique(device_chain.get());
     if (device_result != vk::Result::eSuccess) {
         LOG_CRITICAL(Render_Vulkan, "Failed to create device: {}", vk::to_string(device_result));

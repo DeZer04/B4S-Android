@@ -341,11 +341,31 @@ void Swapchain::Create(u32 width_, u32 height_) {
     // B4S: the surface went away between the check above and the call (or the driver refused it):
     // not presentable for now instead of a stop. The old swapchain is retired by the call even when
     // it fails, so it goes too; the surface is made again with the next one.
+    static std::chrono::steady_clock::time_point failing_since{};
+    if (swapchain_result == vk::Result::eSuccess) {
+        failing_since = {};
+    }
     if (swapchain_result != vk::Result::eSuccess && !headless) {
         static int reported = 0;
         if (reported++ < 8) {
             LOG_WARNING(Render_Vulkan, "Swapchain not created ({}): waiting for the next surface",
                         vk::to_string(swapchain_result));
+        }
+        // B4S, 2026-12-07: a driver that refuses every swapchain for 15 s (a Mali-G52 tester's PanVK:
+        // ErrorInvalidExternalHandle ~24 times a second, nothing ever shown) stops with the reason. A lost or
+        // changing surface (pausing, rotating) does not count.
+        const bool surface_error = swapchain_result == vk::Result::eErrorSurfaceLostKHR ||
+                                   swapchain_result == vk::Result::eErrorOutOfDateKHR ||
+                                   swapchain_result == vk::Result::eErrorNativeWindowInUseKHR;
+        const auto now = std::chrono::steady_clock::now();
+        if (surface_error) {
+            failing_since = {};
+        } else if (failing_since == std::chrono::steady_clock::time_point{}) {
+            failing_since = now;
+        } else {
+            ASSERT_MSG(now - failing_since < std::chrono::seconds(15),
+                       "The GPU driver cannot create a swapchain ({} for 15 s): nothing can be shown",
+                       vk::to_string(swapchain_result));
         }
         if (old_swapchain) {
             instance.GetDevice().destroySwapchainKHR(old_swapchain);

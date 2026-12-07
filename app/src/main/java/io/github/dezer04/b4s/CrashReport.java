@@ -215,6 +215,15 @@ final class CrashReport {
             return VULKAN_TOO_OLD + " Vulkan " + vk.group(1) + "; game butuh Vulkan 1.3. Pakai driver Turnip (Pengaturan > "
                     + "Driver GPU).";
         }
+        // B4S, 2026-12-07 (vk_instance.cpp, vk_swapchain.cpp): a driver that cannot make the device or any swapchain.
+        if (tail.contains("Failed to create the Vulkan device")) {
+            return "Driver GPU ini tidak mendukung fitur Vulkan yang dibutuhkan game. Coba driver GPU lain (Pengaturan > "
+                    + "Driver GPU).";
+        }
+        if (tail.contains("cannot create a swapchain")) {
+            return "Driver GPU ini tidak bisa menampilkan gambar ke layar (Vulkan swapchain ditolak). Coba driver GPU lain "
+                    + "(Pengaturan > Driver GPU).";
+        }
         if (tail.contains("ErrorSurfaceLostKHR") || tail.contains("Failed to create swapchain")
                 || tail.contains("Swapchain presentation failed")) {
             return "Layar game hilang saat pindah aplikasi dan renderer (Vulkan swapchain) berhenti. Versi ini mestinya "
