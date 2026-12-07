@@ -1,33 +1,49 @@
 /* B4S: sustained clocks on the phone (docs/research/android-heavy-games-techniques.md §2.1).
  *
- *  - ADPF performance hints: one hint session over the threads b4s/thread_placement.c keeps on
- *    the big cores (the GPU command processor, the Vulkan recorder, the game's main and render
- *    threads), with the frame's target time; every presented frame reports how long it took, so
- *    the power HAL (on Snapdragon: Qualcomm's QAPE) can raise clocks before the frame rate drops
- *    instead of ~200 ms later. NDK API 33 (34 for setThreads), looked up at run time: on older
- *    systems or without vendor support there is no session and nothing changes.
- *    B4S_ADPF=0 turns it off; B4S_ADPF_TARGET_MS overrides the target (default: the frame cap's
- *    period, else 33.3 ms, the game's battle rate).
+ *  - ADPF performance hints (B4S, 2026-12-07: docs/research/adpf.md). One hint session over the frame's threads
+ *    (B4S_ADPF_THREADS; default the GPU command processor, the Vulkan recorders, the game's main thread and its
+ *    render thread), its target the frame period: the frame cap's, or the game's own rate (sMain mMaxFps) when that
+ *    is slower; 33.3 ms at the 30 cap. Every presented frame reports the busiest of those threads' work in that
+ *    frame: its time running plus its time waiting for a CPU (/proc/self/task/<tid>/schedstat; B4S_ADPF_WORK=cpu:
+ *    running only; without schedstat its CPU clock), not the time it blocked on the GPU or on another thread. A
+ *    frame that came late (over 1.2 targets) while that thread was busy for at least B4S_ADPF_LATE percent of it
+ *    (default 60; 0: off) reports the frame's length instead, at most two targets: the power HAL raises the clocks
+ *    when the CPU makes frames late and may lower them when the GPU does. With Android 15 a second session holds
+ *    the helper threads (B4S_ADPF_HELPERS; default the draw-preparation workers and their scanner, "none": off),
+ *    set to prefer power efficiency; it reports once a second. The monitor below follows thread restarts
+ *    (setThreads, API 34; a new session on API 33), the cap and the game's rate (updateTargetWorkDuration), and
+ *    logs every 5 s the sessions, their target, the mean reported time and each thread's busy time per frame, or
+ *    why there is no session. The NDK API (33; 34 setThreads, 35 setPreferPowerEfficiency) is looked up at run
+ *    time: on older systems or without vendor support there is no session and nothing else changes.
+ *    B4S_ADPF=0 turns it off; B4S_ADPF_TARGET_MS overrides the target.
  *  - A monitor thread logs once a second the big cores' clock limit and clock (cpufreq, readable
- *    by apps), the frame rate and the mean frame time; every 10 s the thermal headroom
- *    (AThermal_getThermalHeadroom, API 31; it returns NaN when asked more often). B4S_PERF_LOG=0
- *    turns the lines off. With the game's frame timer found, the line ends with the game speed: the
- *    game clock against real time (game_timer_at_present; docs/research/slow-motion.md).
- *  - B4S_THERMAL_GOV=1: a governor on that headroom (or on the big cores' clock limit when the
- *    system gives no headroom, see monitor_main). At B4S_GOV_HOT (default 0.85) or above it
- *    steps the frame cap down (none or above 30 -> 30 -> B4S_GOV_MIN_FPS, default 25) before the
- *    system throttles; after three cool readings in a row (B4S_GOV_COOL, default 0.70) it steps
- *    back up. The cap is the renderer's (bbgpu_set_frame_cap: flips held to that rate, presents
- *    paced); the game keeps its speed through its frame-step limit (b4s/loader.c). */
+ *    by apps), the frame rate and the mean frame time; every 10 s the thermal headroom forecast
+ *    (AThermal_getThermalHeadroom, API 31). B4S, 2026-12-07: read every 5 s. The system samples the skin
+ *    sensors once a second only while the calls come less than 10 s apart, and forecasts only from 3 samples
+ *    (ThermalManagerService: INACTIVITY_THRESHOLD_MILLIS, MINIMUM_SAMPLE_COUNT); the former 11 s reads restarted
+ *    it every time, so they returned the current headroom, never a forecast. B4S_PERF_LOG=0 turns the lines off.
+ *    With the game's frame timer found, the line ends with the game speed: the game clock against real time
+ *    (game_timer_at_present; docs/research/slow-motion.md).
+ *  - B4S_THERMAL_GOV=1: a governor on that forecast (or on the big cores' clock limit when the system gives no
+ *    headroom, see monitor_main). A 10 s forecast at B4S_GOV_HOT or above (default 0.85, or the phone's
+ *    moderate-throttling threshold when Android 15 gives a lower one) steps the frame cap down (none or above 30
+ *    -> 30 -> B4S_GOV_MIN_FPS, default 25), at most once in 10 s, before the system throttles; after
+ *    B4S_GOV_COOL_S seconds (default 30) at or below B4S_GOV_COOL (default 0.15 under hot: 0.70) it steps back
+ *    up. The cap is the renderer's (bbgpu_set_frame_cap: flips held to that rate, presents paced); the game
+ *    keeps its speed through its frame-step limit (b4s/loader.c). */
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/system_properties.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -44,6 +60,10 @@ void b4s_mem_tick(unsigned tick);       /* b4s/mem_pressure.c: memory pressure s
 typedef struct APerformanceHintManager APerformanceHintManager;
 typedef struct APerformanceHintSession APerformanceHintSession;
 typedef struct AThermalManager AThermalManager;
+typedef struct {
+    float headroom;
+    int status; /* AThermalStatus: 1 light, 2 moderate, 3 severe, ... */
+} ThermalThreshold; /* AThermalHeadroomThreshold */
 
 static struct {
     APerformanceHintManager *(*get_manager)(void);
@@ -52,20 +72,17 @@ static struct {
     int (*update_target)(APerformanceHintSession *, int64_t);
     int (*report_actual)(APerformanceHintSession *, int64_t);
     void (*close_session)(APerformanceHintSession *);
-    int (*set_threads)(APerformanceHintSession *, const int32_t *, size_t);
+    int (*set_threads)(APerformanceHintSession *, const int32_t *, size_t); /* API 34 */
+    int (*prefer_efficiency)(APerformanceHintSession *, bool);             /* API 35 */
     AThermalManager *(*thermal_acquire)(void);
     float (*thermal_headroom)(AThermalManager *, int);
     int (*thermal_status)(AThermalManager *);
+    int (*thermal_thresholds)(AThermalManager *, const ThermalThreshold **, size_t *); /* API 35 */
 } api;
 
-#define MAX_HINT_THREADS 8
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_once_t once = PTHREAD_ONCE_INIT;
-static int32_t hint_tids[MAX_HINT_THREADS];
-static size_t hint_count, session_count; /* threads known / threads the session has */
-static APerformanceHintSession *session;
-static int adpf_enabled, adpf_failed, log_enabled;
-static int64_t target_ns;
+static int adpf_enabled, log_enabled;
 
 /* Frames, from the presenter's thread (b4s_perf_frame). */
 static _Atomic uint64_t frames_shown, frame_ns_total;
@@ -204,11 +221,145 @@ static long read_long(const char *path) {
  * B4S, 2026-12-07: from b4s/cpu_cores.c (the largest cpu_capacity, else the highest clock), as the placement. */
 static int big_cpu(void) { return b4s_cores()->top_cpu; }
 
+/* ---- ADPF hint sessions (B4S, 2026-12-07: docs/research/adpf.md) ------------------------------------------- */
+
+enum { FRAME, HELPER, GROUPS };
+#define GROUP_MAX 12   /* threads per session */
+#define MAX_FAILURES 3 /* createSession refusals before a session is given up */
+#define DEFAULT_FRAME_THREADS "shadPS4:GpuComm,bb:VkRecorder*,main,rendering"
+#define DEFAULT_HELPER_THREADS "bb:DrawPrep*,bb:DrawScan"
+
+typedef struct {
+    int32_t tid;
+    char name[16];
+    int fd;             /* its /proc/self/task/<tid>/schedstat, -1: its CPU clock */
+    uint64_t base;      /* busy time at the last report */
+    uint64_t window_ns; /* busy time over the log window's frames */
+} HintThread;
+
+typedef struct {
+    const char *what;    /* "frame", "helper" */
+    char names[256];     /* B4S_ADPF_THREADS / B4S_ADPF_HELPERS */
+    int enabled;         /* threads are followed (and measured) */
+    HintThread t[GROUP_MAX];
+    int count;
+    int changed;         /* threads joined or left since the session got its list */
+    APerformanceHintSession *session;
+    int failures;        /* createSession refusals */
+    int64_t target_ns;
+    char why[160];       /* no session: why */
+    /* The log window (reset every 5 s). */
+    uint64_t frames, reports, reported_ns, late, errors;
+    int last_error;
+} HintGroup;
+
+static HintGroup groups[GROUPS] = {{.what = "frame"}, {.what = "helper"}};
+static pthread_once_t lists_once = PTHREAD_ONCE_INIT;
+static int api_level, work_wait = 1, late_pct = 60, schedstat_failed;
+static int64_t target_override_ns, hal_rate_ns = -2; /* -2: not asked yet */
+static APerformanceHintManager *manager;
+static _Atomic unsigned frames_unreported; /* presents the presenter could not report (lock busy) */
+static _Atomic int rebase_wanted;          /* a pause or load: the next report starts the counts anew */
+
+static void lists_init(void) {
+    const char *v = getenv("B4S_ADPF_THREADS");
+    snprintf(groups[FRAME].names, sizeof groups[FRAME].names, "%s", v && *v ? v : DEFAULT_FRAME_THREADS);
+    v = getenv("B4S_ADPF_HELPERS");
+    snprintf(groups[HELPER].names, sizeof groups[HELPER].names, "%s", v && *v ? v : DEFAULT_HELPER_THREADS);
+}
+
+/* "name" in a comma-separated list; "name*" matches a prefix (as b4s/thread_placement.c). */
+static int listed_in(const char *p, const char *name) {
+    if (!strcmp(p, "none")) return 0;
+    while (*p) {
+        const char *end = strchr(p, ',');
+        const size_t n = end ? (size_t)(end - p) : strlen(p);
+        if (n && p[n - 1] == '*' ? !strncmp(name, p, n - 1) : (strlen(name) == n && !strncmp(name, p, n)))
+            return 1;
+        if (!end) break;
+        p = end + 1;
+    }
+    return 0;
+}
+
+static int read_api_level(void) {
+    char value[PROP_VALUE_MAX] = "";
+    return __system_property_get("ro.build.version.sdk", value) > 0 ? atoi(value) : 0;
+}
+
+/* A thread's busy time so far: from schedstat its time on a CPU plus its time runnable in a run queue
+ * (B4S_ADPF_WORK=cpu: on a CPU only), else its CPU clock. 0: the thread is gone or unreadable. */
+static uint64_t busy_ns(const HintThread *t) {
+    if (t->fd >= 0) {
+        char buf[96];
+        const ssize_t n = pread(t->fd, buf, sizeof buf - 1, 0);
+        if (n <= 0) return 0;
+        buf[n] = 0;
+        unsigned long long run = 0, wait = 0;
+        if (sscanf(buf, "%llu %llu", &run, &wait) != 2) return 0;
+        return run + (work_wait ? wait : 0);
+    }
+    /* MAKE_THREAD_CPUCLOCK(tid, CPUCLOCK_SCHED): any thread of this process. */
+    const clockid_t clock = (clockid_t)(((~(uint32_t)t->tid) << 3) | 6u);
+    struct timespec ts;
+    if (clock_gettime(clock, &ts) != 0) return 0;
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+/* Under `lock`. */
+static void drop_thread(HintGroup *g, int i) {
+    if (g->t[i].fd >= 0) close(g->t[i].fd);
+    g->t[i] = g->t[--g->count];
+    g->changed = 1;
+}
+
+static void add_thread(HintGroup *g, int32_t tid, const char *name) {
+    for (int i = 0; i < g->count; ++i)
+        if (g->t[i].tid == tid) {
+            snprintf(g->t[i].name, sizeof g->t[i].name, "%s", name);
+            return;
+        }
+    if (g->count >= GROUP_MAX) return;
+    HintThread *t = &g->t[g->count];
+    memset(t, 0, sizeof *t);
+    t->tid = tid;
+    snprintf(t->name, sizeof t->name, "%s", name);
+    t->fd = -1;
+    if (!schedstat_failed) {
+        char path[64];
+        snprintf(path, sizeof path, "/proc/self/task/%d/schedstat", (int)tid);
+        t->fd = open(path, O_RDONLY | O_CLOEXEC);
+        const int error = t->fd < 0 ? errno : 0;
+        if (t->fd >= 0 && !busy_ns(t)) {
+            close(t->fd);
+            t->fd = -1;
+        }
+        if (t->fd < 0) {
+            /* No CONFIG_SCHED_INFO, or refused: the CPU clocks (time running only) for every thread from now. The
+             * threads read before keep their schedstat, so a mixed group is possible but not expected. */
+            schedstat_failed = 1;
+            LOG_INFO("perf", "ADPF: no schedstat for '%s' (%s): work times from the threads' CPU clocks", name,
+                     error ? strerror(error) : "unreadable");
+        }
+    }
+    t->base = busy_ns(t);
+    ++g->count;
+    g->changed = 1;
+}
+
+/* The frame period the hint sessions aim at: the frame cap's, or the game's own rate (mMaxFps: 60, or 29.97 in
+ * its 30 fps scenes) when that is slower; 33.3 ms when neither is known. */
 static int64_t frame_target_ns(void) {
-    const double ms = env_double("B4S_ADPF_TARGET_MS", 0.0);
-    if (ms > 0.0) return (int64_t)(ms * 1e6);
+    if (target_override_ns > 0) return target_override_ns;
     const unsigned cap = bbgpu_frame_cap ? bbgpu_frame_cap() : 0;
-    return cap ? (int64_t)(1000000000ull / cap) : 33333333;
+    int64_t period = cap ? (int64_t)(1000000000ull / cap) : 0;
+    const uintptr_t object = game_timer_object();
+    GameTimer t;
+    if (object && read_game_timer(object, &t) && t.max_fps >= 10.0f && t.max_fps <= 240.0f) {
+        const int64_t game = (int64_t)(1e9 / (double)t.max_fps);
+        if (game > period) period = game;
+    }
+    return period ? period : 33333333;
 }
 
 static void load_api(void) {
@@ -221,43 +372,215 @@ static void load_api(void) {
     api.report_actual = dlsym(lib, "APerformanceHint_reportActualWorkDuration");
     api.close_session = dlsym(lib, "APerformanceHint_closeSession");
     api.set_threads = dlsym(lib, "APerformanceHint_setThreads");
+    api.prefer_efficiency = dlsym(lib, "APerformanceHint_setPreferPowerEfficiency");
     api.thermal_acquire = dlsym(lib, "AThermal_acquireManager");
     api.thermal_headroom = dlsym(lib, "AThermal_getThermalHeadroom");
     api.thermal_status = dlsym(lib, "AThermal_getCurrentThermalStatus");
+    api.thermal_thresholds = dlsym(lib, "AThermal_getThermalHeadroomThresholds");
 }
 
-/* Under `lock`: a session over the known threads (a new one, or setThreads on the old one). */
-static void update_session(void) {
-    if (!adpf_enabled || adpf_failed || hint_count == 0 || hint_count == session_count) return;
-    if (!api.get_manager || !api.create_session || !api.report_actual) {
-        adpf_failed = 1;
-        LOG_INFO("perf", "ADPF: no performance hint API on this system (needs Android 13)");
-        return;
+static const char *thread_list(const HintGroup *g, char *out, size_t size) {
+    size_t used = 0;
+    out[0] = 0;
+    for (int i = 0; i < g->count && used < size; ++i) {
+        const int n = snprintf(out + used, size - used, "%s%s", i ? ", " : "", g->t[i].name);
+        if (n < 0) break;
+        used += (size_t)n;
     }
-    APerformanceHintManager *manager = api.get_manager();
-    if (!manager) {
-        adpf_failed = 1;
-        LOG_INFO("perf", "ADPF: no performance hint manager");
-        return;
-    }
-    if (session && api.set_threads && api.set_threads(session, hint_tids, hint_count) == 0) {
-        session_count = hint_count;
-        LOG_INFO("perf", "ADPF: hint session now on %zu threads", hint_count);
-        return;
-    }
-    if (session && api.close_session) api.close_session(session);
-    target_ns = frame_target_ns();
-    session = api.create_session(manager, hint_tids, hint_count, target_ns);
-    if (!session) {
-        adpf_failed = 1;
-        LOG_INFO("perf", "ADPF: createSession refused (no vendor support): no hints");
-        return;
-    }
-    session_count = hint_count;
-    const int64_t rate = api.preferred_rate ? api.preferred_rate(manager) : -1;
-    LOG_INFO("perf", "ADPF: hint session on %zu threads, target %.1f ms, preferred update every %.1f ms",
-             hint_count, target_ns / 1e6, rate > 0 ? rate / 1e6 : -1.0);
+    return out;
 }
+
+/* Under `lock`, from the monitor while frames are presented: a session over the group's threads (setThreads on
+ * the one it has, else a new one). */
+static void configure(HintGroup *g, int index) {
+    if (!g->enabled || !g->count || (g->session && !g->changed)) return;
+    if (!api.get_manager || !api.create_session || !api.report_actual || !api.update_target || !api.close_session) {
+        snprintf(g->why, sizeof g->why, "the performance hint API needs Android 13 (API 33)");
+        return;
+    }
+    if (index == HELPER && !api.prefer_efficiency) {
+        snprintf(g->why, sizeof g->why, "setPreferPowerEfficiency needs Android 15 (API 35)");
+        return;
+    }
+    if (!g->session && g->failures >= MAX_FAILURES) return;
+    if (!manager) manager = api.get_manager();
+    if (!manager) {
+        snprintf(g->why, sizeof g->why, "no performance hint manager");
+        return;
+    }
+    if (hal_rate_ns == -2) hal_rate_ns = api.preferred_rate ? api.preferred_rate(manager) : -1;
+    int32_t tids[GROUP_MAX];
+    char names[GROUP_MAX * 18];
+    for (int i = 0; i < g->count; ++i) tids[i] = g->t[i].tid;
+    thread_list(g, names, sizeof names);
+    if (g->session) {
+        const int r = api.set_threads ? api.set_threads(g->session, tids, (size_t)g->count) : ENOSYS;
+        if (r == 0) {
+            g->changed = 0;
+            LOG_INFO("perf", "ADPF: %s session now on %d threads (%s)", g->what, g->count, names);
+            return;
+        }
+        LOG_INFO("perf", "ADPF: %s session: setThreads %s: a new session", g->what,
+                 r == ENOSYS ? "needs Android 14" : strerror(r));
+        api.close_session(g->session);
+        g->session = NULL;
+    }
+    g->changed = 0;
+    g->target_ns = frame_target_ns();
+    g->session = api.create_session(manager, tids, (size_t)g->count, g->target_ns);
+    char rate[48];
+    if (hal_rate_ns > 0) snprintf(rate, sizeof rate, "HAL update rate %.1f ms", hal_rate_ns / 1e6);
+    else snprintf(rate, sizeof rate, "no HAL update rate: no vendor support");
+    if (!g->session) {
+        ++g->failures;
+        snprintf(g->why, sizeof g->why, "createSession refused, %d of %d tries; %s", g->failures, MAX_FAILURES, rate);
+        LOG_INFO("perf", "ADPF: %s session on %d threads (%s) refused (try %d of %d; %s)", g->what, g->count, names,
+                 g->failures, MAX_FAILURES, rate);
+        return;
+    }
+    g->why[0] = 0;
+    int efficient = -1;
+    if (index == HELPER) efficient = api.prefer_efficiency(g->session, true);
+    LOG_INFO("perf", "ADPF: %s session on %d threads (%s), target %.1f ms, %s%s%s", g->what, g->count, names,
+             g->target_ns / 1e6, rate,
+             efficient == 0 ? ", prefers power efficiency" : efficient > 0 ? ", setPreferPowerEfficiency failed: " : "",
+             efficient > 0 ? strerror(efficient) : "");
+}
+
+/* Under `lock`: a report, its statistics. */
+static void report(HintGroup *g, int64_t actual) {
+    const int r = api.report_actual(g->session, actual);
+    ++g->reports;
+    g->reported_ns += (uint64_t)actual;
+    if (r) {
+        ++g->errors;
+        g->last_error = r;
+        if (r == EPIPE) g->changed = 1; /* the system service is gone: a new session at the next tick */
+    }
+}
+
+/* Presenter thread, once per presented game frame (counted: not the first, nor after a pause or load). */
+static void frame_report(int counted, int64_t took) {
+    HintGroup *g = &groups[FRAME];
+    if (!g->enabled) return;
+    if (counted) atomic_fetch_add(&frames_unreported, 1);
+    else atomic_store(&rebase_wanted, 1);
+    if (pthread_mutex_trylock(&lock) != 0) return; /* the monitor is busy with the session: the next frame reports */
+    const unsigned frames = atomic_exchange(&frames_unreported, 0);
+    const int rebase = atomic_exchange(&rebase_wanted, 0);
+    uint64_t busiest = 0;
+    for (int i = 0; i < g->count; ++i) {
+        HintThread *t = &g->t[i];
+        const uint64_t now = busy_ns(t);
+        if (!now) continue; /* ended: the monitor drops it */
+        const uint64_t delta = now > t->base ? now - t->base : 0;
+        t->base = now;
+        if (rebase || !frames) continue;
+        t->window_ns += delta;
+        if (delta / frames > busiest) busiest = delta / frames;
+    }
+    if (!rebase && frames) {
+        g->frames += frames;
+        if (g->session && busiest > 0) {
+            int64_t actual = (int64_t)busiest;
+            /* Late, and the busiest thread was busy for most of the frame: the CPU made it late. */
+            if (late_pct && frames == 1 && took * 5 > g->target_ns * 6 && busiest * 100 >= (uint64_t)late_pct * (uint64_t)took) {
+                const int64_t at_most = 2 * g->target_ns;
+                if (took > actual) actual = took < at_most ? took : at_most;
+                ++g->late;
+            }
+            report(g, actual);
+        }
+    }
+    pthread_mutex_unlock(&lock);
+}
+
+/* Monitor thread, once a second, under `lock`: threads that ended, sessions, targets, the helpers' report. */
+static void adpf_tick(uint64_t frames_this_tick) {
+    for (int k = 0; k < GROUPS; ++k) {
+        HintGroup *g = &groups[k];
+        for (int i = 0; i < g->count;) {
+            char path[48];
+            snprintf(path, sizeof path, "/proc/self/task/%d", (int)g->t[i].tid);
+            if (access(path, F_OK) != 0) drop_thread(g, i);
+            else ++i;
+        }
+        if (adpf_enabled && frames_this_tick) configure(g, k);
+        if (g->session) {
+            const int64_t want = frame_target_ns();
+            const int64_t diff = want > g->target_ns ? want - g->target_ns : g->target_ns - want;
+            if (diff * 100 > g->target_ns) {
+                const int r = api.update_target(g->session, want);
+                if (r == 0) {
+                    LOG_INFO("perf", "ADPF: %s session target %.1f -> %.1f ms", g->what, g->target_ns / 1e6, want / 1e6);
+                    g->target_ns = want;
+                } else if (r == EPIPE) {
+                    g->changed = 1;
+                }
+            }
+        }
+    }
+    /* The helpers: their busiest thread's mean work per frame over the second. */
+    HintGroup *h = &groups[HELPER];
+    uint64_t busiest = 0;
+    for (int i = 0; i < h->count; ++i) {
+        HintThread *t = &h->t[i];
+        const uint64_t now = busy_ns(t);
+        if (!now) continue;
+        const uint64_t delta = now > t->base ? now - t->base : 0;
+        t->base = now;
+        if (!frames_this_tick) continue;
+        t->window_ns += delta;
+        if (delta / frames_this_tick > busiest) busiest = delta / frames_this_tick;
+    }
+    h->frames += frames_this_tick;
+    if (h->session && busiest > 0) report(h, (int64_t)busiest);
+}
+
+/* Under `lock`, every 5 s while frames are presented: one line for both sessions, then a new window. */
+static void adpf_log(void) {
+    char line[1024];
+    size_t used = 0;
+#define ADD(...)                                                                 \
+    do {                                                                         \
+        if (used < sizeof line) {                                                \
+            const int n_ = snprintf(line + used, sizeof line - used, __VA_ARGS__); \
+            if (n_ > 0) used += (size_t)n_;                                      \
+        }                                                                        \
+    } while (0)
+    ADD("ADPF (Android API %d): ", api_level);
+    for (int k = 0; k < GROUPS; ++k) {
+        HintGroup *g = &groups[k];
+        if (k) ADD("; ");
+        if (!g->enabled) {
+            ADD("%s threads: %s", g->what,
+                !adpf_enabled ? "off" : !strcmp(g->names, "none") ? "none" : "need Android 15 (setPreferPowerEfficiency)");
+            continue;
+        }
+        if (g->session)
+            ADD("%s session on %d threads, target %.1f ms, mean reported %.1f ms over %llu reports (%llu frames%s",
+                g->what, g->count, g->target_ns / 1e6, g->reports ? (double)g->reported_ns / (double)g->reports / 1e6 : 0.0,
+                (unsigned long long)g->reports, (unsigned long long)g->frames, k == FRAME ? ", late " : "");
+        else
+            ADD("no %s session (%s; %llu frames", g->what,
+                g->why[0] ? g->why : g->count ? "waiting for frames" : "no thread yet", (unsigned long long)g->frames);
+        if (g->session && k == FRAME) ADD("%llu", (unsigned long long)g->late);
+        if (g->errors) ADD(", %llu report errors: %s", (unsigned long long)g->errors, strerror(g->last_error));
+        ADD(")");
+        if (g->count && g->frames) {
+            ADD("; busy per frame (%s):", schedstat_failed || !work_wait ? "CPU time" : "running + waiting for a CPU");
+            for (int i = 0; i < g->count; ++i)
+                ADD("%s %s %.1f", i ? "," : "", g->t[i].name, (double)g->t[i].window_ns / (double)g->frames / 1e6);
+            ADD(" ms");
+        }
+        g->frames = g->reports = g->reported_ns = g->late = g->errors = 0;
+        for (int i = 0; i < g->count; ++i) g->t[i].window_ns = 0;
+    }
+#undef ADD
+    LOG_INFO("perf", "%s", line);
+}
+
+/* ---- the monitor ---------------------------------------------------------------------------------------------- */
 
 static void *monitor_main(void *arg) {
     (void)arg;
@@ -270,13 +593,44 @@ static void *monitor_main(void *arg) {
     }
     AThermalManager *thermal = api.thermal_acquire ? api.thermal_acquire() : NULL;
     const int governor = env_on("B4S_THERMAL_GOV", 0) && bbgpu_set_frame_cap && bbgpu_frame_cap;
-    const double hot = env_double("B4S_GOV_HOT", 0.85), cool = env_double("B4S_GOV_COOL", 0.70);
+    /* B4S, 2026-12-07 (docs/research/adpf.md §5): the headroom is linear in skin temperature, 0 at a fixed
+     * distance under the severe threshold (AOSP: 30 C), 1.0 at it: 0.85 is ~4.5 C under severe, 0.70 ~9 C. Android
+     * 15 gives the phone's own thresholds (light, moderate, ...); a moderate one under 0.85 becomes the hot mark
+     * unless B4S_GOV_HOT is set, so the cap steps down before moderate throttling. */
+    double hot = env_double("B4S_GOV_HOT", 0.85);
+    char thresholds[160] = "not given (needs Android 15)";
+    if (thermal && api.thermal_thresholds) {
+        const ThermalThreshold *list = NULL; /* the manager's (cached) or a copy: read once, never freed */
+        size_t n = 0;
+        const int r = api.thermal_thresholds(thermal, &list, &n);
+        if (r == 0 && list && n) {
+            size_t used = 0;
+            static const char *const names[] = {"none", "light", "moderate", "severe", "critical", "emergency", "shutdown"};
+            thresholds[0] = 0;
+            for (size_t i = 0; i < n && i < 8; ++i) {
+                const int s = list[i].status;
+                const int w = snprintf(thresholds + used, sizeof thresholds - used, "%s%s %.2f", i ? ", " : "",
+                                       s >= 0 && s <= 6 ? names[s] : "?", (double)list[i].headroom);
+                if (w < 0 || (size_t)w >= sizeof thresholds - used) break;
+                used += (size_t)w;
+                if (s == 2 && !getenv("B4S_GOV_HOT") && list[i].headroom > 0.5f && list[i].headroom < hot)
+                    hot = list[i].headroom;
+            }
+        } else {
+            snprintf(thresholds, sizeof thresholds, "not given (%s)", r ? strerror(r) : "empty");
+        }
+    }
+    const double cool = env_double("B4S_GOV_COOL", hot - 0.15);
+    const unsigned cool_s = (unsigned)env_double("B4S_GOV_COOL_S", 30);
     const unsigned min_fps = (unsigned)env_double("B4S_GOV_MIN_FPS", 25);
     const unsigned start_cap = bbgpu_frame_cap ? bbgpu_frame_cap() : 0;
-    unsigned cool_reads = 0;
+    unsigned cool_reads = 0, last_change = 0, cool_since = 0;
     float headroom = NAN;
-    LOG_INFO("perf", "monitor: big cores from cpu%d, thermal API %s, governor %s (hot %.2f, cool %.2f, floor %u fps)",
-             cpu, thermal && api.thermal_headroom ? "yes" : "no", governor ? "on" : "off", hot, cool, min_fps);
+    LOG_INFO("perf", "monitor: big cores from cpu%d, thermal API %s (headroom thresholds: %s), governor %s (hot %.2f, cool "
+             "%.2f for %u s, floor %u fps)",
+             cpu, thermal && api.thermal_headroom ? "yes" : "no", thresholds, governor ? "on" : "off", hot, cool, cool_s,
+             min_fps);
+    if (!adpf_enabled) LOG_INFO("perf", "ADPF (Android API %d): off (B4S_ADPF=0)", api_level);
     /* B4S, 2026-12-01: HyperOS on the Poco X6 answers the headroom with NaN every time (and refuses an
      * ADPF session). Without a headroom the governor reads the big cores' clock limit instead: the
      * policy lowers it as the phone heats up (2.4 -> 1.9 -> 1.5 GHz), so a limit at or below
@@ -318,35 +672,64 @@ static void *monitor_main(void *arg) {
         last_total = total;
         const long limit_khz = max_path[0] ? read_long(max_path) : -1;
         if (limit_khz > 0 && (!window_min_khz || limit_khz < window_min_khz)) window_min_khz = limit_khz;
-        /* At most once in 10 s, or the API answers NaN: every 11 s. */
-        if (tick % 11 == 0 && thermal && api.thermal_headroom) {
+        /* Every 5 s: under the service's 10 s inactivity limit, so its skin samples (one a second, 30 kept) carry
+         * over and the 10 s forecast is a forecast. */
+        int fresh = 0;
+        if (tick % 5 == 0 && thermal && api.thermal_headroom) {
             headroom = api.thermal_headroom(thermal, 10);
-            const int status = api.thermal_status ? api.thermal_status(thermal) : -1;
-            if (log_enabled)
-                LOG_INFO("perf", "thermal headroom %.2f (10 s forecast; 1.0 = severe), status %d", headroom, status);
-        }
-        if (governor && tick % 10 == 0) {
-            const int have_headroom = !isnan(headroom);
-            const int is_hot = have_headroom ? headroom >= hot : window_min_khz > 0 && window_min_khz <= cap_hot;
-            const int is_cool = have_headroom ? headroom <= cool : window_min_khz >= cap_cool;
-            const unsigned cap = bbgpu_frame_cap();
-            if (is_hot) {
-                cool_reads = 0;
-                const unsigned next = cap == 0 || cap > 30 ? 30 : cap > min_fps ? min_fps : cap;
-                if (next != cap) {
-                    bbgpu_set_frame_cap(next);
-                    LOG_INFO("perf", "governor: %s, frame cap %u -> %u fps", have_headroom ? "headroom high" : "big cores capped", cap, next);
-                }
-            } else if (is_cool && cap != start_cap && ++cool_reads >= 3) {
-                cool_reads = 0;
-                const unsigned next = cap < 30 ? 30 : start_cap;
-                bbgpu_set_frame_cap(next);
-                LOG_INFO("perf", "governor: %s, frame cap %u -> %u fps", have_headroom ? "headroom low" : "big cores free", cap, next);
-            } else if (!is_cool) {
-                cool_reads = 0;
+            fresh = 1;
+            if (log_enabled && tick % 10 == 0) {
+                const int status = api.thermal_status ? api.thermal_status(thermal) : -1;
+                LOG_INFO("perf", "thermal headroom %.2f (10 s forecast; 1.0 = severe, governor hot %.2f / cool %.2f), status %d",
+                         headroom, hot, cool, status);
             }
-            window_min_khz = 0;
         }
+        if (governor) {
+            const unsigned cap = bbgpu_frame_cap();
+            const unsigned down = cap == 0 || cap > 30 ? 30 : cap > min_fps ? min_fps : cap;
+            const unsigned up = cap < 30 && (start_cap == 0 || start_cap > 30) ? 30 : start_cap;
+            if (!isnan(headroom) && fresh) {
+                /* The forecast: down when hot (at most once in 10 s, so a step shows before the next), up after
+                 * cool_s seconds of cool readings. */
+                if (headroom >= hot) {
+                    cool_since = 0;
+                    if (down != cap && (!last_change || tick - last_change >= 10)) {
+                        bbgpu_set_frame_cap(down);
+                        last_change = tick;
+                        LOG_INFO("perf", "governor: headroom forecast %.2f >= %.2f, frame cap %u -> %u fps", headroom, hot,
+                                 cap, down);
+                    }
+                } else if (headroom <= cool) {
+                    if (!cool_since) cool_since = tick;
+                    if (cap != start_cap && tick - cool_since >= cool_s && tick - last_change >= cool_s) {
+                        bbgpu_set_frame_cap(up);
+                        last_change = tick;
+                        cool_since = tick;
+                        LOG_INFO("perf", "governor: headroom forecast %.2f <= %.2f for %u s, frame cap %u -> %u fps",
+                                 headroom, cool, cool_s, cap, up);
+                    }
+                } else {
+                    cool_since = 0;
+                }
+            } else if (isnan(headroom) && tick % 10 == 0) {
+                const int is_hot = window_min_khz > 0 && window_min_khz <= cap_hot;
+                const int is_cool = window_min_khz >= cap_cool;
+                if (is_hot) {
+                    cool_reads = 0;
+                    if (down != cap) {
+                        bbgpu_set_frame_cap(down);
+                        LOG_INFO("perf", "governor: big cores capped, frame cap %u -> %u fps", cap, down);
+                    }
+                } else if (is_cool && cap != start_cap && ++cool_reads >= 3) {
+                    cool_reads = 0;
+                    bbgpu_set_frame_cap(up);
+                    LOG_INFO("perf", "governor: big cores free, frame cap %u -> %u fps", cap, up);
+                } else if (!is_cool) {
+                    cool_reads = 0;
+                }
+            }
+        }
+        if (tick % 10 == 0) window_min_khz = 0;
         if (log_enabled) {
             const long cur_khz = cur_path[0] ? read_long(cur_path) : -1;
             const uintptr_t object = game_timer_object();
@@ -382,35 +765,57 @@ static void *monitor_main(void *arg) {
                          limit_khz / 1000, cur_khz / 1000, (double)n, mean_ms);
             }
         }
-        /* The target follows the frame cap (the governor, or a cap set later). */
+        /* The hint sessions: threads, targets (after the governor, which may have moved the cap), the helpers'
+         * report; the ADPF line every 5 s while frames are presented. */
+        static unsigned presented_ticks;
         pthread_mutex_lock(&lock);
-        if (session && api.update_target) {
-            const int64_t want = frame_target_ns();
-            if (want != target_ns && api.update_target(session, want) == 0) target_ns = want;
-        }
+        adpf_tick(n);
+        if (n && adpf_enabled && ++presented_ticks % 5 == 0 && log_enabled) adpf_log();
         pthread_mutex_unlock(&lock);
     }
     return NULL;
 }
 
 static void init(void) {
+    pthread_once(&lists_once, lists_init);
     load_api();
+    api_level = read_api_level();
     adpf_enabled = env_on("B4S_ADPF", 1);
     log_enabled = env_on("B4S_PERF_LOG", 1);
     sampled_enabled = env_on("B4S_SPEED_SAMPLED", 0);
+    const char *work = getenv("B4S_ADPF_WORK");
+    work_wait = !(work && !strcmp(work, "cpu"));
+    late_pct = (int)env_double("B4S_ADPF_LATE", 60);
+    if (late_pct < 0) late_pct = 0;
+    if (late_pct > 100) late_pct = 100;
+    target_override_ns = (int64_t)(env_double("B4S_ADPF_TARGET_MS", 0.0) * 1e6);
+    groups[FRAME].enabled = adpf_enabled && strcmp(groups[FRAME].names, "none") != 0;
+    groups[HELPER].enabled = adpf_enabled && strcmp(groups[HELPER].names, "none") != 0 && api.prefer_efficiency;
     pthread_t thread;
     if (pthread_create(&thread, NULL, monitor_main, NULL) == 0) pthread_detach(thread);
 }
 
-/* A thread that b4s/thread_placement.c keeps on the big cores. */
-void b4s_perf_thread(int32_t tid) {
-    pthread_once(&once, init);
+/* B4S, 2026-12-07: every thread that names itself (b4s/thread_placement.c b4s_thread_placed, on that thread):
+ * the hint sessions take those named in their lists. The monitor starts with the first of them, as it did with
+ * the first thread kept on the big cores. */
+void b4s_perf_named_thread(const char *name) {
+    if (!name || !*name) return;
+    pthread_once(&lists_once, lists_init);
+    int want = -1;
+    for (int k = 0; k < GROUPS && want < 0; ++k)
+        if (listed_in(groups[k].names, name)) want = k;
+    if (want >= 0) pthread_once(&once, init);
+    const int32_t tid = (int32_t)gettid();
     pthread_mutex_lock(&lock);
-    if (hint_count < MAX_HINT_THREADS) {
-        int known = 0;
-        for (size_t i = 0; i < hint_count; ++i) known |= hint_tids[i] == tid;
-        if (!known) hint_tids[hint_count++] = tid;
+    for (int k = 0; k < GROUPS; ++k) { /* a thread renamed out of a list (or into the other one) */
+        HintGroup *g = &groups[k];
+        for (int i = 0; i < g->count; ++i)
+            if (g->t[i].tid == tid && k != want) {
+                drop_thread(g, i);
+                break;
+            }
     }
+    if (want >= 0 && groups[want].enabled) add_thread(&groups[want], tid, name);
     pthread_mutex_unlock(&lock);
 }
 
@@ -422,12 +827,10 @@ void b4s_perf_frame(void) {
     last_frame_ns = now;
     const int counted = last && now - last <= 1000000000ull; /* not the first frame, nor after a pause/load */
     game_timer_at_present(counted);
-    if (!counted) return;
-    const int64_t took = (int64_t)(now - last);
-    atomic_fetch_add(&frames_shown, 1);
-    atomic_fetch_add(&frame_ns_total, (uint64_t)took);
-    pthread_mutex_lock(&lock);
-    update_session();
-    if (session) api.report_actual(session, took);
-    pthread_mutex_unlock(&lock);
+    const int64_t took = counted ? (int64_t)(now - last) : 0;
+    if (counted) {
+        atomic_fetch_add(&frames_shown, 1);
+        atomic_fetch_add(&frame_ns_total, (uint64_t)took);
+    }
+    frame_report(counted, took);
 }

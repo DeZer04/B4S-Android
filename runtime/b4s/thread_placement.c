@@ -308,7 +308,7 @@ static void place(int index) {
     placed[index].error = error;
 }
 
-void b4s_perf_thread(int32_t tid); /* b4s/perf_android.c: the ADPF hint session's threads */
+void b4s_perf_named_thread(const char *name); /* b4s/perf_android.c: the ADPF hint sessions pick their threads */
 
 /* ---- B4S, 2026-12-06: thread roles and the thread budget (docs/research/thread-budget.md) ----------------------
  *
@@ -600,13 +600,15 @@ void b4s_thread_placed(const char *name) {
     if (name) audio_priority(name, role);
     if (name) crit_priority(name);
     if (name && budget_on) budget_apply(name, role); /* after B4S_CRIT_NICE: the budget's value wins */
+    /* B4S, 2026-12-07 (docs/research/adpf.md): the ADPF sessions take their threads by name (B4S_ADPF_THREADS,
+     * B4S_ADPF_HELPERS), whether or not they are placed: phones with one class of cores get a session too. */
+    if (name) b4s_perf_named_thread(name);
     if (!big_count || !name) return;
     /* With few fast cores only the kept list goes on them (not the budget's whole GPU path), and the helpers
      * named in B4S_NARROW_OTHER on the other cores (narrow_init). */
     const int keep = listed_in(list, name) || (budget_on && role == ROLE_GPU && !narrow);
     const int other = !keep && narrow && listed_in(other_list, name);
     if (!keep && !other) return;
-    if (keep) b4s_perf_thread((int32_t)gettid());
     pthread_mutex_lock(&placed_lock);
     int index = -1;
     for (int i = 0; i < placed_count; ++i)
