@@ -7,6 +7,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -128,13 +129,59 @@ inline u8 B4sShaderFlagsFromEnv() {
               (B4sA2mModeFromEnv() != B4sA2mMode::Off ? B4sA2m : 0));
 }
 
-/// The pipeline cache folder's suffix for a set: none for the default set.
-inline std::string B4sShaderCacheSuffix(u8 flags) {
-    if (flags == B4sDefaultShaderFlags) {
-        return {};
+/// B4S, 2026-12-07 (docs/research/adreno6xx-menu-hang.md): pixel shaders without subgroup operations.
+/// The s_wqm_b64 emulation (Translator::S_WQM_B64) turns into Ballot, InverseBallot and the lane id. An
+/// Adreno 6xx before gen4 has no getfiberid, so Turnip offers subgroup operations in compute shaders only
+/// (subgroupSupportedStages), yet ir3 still emits getfiberid for a pixel shader's lane id; the a618 lost the
+/// device at the first draw with one. Without them s_wqm_b64 is the identity: in Vulkan every running
+/// fragment invocation, helpers included, is already in its quad's WQM set, so each lane's bit is the same,
+/// and InverseBallot(Ballot(x)) folds to x.
+/// B4S_FRAG_SUBGROUP: "auto" (default) = without on a device whose subgroupSupportedStages lacks the fragment
+/// stage; "off" = without on any GPU; "on" = with on any GPU (the old translation; a test). Not part of the
+/// Profile (it has no spare byte): the renderer sets it before the shader cache opens, and the cache folder
+/// gets "-nfsg" with it, so SPIR-V of the two translations never mixes.
+enum class B4sFragSubgroupMode : u8 { Auto, Off, On };
+
+inline B4sFragSubgroupMode B4sFragSubgroupModeFromEnv() {
+    const char* value = std::getenv("B4S_FRAG_SUBGROUP");
+    if (value && !std::strcmp(value, "off")) {
+        return B4sFragSubgroupMode::Off;
     }
-    char suffix[8];
-    std::snprintf(suffix, sizeof(suffix), "-sh%02x", unsigned{flags});
+    if (value && !std::strcmp(value, "on")) {
+        return B4sFragSubgroupMode::On;
+    }
+    return B4sFragSubgroupMode::Auto;
+}
+
+inline std::atomic<bool> b4s_no_frag_subgroups{false};
+
+/// True when pixel shaders are translated without subgroup operations (set once, before translation).
+inline bool B4sNoFragSubgroups() {
+    return b4s_no_frag_subgroups.load(std::memory_order_relaxed);
+}
+
+/// Decides the mode from B4S_FRAG_SUBGROUP and whether the device has subgroup operations in fragment
+/// shaders; returns it. Call before the shader cache opens (B4sShaderCacheSuffix depends on it).
+inline bool B4sSetNoFragSubgroups(bool device_has_fragment_subgroups) {
+    const auto mode = B4sFragSubgroupModeFromEnv();
+    const bool without = mode == B4sFragSubgroupMode::Off ||
+                         (mode == B4sFragSubgroupMode::Auto && !device_has_fragment_subgroups);
+    b4s_no_frag_subgroups.store(without, std::memory_order_relaxed);
+    return without;
+}
+
+/// The pipeline cache folder's suffix for a set: none for the default set; "-nfsg" added for pixel shaders
+/// without subgroup operations (B4sNoFragSubgroups).
+inline std::string B4sShaderCacheSuffix(u8 flags) {
+    std::string suffix;
+    if (flags != B4sDefaultShaderFlags) {
+        char set[8];
+        std::snprintf(set, sizeof(set), "-sh%02x", unsigned{flags});
+        suffix = set;
+    }
+    if (B4sNoFragSubgroups()) {
+        suffix += "-nfsg";
+    }
     return suffix;
 }
 

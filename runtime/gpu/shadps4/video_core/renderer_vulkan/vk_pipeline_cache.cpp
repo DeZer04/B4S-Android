@@ -439,6 +439,22 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
     // B4S: GCN NaN rules by default; B4S_SHADER_NANSAFE / NANVIS / INVARIANT change the set
     // (shader_recompiler/b4s_shader_flags.h). The same function sets b4s-shaderc's.
     profile.b4s_shader_flags = Shader::B4sShaderFlagsFromEnv();
+    // B4S, 2026-12-07 (docs/research/adreno6xx-menu-hang.md): pixel shaders without subgroup operations where the
+    // device has none in fragment shaders (B4S_FRAG_SUBGROUP=auto|off|on). Before the cache folder is named.
+    {
+        const bool device_has = instance.IsFragmentSubgroupSupported();
+        const auto mode = Shader::B4sFragSubgroupModeFromEnv();
+        const bool without = Shader::B4sSetNoFragSubgroups(device_has);
+        std::printf("Shaders: pixel shaders %s subgroup operations (B4S_FRAG_SUBGROUP=%s; the GPU %s them in "
+                    "fragment shaders)%s\n",
+                    without ? "without" : "with",
+                    mode == Shader::B4sFragSubgroupMode::Off  ? "off"
+                    : mode == Shader::B4sFragSubgroupMode::On ? "on"
+                                                              : "auto",
+                    device_has ? "offers" : "does not offer",
+                    without ? ": s_wqm_b64 as the identity, cache folder suffix -nfsg" : "");
+        std::fflush(stdout);
+    }
     if (profile.b4s_shader_flags != Shader::B4sDefaultShaderFlags) {
         LOG_INFO(Render_Vulkan, "Shader translation set {:#x} (B4S_SHADER_*; default {:#x}): cache folder {}",
                  profile.b4s_shader_flags, Shader::B4sDefaultShaderFlags,

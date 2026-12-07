@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <cstdlib>
 #include <span>
 #include <unordered_map>
 
@@ -121,8 +122,15 @@ public:
 
     /// B4S: sparse buffers (Mali's stock drivers lack them): the buffer cache's arenas are then
     /// ordinary buffers, all of their memory bound up front.
+    /// B4S, 2026-12-07: B4S_NO_SPARSE=1 treats the device as without them (dense arenas, no readback
+    /// queue), the path an Adreno 6xx under Turnip takes: a test on a GPU that has them
+    /// (docs/research/adreno6xx-menu-hang.md).
     bool IsSparseBufferSupported() const {
-        return features.sparseBinding && features.sparseResidencyBuffer;
+        static const bool off = [] {
+            const char* env = std::getenv("B4S_NO_SPARSE");
+            return env && env[0] == '1';
+        }();
+        return features.sparseBinding && features.sparseResidencyBuffer && !off;
     }
 
     TracyVkCtx GetProfilerContext() const {
@@ -445,6 +453,12 @@ public:
     /// Returns the subgroup size of the selected physical device.
     u32 SubgroupSize() const {
         return vk11_props.subgroupSize;
+    }
+
+    /// B4S: whether fragment shaders may use subgroup operations (Turnip on an Adreno 6xx before gen4: compute
+    /// only, no getfiberid; b4s_shader_flags.h B4sSetNoFragSubgroups).
+    bool IsFragmentSubgroupSupported() const {
+        return bool(vk11_props.subgroupSupportedStages & vk::ShaderStageFlagBits::eFragment);
     }
 
     /// Returns the maximum size of compute shared memory.

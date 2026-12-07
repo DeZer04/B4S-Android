@@ -4,7 +4,7 @@
 // BBGCN002 pack (tools/shader/spk_pack.py), the way PipelineCache::PrebuildFromRecipe does on the
 // device, and reports time, failures and what varies between permutations of one program.
 //
-//   b4s-shaderc --gcn gcn_shaders.bin --recipe recipe.zip [--out dir] [--profile turnip-a710|lavapipe]
+//   b4s-shaderc --gcn gcn_shaders.bin --recipe recipe.zip [--out dir] [--profile turnip-a710|turnip-a618|lavapipe]
 //               [--jobs N] [--repeat N] [--passes dir [--slot-out dir]] [--shader-flags N] [--opstats]
 //               [--a2m VALUE[:LOG2]]
 //
@@ -271,8 +271,10 @@ Shader::Profile MakeProfile(const std::string& name) {
     Shader::Profile p{};
     p.supported_spirv = 0x00010600;
     p.sparse_page_shift = 0;
-    if (name == "turnip-a710") {
+    if (name == "turnip-a710" || name == "turnip-a618") {
         // Poco X6 (Adreno 710, Turnip from Mesa 27-devel: build/phone-logs/20261202-ndraw/game.log).
+        // turnip-a618: the same features (Turnip's a6xx gen1, vulkaninfo over the drm-shim), but no subgroup
+        // operations in fragment shaders (B4sNoFragSubgroups; docs/research/adreno6xx-menu-hang.md).
         // From Turnip's feature support, not read from the phone (the phone's profile.bin is authoritative).
         p.max_viewport_width = p.max_viewport_height = 16384;
         p.max_shared_memory_size = 32768;
@@ -484,7 +486,7 @@ int main(int argc, char** argv) {
     }
     if (gcn_path.empty() || recipe_path.empty()) {
         std::fprintf(stderr, "usage: b4s-shaderc --gcn pack --recipe recipe.zip [--out dir] [--profile "
-                             "turnip-a710|lavapipe] [--jobs N] [--repeat N]\n");
+                             "turnip-a710|turnip-a618|lavapipe] [--jobs N] [--repeat N]\n");
         return 2;
     }
     GcnPack pack;
@@ -540,6 +542,10 @@ int main(int argc, char** argv) {
         p.b4s_shader_flags = shader_flags < 0 ? Shader::B4sShaderFlagsFromEnv() : u8(shader_flags);
         return p;
     }();
+    // B4S_FRAG_SUBGROUP=auto|off|on as on the device; the turnip-a618 GPU has no fragment subgroup operations
+    const bool no_frag_subgroups = Shader::B4sSetNoFragSubgroups(profile_name != "turnip-a618");
+    std::printf("pixel shaders %s subgroup operations (B4S_FRAG_SUBGROUP, profile %s)\n",
+                no_frag_subgroups ? "without" : "with", profile_name.c_str());
     std::printf("shader flags: %#x (default %#x)\n", unsigned{profile.b4s_shader_flags},
                 unsigned{Shader::B4sDefaultShaderFlags});
 

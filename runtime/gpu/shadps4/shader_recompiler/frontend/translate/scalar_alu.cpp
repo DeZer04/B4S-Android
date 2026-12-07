@@ -3,6 +3,7 @@
 
 #include <magic_enum/magic_enum.hpp>
 #include "common/assert.h"
+#include "shader_recompiler/b4s_shader_flags.h"
 #include "shader_recompiler/frontend/translate/translate.h"
 
 namespace Shader::Gcn {
@@ -542,6 +543,15 @@ void Translator::S_NOT_B64(const GcnInst& inst) {
 
 void Translator::S_WQM_B64(const GcnInst& inst) {
     const IR::U64 src0{GetSrc64(inst.src[0])};
+    // B4S, 2026-12-07: a pixel shader without subgroup operations (B4sNoFragSubgroups, b4s_shader_flags.h:
+    // the Adreno 6xx before gen4) takes the mask as it is. Every running fragment invocation, helpers
+    // included, is in its quad's WQM set already, so each lane's bit is the same; no Ballot, InverseBallot or
+    // lane id is left for ir3 to turn into the getfiberid those GPUs lack.
+    if (info.hw_stage == HwStage::Fragment && B4sNoFragSubgroups()) {
+        ir.SetScc(ir.InverseBallot(src0));
+        SetDst64(inst.dst[0], src0);
+        return;
+    }
     // Whole Quad Mode: for each 4-thread quad, if ANY thread is active, activate all 4 threads in that quad.
     IR::U64 t = ir.BitwiseOr(src0, ir.ShiftRightLogical(src0, ir.Imm32(1)));
     t = ir.BitwiseOr(t, ir.ShiftRightLogical(src0, ir.Imm32(2)));
