@@ -40,6 +40,7 @@
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -582,6 +583,158 @@ static void adpf_log(void) {
 
 /* ---- the monitor ---------------------------------------------------------------------------------------------- */
 
+static void init(void);
+
+/* ---- B4S, 2026-12-07: the performance overlay (B4S_HUD=1, "Overlay performa") ------------------------------
+ * Filled here once a second, from the numbers this monitor already has plus a few cheap reads (/proc/self/stat,
+ * /proc/self/statm, /proc/meminfo, the GPU's and the battery's sysfs files where the app may read them). The
+ * presenter's overlay (gpu/shim/bbport_overlay.cpp) copies the two lines when the sequence number moves: no
+ * work per frame here, no thread of its own. */
+static int hud_on;
+static pthread_mutex_t hud_lock = PTHREAD_MUTEX_INITIALIZER;
+static char hud_text[256];
+static _Atomic unsigned hud_seq;
+static char hud_gpu_busy[96], hud_gpu_clock[96], hud_gpu_kind; /* 'p': a percentage file, 'b': a busy/total pair */
+
+static int read_text(const char *path, char *buf, size_t size) {
+    FILE *f = fopen(path, "re");
+    if (!f) return -1;
+    const size_t got = fread(buf, 1, size - 1, f);
+    fclose(f);
+    buf[got] = 0;
+    return (int)got;
+}
+
+static void hud_find_gpu(void) {
+    static const char *const busy[] = {
+        "/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage", "/sys/kernel/gpu/gpu_busy", "/sys/class/misc/mali0/device/utilization",
+        "/sys/class/kgsl/kgsl-3d0/gpubusy",
+    };
+    static const char *const clock[] = {
+        "/sys/class/kgsl/kgsl-3d0/clock_mhz", "/sys/kernel/gpu/gpu_clock", "/sys/class/kgsl/kgsl-3d0/gpuclk",
+    };
+    char buf[64];
+    for (size_t i = 0; i < sizeof busy / sizeof *busy; ++i) {
+        if (read_text(busy[i], buf, sizeof buf) > 0) {
+            snprintf(hud_gpu_busy, sizeof hud_gpu_busy, "%s", busy[i]);
+            hud_gpu_kind = strstr(busy[i], "gpubusy") ? 'b' : 'p';
+            break;
+        }
+    }
+    for (size_t i = 0; i < sizeof clock / sizeof *clock; ++i) {
+        if (read_text(clock[i], buf, sizeof buf) > 0) {
+            snprintf(hud_gpu_clock, sizeof hud_gpu_clock, "%s", clock[i]);
+            break;
+        }
+    }
+    LOG_INFO("perf", "overlay (B4S_HUD=1): GPU load from %s, GPU clock from %s",
+             hud_gpu_busy[0] ? hud_gpu_busy : "nowhere readable", hud_gpu_clock[0] ? hud_gpu_clock : "nowhere readable");
+}
+
+/* The process's CPU time (user + system) in clock ticks, or -1. */
+static long long hud_cpu_ticks(void) {
+    char buf[1024];
+    if (read_text("/proc/self/stat", buf, sizeof buf) <= 0) return -1;
+    const char *p = strrchr(buf, ')');
+    if (!p) return -1;
+    ++p;
+    for (int field = 0; field < 11; ++field) { /* state ... cmajflt: utime is the 12th field after the name */
+        while (*p == ' ') ++p;
+        while (*p && *p != ' ') ++p;
+    }
+    char *end = NULL;
+    const long long utime = strtoll(p, &end, 10);
+    const long long stime = strtoll(end, NULL, 10);
+    return utime + stime;
+}
+
+static long hud_meminfo_kb(const char *key) {
+    char buf[2048];
+    if (read_text("/proc/meminfo", buf, sizeof buf) <= 0) return -1;
+    const char *at = strstr(buf, key);
+    return at ? strtol(at + strlen(key), NULL, 10) : -1;
+}
+
+/* Appends to the overlay's second line. */
+static void hud_add(char *line, size_t size, size_t *used, const char *fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    const int w = vsnprintf(line + *used, size - *used, fmt, args);
+    va_end(args);
+    if (w > 0 && (size_t)w < size - *used) *used += (size_t)w;
+}
+
+static void hud_tick(double fps, double mean_ms, double speed, long big_khz, int have_speed) {
+    static long long last_ticks = -1, last_busy, last_total;
+    static uint64_t last_ns;
+    const uint64_t now = now_ns();
+    const long long ticks = hud_cpu_ticks();
+    double cpu_pct = -1.0;
+    if (ticks >= 0 && last_ticks >= 0 && now > last_ns) {
+        const double cores = (double)sysconf(_SC_NPROCESSORS_CONF), hz = (double)sysconf(_SC_CLK_TCK);
+        if (cores > 0 && hz > 0) cpu_pct = 100.0 * (double)(ticks - last_ticks) / hz / ((double)(now - last_ns) / 1e9) / cores;
+    }
+    last_ticks = ticks;
+    last_ns = now;
+    char line[192] = "";
+    size_t used = 0;
+    if (cpu_pct >= 0.0) hud_add(line, sizeof line, &used, "CPU %.0f%%", cpu_pct);
+    if (big_khz > 0) hud_add(line, sizeof line, &used, " %.1fGHz", (double)big_khz / 1e6);
+    char buf[96];
+    if (hud_gpu_busy[0] && read_text(hud_gpu_busy, buf, sizeof buf) > 0) {
+        if (hud_gpu_kind == 'b') {
+            long long b = 0, t = 0;
+            if (sscanf(buf, "%lld %lld", &b, &t) == 2 && t > last_total && b >= last_busy)
+                hud_add(line, sizeof line, &used, "  GPU %.0f%%", 100.0 * (double)(b - last_busy) / (double)(t - last_total));
+            last_busy = b;
+            last_total = t;
+        } else {
+            hud_add(line, sizeof line, &used, "  GPU %ld%%", strtol(buf, NULL, 10));
+        }
+    }
+    if (hud_gpu_clock[0] && read_text(hud_gpu_clock, buf, sizeof buf) > 0) {
+        long v = strtol(buf, NULL, 10);
+        if (v > 100000) v /= 1000000; /* Hz -> MHz */
+        if (v > 0) hud_add(line, sizeof line, &used, " %ldMHz", v);
+    }
+    char statm[128];
+    long size = 0, resident = 0;
+    if (read_text("/proc/self/statm", statm, sizeof statm) > 0 && sscanf(statm, "%ld %ld", &size, &resident) == 2)
+        hud_add(line, sizeof line, &used, "  RAM %.1fG", (double)resident * (double)getpagesize() / 1e9);
+    const long avail = hud_meminfo_kb("MemAvailable:");
+    if (avail > 0) hud_add(line, sizeof line, &used, " (free %.1fG)", (double)avail / 1e6);
+    if (read_text("/sys/class/power_supply/battery/temp", buf, sizeof buf) > 0) {
+        const long t = strtol(buf, NULL, 10);
+        if (t > 0 && t < 1000) hud_add(line, sizeof line, &used, "  %ldC", t / 10);
+    }
+    char text[sizeof hud_text];
+    if (have_speed) {
+        snprintf(text, sizeof text, "%.0f FPS  %.1f ms  speed %.0f%%\n%s", fps, mean_ms, speed, line);
+    } else {
+        snprintf(text, sizeof text, "%.0f FPS  %.1f ms\n%s", fps, mean_ms, line);
+    }
+    pthread_mutex_lock(&hud_lock);
+    memcpy(hud_text, text, sizeof hud_text);
+    pthread_mutex_unlock(&hud_lock);
+    atomic_fetch_add(&hud_seq, 1);
+}
+
+/* The overlay's two lines while B4S_HUD is on: copies them and returns their sequence number (0: off or none yet). */
+unsigned b4s_hud_text(char *out, size_t size) {
+    if (!hud_on || !size) return 0;
+    const unsigned seq = atomic_load(&hud_seq);
+    if (!seq) return 0;
+    pthread_mutex_lock(&hud_lock);
+    snprintf(out, size, "%s", hud_text);
+    pthread_mutex_unlock(&hud_lock);
+    return seq;
+}
+
+int b4s_hud_enabled(void) {
+    pthread_once(&once, init);
+    return hud_on;
+}
+
 static void *monitor_main(void *arg) {
     (void)arg;
     pthread_setname_np(pthread_self(), "b4s:perf");
@@ -639,6 +792,7 @@ static void *monitor_main(void *arg) {
     const long cap_hot = (long)env_double("B4S_GOV_CAP_HOT_MHZ", 1600) * 1000;
     const long cap_cool = (long)env_double("B4S_GOV_CAP_COOL_MHZ", 2000) * 1000;
     long window_min_khz = 0;
+    if (hud_on) hud_find_gpu();
     uint64_t last_frames = 0, last_total = 0, last_game = 0, last_mframes = 0, last_timed = 0, last_waiting = 0,
              last_factor = 0, last_sampled = 0, last_dropped = 0;
     for (unsigned tick = 1;; ++tick) {
@@ -672,6 +826,7 @@ static void *monitor_main(void *arg) {
         last_total = total;
         const long limit_khz = max_path[0] ? read_long(max_path) : -1;
         if (limit_khz > 0 && (!window_min_khz || limit_khz < window_min_khz)) window_min_khz = limit_khz;
+        if (hud_on) hud_tick((double)n, mean_ms, speed, cur_path[0] ? read_long(cur_path) : -1, game_timer_object() != 0);
         /* Every 5 s: under the service's 10 s inactivity limit, so its skin samples (one a second, 30 kept) carry
          * over and the 10 s forecast is a forecast. */
         int fresh = 0;
@@ -782,6 +937,7 @@ static void init(void) {
     api_level = read_api_level();
     adpf_enabled = env_on("B4S_ADPF", 1);
     log_enabled = env_on("B4S_PERF_LOG", 1);
+    hud_on = env_on("B4S_HUD", 0);
     sampled_enabled = env_on("B4S_SPEED_SAMPLED", 0);
     const char *work = getenv("B4S_ADPF_WORK");
     work_wait = !(work && !strcmp(work, "cpu"));

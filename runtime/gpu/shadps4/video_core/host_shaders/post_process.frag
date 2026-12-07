@@ -35,10 +35,12 @@ vec3 degamma(vec3 rgb) {
 
 void main() {
     vec4 color_linear = texture(texSampler, uv);
+    // B4S, 2026-12-07: the picture leaves opaque. The game's display buffer often has alpha 0, and a
+    // compositor that honours it (a Mali-G615 with PanVK: sound, black screen) shows the black behind.
     if (pp.hdr) {
-        color = color_linear;
+        color = vec4(color_linear.rgb, 1.0);
     } else {
         if (pp.srgb_input) color_linear.rgb = degamma(color_linear.rgb);
-        color = vec4(gamma(color_linear.rgb), color_linear.a);
+        color = vec4(gamma(color_linear.rgb), 1.0);
     }
 }

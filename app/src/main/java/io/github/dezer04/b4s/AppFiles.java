@@ -470,6 +470,11 @@ final class AppFiles {
         return prefs(c).getBoolean("low_latency", true);
     }
 
+    /** B4S, 2026-12-07: "Overlay performa" (B4S_HUD=1): FPS, game speed, CPU, GPU, RAM and battery temperature in a corner. */
+    static boolean hud(Context c) {
+        return prefs(c).getBoolean("hud", false);
+    }
+
     /**
      * B4S, 2026-12-07 (docs/research/mali-texture-memory.md): "Kualitas tekstur" ("tex_mem", the index is saved),
      * B4S_TEX_MEM auto / low / full. Otomatis: the low mode only where the driver keeps BC textures decompressed

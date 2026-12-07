@@ -220,6 +220,32 @@ final class DriverManager {
         }
     }
 
+    // --- drivers the testers' phones showed working ----------------------------------------------------
+
+    /**
+     * B4S, 2026-12-07: direct links to the Mali (PanVK) builds that ran the game on the testers' phones, for the top of
+     * "Unduh driver" (Adreno phones keep the bundled Turnip and the Turnip list below). Only builds with a public
+     * download are listed; each entry's release text says where it was seen working.
+     * - JimVulkan mali-panvk r10 (Mesa 27.0.0-devel, MIT): the only one that showed a picture on a Mali-G615 (Helio
+     *   G100, MediaTek); menus on a Mali-G76 (Exynos 9820). Its notes fix MediaTek's black screen and swapchain
+     *   ErrorInvalidExternalHandle. On a Mali-G57 it drew garbage, so it is not offered below the G6xx except Bifrost.
+     * PanVK faux123 v1.1.9 (G57, G52) has no public download that could be checked: imported from a file.
+     */
+    static List<Remote> recommended(String gpu) {
+        final List<Remote> out = new ArrayList<>();
+        if (!DeviceInfo.isMali(gpu)) return out;
+        final int model = DeviceInfo.maliModel(gpu);
+        final boolean jim = model >= 600 || DeviceInfo.bifrostMali(gpu);
+        if (jim) {
+            out.add(new Remote(model >= 600 ? "Disarankan untuk " + gpu + " (tampil di Mali-G615)"
+                            : "Bisa dicoba untuk " + gpu + " (Bifrost: jalan di Mali-G76)",
+                    "jimvulkan-r10", "mali-panvk-27.0.0-devel-r10.zip",
+                    "https://github.com/JimVulkan/mali-panvk/releases/download/v1.6.0/mali-panvk-27.0.0-devel-r10.zip",
+                    "2026-11-04", 0, false));
+        }
+        return out;
+    }
+
     // --- the releases on GitHub ------------------------------------------------------------------------
 
     /** The zips of every release, newest first; from a copy of under an hour unless `fresh`. */

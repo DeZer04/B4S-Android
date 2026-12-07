@@ -212,8 +212,8 @@ final class CrashReport {
         // "Vulkan 1.3 is required, but only 1.1 is supported by device!" (vk_instance.cpp)
         final java.util.regex.Matcher vk = java.util.regex.Pattern.compile("Vulkan 1\\.3 is required, but only ([0-9.]+)").matcher(tail);
         if (vk.find()) {
-            return VULKAN_TOO_OLD + " Vulkan " + vk.group(1) + "; game butuh Vulkan 1.3. Pakai driver Turnip (Pengaturan > "
-                    + "Driver GPU).";
+            return VULKAN_TOO_OLD + " Vulkan " + vk.group(1) + "; game butuh Vulkan 1.3. Pakai driver custom (Pengaturan > "
+                    + "Driver GPU): Turnip untuk Adreno, PanVK untuk Mali.";
         }
         // B4S, 2026-12-07: the phone's own Mali driver (r44, Vulkan 1.3) has no VK_KHR_push_descriptor (Mali-G615 tester).
         final java.util.regex.Matcher ext = java.util.regex.Pattern.compile("Required Vulkan extension unavailable: ([A-Za-z0-9_]+)").matcher(tail);

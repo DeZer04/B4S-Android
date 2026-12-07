@@ -211,6 +211,7 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         }
         // "Kualitas tekstur": the low-memory texture mode (video_core/texture_cache/tex_mem.h; env.txt's line wins).
         setenv("B4S_TEX_MEM", AppFiles.TEX_MEM_KEYS[AppFiles.texMemChoice(this)]);
+        if (AppFiles.hud(this)) setenv("B4S_HUD", "1");
         setenv("B4S_DEVICE_INFO", deviceInfo());
         for (Map.Entry<String, String> e : AppFiles.readEnvFile().entrySet()) {
             Log.i(TAG, "env.txt: " + e.getKey() + "=" + e.getValue());
@@ -498,6 +499,28 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
     public void onWindowFocusChanged(boolean hasFocus) {
         org.libsdl.app.SDLSurface.b4sLog("window focus " + hasFocus);
         super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) hideSystemBars();
+    }
+
+    /**
+     * B4S, 2026-12-07: the status and navigation bars hidden again whenever the game gets the focus back. A tester's
+     * status bar stayed after the notification shade was pulled down: SDL only sets its immersive flags when its
+     * fullscreen mode changes. A swipe from the edge still shows them for a moment.
+     */
+    private void hideSystemBars() {
+        final android.view.Window w = getWindow();
+        if (android.os.Build.VERSION.SDK_INT >= 30) {
+            final android.view.WindowInsetsController c = w.getInsetsController();
+            if (c == null) return;
+            c.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            c.hide(android.view.WindowInsets.Type.statusBars() | android.view.WindowInsets.Type.navigationBars());
+        } else {
+            //noinspection deprecation
+            w.getDecorView().setSystemUiVisibility(android.view.View.SYSTEM_UI_FLAG_FULLSCREEN
+                    | android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    | android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE | android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    | android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+        }
     }
 
     @Override

@@ -1085,6 +1085,42 @@ void Menu() {
     }
 }
 
+// B4S, 2026-12-07: the performance overlay's lines (b4s/perf_android.c, B4S_HUD=1), refreshed once a second there.
+extern "C" unsigned b4s_hud_text(char* out, size_t size) __attribute__((weak));
+extern "C" int b4s_hud_enabled(void) __attribute__((weak));
+
+bool HudOn() {
+    static const bool on = b4s_hud_enabled && b4s_hud_enabled();
+    return on;
+}
+
+void Hud() {
+    static char text[256];
+    static unsigned seen;
+    if (b4s_hud_text) {
+        char fresh[256];
+        const unsigned seq = b4s_hud_text(fresh, sizeof fresh);
+        if (seq && seq != seen) {
+            seen = seq;
+            std::memcpy(text, fresh, sizeof text);
+        }
+    }
+    if (!text[0]) {
+        return;
+    }
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    const float pad = 6.0f * base_scale;
+    ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + pad, viewport->WorkPos.y + pad), ImGuiCond_Always);
+    ImGui::SetNextWindowBgAlpha(0.45f);
+    ImGui::Begin("##b4s_hud", nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs |
+                     ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing |
+                     ImGuiWindowFlags_NoSavedSettings);
+    ImGui::SetWindowFontScale(0.8f);
+    ImGui::TextUnformatted(text);
+    ImGui::End();
+}
+
 void FpsCounter() {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     const float pad = 12.0f * base_scale;
@@ -1419,7 +1455,7 @@ bool Visible() {
         std::scoped_lock lock{notice_mutex};
         notice = !notices.empty();
     }
-    return initialized && (menu_open || prompt_active || BbSettings::Get().show_fps || notice);
+    return initialized && (menu_open || prompt_active || BbSettings::Get().show_fps || HudOn() || notice);
 }
 
 void Notify(const std::string& title, const std::string& name, const std::string& detail, int kind,
@@ -1483,6 +1519,9 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
     }
     if (BbSettings::Get().show_fps && !menu_open) {
         FpsCounter();
+    }
+    if (HudOn() && !menu_open) {
+        Hud();
     }
     if (prompt_active && !menu_open) {
         TextPrompt();

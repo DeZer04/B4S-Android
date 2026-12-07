@@ -479,8 +479,12 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
     }
     // B4S B4S_NDRAW_NATIVE=mesh (design doc §21.1): the driver's cache first, so the warm-up's pipelines (the
     // slot-layout ones rebuilt from their records among them) come out of it instead of being compiled again.
-    // Without =mesh the order stays as it was.
-    const bool driver_cache_first = BbNdraw::Mesh();
+    // B4S, 2026-12-07: the same order by default (B4S_CACHE_FIRST=0: the old one, warm-up first). The warm-up
+    // created its pipelines with no driver cache yet, so every start compiled them all again (Poco X6: 324
+    // pipelines in 4.3 s on one thread) although pipeline.bin already held them.
+    const char* cache_first_env = std::getenv("B4S_CACHE_FIRST");
+    const bool driver_cache_first =
+        BbNdraw::Mesh() || !(cache_first_env && cache_first_env[0] == '0');
     if (!driver_cache_first) {
         WarmUp();
     }

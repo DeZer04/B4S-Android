@@ -113,6 +113,9 @@ final class SettingsPage {
         card.addView(toggle("Mode latensi rendah", "Aktif secara bawaan. Tombol terasa lebih cepat: paling banyak satu frame "
                 + "antre antara game dan layar (Poco X6: delay 112 -> ~50 ms). Matikan hanya kalau fps turun di HP Anda.",
                 "low_latency", AppFiles.lowLatency(a)));
+        // B4S, 2026-12-07: B4S_HUD=1 (b4s/perf_android.c, gpu/shim/bbport_overlay.cpp).
+        card.addView(toggle("Overlay performa", "Pojok kiri atas saat main: FPS, kecepatan game, CPU, GPU (kalau HP mengizinkan), "
+                + "RAM dan suhu baterai. Diperbarui sekali per detik, sangat ringan.", "hud", AppFiles.hud(a)));
         group("Panas dan memori");
         card.addView(toggle("Turunkan FPS saat HP panas", "Thermal governor: membatasi frame rate sebelum HP mulai throttle.",
                 "thermal_gov", AppFiles.thermalGovernor(a)));
@@ -468,8 +471,36 @@ final class SettingsPage {
         s.action("Tutup", null, false, false, null).show();
     }
 
+    /**
+     * B4S, 2026-12-07: on a Mali, the PanVK builds that worked on the testers' phones (DriverManager.recommended) instead
+     * of the Turnip list, which is for Adreno only.
+     */
+    private void showMaliDownloads(String gpu) {
+        final java.util.List<DriverManager.Remote> list = DriverManager.recommended(gpu);
+        final int model = DeviceInfo.maliModel(gpu);
+        final Sheet s = new Sheet(a, "Driver untuk " + gpu, "Mali butuh driver PanVK (driver bawaan HP tidak bisa menjalankan game). "
+                + "Driver yang sudah jalan di HP tester:");
+        for (DriverManager.Remote r : list) {
+            s.option(r.file + "\n" + r.release, false, () -> download(r));
+        }
+        if (model > 0 && model < 600) {
+            s.paragraph("PanVK faux123 v1.1.9: jalan di Mali-G57 (Helio G99, 20-26 fps) dan Mali-G52. Belum ada link resmi; "
+                    + "kalau punya file-nya, pakai \"Impor Driver\".");
+        }
+        if (DeviceInfo.bifrostMali(gpu)) {
+            s.paragraph("Mali generasi ini (G52/G72/G76) masih berat: 3-10 fps di battle. Setelan aman dipasang otomatis.");
+        }
+        if (list.isEmpty() && (model <= 0 || model >= 600)) s.paragraph("Belum ada driver yang terbukti untuk GPU ini.");
+        s.action("Tutup", null, false, false, null).show();
+    }
+
     /** The releases' zips (from GitHub, or a copy of under an hour), newest first; a tap downloads one. */
     private void showDownloads(boolean fresh) {
+        final String gpu = AppFiles.prefs(a).getString("gpu_name", null);
+        if (DeviceInfo.isMali(gpu)) {
+            showMaliDownloads(gpu);
+            return;
+        }
         final android.widget.ProgressBar bar = a.progressBar();
         bar.setIndeterminate(true);
         final Sheet wait = new Sheet(a, "Unduh driver", "Mengambil daftar driver dari GitHub…").view(bar);
@@ -490,7 +521,8 @@ final class SettingsPage {
                     new Sheet(a, "Daftar driver tidak bisa diambil", problem).action("OK", null, true, false, null).show();
                     return;
                 }
-                final Sheet s = new Sheet(a, "Unduh driver", "Build Turnip (Mesa, MIT) dari " + DriverManager.REPO_URL
+                final Sheet s = new Sheet(a, "Unduh driver", "Disarankan: \"Otomatis\" (Turnip bawaan aplikasi, yang dipakai di semua "
+                        + "pengujian), tidak perlu unduh. Build Turnip lain (Mesa, MIT) dari " + DriverManager.REPO_URL
                         + ". \"sync\": varian dengan sinkronisasi lain; coba yang biasa dulu. A8XX/gen8: untuk Adreno 8xx.");
                 for (DriverManager.Remote r : found) {
                     s.option(r.file + "\n" + r.release + (r.prerelease ? " (pra-rilis)" : "") + " · " + r.date + " · "
