@@ -34,6 +34,9 @@ Notes:
   Helio G99.
 - 8 GB Mali phones were limited by memory before the low-memory texture mode.
 
+Every measured run behind these figures, with the method, is in
+[docs/research/poco-runs-2026-12-07.md](docs/research/poco-runs-2026-12-07.md).
+
 ## Graphics presets
 
 | Preset | Render size | What it cuts |
