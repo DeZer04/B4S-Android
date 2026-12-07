@@ -201,10 +201,10 @@ recomp() {
     echo "$dir/librecomp.so: already there"
     return
   fi
-  command -v gh > /dev/null || stop "recomp needs gh (GitHub CLI), logged in with access to DeZer04/B4S-Android"
+  command -v gh > /dev/null || stop "recomp needs gh (GitHub CLI), logged in with access to PotatoRecomp/B4S-Android"
   mkdir -p "$dir"
   echo "download librecomp.so (release recomp-all6c, 112 MB)"
-  gh release download recomp-all6c -R DeZer04/B4S-Android -p librecomp.so -D "$dir" --clobber
+  gh release download recomp-all6c -R PotatoRecomp/B4S-Android -p librecomp.so -D "$dir" --clobber
   echo "$sum  $dir/librecomp.so" | sha256sum -c --quiet - || stop "$dir/librecomp.so: SHA-256 differs from $sum"
 }
 

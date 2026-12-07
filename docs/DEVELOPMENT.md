@@ -84,7 +84,7 @@ have paths near the 260-character limit.
 ## 4. Getting the sources
 
 ```
-git clone https://github.com/DeZer04/B4S-Android.git
+git clone https://github.com/PotatoRecomp/B4S-Android.git
 cd B4S-Android
 bash tools/deps/fetch_deps.sh            # FEX + patches, deps, ext, the bundled Turnip
 bash tools/deps/fetch_deps.sh recomp     # librecomp.so from the release recomp-all6c (gh auth login first)
