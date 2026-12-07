@@ -937,6 +937,26 @@ public:
             return;
         }
         const u32 id = Breadcrumbs::Note(crumb_stream, crumb);
+        // B4S B4S_CRUMB_EVERY=N (docs/research/cpu-per-draw-plan.md): markers only around groups of N commands.
+        if (const u32 every = Breadcrumbs::Every(); every > 1) [[unlikely]] {
+            const bool before = Breadcrumbs::Wanted(id, false, every);
+            const bool after = Breadcrumbs::Wanted(id, true, every);
+            if (!before && !after) {
+                Record(std::forward<Func>(func));
+                return;
+            }
+            Record([func = std::forward<Func>(func), stream = crumb_stream, id, before,
+                    after](vk::CommandBuffer cmdbuf) mutable {
+                if (before) {
+                    Breadcrumbs::Mark(cmdbuf, stream, id, false);
+                }
+                func(cmdbuf);
+                if (after) {
+                    Breadcrumbs::Mark(cmdbuf, stream, id, true);
+                }
+            });
+            return;
+        }
         Record([func = std::forward<Func>(func), stream = crumb_stream,
                 id](vk::CommandBuffer cmdbuf) mutable {
             Breadcrumbs::Mark(cmdbuf, stream, id, false);

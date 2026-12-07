@@ -4,6 +4,7 @@
 #pragma once
 
 #include "bbport_copy.h"
+#include "bbport_pm4_fast.h" // B4S: B4S_STREAM_REUSE_SLOTS (docs/research/cpu-per-draw-plan.md)
 
 #include <deque>
 #include <future>
@@ -13,6 +14,7 @@
 #include <memory>
 #include <optional>
 #include <unordered_map>
+#include <vector>
 #include <boost/container/small_vector.hpp>
 
 #include "common/interval_set.h"
@@ -174,12 +176,17 @@ public:
     }
     struct StreamReuseStats {
         u64 reused, reused_bytes, copied;
+        u64 evicted; ///< B4S B4S_STREAM_REUSE_SLOTS: copies of the window pushed out of their slot by another range
     };
     /// The counts since the last call (the GPU command thread).
     StreamReuseStats TakeStreamReuseStats() noexcept {
-        const StreamReuseStats out{stream_reused, stream_reused_bytes, stream_copied_in_runs};
-        stream_reused = stream_reused_bytes = stream_copied_in_runs = 0;
+        const StreamReuseStats out{stream_reused, stream_reused_bytes, stream_copied_in_runs, stream_reuse_evicted};
+        stream_reused = stream_reused_bytes = stream_copied_in_runs = stream_reuse_evicted = 0;
         return out;
+    }
+    /// B4S B4S_STREAM_REUSE_SLOTS: the memo's size (the "PM4 draws" line).
+    [[nodiscard]] std::size_t StreamReuseSlotCount() const noexcept {
+        return stream_reuse_memo.size();
     }
 
     /// engine BB_GUEST_IN_PLACE: where a command processor write (WRITE_DATA) the GPU performs in
@@ -261,13 +268,20 @@ private:
         u64 tick = 0;
         u64 offset = 0;
     };
-    std::array<StreamReuse, 256> stream_reuse_memo{};
-    static std::size_t StreamReuseSlot(VAddr addr, u32 size) noexcept {
-        return ((addr >> 4) ^ (addr >> 13) ^ (u64(size) << 3)) % 256;
+    /// B4S B4S_STREAM_REUSE_SLOTS (docs/research/cpu-per-draw-plan.md): 256 slots and the original slot function by
+    /// default; a larger table (a power of two) takes a multiplicative hash of the range.
+    std::vector<StreamReuse> stream_reuse_memo = std::vector<StreamReuse>(BbPm4::StreamReuseSlots());
+    const u64 stream_reuse_mask = u64(stream_reuse_memo.size()) - 1;
+    std::size_t StreamReuseSlot(VAddr addr, u32 size) const noexcept {
+        if (stream_reuse_mask == 255) {
+            return ((addr >> 4) ^ (addr >> 13) ^ (u64(size) << 3)) % 256;
+        }
+        return std::size_t(((addr ^ (u64(size) << 44)) * 0x9E3779B97F4A7C15ull) >> 40) & stream_reuse_mask;
     }
     u64 stream_reuse_epoch = 1;
     bool stream_reuse = false;
     u64 stream_reused = 0, stream_reused_bytes = 0, stream_copied_in_runs = 0;
+    u64 stream_reuse_evicted = 0; ///< B4S: a live copy of this window replaced in its slot by another range
     u64 stream_reuse_breaks = 0; ///< B4S B4S_PM4_STREAM_REUSE: windows started (stats)
 
     struct ArenaBinds {

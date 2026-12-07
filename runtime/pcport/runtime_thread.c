@@ -627,7 +627,13 @@ static ABI __attribute__((noreturn)) void thread_exit(void *value) {
     /* No host unwinder: guest frames have no registered FDEs. */
     exit_longjmp(t);
 }
+/* B4S (docs/research/cpu-per-draw-plan.md): guest yields (scePthreadYield, sched_yield), counted for the
+   "CPU per frame" line (runtime/gpu/shim/bbport_cpu_stats.h): whether game threads spin through the kernel. */
+static uint64_t b4s_guest_yields;
+void b4s_note_guest_yield(void) { __atomic_fetch_add(&b4s_guest_yields,1,__ATOMIC_RELAXED); }
+uint64_t b4s_guest_yield_count(void) { return __atomic_load_n(&b4s_guest_yields,__ATOMIC_RELAXED); }
 static ABI int32_t thread_yield(void) {
+    b4s_note_guest_yield();
 #ifdef _WIN32
     Sleep(0);
 #else

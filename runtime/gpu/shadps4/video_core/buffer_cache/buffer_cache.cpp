@@ -1199,7 +1199,13 @@ std::pair<const Buffer*, u64> BufferCache::ObtainBuffer(VAddr device_addr, u32 s
                     .extra = reinterpret_cast<u64>(static_cast<Buffer*>(&stream_buffer)),
                 });
                 if (memo) {
-                    *memo = {device_addr, size, stream_reuse_epoch, scheduler.CurrentTick(), *offset};
+                    const u64 tick = scheduler.CurrentTick();
+                    // B4S B4S_STREAM_REUSE_SLOTS: a copy of this window still live in the slot is pushed out
+                    if (memo->epoch == stream_reuse_epoch && memo->tick == tick &&
+                        (memo->addr != device_addr || memo->size != size)) {
+                        ++stream_reuse_evicted;
+                    }
+                    *memo = {device_addr, size, stream_reuse_epoch, tick, *offset};
                     ++stream_copied_in_runs;
                 }
                 TraceBinding(device_addr, size, false, 3);

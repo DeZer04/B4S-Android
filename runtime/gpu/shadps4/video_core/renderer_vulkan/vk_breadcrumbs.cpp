@@ -42,6 +42,8 @@ struct Stream {
 std::array<Stream, MaxStreams> streams;
 std::atomic<u32> num_streams{0};
 bool enabled = false;
+u32 every = 1;                    ///< B4S B4S_CRUMB_EVERY (docs/research/cpu-per-draw-plan.md)
+std::atomic<u64> marks_recorded{0}; ///< B4S: markers recorded (the "PM4 draws" line)
 std::once_flag init_once;
 vk::Buffer marker_buffer{};
 VmaAllocation marker_allocation{};
@@ -100,6 +102,15 @@ void Init(const Instance& instance) {
         markers[i] = 0;
     }
     args = markers + ArgsOffset / sizeof(u32);
+    // B4S B4S_CRUMB_EVERY=N (docs/research/cpu-per-draw-plan.md): markers around groups of N draws and dispatches.
+    if (const char* env = std::getenv("B4S_CRUMB_EVERY"); env && env[0]) {
+        every = u32(std::clamp(std::atol(env), 1L, 1024L));
+    }
+    if (every > 1) {
+        std::printf("GPU breadcrumbs: markers around groups of %u draws/dispatches (B4S_CRUMB_EVERY); a hang names "
+                    "the group's %u candidates\n",
+                    every, every);
+    }
     enabled = true;
 }
 
@@ -264,6 +275,15 @@ void Mark(vk::CommandBuffer cmdbuf, u32 stream, u32 id, bool after) {
     }
     cmdbuf.writeBufferMarkerAMD(vk::PipelineStageFlagBits::eBottomOfPipe, marker_buffer,
                                 stream * StreamStride, id * 2 + (after ? 1 : 0));
+    marks_recorded.fetch_add(1, std::memory_order_relaxed);
+}
+
+u32 Every() noexcept {
+    return every;
+}
+
+u64 TakeMarks() noexcept {
+    return marks_recorded.exchange(0, std::memory_order_relaxed);
 }
 
 u32 ArgsSlot() {
@@ -338,10 +358,20 @@ void Report(const char* title, const char* where) {
                 PrintEntry(stream, id - 1, "finished");
             }
             PrintEntry(stream, id, "STUCK");
+            // B4S B4S_CRUMB_EVERY: no markers inside a group: the stuck command is one of the group's.
+            if (every > 1) {
+                std::printf("  (B4S_CRUMB_EVERY=%u: markers only around groups; the stuck command is #%llu or one "
+                            "of the %u after it)\n",
+                            every, (unsigned long long)id, every - 1);
+                for (u64 next = id + 1; next <= std::min(last, id + every - 1); ++next) {
+                    PrintEntry(stream, next, "candidate");
+                }
+            }
             std::fflush(stdout);
             DumpPrograms(stream, id);
         }
-        for (u64 next = id + 2; next <= std::min(last, id + 4); ++next) {
+        const u64 later_from = every > 1 ? id + every : id + 2;
+        for (u64 next = later_from; next <= std::min(last, later_from + 2); ++next) {
             PrintEntry(stream, next, "later");
         }
     }

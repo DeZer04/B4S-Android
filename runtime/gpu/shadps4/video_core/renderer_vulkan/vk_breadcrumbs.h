@@ -35,6 +35,21 @@ u32 NewStream(const Instance& instance, const char* name);
 u32 Note(u32 stream, const Crumb& crumb);
 /// Recorded right before (`after` false) and right after the command numbered `id`.
 void Mark(vk::CommandBuffer cmdbuf, u32 stream, u32 id, bool after);
+/// B4S B4S_CRUMB_EVERY=N (default 1: every command; docs/research/cpu-per-draw-plan.md): the commands recorded
+/// with Scheduler::RecordCrumb (draws, dispatches) get their markers in groups of N: before the group's first
+/// command and after its last. The notes stay per command; a hang report names the group's N candidates.
+/// Each marker is a driver call on the recording thread and, on a tiler, an event write replayed per bin.
+[[nodiscard]] u32 Every() noexcept;
+/// Whether command `id` (Note's number) gets its marker before (`after` false) or after it under Every().
+[[nodiscard]] inline bool Wanted(u32 id, bool after, u32 every) noexcept {
+    if (every <= 1) {
+        return true;
+    }
+    const u32 at = (id - 1) % every; // ids start at 1
+    return after ? at == every - 1 : at == 0;
+}
+/// Markers recorded since the last call (any thread; the "PM4 draws" line).
+u64 TakeMarks() noexcept;
 /// Indirect dispatches: a slot of a host-visible buffer for the arguments the GPU reads (the
 /// report and the statistics show them), ~0u when off. CopyArgs is recorded before the dispatch.
 u32 ArgsSlot();

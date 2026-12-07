@@ -32,6 +32,12 @@
 //                          PM4 path: buffers taken once their scan starts, adaptive lanes, workers skip draws
 //                          the GPU thread passed, helpers on the slowest cores (B4S_NDRAW_PREP_CORES=any:
 //                          anywhere; B4S_NDRAW_PREP_LANES as there), the key hash taken from the worker
+// B4S, 2026-12-07 (agent CPUDRAW, docs/research/cpu-per-draw-plan.md):
+//   B4S_STREAM_REUSE_SLOTS=N  slots of the stream-reuse memo (B4S_PM4_STREAM_REUSE, =mesh runs): a power of two,
+//                          256 (default: the original direct-mapped table and its slot function) to 8192. A window
+//                          copies ~220 distinct ranges, and two ranges in one slot push each other out: the later
+//                          binding of the first copies it again. The "PM4 draws" line counts those ("lost to
+//                          another range"). Same rule, same copies when no slot is shared: only the hit rate moves.
 #pragma once
 
 #include <atomic>
@@ -105,6 +111,20 @@ inline bool PrepEarly() {
     return on;
 }
 
+/// B4S B4S_STREAM_REUSE_SLOTS (default 256; docs/research/cpu-per-draw-plan.md): a power of two in [256, 8192].
+inline unsigned StreamReuseSlots() {
+    static const unsigned slots = [] {
+        const char* env = std::getenv("B4S_STREAM_REUSE_SLOTS");
+        const unsigned long asked = env && env[0] ? std::strtoul(env, nullptr, 10) : 256ul;
+        unsigned value = 256;
+        while (value < asked && value < 8192) {
+            value <<= 1;
+        }
+        return value;
+    }();
+    return slots;
+}
+
 /// One line per switch that is on (once).
 inline void Log() {
     static const bool logged = [] {
@@ -137,6 +157,10 @@ inline void Log() {
         }
         if (PrepEarly()) {
             std::printf("GPU: draw preparation reaches the PM4 draws early (B4S_PM4_PREP_EARLY)\n");
+        }
+        if (StreamReuseSlots() != 256) {
+            std::printf("GPU: the stream-reuse memo has %u slots (B4S_STREAM_REUSE_SLOTS; default 256)\n",
+                        StreamReuseSlots());
         }
         std::fflush(stdout);
         return true;

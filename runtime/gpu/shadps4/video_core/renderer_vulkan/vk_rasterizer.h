@@ -429,6 +429,9 @@ private:
         u64 registers = 0;       ///< the register checksum differs
         u64 verify = 0;          ///< ready with the same registers, but the user data / programs / key differ
         u64 reused = 0, reused_bytes = 0, copied = 0, windows = 0; ///< B4S_PM4_STREAM_REUSE
+        u64 evicted = 0; ///< B4S_STREAM_REUSE_SLOTS: window copies pushed out of their memo slot by another range
+        u64 empty = 0;   ///< B4S (cpu-per-draw-plan.md): draws with no index/vertex or no instance (no primitive)
+        u64 crumbs = 0;  ///< B4S B4S_CRUMB_EVERY: GPU breadcrumb markers recorded (Breadcrumbs::TakeMarks)
         u32 frame = 0;
         std::chrono::steady_clock::time_point window_start{};
         u64 run_ns = 0, wait_ns = 0, slices = 0; ///< /proc/thread-self/schedstat at the last report

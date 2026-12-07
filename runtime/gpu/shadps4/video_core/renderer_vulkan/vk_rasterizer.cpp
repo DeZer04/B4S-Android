@@ -13,6 +13,7 @@
 #include "video_core/renderer_vulkan/ui_composition.h"
 #include "bbport_timeline.h"
 #include "bbport_pm4_fast.h"
+#include "bbport_cpu_stats.h" // B4S: the "CPU per frame" line (docs/research/cpu-per-draw-plan.md)
 #include "bbport_frame_memory.h"
 #include "bbport_ndraw.h"
 #include "bbport_sections.h"
@@ -75,6 +76,7 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
     // B4S (docs/research/pm4-cpu-path.md): the command thread's fast-path switches. With the
     // thread_local gate off, the sticky flags start set: every access reads its thread_local.
     BbPm4::Log();
+    BbCpuStats::Start(); // B4S (docs/research/cpu-per-draw-plan.md): with BB_FRAME_STATS=1 or B4S_CPU_STATS=1
     if (!BbPm4::TlsGate()) {
         Shader::Info::any_ud_snapshots.store(true, std::memory_order_relaxed);
         Shader::Info::any_replay.store(true, std::memory_order_relaxed);
@@ -2502,6 +2504,7 @@ void Rasterizer::OnSubmit() {
         pm4_stats.reused += reuse.reused;
         pm4_stats.reused_bytes += reuse.reused_bytes;
         pm4_stats.copied += reuse.copied;
+        pm4_stats.evicted += reuse.evicted;
         pm4_stats.windows += buffer_cache.TakeStreamReuseBreaks();
     }
     if (fault_process_pending) {
@@ -2530,6 +2533,11 @@ void Rasterizer::OnSubmit() {
 void Rasterizer::CountPm4Draw(const PreparedDraw* prepared, const PreparedDraw* used) {
     auto& s = pm4_stats;
     ++s.draws;
+    // B4S (docs/research/cpu-per-draw-plan.md): a draw that cannot make a primitive still costs the whole bind path
+    // (~12 us on the Poco X6); how many there are decides whether skipping them is worth a switch.
+    if (const auto& regs = Regs(); regs.num_indices == 0 || regs.num_instances.NumInstances() == 0) {
+        ++s.empty;
+    }
     if (used) {
         ++s.prepared_used;
     } else if (!prepared) {
@@ -2576,7 +2584,16 @@ void Rasterizer::ReportPm4() {
                     "%.0f/frame made in windows, %.0f window breaks/frame",
                     double(s.reused) / frames, double(s.reused_bytes) / 1024.0 / frames,
                     double(s.copied) / frames, double(s.windows) / frames);
+        // B4S (docs/research/cpu-per-draw-plan.md): copies made again because another range took their slot.
+        std::printf(", %.0f/frame of a window's copies lost to another range in the memo's slot "
+                    "(B4S_STREAM_REUSE_SLOTS=%zu)",
+                    double(s.evicted) / frames, buffer_cache.StreamReuseSlotCount());
     }
+    // B4S (docs/research/cpu-per-draw-plan.md): draws without a primitive, and the breadcrumb markers recorded.
+    s.crumbs += Breadcrumbs::TakeMarks();
+    std::printf("; draws without a primitive (no index/vertex or no instance) %.0f/frame; GPU breadcrumb markers "
+                "%.0f/frame (B4S_CRUMB_EVERY=%u)",
+                double(s.empty) / frames, double(s.crumbs) / frames, Breadcrumbs::Every());
 #ifndef _WIN32
     // The GPU command thread's own scheduler statistics (on a CPU, waiting runnable for one): the part of its
     // busy time other threads took from it, which no "us/draw" shows.
