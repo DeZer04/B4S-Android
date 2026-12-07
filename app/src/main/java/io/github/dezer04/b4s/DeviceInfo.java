@@ -78,6 +78,46 @@ final class DeviceInfo {
         return gpu != null && gpu.toLowerCase(Locale.ROOT).contains("mali");
     }
 
+    /** The number after "Mali-G" (52 for "Mali-G52 MC2", 615 for "Mali-G615 MC2"), or 0. */
+    static int maliModel(String gpu) {
+        if (!isMali(gpu)) return 0;
+        final String g = gpu.toLowerCase(Locale.ROOT);
+        final int at = g.indexOf("mali-g");
+        if (at < 0) return 0;
+        int i = at + 6, n = 0;
+        while (i < g.length() && Character.isDigit(g.charAt(i)) && n < 10000) n = n * 10 + (g.charAt(i++) - '0');
+        return n;
+    }
+
+    /**
+     * B4S, 2026-12-07: a Mali of the Bifrost generation (G31, G51, G52, G71, G72, G76). With PanVK there (a Mali-G52 tester,
+     * faux123 v1.1.9) the GPU hung entering every battle until the swapchain ran FIFO without the low-latency minimum
+     * image count; GameActivity sets that for these.
+     */
+    static boolean bifrostMali(String gpu) {
+        final int m = maliModel(gpu);
+        return m == 31 || m == 51 || m == 52 || m == 71 || m == 72 || m == 76;
+    }
+
+    /**
+     * B4S, 2026-12-07: whether every core has the ARMv8.1 atomics (LSE) the native libraries are built with
+     * (-march=armv8.2-a). A Snapdragon 680 (Cortex-A73/A53, ARMv8.0) died with SIGILL in libmain as the game started.
+     * True when /proc/cpuinfo cannot be read or names no features (unknown: let it try).
+     */
+    static boolean cpuSupported() {
+        try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader("/proc/cpuinfo"))) {
+            boolean seen = false;
+            for (String line; (line = r.readLine()) != null; ) {
+                if (!line.startsWith("Features")) continue;
+                seen = true;
+                if (!(" " + line.substring(line.indexOf(':') + 1) + " ").contains(" atomics ")) return false;
+            }
+            return true;
+        } catch (java.io.IOException | RuntimeException e) {
+            return true;
+        }
+    }
+
     /**
      * B4S, 2026-12-07: a small Mali, the G31-G78 parts with 1-3 cores ("Mali-G57 MC2" in the Helio G99/G100;
      * "MC" gives the core count), or any Mali with 1-2 cores. Bigger Malis (G610/G615/G710 and later, or the
@@ -150,6 +190,14 @@ final class DeviceInfo {
                 return gpu + " (Adreno 8xx) belum didukung penuh. Game memakai driver bawaan HP (Vulkan " + vk[0] + "." + vk[1]
                         + "); Turnip bawaan sempat macet di Adreno 830. Kalau gagal, kirim log.";
             }
+        }
+        // B4S, 2026-12-07: which PanVK build the testers' Malis showed a picture with.
+        if (isMali(gpu)) {
+            final int m = maliModel(gpu);
+            final String driver = m >= 600 ? "JimVulkan mali-panvk r10" : "PanVK faux123 v1.1.9";
+            return gpu + " butuh driver PanVK (Pengaturan > Driver GPU). Yang sudah dicoba tester: " + driver
+                    + (bifrostMali(gpu) ? ". Mali generasi ini masih sangat berat (3-10 fps di battle)." : ".")
+                    + " Driver bawaan HP tidak bisa menjalankan game ini.";
         }
         if (vk[0] == 0) return "HP ini tidak punya Vulkan. Game butuh Vulkan 1.3.";
         if (vk[0] == 1 && vk[1] < 3) {

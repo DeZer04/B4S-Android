@@ -917,6 +917,13 @@ public final class LauncherActivity extends Activity {
                             .action("Tutup", null, false, false, null).show();
                     return;
                 }
+                // B4S, 2026-12-07: an ARMv8.0 CPU (Snapdragon 680 class) cannot run the native code at all (SIGILL).
+                if (!DeviceInfo.cpuSupported()) {
+                    new Sheet(this, "CPU HP ini belum didukung", "Prosesor HP ini (ARMv8.0, misalnya Snapdragon 460/662/665/680/685 "
+                            + "atau Helio G35/G37) tidak punya instruksi yang dipakai game ini, jadi game langsung tertutup saat dibuka.")
+                            .action("Tutup", null, true, false, null).show();
+                    return;
+                }
                 final String gpuProblem = DeviceInfo.gpuProblem(this, gpu);
                 final android.content.SharedPreferences prefs = AppFiles.prefs(this);
                 if (gpuProblem != null && !gpu.equals(prefs.getString("gpu_warned", null))) {
