@@ -58,6 +58,7 @@ int SDLCALL SDL_GetAudioStreamQueued(SDL_AudioStream *stream) {
     return (int)s->queued;
 }
 bool SDLCALL SDL_ResumeAudioStreamDevice(SDL_AudioStream *stream) { (void)stream; return true; }
+bool SDLCALL SDL_PauseAudioStreamDevice(SDL_AudioStream *stream) { (void)stream; return true; }
 void SDLCALL SDL_DestroyAudioStream(SDL_AudioStream *stream) { free(stream); }
 const char *SDLCALL SDL_GetCurrentAudioDriver(void) { return "null"; }
 

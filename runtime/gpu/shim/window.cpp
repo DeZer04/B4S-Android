@@ -132,6 +132,8 @@ bool WindowSDL::SurfaceUsable() {
     return g_surface_state.load(std::memory_order_acquire) != 0;
 }
 
+extern "C" void b4s_audio_background(int background); // pcport/runtime_audio.c
+
 void WindowSDL::WaitWhileBackground() {
     static const bool pause = [] {
         const char* env = std::getenv("B4S_BACKGROUND_PAUSE");
@@ -141,8 +143,12 @@ void WindowSDL::WaitWhileBackground() {
         return;
     }
     std::printf("B4S: in the background, the game waits at its flip\n");
-    std::unique_lock lock{g_surface_mutex};
-    g_surface_cv.wait(lock, [] { return g_surface_state.load() != 0; });
+    b4s_audio_background(1); // B4S: its sound threads go on; the device is paused (pcport/runtime_audio.c)
+    {
+        std::unique_lock lock{g_surface_mutex};
+        g_surface_cv.wait(lock, [] { return g_surface_state.load() != 0; });
+    }
+    b4s_audio_background(0);
     std::printf("B4S: back in the foreground\n");
 }
 #endif

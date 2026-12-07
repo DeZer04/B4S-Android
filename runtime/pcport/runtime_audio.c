@@ -135,6 +135,25 @@ static int sdl_audio(void) {
     }
     return sdl_ready;
 }
+/* B4S, 2026-12-07: the app in the background (gpu/shim/window.cpp WaitWhileBackground): the game stops at its
+ * flip, but its sound threads go on mixing, so the device kept playing the last sounds over and over while the
+ * player was in another app (a tester's "sound stuck"). Every open port's device is paused until the app is
+ * back; what the feeder queued meanwhile plays on return (a few tens of ms). B4S_BACKGROUND_PAUSE=0 keeps the
+ * old behaviour for the picture and the sound alike. */
+void b4s_audio_background(int background) {
+    pthread_mutex_lock(&table_lock);
+    int n = 0;
+    for (int i = 0; i < PORTS; ++i) {
+        if (!ports[i].used || !ports[i].stream) continue;
+        if (background) SDL_PauseAudioStreamDevice(ports[i].stream);
+        else SDL_ResumeAudioStreamDevice(ports[i].stream);
+        ++n;
+    }
+    pthread_mutex_unlock(&table_lock);
+    printf("Runtime: audio %s (%d ports)\n", background ? "paused in the background" : "resumed", n);
+    fflush(stdout);
+}
+
 static int port_range(int type, int *first, int *last) {
     switch (type) {
     case 0: *first=0; *last=7; return 1;      /* main */
