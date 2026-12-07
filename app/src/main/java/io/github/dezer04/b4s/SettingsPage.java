@@ -29,16 +29,24 @@ final class SettingsPage {
     private final GamePage gamePage;
     /** The section drawn (SettingsMenu.GRAPHICS, ...). */
     private int section = SettingsMenu.GRAPHICS;
+    /** B4S SAVE: Data game's Save data group (backup, import, reset). */
+    private final SaveManager saves;
 
     SettingsPage(LauncherActivity activity) {
         a = activity;
         card = new LinearLayout(a);
         card.setOrientation(LinearLayout.VERTICAL);
         gamePage = new GamePage(a);
+        saves = new SaveManager(a, this::refresh);
     }
 
     View view() {
         return card;
+    }
+
+    /** For the picker's answer (LauncherActivity.onActivityResult). */
+    SaveManager saves() {
+        return saves;
     }
 
     /** Draws section `which` (SettingsMenu). */
@@ -148,6 +156,7 @@ final class SettingsPage {
         card.addView(gamePage.view(), cardParams());
         // Settings about the game's data (how it is read, its cache) go here, before Pemeliharaan.
         gameCacheRows();
+        saveDataRows();
         group("Pemeliharaan");
         card.addView(button("Siapkan Ulang Game", "Membuat ulang boot-linked.bin dan indeks file game.", Ui.PLAIN, () -> a.prepare(true)));
         note("Folder data: " + AppFiles.dataDir() + " (log di logs/, save di user/)");
@@ -196,6 +205,40 @@ final class SettingsPage {
                             })
                             .action("Batal", null, false, false, null).show()));
         }
+    }
+
+    /**
+     * B4S SAVE (SaveManager, docs/research/savedata-backup-import.md): the save now (dirs, date, size), Backup Save (a zip
+     * in Download with a manifest, to share), Impor Save (a backup, a decrypted PS4 save, the PC port's save folder) and
+     * Reset Save; both of the last make an automatic backup in /sdcard/B4S/backup first.
+     */
+    private void saveDataRows() {
+        group("Save data");
+        if (!AppFiles.hasFileAccess()) {
+            note("Izinkan akses file dulu untuk backup, impor atau reset save (save ada di " + AppFiles.userDir() + ").");
+            return;
+        }
+        final boolean any = SaveData.hasAny();
+        card.addView(button("Backup Save", SaveData.summary() + "\nZip semua save ke Download/B4S-save-<tanggal>.zip, lalu bisa "
+                + "langsung dibagikan.", any ? Ui.PRIMARY : Ui.PLAIN, saves::backup));
+        card.addView(button("Impor Save", "Dari zip Backup Save, save PS4 yang sudah didekripsi (Apollo Save Tool / Save Wizard), "
+                + "atau save port PC (user/savedata). Save sekarang dibackup otomatis dulu.", Ui.PLAIN, saves::importMenu));
+        if (any) {
+            card.addView(button("Reset Save", "Hapus save (dibackup otomatis dulu): game mulai dari awal.", Ui.DANGER, saves::reset));
+        }
+        // No app version kept saves anywhere else (git history); a title folder elsewhere (another user id, the runtime's
+        // UNKNOWN when it could not read param.sfo) is offered for import instead of being moved silently.
+        for (File other : SaveData.elsewhere()) {
+            final List<SaveData.Dir> dirs = SaveData.dirsIn(other);
+            final StringBuilder about = new StringBuilder("Save di " + other + " tidak dibaca game ini");
+            for (SaveData.Dir d : dirs) about.append("\n• ").append(d.line());
+            about.append("\nKetuk untuk mengimpornya (save sekarang dibackup dulu).");
+            card.addView(button("Save di lokasi lain", about.toString(), Ui.PLAIN, () -> saves.importFile(other)));
+        }
+        final File[] auto = SaveData.autoBackups();
+        note("Save: " + SaveData.titleDir() + "\nBackup otomatis (" + SaveData.KEEP_AUTO + " terakhir): " + SaveData.backupDir()
+                + (auto.length > 0 ? " · " + auto.length + " ada, terbaru " + SaveData.date(auto[0].lastModified()) : "")
+                + "\nCatatan: logs/savedata.log (ikut Kirim Log).");
     }
 
     private void advancedRows() {

@@ -27,7 +27,7 @@ final class SettingsMenu {
             "Frame rate, panas HP dan memori.",
             "Tombol sentuh di layar dan gamepad.",
             "Driver Vulkan yang dipakai game: bawaan aplikasi, bawaan HP, atau unduhan.",
-            "File .pkg game milikmu, cara memuatnya, dan menyiapkan ulang.",
+            "File .pkg game milikmu, cara memuatnya, save data (backup, impor, reset), dan menyiapkan ulang.",
             "Untuk masalah dan pengujian: Mode aman, log, env.txt."};
 
     private final LauncherActivity a;

@@ -24,8 +24,8 @@ import java.util.zip.ZipOutputStream;
 
 /**
  * "Kirim log": one zip for a bug report, through the share sheet (chat, mail, Drive): device.txt (the phone,
- * the app version and every setting), the last two game logs, prepare.log, the last crash's report and
- * tombstone, env.txt. LogProvider hands the zip out with a one-off read grant.
+ * the app version and every setting), the last two game logs, prepare.log, savedata.log, the last crash's report
+ * and tombstone, env.txt. LogProvider hands the zip out with a one-off read grant (and a save backup, shareFile).
  */
 final class LogShare {
     /** Larger logs keep their last part. */
@@ -52,22 +52,64 @@ final class LogShare {
                     new Sheet(a, "Kirim log", "Log tidak bisa dikemas: " + error).action("OK", null, true, false, null).show();
                     return;
                 }
-                final Uri uri = Uri.parse("content://" + LogProvider.AUTHORITY + "/" + done.getName());
-                final Intent send = new Intent(Intent.ACTION_SEND);
-                send.setType("application/zip");
-                send.putExtra(Intent.EXTRA_STREAM, uri);
-                send.putExtra(Intent.EXTRA_SUBJECT, "B4S-Android " + BuildConfig.VERSION_NAME + " log");
-                send.putExtra(Intent.EXTRA_TEXT, "B4S-Android " + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + "), "
-                        + android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL + ". Ceritakan apa yang terjadi:");
-                send.setClipData(ClipData.newRawUri(done.getName(), uri));
-                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                try {
-                    a.startActivity(Intent.createChooser(send, "Kirim log B4S"));
-                } catch (RuntimeException e) {
-                    Toast.makeText(a, "Tidak ada aplikasi untuk berbagi file.", Toast.LENGTH_LONG).show();
-                }
+                send(a, done, "B4S-Android " + BuildConfig.VERSION_NAME + " log", "B4S-Android " + BuildConfig.VERSION_NAME + " ("
+                        + BuildConfig.VERSION_CODE + "), " + android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL
+                        + ". Ceritakan apa yang terjadi:", "Kirim log B4S");
             });
         }, "b4s:logshare").start();
+    }
+
+    /** A zip in LogProvider's folder through the share sheet, with a one-off read grant. */
+    private static void send(Activity a, File zip, String subject, String text, String chooser) {
+        final Uri uri = Uri.parse("content://" + LogProvider.AUTHORITY + "/" + zip.getName());
+        final Intent send = new Intent(Intent.ACTION_SEND);
+        send.setType("application/zip");
+        send.putExtra(Intent.EXTRA_STREAM, uri);
+        send.putExtra(Intent.EXTRA_SUBJECT, subject);
+        send.putExtra(Intent.EXTRA_TEXT, text);
+        send.setClipData(ClipData.newRawUri(zip.getName(), uri));
+        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            a.startActivity(Intent.createChooser(send, chooser));
+        } catch (RuntimeException e) {
+            Toast.makeText(a, "Tidak ada aplikasi untuk berbagi file.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /**
+     * B4S SAVE: another zip (a save backup in Download) through the same share path: copied into LogProvider's folder
+     * (it serves only that folder), the older save copies there removed.
+     */
+    static void shareFile(Activity a, File file, String subject, String text, String chooser) {
+        final Handler main = new Handler(Looper.getMainLooper());
+        new Thread(() -> {
+            File copy = null;
+            String failure = null;
+            try {
+                final File dir = LogProvider.shareDir(a);
+                if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("cannot create " + dir);
+                final File[] old = dir.listFiles((d, n) -> n.startsWith(SaveData.MANUAL_PREFIX));
+                if (old != null) for (File f : old) //noinspection ResultOfMethodCallIgnored
+                    f.delete();
+                copy = new File(dir, file.getName());
+                try (InputStream in = new FileInputStream(file); java.io.OutputStream out = new FileOutputStream(copy)) {
+                    SaveData.copy(in, out);
+                }
+            } catch (IOException | RuntimeException e) {
+                failure = String.valueOf(e);
+                copy = null;
+            }
+            final File done = copy;
+            final String error = failure;
+            main.post(() -> {
+                if (a.isFinishing()) return;
+                if (done == null) {
+                    Toast.makeText(a, "Tidak bisa dibagikan: " + error, Toast.LENGTH_LONG).show();
+                    return;
+                }
+                send(a, done, subject, text, chooser);
+            });
+        }, "b4s:share").start();
     }
 
     static File makeZip(Context c) throws IOException {
@@ -86,7 +128,10 @@ final class LogShare {
             }
             if (AppFiles.hasFileAccess()) {
                 final File logs = AppFiles.logDir();
-                for (String n : new String[] {"game.log", "game-prev.log", "prepare.log", "ngs2-prev.log"}) add(out, new File(logs, n), n);
+                // B4S SAVE: savedata.log, the launcher's backups, imports and resets of the save (SaveData.log).
+                for (String n : new String[] {"game.log", "game-prev.log", "prepare.log", "ngs2-prev.log", "savedata.log"}) {
+                    add(out, new File(logs, n), n);
+                }
                 add(out, AppFiles.envFile(), "env.txt");
                 // B4S, 2026-12-07: the shaders a GPU hang named (vk_breadcrumbs.cpp writes hang_shader_<hash>.bin into
                 // the game's folder, or its out/): a Snapdragon 732G tester's Turnip hung on one, and only these show

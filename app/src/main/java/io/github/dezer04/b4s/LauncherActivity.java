@@ -64,6 +64,8 @@ public final class LauncherActivity extends Activity {
     private static final int REQUEST_PKGS = 1;
     private static final int REQUEST_DRIVER_ZIP = 2;
     private static final int REQUEST_FRAMEGEN_DLL = 3; // B4S FRAMEGEN: the player's Lossless.dll
+    private static final int REQUEST_SAVE_FILE = 4; // B4S SAVE: Impor Save, a zip or BSR4_SUMERAGI.DAT
+    private static final int REQUEST_SAVE_TREE = 5; // B4S SAVE: Impor Save, a folder
     /** The pages: the bar at the top in portrait, the rail on the left in landscape. */
     static final int TAB_HOME = 0, TAB_SETTINGS = 1, TAB_ABOUT = 2;
     private static final String[] TAB_NAMES = {"Beranda", "Pengaturan", "Tentang"};
@@ -423,9 +425,66 @@ public final class LauncherActivity extends Activity {
         }
     }
 
+    /**
+     * B4S SAVE (Pengaturan > Data game > Impor Save): a zip (a Backup Save zip, a decrypted PS4 save from Apollo Save
+     * Tool or Save Wizard, a PC port save folder zipped) or BSR4_SUMERAGI.DAT; SaveManager reads and checks it.
+     */
+    void pickSaveFile() {
+        final Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        i.putExtra(DocumentsContract.EXTRA_INITIAL_URI,
+                DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Download"));
+        i.putExtra("android.content.extra.SHOW_ADVANCED", true);
+        try {
+            startActivityForResult(i, REQUEST_SAVE_FILE);
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, "HP ini tidak punya pemilih file.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /** B4S SAVE: a save folder (PS4/APOLLO/<user>_CUSA01159_<dir>, the PC port's user/savedata). */
+    void pickSaveFolder() {
+        final Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        i.putExtra("android.content.extra.SHOW_ADVANCED", true);
+        try {
+            startActivityForResult(i, REQUEST_SAVE_TREE);
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, "HP ini tidak punya pemilih folder.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /**
+     * B4S SAVE: ends the game in the background (its progress since the last save is lost), then runs `then` once the
+     * process is gone (it may be null).
+     */
+    void closeGameThen(Runnable then) {
+        final int pid = gameProcess();
+        if (pid != 0) {
+            CrashReport.leavingOnPurpose(this, pid);
+            android.os.Process.killProcess(pid);
+        }
+        busy = true;
+        refresh();
+        main.postDelayed(() -> {
+            busy = false;
+            refresh();
+            if (gameProcess() != 0) {
+                Toast.makeText(this, "Game belum tertutup. Coba lagi sebentar lagi.", Toast.LENGTH_LONG).show();
+                return;
+            }
+            if (then != null) then.run();
+        }, pid != 0 ? 800 : 0);
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if ((requestCode == REQUEST_SAVE_FILE || requestCode == REQUEST_SAVE_TREE) && resultCode == RESULT_OK && data != null
+                && data.getData() != null) {
+            settingsPage.saves().importUri(data.getData(), requestCode == REQUEST_SAVE_TREE);
+            return;
+        }
         if (requestCode == REQUEST_DRIVER_ZIP && resultCode == RESULT_OK && data != null && data.getData() != null) {
             settingsPage.importZip(data.getData());
             return;
