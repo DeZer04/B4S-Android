@@ -73,8 +73,11 @@ void DropUnsupportedFeatures(vk::PhysicalDevice physical_device, vk::StructureCh
         std::string dropped;
         for (size_t f = 0; f < count; ++f) {
             if (want[f] && !have[f]) {
+                // The struct's tail padding (an odd count of fields) holds whatever the stack had: cleared, not named.
+                if (want[f] == VK_TRUE) {
+                    dropped += fmt::format(" {}", f);
+                }
                 want[f] = VK_FALSE;
-                dropped += fmt::format(" {}", f);
             }
         }
         if (!dropped.empty()) {

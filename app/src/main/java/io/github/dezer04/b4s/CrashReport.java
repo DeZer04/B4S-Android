@@ -215,6 +215,12 @@ final class CrashReport {
             return VULKAN_TOO_OLD + " Vulkan " + vk.group(1) + "; game butuh Vulkan 1.3. Pakai driver Turnip (Pengaturan > "
                     + "Driver GPU).";
         }
+        // B4S, 2026-12-07: the phone's own Mali driver (r44, Vulkan 1.3) has no VK_KHR_push_descriptor (Mali-G615 tester).
+        final java.util.regex.Matcher ext = java.util.regex.Pattern.compile("Required Vulkan extension unavailable: ([A-Za-z0-9_]+)").matcher(tail);
+        if (ext.find()) {
+            return "Driver GPU yang dipakai tidak punya ekstensi Vulkan yang dibutuhkan game (" + ext.group(1) + "). Pakai "
+                    + "driver custom: PanVK untuk Mali, Turnip untuk Adreno (Pengaturan > Driver GPU).";
+        }
         // B4S, 2026-12-07 (vk_instance.cpp, vk_swapchain.cpp): a driver that cannot make the device or any swapchain.
         if (tail.contains("Failed to create the Vulkan device")) {
             return "Driver GPU ini tidak mendukung fitur Vulkan yang dibutuhkan game. Coba driver GPU lain (Pengaturan > "
