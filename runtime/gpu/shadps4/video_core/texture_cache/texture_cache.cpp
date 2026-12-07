@@ -1479,6 +1479,7 @@ void TextureCache::GarbageCollectImages() {
                 trigger_gc_memory = budget / 10 * 7;
                 pressure_gc_memory = budget / 100 * 85;
                 critical_gc_memory = budget / 100 * 95;
+                MemGovern::driver_budget.store(budget, std::memory_order_relaxed); // B4S B4S_MEM_ADAPT
             }
         }
     }
@@ -1512,6 +1513,10 @@ void TextureCache::GarbageCollectImages() {
         const char* env = std::getenv("BB_GC_IDLE_SECONDS");
         return std::clamp<u64>(env ? std::strtoull(env, nullptr, 10) : 20, 1, 63);
     }();
+    // B4S B4S_MEM_ADAPT (docs/research/memory-adaptive.md): the memory governor's shorter idle time while the system
+    // is short (2 s at the least: an image drawn this frame or the last ones is never this old).
+    const u64 governed_idle = MemGovern::idle_seconds.load(std::memory_order_relaxed);
+    const u64 idle_now = governed_idle ? std::min(idle_seconds, std::max<u64>(governed_idle, 2)) : idle_seconds;
     // B4S (docs/research/memory-footprint.md): every 5 s, the images unused for that long ("Memory split":
     // what the idle rule could free, and the GPU-written ones it keeps).
     if (second != idle_count_second && second % 5 == 0) {
@@ -1547,10 +1552,21 @@ void TextureCache::GarbageCollectImages() {
         trigger_gc_memory = idle_trigger;
         BbStats::gc_trigger_bytes.store(trigger_gc_memory, std::memory_order_relaxed);
     }
+    // B4S B4S_MEM_ADAPT: the governor's budget moves the idle rule's start down (70 % of it), for this call only. The
+    // budget is never taken below the usage / 0.8: its pressure mark (85 %) stays above the usage, so the governor
+    // alone never makes the collector write GPU-written images back or evict by submissions.
+    u64 trigger_now = trigger_gc_memory;
+    if (const u64 governed = MemGovern::texture_budget.load(std::memory_order_relaxed)) {
+        const u64 budget = std::max(governed, total_used_memory / 4 * 5);
+        if (budget / 10 * 7 < trigger_now) {
+            trigger_now = budget / 10 * 7;
+            BbStats::gc_trigger_bytes.store(trigger_now, std::memory_order_relaxed);
+        }
+    }
     if (BbToggle::Disabled(BbToggle::TextureCollector)) {
         return;
     }
-    if (total_used_memory < trigger_gc_memory) {
+    if (total_used_memory < trigger_now) {
         return;
     }
     // Under pressure an image goes once unused for BB_GC_PRESSURE_IDLE_SECONDS (5), over the
@@ -1567,7 +1583,7 @@ void TextureCache::GarbageCollectImages() {
     const auto tick_seconds_ago = [&](u64 seconds) {
         return gc_tick_at_second[(second - seconds) % gc_tick_at_second.size()];
     };
-    const u64 idle_tick = tick_seconds_ago(idle_seconds);
+    const u64 idle_tick = tick_seconds_ago(idle_now); // B4S B4S_MEM_ADAPT: the governor's, when it set one
     std::scoped_lock lock{mutex};
     bool pressured = false;
     bool aggresive = false;
@@ -1616,6 +1632,7 @@ void TextureCache::GarbageCollectImages() {
         }
         ++gc_evictions;
         BbStats::gc_freed_images.fetch_add(1, std::memory_order_relaxed);
+        MemGovern::images_evicted.fetch_add(1, std::memory_order_relaxed); // B4S B4S_MEM_ADAPT
         FreeImage(image_id);
         if (total_used_memory < critical_gc_memory) {
             if (aggresive) {

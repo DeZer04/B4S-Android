@@ -175,13 +175,25 @@ void StagingBufferPool::TickFrame() {
     // bbport: each frame the VRAM ring starts again at its first block, so blocks added by a
     // loading burst fall idle and get trimmed instead of staying active in rotation.
     rings[u32(MemoryType::DeviceLocal)].current = 0;
+    // B4S B4S_MEM_ADAPT (docs/research/memory-adaptive.md): while the system is short the memory governor keeps
+    // fewer blocks of the upload and readback rings and lets idle ones (and large buffers) go sooner. A block goes
+    // only once the GPU is done with it (TrimRing), as always; the rings grow again when a load needs them.
+    const u64 governed_keep = VideoCore::MemGovern::staging_keep_mb.load(std::memory_order_relaxed);
+    const u64 governed_idle = VideoCore::MemGovern::staging_idle_frames.load(std::memory_order_relaxed);
     for (u32 type = 0; type < rings.size(); ++type) {
         const bool vram = type == u32(MemoryType::DeviceLocal);
-        TrimRing(rings[type], vram ? keep_vram_blocks : keep_blocks,
-                 vram ? VRAM_RING_IDLE_FRAMES : RING_IDLE_FRAMES);
+        u64 keep = vram ? keep_vram_blocks : keep_blocks;
+        u64 idle = vram ? VRAM_RING_IDLE_FRAMES : RING_IDLE_FRAMES;
+        if (!vram && governed_keep) {
+            keep = std::min(keep, std::max<u64>(governed_keep * 1_MB / BLOCK_SIZE, 1));
+        }
+        if (governed_idle) {
+            idle = std::min(idle, governed_idle);
+        }
+        TrimRing(rings[type], keep, idle);
     }
     for (auto& cache : large_caches) {
-        TrimLarge(cache);
+        TrimLarge(cache, governed_idle ? std::min(LARGE_IDLE_FRAMES, governed_idle) : LARGE_IDLE_FRAMES);
     }
     PublishStats();
 }
@@ -194,6 +206,8 @@ void StagingBufferPool::TrimRing(Ring& ring, u64 keep, u64 idle_frames) {
             !scheduler.IsFree(block.buffer->LastTick())) {
             continue;
         }
+        VideoCore::MemGovern::staging_trimmed_bytes.fetch_add(block.buffer->SizeBytes(),
+                                                              std::memory_order_relaxed); // B4S
         blocks.erase(blocks.begin() + i);
         if (i < ring.current) {
             --ring.current;
@@ -206,10 +220,15 @@ void StagingBufferPool::TrimRing(Ring& ring, u64 keep, u64 idle_frames) {
     }
 }
 
-void StagingBufferPool::TrimLarge(std::vector<LargeBuffer>& cache) {
-    std::erase_if(cache, [this](const LargeBuffer& entry) {
-        return !entry.held && frame - entry.last_used_frame >= LARGE_IDLE_FRAMES &&
-               scheduler.IsFree(entry.tick);
+void StagingBufferPool::TrimLarge(std::vector<LargeBuffer>& cache, u64 idle_frames) {
+    std::erase_if(cache, [this, idle_frames](const LargeBuffer& entry) {
+        const bool trim = !entry.held && frame - entry.last_used_frame >= idle_frames &&
+                          scheduler.IsFree(entry.tick);
+        if (trim) { // B4S B4S_MEM_ADAPT: counted for the governor
+            VideoCore::MemGovern::staging_trimmed_bytes.fetch_add(entry.buffer->SizeBytes(),
+                                                                  std::memory_order_relaxed);
+        }
+        return trim;
     });
 }
 

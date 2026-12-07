@@ -39,7 +39,19 @@
  *    allocation, in RAM, swapped; with B4S_MEM_ZERO_EVERY=N the zero-filled pages estimated from every Nth
  *    page in RAM, default 0: not read; pcport/runtime_memory.c), the GPU library's device memory by use
  *    (buffer_cache.cpp), and /proc/self/smaps by group (the guest's view and the backing view, the GPU driver's mappings, malloc
- *    heaps, named anonymous memory, libraries) with the kgsl driver's own count when readable. */
+ *    heaps, named anonymous memory, libraries) with the kgsl driver's own count when readable.
+ *  - B4S_MEM_ADAPT=1 (default 0: off; 2026-12-07, docs/research/memory-adaptive.md): the memory governor. Every
+ *    B4S_MEM_ADAPT_PERIOD_S (2) s it reads available memory and swap (/proc/meminfo), the process's major faults
+ *    (/proc/self/stat), PSI memory when the app may read it, and the GPU library's own totals, and picks a level:
+ *    normal, tight, short, critical (at once upwards; one level down after B4S_MEM_ADAPT_RELAX_S, 10, calm s). From
+ *    tight on it asks the texture collector to free textures unused for 15/5/3 s (never GPU-written ones, never
+ *    above the pressure mark: nothing drawn in the last seconds), the staging rings to keep 64/32/16 MiB and let
+ *    idle blocks go sooner, and from short on no residency chunk ahead. One "Memory governor:" line per level change,
+ *    a summary every B4S_MEM_ADAPT_REPORT_S (30) s. Thresholds: B4S_MEM_ADAPT_AVAIL_MB, _FAULTS, _SWAP_MBS, _PSI,
+ *    _IDLE_S, _KEEP_MB ("tight,short,critical"), _VK_SHARE, _FLOOR_MB.
+ *  - B4S_MEM_PROFILE=low|auto (default off): smaller fixed sizes for phones with 8 GB or less (auto: MemTotal at most
+ *    8.5 GB), set as libmain loads where the environment does not name them: B4S_STREAM_MB=64,
+ *    B4S_STAGING_PREWARM_MB=32, BB_STAGING_KEEP_MB=64, BB_VMA_BLOCK_MB=32, B4S_RESIDENCY_MB=32. */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -753,6 +765,345 @@ static void headroom_tick(unsigned tick, uint64_t read_bytes_last_second) {
     }
 }
 
+/* ---- the governor: B4S_MEM_ADAPT=1 (docs/research/memory-adaptive.md) --------------------------- */
+
+/* The GPU library's side (video_core/buffer_cache/buffer_cache.cpp): its totals, and the governor's requests to the
+ * texture collector, the staging rings and the residency (MemGovern in buffer.h). The layout is buffer_cache.cpp's
+ * B4sGpuMem: change both together (b4s_gpu_mem_read fills nothing when the sizes differ). */
+typedef struct {
+    uint64_t vk_bytes, image_bytes, idle_image_bytes, gc_usage_bytes, gc_trigger_bytes, driver_budget_bytes,
+        staging_bytes, stream_bytes, dense_arena_bytes, residency_bytes, images_evicted, images_registered,
+        staging_trimmed_bytes, spare_dropped_bytes;
+} B4sGpuMem;
+extern void b4s_gpu_mem_read(B4sGpuMem *out, size_t size) __attribute__((weak));
+extern void b4s_gpu_mem_govern(unsigned level, uint64_t texture_budget, unsigned idle_seconds, unsigned staging_keep_mb,
+                               unsigned staging_idle_frames) __attribute__((weak));
+
+enum { GOV_LEVELS = 4 };
+static const char *const gov_level_names[GOV_LEVELS] = {"normal", "tight", "short", "critical"};
+
+static struct {
+    int on, period_s, relax_s, report_s;
+    /* What makes a level ([1] tight, [2] short, [3] critical): available memory below, major faults per second,
+     * swap growth (MB/s, system-wide), PSI memory "full" avg10 at or above; the Vulkan memory's share of the RAM
+     * (with available memory under 1.5x the tight mark) for tight. */
+    double avail_mb[GOV_LEVELS], faults[GOV_LEVELS], swap_mbs[GOV_LEVELS], psi_full[GOV_LEVELS], vk_share;
+    /* What each level asks: the texture collector's idle time (s), the staging rings' kept MiB and the submissions an
+     * idle block waits; the texture budget's floor (MiB). */
+    unsigned idle_s[GOV_LEVELS], keep_mb[GOV_LEVELS], trim_frames[GOV_LEVELS], floor_mb;
+    /* State. */
+    int level, have_last, churn;
+    unsigned churn_quiet_s;
+    uint64_t last_ns, calm_since_ns, entered_ns, budget;
+    long long last_swap_used_kb, last_majflt;
+    double faults_ema, swap_ema;
+    uint64_t last_evicted, last_registered;
+    /* For the summary. */
+    double level_s[GOV_LEVELS];
+    uint64_t sum_ns, sum_evicted, sum_registered, sum_trimmed, sum_dropped;
+    int sum_valid;
+} gov;
+
+static int gov_psi_refused;
+
+/* "a,b,c" into out[1..3] (tight, short, critical); missing or bad values keep the defaults. */
+static void gov_triple(const char *name, double out[GOV_LEVELS]) {
+    const char *v = getenv(name);
+    if (!v || !*v) return;
+    char *end = NULL;
+    for (int l = 1; l < GOV_LEVELS && v && *v; ++l) {
+        const double d = strtod(v, &end);
+        if (end == v) break;
+        out[l] = d;
+        v = *end == ',' ? end + 1 : NULL;
+    }
+}
+
+static void gov_triple_u(const char *name, unsigned out[GOV_LEVELS]) {
+    double d[GOV_LEVELS];
+    for (int l = 0; l < GOV_LEVELS; ++l) d[l] = out[l];
+    gov_triple(name, d);
+    for (int l = 1; l < GOV_LEVELS; ++l) out[l] = d[l] > 0 ? (unsigned)d[l] : 0;
+}
+
+/* Major faults of this process since it started (/proc/self/stat field 12), or -1. */
+static long long read_majflt(void) {
+    char buf[1024];
+    if (read_file("/proc/self/stat", buf, sizeof buf) <= 0) return -1;
+    const char *p = strrchr(buf, ')'); /* the name may hold spaces and parentheses */
+    if (!p) return -1;
+    ++p;
+    /* After the name: state, ppid, pgrp, session, tty_nr, tpgid, flags, minflt, cminflt, majflt. */
+    for (int field = 0; field < 9; ++field) {
+        while (*p == ' ') ++p;
+        while (*p && *p != ' ') ++p;
+    }
+    return strtoll(p, NULL, 10);
+}
+
+/* /proc/pressure/memory "full avg10" (%), or -1 (apps are usually refused it: asked once). */
+static double read_psi_full_avg10(void) {
+    if (gov_psi_refused) return -1.0;
+    char buf[256];
+    if (read_file("/proc/pressure/memory", buf, sizeof buf) <= 0) {
+        gov_psi_refused = 1;
+        return -1.0;
+    }
+    const char *f = strstr(buf, "full");
+    const char *a = f ? strstr(f, "avg10=") : NULL;
+    return a ? strtod(a + 6, NULL) : -1.0;
+}
+
+static void gov_init(void) {
+    const char *v = getenv("B4S_MEM_ADAPT");
+    gov.on = v && (v[0] == '1' || !strcmp(v, "on"));
+    gov.period_s = env_int("B4S_MEM_ADAPT_PERIOD_S", 2);
+    if (gov.period_s < 1) gov.period_s = 1;
+    gov.relax_s = env_int("B4S_MEM_ADAPT_RELAX_S", 10);
+    gov.report_s = env_int("B4S_MEM_ADAPT_REPORT_S", 30);
+    const double avail[GOV_LEVELS] = {0, 1600, 900, 450}, faults[GOV_LEVELS] = {0, 30, 120, 400},
+                 swap[GOV_LEVELS] = {0, 4, 12, 32}, psi[GOV_LEVELS] = {0, 2, 5, 15};
+    const unsigned idle[GOV_LEVELS] = {0, 15, 5, 3}, keep[GOV_LEVELS] = {0, 64, 32, 16},
+                   trim[GOV_LEVELS] = {0, 1500, 600, 300};
+    memcpy(gov.avail_mb, avail, sizeof avail);
+    memcpy(gov.faults, faults, sizeof faults);
+    memcpy(gov.swap_mbs, swap, sizeof swap);
+    memcpy(gov.psi_full, psi, sizeof psi);
+    memcpy(gov.idle_s, idle, sizeof idle);
+    memcpy(gov.keep_mb, keep, sizeof keep);
+    memcpy(gov.trim_frames, trim, sizeof trim);
+    gov_triple("B4S_MEM_ADAPT_AVAIL_MB", gov.avail_mb);
+    gov_triple("B4S_MEM_ADAPT_FAULTS", gov.faults);
+    gov_triple("B4S_MEM_ADAPT_SWAP_MBS", gov.swap_mbs);
+    gov_triple("B4S_MEM_ADAPT_PSI", gov.psi_full);
+    gov_triple_u("B4S_MEM_ADAPT_IDLE_S", gov.idle_s);
+    gov_triple_u("B4S_MEM_ADAPT_KEEP_MB", gov.keep_mb);
+    const char *share = getenv("B4S_MEM_ADAPT_VK_SHARE");
+    gov.vk_share = share && *share ? atof(share) : 0.2;
+    gov.floor_mb = (unsigned)env_int("B4S_MEM_ADAPT_FLOOR_MB", 512);
+    if (!gov.on) return;
+    const double psi_now = read_psi_full_avg10();
+    LOG_INFO("memory",
+             "Memory governor on (B4S_MEM_ADAPT=1): every %d s; tight/short/critical at available memory under "
+             "%.0f/%.0f/%.0f MB, major faults %.0f/%.0f/%.0f per s, swap growth %.0f/%.0f/%.0f MB/s, PSI memory full "
+             "%.0f/%.0f/%.0f %% (%s); tight also with Vulkan memory over %.0f %% of the RAM. Asks: textures unused for "
+             "%u/%u/%u s freed (B4S_MEM_ADAPT_IDLE_S), staging rings kept at %u/%u/%u MiB, from short on no residency "
+             "chunk ahead; back one level after %d s calm",
+             gov.period_s, gov.avail_mb[1], gov.avail_mb[2], gov.avail_mb[3], gov.faults[1], gov.faults[2], gov.faults[3],
+             gov.swap_mbs[1], gov.swap_mbs[2], gov.swap_mbs[3], gov.psi_full[1], gov.psi_full[2], gov.psi_full[3],
+             psi_now >= 0 ? "readable" : "not readable here", gov.vk_share * 100.0, gov.idle_s[1], gov.idle_s[2],
+             gov.idle_s[3], gov.keep_mb[1], gov.keep_mb[2], gov.keep_mb[3], gov.relax_s);
+}
+
+/* The level the numbers ask for, and why (the first rule that holds, from critical down). */
+static int gov_wanted(double avail_mb, double total_mb, double faults, double swap_mbs, double psi_full, double vk_mb,
+                      char *why, size_t size) {
+    for (int l = GOV_LEVELS - 1; l >= 1; --l) {
+        if (avail_mb >= 0 && avail_mb < gov.avail_mb[l]) {
+            snprintf(why, size, "available memory %.0f MB under %.0f", avail_mb, gov.avail_mb[l]);
+            return l;
+        }
+        if (faults >= gov.faults[l]) {
+            snprintf(why, size, "%.0f major faults per s, %.0f or more", faults, gov.faults[l]);
+            return l;
+        }
+        if (swap_mbs >= gov.swap_mbs[l]) {
+            snprintf(why, size, "swap growing %.1f MB/s, %.0f or more", swap_mbs, gov.swap_mbs[l]);
+            return l;
+        }
+        if (psi_full >= 0 && psi_full >= gov.psi_full[l]) {
+            snprintf(why, size, "PSI memory full %.1f %%, %.0f or more", psi_full, gov.psi_full[l]);
+            return l;
+        }
+    }
+    if (gov.vk_share > 0 && total_mb > 0 && vk_mb > total_mb * gov.vk_share && avail_mb >= 0 &&
+        avail_mb < gov.avail_mb[1] * 1.5) {
+        snprintf(why, size, "Vulkan memory %.0f MiB over %.0f %% of the RAM, available %.0f MB", vk_mb,
+                 gov.vk_share * 100.0, avail_mb);
+        return 1;
+    }
+    snprintf(why, size, "calm");
+    return 0;
+}
+
+static void gov_tick(unsigned tick) {
+    if (!gov.on || tick % (unsigned)gov.period_s) return;
+    const uint64_t now = mono_ns();
+    MemInfo mem = {0};
+    const int have_mem = read_meminfo(&mem) == 0;
+    const long long majflt = read_majflt();
+    const double psi_full = read_psi_full_avg10();
+    B4sGpuMem gpu;
+    memset(&gpu, 0, sizeof gpu);
+    if (b4s_gpu_mem_read) b4s_gpu_mem_read(&gpu, sizeof gpu);
+    const long long swap_used_kb = have_mem && mem.swap_total > 0 ? mem.swap_total - mem.swap_free : -1;
+    if (!gov.have_last) {
+        gov.have_last = 1;
+        gov.last_ns = gov.entered_ns = gov.sum_ns = now;
+        gov.last_swap_used_kb = swap_used_kb;
+        gov.last_majflt = majflt;
+        gov.last_evicted = gov.sum_evicted = gpu.images_evicted;
+        gov.last_registered = gov.sum_registered = gpu.images_registered;
+        gov.sum_trimmed = gpu.staging_trimmed_bytes;
+        gov.sum_dropped = gpu.spare_dropped_bytes;
+        gov.sum_valid = 1;
+        return;
+    }
+    const double s = (double)(now - gov.last_ns) / 1e9;
+    if (s <= 0.0) return;
+    /* Rates over the window, smoothed (half from the window, half from before: a single spike counts, a lasting
+     * stream decides). */
+    const double faults = majflt >= 0 && gov.last_majflt >= 0 && majflt >= gov.last_majflt
+                              ? (double)(majflt - gov.last_majflt) / s : 0.0;
+    const double swap_mbs = swap_used_kb >= 0 && gov.last_swap_used_kb >= 0
+                                ? (double)(swap_used_kb - gov.last_swap_used_kb) / 1024.0 / s : 0.0;
+    gov.faults_ema = 0.5 * gov.faults_ema + 0.5 * faults;
+    gov.swap_ema = 0.5 * gov.swap_ema + 0.5 * swap_mbs;
+    gov.last_ns = now;
+    gov.last_swap_used_kb = swap_used_kb;
+    gov.last_majflt = majflt;
+    gov.level_s[gov.level] += s;
+
+    const double avail_mb = have_mem ? mb(mem.available) : -1.0, total_mb = have_mem ? mb(mem.total) : -1.0;
+    const double vk_mb = (double)gpu.vk_bytes / 1048576.0;
+    char why[160];
+    const int wanted = gov_wanted(avail_mb, total_mb, gov.faults_ema, gov.swap_ema, psi_full, vk_mb, why, sizeof why);
+    const int before = gov.level;
+    if (wanted > gov.level) {
+        gov.level = wanted; /* at once */
+        gov.calm_since_ns = 0;
+    } else if (wanted < gov.level) {
+        if (!gov.calm_since_ns) gov.calm_since_ns = now;
+        if (now - gov.calm_since_ns >= (uint64_t)gov.relax_s * 1000000000ull) {
+            gov.level -= 1; /* one level a time, each after its own calm */
+            gov.calm_since_ns = gov.level > wanted ? now : 0;
+        }
+    } else {
+        gov.calm_since_ns = 0;
+    }
+
+    /* Textures that come back after the collector freed them: as many made again as half of those freed in the
+     * window means the idle time is too short for this scene, so it doubles (at most twice) until 30 s pass
+     * without that. */
+    const uint64_t evicted = gpu.images_evicted - gov.last_evicted, registered = gpu.images_registered - gov.last_registered;
+    gov.last_evicted = gpu.images_evicted;
+    gov.last_registered = gpu.images_registered;
+    const int churn_before = gov.churn;
+    if (gov.level >= 1 && evicted >= 8 && registered * 2 >= evicted) {
+        if (gov.churn < 2) ++gov.churn;
+        gov.churn_quiet_s = 0;
+    } else if (gov.churn && (gov.churn_quiet_s += (unsigned)gov.period_s) >= 30) {
+        --gov.churn;
+        gov.churn_quiet_s = 0;
+    }
+
+    /* What the level asks. The texture budget: the collector's usage / 0.8 (its idle rule then starts at 70 % of
+     * that, below the usage, and its pressure mark stays above it), never under the floor. */
+    const int l = gov.level;
+    unsigned idle = 0, keep = 0, trim = 0;
+    uint64_t budget = 0;
+    if (l >= 1) {
+        idle = gov.idle_s[l] << gov.churn;
+        if (idle > 20) idle = 20;
+        keep = gov.keep_mb[l];
+        trim = gov.trim_frames[l];
+        budget = gpu.gc_usage_bytes / 4 * 5;
+        if (budget < (uint64_t)gov.floor_mb << 20) budget = (uint64_t)gov.floor_mb << 20;
+    }
+    gov.budget = budget;
+    if (b4s_gpu_mem_govern) b4s_gpu_mem_govern((unsigned)l, budget, idle, keep, trim);
+
+    if (l != before) {
+        const uint64_t held = now - gov.entered_ns;
+        gov.entered_ns = now;
+        char swap[96] = "swap n/a";
+        if (have_mem && mem.swap_total > 0)
+            snprintf(swap, sizeof swap, "swap %.0f of %.0f MB (%+.1f MB/s)", mb(mem.swap_total - mem.swap_free),
+                     mb(mem.swap_total), gov.swap_ema);
+        char psi[48] = "PSI n/a";
+        if (psi_full >= 0) snprintf(psi, sizeof psi, "PSI memory full %.1f %%", psi_full);
+        char asks[256] = "asks nothing (as without the governor)";
+        if (l >= 1)
+            snprintf(asks, sizeof asks,
+                     "asks: textures unused for %u s freed from %.0f MiB of Vulkan memory on (budget %.0f MiB), staging "
+                     "rings kept at %u MiB, idle blocks gone after %u submissions%s",
+                     idle, (double)(budget / 10 * 7) / 1048576.0, (double)budget / 1048576.0, keep, trim,
+                     l >= 2 ? ", no residency chunk ahead" : "");
+        LOG_INFO("memory",
+                 "Memory governor: level %d (%s) from %d (%s) after %.0f s: %s. Available %.0f MB, %s, %.0f major "
+                 "faults/s, %s; Vulkan %.0f MiB (images %.0f, idle %.0f; staging %.0f, stream ring %.0f, dense arenas "
+                 "%.0f, residency %.0f; texture collector: usage %.0f MiB, idle rule from %.0f, driver budget %.0f); %s",
+                 l, gov_level_names[l], before, gov_level_names[before], (double)held / 1e9,
+                 wanted == l || l > before ? why : "calm long enough", avail_mb, swap, gov.faults_ema, psi, vk_mb,
+                 (double)gpu.image_bytes / 1048576.0, (double)gpu.idle_image_bytes / 1048576.0,
+                 (double)gpu.staging_bytes / 1048576.0, (double)gpu.stream_bytes / 1048576.0,
+                 (double)gpu.dense_arena_bytes / 1048576.0, (double)gpu.residency_bytes / 1048576.0,
+                 (double)gpu.gc_usage_bytes / 1048576.0, (double)gpu.gc_trigger_bytes / 1048576.0,
+                 (double)gpu.driver_budget_bytes / 1048576.0, asks);
+    } else if (gov.churn != churn_before && l >= 1) {
+        LOG_INFO("memory", "Memory governor: %s (%llu freed, %llu made in %.0f s): textures now freed after %u s unused",
+                 gov.churn > churn_before ? "textures come back after the collector freed them" : "no textures came back for 30 s",
+                 (unsigned long long)evicted, (unsigned long long)registered, s, idle);
+    }
+
+    /* Every B4S_MEM_ADAPT_REPORT_S (30) s: what it did. */
+    if (gov.report_s > 0 && now - gov.sum_ns >= (uint64_t)gov.report_s * 1000000000ull) {
+        const double window = (double)(now - gov.sum_ns) / 1e9;
+        printf("Memory governor (%.0f s): level %d (%s); s at normal/tight/short/critical %.0f/%.0f/%.0f/%.0f; textures "
+               "freed by the collector %llu, images made %llu; staging trimmed %.0f MiB; residency chunks given back "
+               "%.0f MiB; Vulkan %.0f MiB (images %.0f); available %.0f MB, %.0f major faults/s, swap %+.1f MB/s\n",
+               window, l, gov_level_names[l], gov.level_s[0], gov.level_s[1], gov.level_s[2], gov.level_s[3],
+               (unsigned long long)(gpu.images_evicted - gov.sum_evicted),
+               (unsigned long long)(gpu.images_registered - gov.sum_registered),
+               (double)(gpu.staging_trimmed_bytes - gov.sum_trimmed) / 1048576.0,
+               (double)(gpu.spare_dropped_bytes - gov.sum_dropped) / 1048576.0, vk_mb,
+               (double)gpu.image_bytes / 1048576.0, avail_mb, gov.faults_ema, gov.swap_ema);
+        gov.sum_ns = now;
+        gov.sum_evicted = gpu.images_evicted;
+        gov.sum_registered = gpu.images_registered;
+        gov.sum_trimmed = gpu.staging_trimmed_bytes;
+        gov.sum_dropped = gpu.spare_dropped_bytes;
+        memset(gov.level_s, 0, sizeof gov.level_s);
+    }
+}
+
+/* ---- the static low-memory profile: B4S_MEM_PROFILE=low|auto (docs/research/memory-adaptive.md) ------ */
+
+/* Sizes the GPU library reads once, as it starts: so they are set here, as libmain loads (the launcher sets the
+ * environment before that), and only where the environment does not name them already (env.txt wins). */
+static char profile_note[384];
+
+__attribute__((constructor(200))) static void mem_profile(void) {
+    const char *v = getenv("B4S_MEM_PROFILE");
+    if (!v || !*v || !strcmp(v, "off") || !strcmp(v, "0")) return;
+    int low = !strcmp(v, "low") || !strcmp(v, "1");
+    MemInfo mem = {0};
+    const int have_mem = read_meminfo(&mem) == 0;
+    if (!strcmp(v, "auto")) low = have_mem && mem.total > 0 && mem.total <= 8704ll * 1024; /* 8 GB phones: ~7.3-7.8 GB */
+    if (!low) {
+        snprintf(profile_note, sizeof profile_note, "B4S_MEM_PROFILE=%s: as usual (%.0f MB in the phone)", v, mb(mem.total));
+        return;
+    }
+    static const char *const sizes[][2] = {
+        {"B4S_STREAM_MB", "64"},          /* stream ring 128 -> 64 MiB */
+        {"B4S_STAGING_PREWARM_MB", "32"}, /* upload staging made at start 128 -> 32 MiB */
+        {"BB_STAGING_KEEP_MB", "64"},     /* ... and trimmed back to 64 MiB after a burst */
+        {"BB_VMA_BLOCK_MB", "32"},        /* VMA blocks 64 -> 32 MiB: less free space held in them */
+        {"B4S_RESIDENCY_MB", "32"},       /* sparse arenas: residency chunks 64 -> 32 MiB */
+    };
+    size_t used = (size_t)snprintf(profile_note, sizeof profile_note, "B4S_MEM_PROFILE=%s (%.0f MB in the phone):", v,
+                                   mb(mem.total));
+    for (size_t i = 0; i < sizeof sizes / sizeof *sizes && used < sizeof profile_note; ++i) {
+        const char *already = getenv(sizes[i][0]);
+        if (already && *already) {
+            used += (size_t)snprintf(profile_note + used, sizeof profile_note - used, " %s=%s (set)", sizes[i][0], already);
+            continue;
+        }
+        setenv(sizes[i][0], sizes[i][1], 0);
+        used += (size_t)snprintf(profile_note + used, sizeof profile_note - used, " %s=%s", sizes[i][0], sizes[i][1]);
+    }
+}
+
 /* ---- the monitor's hook ------------------------------------------------------------------------- */
 
 /* Once a second from the perf monitor thread (b4s/perf_android.c). */
@@ -797,7 +1148,12 @@ void b4s_mem_tick(unsigned tick) {
             LOG_INFO("memory", "memory headroom: %d MB after loading bursts of %.0f MB at %.1f MB/s or more; floor %d MB available, "
                      "%d ms at most, once per %d s",
                      headroom_mb, headroom_burst_mb, headroom_read_mbs, headroom_floor_mb, headroom_ms, headroom_gap_s);
+        /* B4S, 2026-12-07 (docs/research/memory-adaptive.md): the governor and the static profile. */
+        gov_init();
+        LOG_INFO("memory", "memory: governor %s; %s", gov.on ? "on" : "off (B4S_MEM_ADAPT=1)",
+                 profile_note[0] ? profile_note : "low-memory profile off (B4S_MEM_PROFILE=low|auto)");
     }
+    gov_tick(tick);
     uint64_t reads = 0, bytes = 0, ns = 0;
     if (runtime_file_totals) runtime_file_totals(&reads, &bytes, &ns);
     const uint64_t delta = bytes >= last_bytes ? bytes - last_bytes : 0;

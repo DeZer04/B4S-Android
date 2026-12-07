@@ -1549,9 +1549,14 @@ const Buffer* BufferCache::GetDenseArena(u64 first_block, u64 last_block) {
         }
     }
     auto* new_arena = &arenas.emplace_back(instance, start, end - start, MemoryType::DeviceLocal);
+    // B4S (docs/research/memory-adaptive.md): counted for the "Memory split" line.
+    MemStats::dense_arena_bytes.fetch_add(end - start, std::memory_order_relaxed);
+    MemStats::dense_arenas.fetch_add(1, std::memory_order_relaxed);
     for (const Buffer* other : old) {
         const vk::BufferCopy copy{0, other->cpu_addr - start, other->size_bytes};
         runtime.CopyBuffer(other, new_arena, {&copy, 1});
+        MemStats::replaced_arena_bytes.fetch_add(other->size_bytes, std::memory_order_relaxed);
+        MemStats::replaced_arenas.fetch_add(1, std::memory_order_relaxed);
     }
     for (u64 page = start >> arena_page_bits; page < (end >> arena_page_bits); ++page) {
         address_space[page] = new_arena;
@@ -1775,7 +1780,10 @@ std::pair<vk::DeviceMemory, u64> BufferCache::AllocateResidency(u64 bytes) {
     const u64 offset = residency_used;
     residency_used += bytes;
     residency_chunks[static_cast<VkDeviceMemory>(residency_memory)].used += bytes;
-    if (!spare_residency.valid() && residency_used * 2 >= residency_size) {
+    // B4S B4S_MEM_ADAPT (docs/research/memory-adaptive.md): no chunk ahead while the governor says the system is
+    // short (level 2 or more); the next one is then allocated when it is needed.
+    if (!spare_residency.valid() && residency_used * 2 >= residency_size &&
+        MemGovern::level.load(std::memory_order_relaxed) < 2) {
         spare_residency = std::async(std::launch::async, allocate, ResidencyBlock);
     }
     NoteResidencyUnused();
@@ -2654,6 +2662,19 @@ void BufferCache::UnmapInPlace(VAddr addr, u64 size) {
 
 void BufferCache::Maintain() {
     maintained_epoch = packet_epoch;
+    // B4S B4S_MEM_ADAPT (docs/research/memory-adaptive.md): while the governor says the system is short (level 2 or
+    // more), the residency chunk allocated ahead and not yet handed out goes back to the driver. Nothing names it:
+    // AllocateResidency takes it on this thread only when the current chunk is full.
+    if (spare_residency.valid() && MemGovern::level.load(std::memory_order_relaxed) >= 2 &&
+        spare_residency.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        const vk::DeviceMemory spare = spare_residency.get();
+        const u64 size = ResidencyChunkSize();
+        instance.GetDevice().freeMemory(spare);
+        BbStats::residency_alloc_bytes.fetch_sub(size, std::memory_order_relaxed);
+        BbStats::device_free_bytes.fetch_add(size, std::memory_order_relaxed);
+        MemGovern::spare_dropped_bytes.fetch_add(size, std::memory_order_relaxed);
+        NoteResidencyUnused();
+    }
     ProcessPendingUnmaps();
     ProcessIdleBlocks();
     ProcessDemotions();
@@ -3254,21 +3275,31 @@ extern "C" size_t b4s_gpu_memory_split(char* out, size_t size) {
               waits = MemStats::stream_waits.load(), wait_ns = MemStats::stream_wait_ns.load();
     const double ring_mbs = static_cast<double>(bytes - last_bytes) / 1e6 / seconds;
     const u64 ring = MemStats::stream_buffer_bytes.load();
+    // B4S, 2026-12-07 (docs/research/memory-adaptive.md): the dense arenas (no sparse buffers) within device-local,
+    // and the free space inside VMA's blocks within "other".
+    char dense[128] = "";
+    if (const u64 count = MemStats::dense_arenas.load(std::memory_order_relaxed)) {
+        std::snprintf(dense, sizeof dense, "; dense arenas %.0f MiB in %llu, of it %.0f in %llu replaced and kept",
+                      mib(MemStats::dense_arena_bytes.load()), static_cast<unsigned long long>(count),
+                      mib(MemStats::replaced_arena_bytes.load()),
+                      static_cast<unsigned long long>(MemStats::replaced_arenas.load()));
+    }
     const int n = std::snprintf(
         out, size,
         "GPU memory %.0f MiB (VMA blocks %.0f, of them in use %.0f; residency %.0f, of it unused %.0f): images "
         "%.0f MiB (%.0f MiB in %llu unused for the collector's idle time, %.0f of it GPU-written); buffers %.0f MiB: "
-        "device-local %.0f (BDA page table %.0f, fault buffer %.1f), stream %.0f (the stream ring %.0f), upload "
+        "device-local %.0f (BDA page table %.0f, fault buffer %.1f%s), stream %.0f (the stream ring %.0f), upload "
         "staging %.0f, readback %.0f; other VMA memory %.0f MiB (presenter, swapchain-side, upscaler, null "
-        "resources, block slack); the stream ring: %.1f MB/s (%.1f s a round), %llu wraps, %llu waits for the GPU "
-        "(%.1f ms)",
+        "resources, block slack: %.0f free in VMA blocks); the stream ring: %.1f MB/s (%.1f s a round), %llu wraps, "
+        "%llu waits for the GPU (%.1f ms)",
         mib(device), mib(vma_blocks), mib(vma_used), mib(BbStats::residency_alloc_bytes.load()),
         mib(BbStats::residency_unused_bytes.load()), mib(images), mib(idle_clean + idle_gpu),
         static_cast<unsigned long long>(idle_count), mib(idle_gpu), mib(buffer_total),
         mib(buffers[static_cast<int>(MemoryType::DeviceLocal)]), mib(MemStats::bda_table_bytes.load()),
-        mib(MemStats::fault_buffer_bytes.load()), mib(buffers[static_cast<int>(MemoryType::Stream)]), mib(ring),
-        mib(buffers[static_cast<int>(MemoryType::HostUncached)]),
-        mib(buffers[static_cast<int>(MemoryType::HostCached)]), mib(other), ring_mbs,
+        mib(MemStats::fault_buffer_bytes.load()), dense, mib(buffers[static_cast<int>(MemoryType::Stream)]),
+        mib(ring), mib(buffers[static_cast<int>(MemoryType::HostUncached)]),
+        mib(buffers[static_cast<int>(MemoryType::HostCached)]), mib(other),
+        mib(vma_blocks > vma_used ? vma_blocks - vma_used : 0), ring_mbs,
         ring_mbs > 0 ? static_cast<double>(ring) / 1e6 / ring_mbs : 0.0,
         static_cast<unsigned long long>(wraps - last_wraps), static_cast<unsigned long long>(waits - last_waits),
         static_cast<double>(wait_ns - last_wait_ns) / 1e6);
@@ -3278,4 +3309,61 @@ extern "C" size_t b4s_gpu_memory_split(char* out, size_t size) {
     last_waits = waits;
     last_wait_ns = wait_ns;
     return n < 0 ? 0 : static_cast<size_t>(n) < size ? static_cast<size_t>(n) : size - 1;
+}
+
+/// B4S B4S_MEM_ADAPT (b4s/mem_pressure.c, docs/research/memory-adaptive.md): what the memory governor reads (the perf
+/// monitor thread; counters only, no locks). The layout is b4s/mem_pressure.c's B4sGpuMem: change both together.
+struct B4sGpuMem {
+    u64 vk_bytes;            ///< device memory allocated (vkAllocateMemory less vkFreeMemory, VMA and residency)
+    u64 image_bytes;         ///< Vulkan images
+    u64 idle_image_bytes;    ///< images unused for BB_GC_IDLE_SECONDS (the collector's 5 s count)
+    u64 gc_usage_bytes;      ///< what the texture collector compares (the driver's heap usage)
+    u64 gc_trigger_bytes;    ///< where its idle rule starts
+    u64 driver_budget_bytes; ///< the driver's budget it derives its marks from (0: none)
+    u64 staging_bytes;       ///< upload staging (the HostUncached rings and large buffers)
+    u64 stream_bytes;        ///< the stream ring
+    u64 dense_arena_bytes;   ///< dense arenas (no sparse buffers), the replaced ones included
+    u64 residency_bytes;     ///< residency chunks (sparse arenas)
+    u64 images_evicted;      ///< images the collector freed, since the start
+    u64 images_registered;   ///< images made, since the start
+    u64 staging_trimmed_bytes;
+    u64 spare_dropped_bytes;
+};
+
+extern "C" void b4s_gpu_mem_read(B4sGpuMem* out, size_t size) {
+    using namespace VideoCore;
+    if (!out || size != sizeof(B4sGpuMem)) {
+        return;
+    }
+    constexpr auto relaxed = std::memory_order_relaxed;
+    u64 idle_clean = 0, idle_gpu = 0, idle_count = 0;
+    IdleImageStats(idle_clean, idle_gpu, idle_count);
+    *out = B4sGpuMem{
+        .vk_bytes = BbStats::device_alloc_bytes.load(relaxed) - BbStats::device_free_bytes.load(relaxed),
+        .image_bytes = BbStats::vk_image_bytes.load(relaxed),
+        .idle_image_bytes = idle_clean + idle_gpu,
+        .gc_usage_bytes = BbStats::gc_used_bytes.load(relaxed),
+        .gc_trigger_bytes = BbStats::gc_trigger_bytes.load(relaxed),
+        .driver_budget_bytes = MemGovern::driver_budget.load(relaxed),
+        .staging_bytes = MemStats::buffer_bytes[static_cast<int>(MemoryType::HostUncached)].load(relaxed),
+        .stream_bytes = MemStats::stream_buffer_bytes.load(relaxed),
+        .dense_arena_bytes = MemStats::dense_arena_bytes.load(relaxed),
+        .residency_bytes = BbStats::residency_alloc_bytes.load(relaxed),
+        .images_evicted = MemGovern::images_evicted.load(relaxed),
+        .images_registered = BbStats::images_registered.load(relaxed),
+        .staging_trimmed_bytes = MemGovern::staging_trimmed_bytes.load(relaxed),
+        .spare_dropped_bytes = MemGovern::spare_dropped_bytes.load(relaxed),
+    };
+}
+
+/// B4S B4S_MEM_ADAPT: the governor's requests (MemGovern in buffer.h); zeros give everything back to the settings.
+extern "C" void b4s_gpu_mem_govern(unsigned level, u64 texture_budget, unsigned idle_seconds,
+                                   unsigned staging_keep_mb, unsigned staging_idle_frames) {
+    using namespace VideoCore;
+    constexpr auto relaxed = std::memory_order_relaxed;
+    MemGovern::texture_budget.store(texture_budget, relaxed);
+    MemGovern::idle_seconds.store(idle_seconds, relaxed);
+    MemGovern::staging_keep_mb.store(staging_keep_mb, relaxed);
+    MemGovern::staging_idle_frames.store(staging_idle_frames, relaxed);
+    MemGovern::level.store(level, relaxed);
 }

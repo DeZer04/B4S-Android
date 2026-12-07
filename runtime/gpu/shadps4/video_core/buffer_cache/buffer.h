@@ -72,7 +72,32 @@ inline std::atomic<u64> buffer_bytes[5]{};
 inline std::atomic<u64> bda_table_bytes{0}, fault_buffer_bytes{0}, stream_buffer_bytes{0};
 /// The stream buffer's use: bytes reserved, wraps, waits for the GPU on a wrap (count, ns).
 inline std::atomic<u64> stream_bytes{0}, stream_wraps{0}, stream_waits{0}, stream_wait_ns{0};
+/// B4S, 2026-12-07 (docs/research/memory-adaptive.md): the dense arenas (no sparse buffers, B4S_NO_SPARSE=1): all
+/// of them, bytes and count, and of those the ones a merge replaced (GetDenseArena keeps them: recorded commands may
+/// still name them). Part of buffer_bytes[DeviceLocal].
+inline std::atomic<u64> dense_arena_bytes{0}, dense_arenas{0}, replaced_arena_bytes{0}, replaced_arenas{0};
 } // namespace MemStats
+
+/// B4S B4S_MEM_ADAPT=1 (b4s/mem_pressure.c, docs/research/memory-adaptive.md): what the memory governor asks of the
+/// caches, written by the perf monitor thread and read where the caches trim (the GPU command thread). All zero (the
+/// governor off, or the system not short): everything as without it.
+namespace MemGovern {
+/// The governor's level: 0 normal, 1 tight, 2 short, 3 critical.
+inline std::atomic<u32> level{0};
+/// The texture collector's budget in bytes (0: the driver's). The idle rule starts at 70 % of it. The collector
+/// never takes it below its usage / 0.8, so the governor alone never reaches the pressure mark (85 %: write-backs of
+/// GPU-written images, eviction by submissions) or the critical one.
+inline std::atomic<u64> texture_budget{0};
+/// The collector's idle time in seconds (0: BB_GC_IDLE_SECONDS, 20); never above that.
+inline std::atomic<u32> idle_seconds{0};
+/// The upload and readback staging rings: blocks kept (MiB; 0: BB_STAGING_KEEP_MB) and the submissions a block
+/// stays idle before it goes (0: as set; also the large staging buffers').
+inline std::atomic<u32> staging_keep_mb{0}, staging_idle_frames{0};
+/// Counted for the governor: images the collector freed, staging trimmed, spare residency chunks given back.
+inline std::atomic<u64> images_evicted{0}, staging_trimmed_bytes{0}, spare_dropped_bytes{0};
+/// The texture collector's last budget from the driver (VK_EXT_memory_budget, or BB_GC_BUDGET_MB).
+inline std::atomic<u64> driver_budget{0};
+} // namespace MemGovern
 
 constexpr vk::BufferUsageFlags ReadFlags =
     vk::BufferUsageFlagBits::eTransferSrc | vk::BufferUsageFlagBits::eUniformBuffer |

@@ -74,7 +74,7 @@ private:
     StagingBufferRef RequestLarge(u64 size, VideoCore::MemoryType type, bool deferred);
 
     void TrimRing(Ring& ring, u64 keep, u64 idle_frames);
-    void TrimLarge(std::vector<LargeBuffer>& cache);
+    void TrimLarge(std::vector<LargeBuffer>& cache, u64 idle_frames); ///< B4S: idle_frames (B4S_MEM_ADAPT)
 
     void PublishStats() const;
 
