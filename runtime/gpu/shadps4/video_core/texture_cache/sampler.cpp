@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <string_view>
 #include "bbport_settings.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
@@ -10,6 +11,45 @@
 #include "bbport_desc_cache.h" // B4S M2: sampler serials
 
 namespace VideoCore {
+
+namespace {
+
+// B4S, 2026-12-07 (docs/research/adreno6xx-menu-hang.md): a Snapdragon 732G's Adreno 618 lost the device on the main
+// menu scene's first 3D draw (pixel shader bfb438c9) every time: two Turnip builds, TU_DEBUG=sysmem,nolrz, every
+// B4S_SHADER_NANSAFE set, with and without --menu-res. That shader is plain straight-line code (no loop; ir3 gives it
+// 146 instructions for the a618, in the simplest 11 % of the recipe's pixel shaders). The draw is the session's first
+// with an anisotropic sampler (AnisoLinear min filter, linear mips, 16x; the Android default forces none), and the
+// last line before each device loss is the renderer's "Sampler: game uses min filter 3, mip filter 2, anisotropy
+// 16x". The Adreno 710 runs the same draw at ~1 ms, the cost of 16x anisotropic taps over a grazing plane.
+// The cap on anisotropy: B4S_MAX_ANISO=<n> on any GPU (1 = none; also the A/B switch). Unset: none on an Adreno 6xx
+// (model 600-699 in the device name), the game's own everywhere else.
+float AnisoCap(const Vulkan::Instance& instance) {
+    static const float cap = [&instance] {
+        if (const char* value = std::getenv("B4S_MAX_ANISO")) {
+            return float(std::max(std::atoi(value), 1));
+        }
+        // "Turnip Adreno (TM) 618", "Adreno (TM) 618": the model is the first number after "Adreno".
+        const std::string_view name = instance.GetModelName();
+        int model = 0;
+        for (size_t i = std::min(name.find("Adreno"), name.size()); i < name.size(); ++i) {
+            if (name[i] >= '0' && name[i] <= '9') {
+                for (; i < name.size() && name[i] >= '0' && name[i] <= '9'; ++i) {
+                    model = model * 10 + (name[i] - '0');
+                }
+                break;
+            }
+        }
+        if (model < 600 || model >= 700) {
+            return 0.0f;
+        }
+        LOG_WARNING(Render_Vulkan, "{} (Adreno {}): anisotropic filtering off (B4S_MAX_ANISO=<n> sets a cap; "
+                    "docs/research/adreno6xx-menu-hang.md)", name, model);
+        return 1.0f;
+    }();
+    return cap;
+}
+
+} // namespace
 
 Sampler::Sampler(const Vulkan::Instance& instance, const AmdGpu::Sampler& sampler,
                  const AmdGpu::BorderColorBuffer border_color_base, const bool is_depth, float extra_lod_bias) {
@@ -30,11 +70,8 @@ Sampler::Sampler(const Vulkan::Instance& instance, const AmdGpu::Sampler& sample
         !is_depth_sampler && instance.IsAnisotropicFilteringSupported() &&
         (game_anisotropy || force_anisotropy);
     // B4S: B4S_MAX_ANISO=<n> caps every sampler's anisotropy, the game's own 16x included (A/B on the
-    // phone's GPU; 1 = none). Unset: no cap.
-    static const float aniso_cap = [] {
-        const char* value = std::getenv("B4S_MAX_ANISO");
-        return value ? float(std::max(std::atoi(value), 1)) : 0.0f;
-    }();
+    // phone's GPU; 1 = none). Unset: no cap, except none at all on an Adreno 6xx (AnisoCap).
+    const float aniso_cap = AnisoCap(instance);
     const float requested = std::max(game_anisotropy ? sampler.MaxAniso() : 1.0f,
                                      force_anisotropy ? float(forced) : 1.0f);
     const float max_anisotropy =

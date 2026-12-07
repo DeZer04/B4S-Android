@@ -742,13 +742,14 @@ void Rasterizer::PrepareRenderState(const GraphicsPipeline* pipeline) {
 // pixel shader bfb438c9 (vertex 64c9bb88), with two Turnip builds (Mesa 27.0-devel, 26.3-devel), TU_DEBUG=sysmem,nolrz,
 // every B4S_SHADER_NANSAFE setting and without --menu-res; an Adreno 710 runs that draw in ~1.2 ms. Until the shader
 // is fixed for a6xx (docs/research/adreno6xx-menu-hang.md), on an Adreno 6xx the draws whose pixel shader is in
-// B4S_A6XX_SKIP_PS (hex hashes, comma-separated; default bfb438c9; "none": off) are not drawn: that part of the menu
-// background is missing. Other GPUs: B4S_A6XX_SKIP_PS=force applies the default list anywhere (a test).
+// B4S_A6XX_SKIP_PS (hex hashes, comma-separated) are not drawn. Default "none" since the anisotropy cap
+// (texture_cache/sampler.cpp): with bfb438c9 skipped the tester's next menu draw (ps d7a84cda) hung the same way, so
+// the cause is the 16x anisotropic sampler, not one shader. "force" applies bfb438c9 on any GPU (a test).
 static bool A6xxSkipDraw(const Instance& instance, const GraphicsPipeline* pipeline) {
     static const std::vector<u64> list = [&instance] {
         std::vector<u64> hashes;
         const char* env = std::getenv("B4S_A6XX_SKIP_PS");
-        std::string value = env && *env ? env : "bfb438c9";
+        std::string value = env && *env ? env : "none";
         if (value == "none") {
             return hashes;
         }
