@@ -187,6 +187,9 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
                 Log.w(TAG, "frame generation is on but there is no Lossless.dll: off");
             }
         }
+        // B4S, 2026-12-07: Ringan and Super Ringan cap the game's own 16x anisotropic filtering at 4x (Poco X6, Super
+        // Ringan at a 60 fps limit: ~1 ms of GPU a frame less, ~+1 fps; texture_cache/sampler.cpp). env.txt's line wins.
+        if (AppFiles.anisoCap4(this)) setenv("B4S_MAX_ANISO", "4");
         // "Penajam gambar": Snapdragon GSR 1 into the swapchain image instead of the blit (vk_presenter.cpp).
         if (AppFiles.imageSharpener(this)) setenv("B4S_UPSCALE", "gsr");
         // "Mode latensi rendah": at most one frame between the game's flip and the display (shim/b4s_pacing.h).
@@ -256,6 +259,7 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
                 .append("; frame rate: ").append(AppFiles.frameRateDescription(this))
                 .append("; graphics preset: ").append(AppFiles.presetDescription(this))
                 .append("; texture quality: ").append(AppFiles.texMemDescription(this))
+                .append("; anisotropy: ").append(AppFiles.anisoCap4(this) ? "4x cap (Ringan / Super Ringan)" : "the game's own")
                 .append("; image sharpener (Snapdragon GSR): ").append(AppFiles.imageSharpener(this) ? "on" : "off")
                 .append("; low latency mode: ").append(AppFiles.lowLatency(this) ? "on" : "off")
                 .append("; frame generation: ").append(FrameGenSetting.description(this))

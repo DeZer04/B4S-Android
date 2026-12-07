@@ -285,6 +285,12 @@ final class AppFiles {
         return -1;
     }
 
+    /** B4S, 2026-12-07: Ringan and Super Ringan cap anisotropic filtering at 4x (GameActivity sets B4S_MAX_ANISO). */
+    static boolean anisoCap4(Context c) {
+        final int preset = preset(c);
+        return preset == PRESET_LIGHT || preset == PRESET_SUPER_LIGHT;
+    }
+
     /** Shadows in the suggested settings (recommendedPreset's notes): off on Super Ringan and on any Mali. */
     static boolean recommendedShadows(String gpu) {
         return recommendedPreset(gpu) != PRESET_SUPER_LIGHT && !DeviceInfo.isMali(gpu);
