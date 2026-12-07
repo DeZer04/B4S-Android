@@ -924,6 +924,29 @@ public final class LauncherActivity extends Activity {
                             .action("Tutup", null, true, false, null).show();
                     return;
                 }
+                // B4S, 2026-12-07: soulexit PanVK 1.0.004 drew skinned models as long spikes on two Mali-G52 testers'
+                // phones; faux123 v1.1.9 drew them right. Offer the switch (once per choice) when faux123 is installed.
+                final DriverManager.Installed chosen = DeviceInfo.bifrostMali(gpu) ? DriverManager.find(AppFiles.driverChoice(this)) : null;
+                if (chosen != null && chosen.label().toLowerCase(java.util.Locale.ROOT).contains("soulexit")
+                        && !chosen.value.equals(AppFiles.prefs(this).getString("soulexit_warned", null))) {
+                    AppFiles.prefs(this).edit().putString("soulexit_warned", chosen.value).apply();
+                    DriverManager.Installed faux = null;
+                    for (DriverManager.Installed d : DriverManager.list()) {
+                        if (d.label().toLowerCase(java.util.Locale.ROOT).contains("faux123") && d.label().contains("1.1.9")) faux = d;
+                    }
+                    final DriverManager.Installed better = faux;
+                    final Sheet swap = new Sheet(this, "Driver soulexit kurang cocok", "Di Mali-G52, driver soulexit membuat model karakter "
+                            + "tampil rusak (melar seperti duri). PanVK faux123 v1.1.9 menampilkannya dengan benar."
+                            + (better == null ? " Impor faux123 v1.1.9 di Pengaturan > Driver GPU." : ""));
+                    if (better != null) {
+                        swap.action("Ganti ke faux123", null, true, false, () -> {
+                            AppFiles.prefs(this).edit().putString("driver", better.value).apply();
+                            launchChecked();
+                        });
+                    }
+                    swap.action("Tetap Main", null, better == null, false, this::launchChecked).show();
+                    return;
+                }
                 final String gpuProblem = DeviceInfo.gpuProblem(this, gpu);
                 final android.content.SharedPreferences prefs = AppFiles.prefs(this);
                 if (gpuProblem != null && !gpu.equals(prefs.getString("gpu_warned", null))) {
