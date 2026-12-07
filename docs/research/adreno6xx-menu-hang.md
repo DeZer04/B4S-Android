@@ -6,42 +6,51 @@ Vulkan device at the main menu scene's first 3D frame, every time. The breadcrum
 a7xx) runs that draw in every menu and battle log.
 
 **Sources.**
-- The tester's logs (dev30 and dev31 "Kirim Log" zips, kept outside the repo), and the dev31 `hang_shader_*.bin` dumps.
+- The tester's logs (dev30-dev32 "Kirim Log" zips, kept outside the repo), and the dev31 `hang_shader_*.bin` dumps.
+- The Mali-G57 tester's dev30 log, for the dense-arena comparison.
 - The game's shader packages (BBGCN002 pack on rn4qsla, `tools/shader/spk_pack.py`) and the PC release's
   recipe (`pc_recipe.zip`).
 - The Osaka nDraw pass dump (`build/recomp/passes/pass28.txt`) and the X6 GPU profiles in `build/phone-logs/`.
 - Mesa main (27.0-devel, cc47bb0) built on rn4qsla, with Turnip run over the freedreno drm-shim.
 
 Nothing here ran on an Adreno 6xx. The cause below is the best-supported hypothesis, not a confirmed one.
+An earlier version of this note blamed the anisotropic sampler. The tester's dev32 runs falsified that, and
+the evidence for it is kept below.
 
 ## Result
 
-- **The shaders cannot hang by themselves.** Both are short, straight-line programs with no loop and no
-  data-dependent branch. Details:
-  - **Pixel shader:** spherical-harmonics ambient light × one texture × vertex colour.
-  - **Vertex shader:** a plain transform.
-  - **ir3 for the a618:** the same as for the a710 apart from register allocation: 0 loops, no
-    half-precision registers, no spills.
-  - **Rank:** among the 2,326 pixel shaders of the PC recipe, compiled for the a618, this one is in the simplest
-    11 % by instructions, preamble, constants and registers.
+- **Cause (probable):** ir3 emits `getfiberid` into these pixel shaders, an instruction the Adreno 618 does not
+  have.
+  - **Turnip's own limit:** the a618 is an a6xx gen1. Mesa (`freedreno_devices.py`) sets `has_getfiberid` only
+    from a6xx gen4 and on a7xx. So Turnip offers subgroup operations on the a618 in **compute shaders only**:
+    vulkaninfo over the drm-shim gives `subgroupSupportedStages = COMPUTE`; the a710 gives all stages.
+  - **Our shaders ignore that limit.** The translator emulates GCN's `s_wqm_b64` with Ballot, a quad
+    expansion and InverseBallot, which `InverseBallotEliminationPass` turns into the lane id
+    (`SubgroupLocalInvocationId`).
+  - **ir3 compiles it anyway.** It lowers the lane id to `load_subgroup_invocation` → `getfiberid`, and
+    `ir3_compiler_nir.c` only `assert`s `has_getfiberid`. Asserts are compiled out in release drivers, so the
+    instruction reaches the a618.
+- **Every observation fits:**
+  - **Before the hang:** the menu's 2D, post-process and clear pixel shaders the phone ran first have no
+    `getfiberid`.
+  - **The two hanging draws:** bfb438c9 and d7a84cda both have one. d7a84cda is the draw that hung once the
+    first was skipped (dev32).
+  - **Later draws:** the next 3D scene shaders have one too (9d080857, 9e305135, e155d349, …).
+  - **Overall:** of the PC recipe's 2,326 pixel shaders, compiled for the a618, 2,079 contain `getfiberid`.
+  - **Switches that changed nothing:** NaN rules, anisotropy (cap 1x), UBWC, GMEM/sysmem, LRZ, the render size,
+    and two Turnip builds. The ir3 path is the same in all of them.
+  - **The other GPUs:** the X6's a710 has `getfiberid`.
+- **The shaders are otherwise innocent:** short, straight-line programs with no loop.
   - **What this rules out:** a loop cap, a NaN-rule variant or a precision change cannot help.
-- **What is special about the draw is its sampler.** It is the first draw of the session that samples with
-  an **anisotropic** filter (AnisoLinear min filter, linear mips, 16x). In all 9 hang sessions, the renderer's
-  one-time line `Sampler: game uses min filter 3, mip filter 2, anisotropy 16x` is printed 2-5 log lines before
-  the breadcrumbs. On the X6 that single draw costs 0.9-1.0 ms at 640x360 and 2.2-2.6 ms at 1080p, far too
-  much for 39 triangles of a plain shader. That is what 16x anisotropic taps over a surface seen at a grazing
-  angle cost.
-- **The skip moved the hang to the next anisotropic draw.** dev32 skips bfb438c9 (e7b7b05). The skipped draw
-  returns before its samplers are bound, so the `min filter 3` line moved too: it is printed by the next menu
-  draw (vs b210e174, ps d7a84cda, also 41 indices). That draw is the one that hangs, 5 lines later
-  (`#14317 STUCK`). So the hang follows the first anisotropic sampler, whichever shader uses it.
-- **Hypothesis:** Turnip on an Adreno 618 hangs the texture pipe on this anisotropic sample. Possible
-  triggers: the hardware texture prefetch that ir3 makes of it, the texture's format or size, or the texture
-  coordinates' derivatives. All three are inferred.
-- **Fix (this change):** anisotropic filtering is off on an Adreno 6xx unless `B4S_MAX_ANISO` says otherwise
-  (`texture_cache/sampler.cpp`, `AnisoCap`). Other GPUs are unchanged.
-- **The stop-gap is now off:** `B4S_A6XX_SKIP_PS` (e7b7b05) skipped the draw on a6xx. Since 1b71339 it
-  defaults to `none` and stays as a test switch (hex hash list, or `force`).
+- **Fix (1ea8103, 2026-12-07):** on a device whose `subgroupSupportedStages` lacks the fragment stage, pixel
+  shaders are translated without subgroup operations: `s_wqm_b64` is the identity on its mask.
+  - **Switch:** `B4S_FRAG_SUBGROUP=auto|off|on`, default `auto`.
+  - **Cache:** such devices get a cache folder of their own (suffix `-nfsg`).
+  - **The X6 is unchanged:** its SPIR-V is byte-identical.
+- **Withdrawn:**
+  - the a6xx anisotropy cap (1b71339), now reverted;
+  - the draw skip, whose default has been `none` since 1b71339.
+- **New test switch:** `B4S_NO_SPARSE=1` runs the a618's dense buffer arenas on a GPU that has sparse buffers.
 
 ## Evidence
 
@@ -58,12 +67,16 @@ All on the same phone (`M2007J20CG`, Adreno 618, Android 12), app 0.1.3-dev30/de
 | d31 game-prev / game | Mainline Turnip v32 | NANSAFE=all | #11966 bfb438c9 | 5 lines |
 | d31b game-prev / game | Mainline Turnip v32 | Kustom 480p (no --menu-res, 1080p menu scene), NANSAFE=0 | #13985 bfb438c9 | 5 lines |
 | d32 game | Mainline Turnip v32 | dev32: bfb438c9 skipped | #14317 **d7a84cda** (vs b210e174) | 5 lines (printed by this draw) |
+| d32b game | Mainline Turnip v32 | dev32: B4S_A6XX_SKIP_PS=none, **B4S_MAX_ANISO=1** | #15797 bfb438c9 | 2 lines |
+| d32c game-prev / game | Mainline Turnip v32 | dev32: B4S_A6XX_SKIP_PS=none, **TU_DEBUG=noubwc** (game-prev: 128 s before the menu) | #55180 / #11279 bfb438c9 | n/a |
 
 - **What the sessions rule out:**
   - GMEM/sysmem and LRZ;
   - the two Turnip builds;
   - the NaN rules;
-  - the menu render size.
+  - the menu render size;
+  - anisotropy;
+  - UBWC.
 - **The draw before it finishes:** the stuck draw follows `draw vs 2ed6c486 ps 093b44cd, 4 vertices` (the
   pass's clear quad), and the breadcrumbs show that one finished.
 - **Which draw printed the line:** the sampler line is printed when a draw that uses the sampler is bound. The
@@ -117,6 +130,39 @@ All on the same phone (`M2007J20CG`, Adreno 618, Android 12), app 0.1.3-dev30/de
 - Texcoord pass-through, and eleven parameter exports.
 - No branch.
 
+### getfiberid: the a618's shaders compared
+Compiled with Turnip/ir3 for the a618, with the same VS and state as below, over the PC recipe:
+- **Pixel shaders containing `getfiberid` (and `movmsk.w64`):** 2,079 of 2,326.
+- **The menu's pixel shaders, as the X6 profiles name them:**
+  - **None:** the clear quad 093b44cd, the 2D/post shaders e9fa0a39, 528e73bf, d281c2ff, 9686d143, 9d863704,
+    53bd1f5b, 49b5e3db, 3a063f9c, b97856c4, eef1fbf5, 5c913a50 and the rest of the small ones.
+  - **One each:** bfb438c9, d7a84cda, 9d080857, 9e305135, e155d349, ce0a7228, e1e048d4, efb6c833, d4e5bb18,
+    944b1a5a and 28731539, the 3D scene's lit materials.
+- **The draws named in the breadcrumbs:**
+  - The first draw with such a shader is the one that never finishes.
+  - The draws before it in the same pass (the clear quad) finish.
+- **Where it comes from in our SPIR-V:** `OpGroupNonUniformBallot`, `OpGroupNonUniformInverseBallot` and
+  `SubgroupLocalInvocationId`, from the `s_wqm_b64 exec, exec` at the top of the GCN code. It only survives
+  where the shader uses the WQM'd mask as a value: here, `s_and_saveexec` for the back-face flip.
+- **What Turnip says about the a618** (vulkaninfo, Mesa main, `FD_GPU_ID=618` vs `FD_CHIP_ID=0x07010000`):
+  - **Subgroups:** `subgroupSupportedStages` COMPUTE only (a710: all six stages); no QUAD operations;
+    `subgroupQuadOperationsInAllStages` false.
+  - **Storage:** `storageBuffer8BitAccess` / `storageBuffer16BitAccess` false (the a710 has both).
+  - **Other limits:** `maxBoundDescriptorSets` 4 (7), `wideLines` false.
+  - The renderer checked none of these. The 8/16-bit storage capabilities are only declared in the modules, not
+    used by these two shaders.
+- **Not observed directly:** what the a618 does when it meets `getfiberid`. A device loss on the first draw
+  with an unknown instruction is consistent with every log.
+
+### Dense arenas (a618, Mali-G57) and sparse arenas (X6)
+- **The a618 and the Mali-G57 tester (PanVK) both lack sparse buffers.** Both logs read "dense arenas of 64 MiB,
+  blocks of 1024 KiB" and "arena 0x1040000000-0x1048000000 (128 MiB) replaces 1 arenas" at the same point.
+  - So arena sizes and guest addresses are the same, and the Mali-G57 plays battles on them.
+- **The X6 uses sparse 4 GiB arenas with 16 KiB blocks.**
+- **What differs on the a618's side:** the Turnip limits above. Turnip reports `maxStorageBufferRange` 128 MiB
+  on a6xx (`max_storage_buffer_range_bytes = 1 << 27`) and `minStorageBufferOffsetAlignment` 4.
+- **Kept as a test:** `B4S_NO_SPARSE=1` runs the X6 on dense arenas, so this path can be checked on the X6.
+
 ### Translation (b4s-shaderc built from HEAD 72f9b9e, profile turnip-a710)
 - The a618's Turnip has the same features as the a710 preset: subgroup size 128, int8/16/64, float16 and no
   barycentrics. So the phone gets the same SPIR-V.
@@ -126,7 +172,7 @@ All on the same phone (`M2007J20CG`, Adreno 618, Android 12), app 0.1.3-dev30/de
   - **Control flow:** one `OpSelectionMerge` (the back-face flip), no `OpLoopMerge`, no `OpImageQuery*`, no
     `RelaxedPrecision` and no 16-bit float.
   - **WQM emulation:** `s_wqm_b64` becomes the usual ballot/inverse-ballot sequence. 2,093 of the recipe's
-    2,579 modules have it, so it is not special.
+    2,579 modules have it. That sequence is what turns into `getfiberid` (above).
   - **Texture:** one `OpImageSampleImplicitLod`, after the merge.
 
 ### ir3 on the a618 and the a710
@@ -152,10 +198,10 @@ It reads `VK_KHR_pipeline_executable_properties` (statistics and IR3 assembly), 
 - **The texture sample:** on both GPUs ir3 turns it into an FS texture prefetch, which the hardware issues
   before the shader starts. So the shader's own instructions contain no texture fetch, and no derivative
   is taken in non-uniform control flow.
-- **The differences are generational only:**
-  - The a6xx has a smaller register file, hence fewer waves.
-  - The a6xx builds the inverse ballot from shifts and `sel`, where the a7xx uses `getbit`.
-  - The preambles differ in size.
+- **The a6xx has a smaller register file,** hence fewer waves.
+- **The inverse ballot:** the a6xx builds it from shifts and `sel` (the a7xx uses `getbit`), after `movmsk.w64`
+  and **`getfiberid.u32`**. The a618 lacks the latter.
+- **The preambles differ in size.**
 - **The VS:** 81 instructions on the a618, 0 loops.
 
 **Distribution over the recipe's 2,326 pixel shaders** (same VS, same state):
@@ -169,7 +215,7 @@ It reads `VK_KHR_pipeline_executable_properties` (statistics and IR3 assembly), 
 | texture prefetches | 1 | 0 | 1 | 4 | 212 (1,019 have exactly 1) |
 | loops | 0 | 0 | 0 | 0 | none of the 2,326 has a loop |
 
-### Why the sampler
+### Anisotropy: why it looked likely, and why it is ruled out
 - The draw is the first anisotropic sample of the session (above).
 - **Its cost on the X6 fits anisotropic sampling.** The pass with only this draw costs 0.9-1.0 ms at
   640x360 (`20261207-sr-*-gp*` logs). The pass with the 7-draw scene geometry costs 0.35-0.4 ms, and the
@@ -183,26 +229,54 @@ It reads `VK_KHR_pipeline_executable_properties` (statistics and IR3 assembly), 
 - **What it does not explain:** why the a618 hangs. Mesa has no anisotropy workaround for a6xx
   (`tu_sampler.cc`: ratio → `A6XX_TEX_SAMP_0_ANISO`, the same as for a7xx), and VK-CTS anisotropy tests pass on
   Mesa's a618 CI. So the trigger is likely a combination; the candidates are listed in the Result.
-- **Not ruled out:** something in the texture itself, such as UBWC (`TU_DEBUG=noubwc`), or something else in
-  the draw's state. The tester steps below separate these.
+- **Falsified (d32b):** with `B4S_MAX_ANISO=1` the same draw hangs. Turnip turns `maxAnisotropy` 1 into
+  ANISO_1 with a plain linear filter (`tu_sampler.cc`: `util_last_bit(MIN2(1 >> 1, 8))` = 0).
+  - The `Sampler:` line still prints because it reports the game's request.
+  - The anisotropic sampler only marks the 3D scene's materials, which are also the first shaders with
+    `getfiberid`.
+- **UBWC is ruled out too (d32c).**
 
 ## The fix
-`runtime/gpu/shadps4/video_core/texture_cache/sampler.cpp`, `AnisoCap()`:
-- **Cap rule:**
-  - When `B4S_MAX_ANISO` is set, it caps every GPU's anisotropy at its value, as before (1 = none).
-  - When it is unset and the device name's model after "Adreno" is 600-699, the cap is 1: anisotropy off, with
-    one log line, `<device> (Adreno 618): anisotropic filtering off (B4S_MAX_ANISO=<n> sets a cap; ...)`.
-  - When it is unset on any other GPU there is no cap, so the X6/Adreno 710 is unchanged.
-- **Scope:** the sampler cache is the only place guest samplers are created, so every draw (PM4 and nDraw) is
-  covered.
-- **What "capped at 1" does:** the sampler keeps `anisotropyEnable` with `maxAnisotropy = 1`. Turnip then
-  programs ANISO_1 and a plain linear filter, which is the same as anisotropy off.
-- **Cost on a6xx:** surfaces at grazing angles (ground, walls) look blurrier than with the game's 16x. A tester
-  run with `B4S_MAX_ANISO=4` / `8` shows whether a partial cap is safe; if so, raise the a6xx default.
-- **Skip default:** `B4S_A6XX_SKIP_PS` (vk_rasterizer.cpp) defaults to `none` since the cap (1b71339). It
-  stays as a test switch: a comma-separated hex list of pixel-shader hashes, or `force`.
-- **Build:** `build/a6xx/libmain.so` is HEAD 1b71339's runtime (the cap plus skip `none`), built on rn4qsla by the
-  hotfix pattern. md5 `b99b2b85aebf215534de31cb0d4a725c`, sha256 `ba4e2f20…faf3`.
+`runtime/gpu/shadps4/shader_recompiler/` and the renderer (commit 1ea8103):
+- **`b4s_shader_flags.h`:**
+  - **The switch:** `B4sFragSubgroupMode`, read from `B4S_FRAG_SUBGROUP`:
+    - `auto` (default): without subgroup operations when the device's `subgroupSupportedStages` lacks the fragment
+      stage;
+    - `off`: without, on any GPU;
+    - `on`: with, on any GPU (the old translation).
+  - **The state:** a process-wide `B4sNoFragSubgroups()`, set by `B4sSetNoFragSubgroups()`.
+  - **The cache folder:** `B4sShaderCacheSuffix` adds `-nfsg` while it is on. The Profile has no spare byte
+    (64 bytes, all used), so the mode is keyed by the folder. The tester's existing cache, with the old SPIR-V,
+    is never reused.
+- **`frontend/translate/scalar_alu.cpp`, `S_WQM_B64`:** in a pixel shader without subgroup operations, the result
+  is its source mask.
+  - **Why that is correct:** in Vulkan every running fragment invocation, helpers included, is already in its
+    quad's WQM set, so each lane's bit is the same.
+  - **The result:** `InverseBallotEliminationPass` folds `InverseBallot(Ballot(x))` to `x`, so no Ballot or
+    lane id is left.
+- **`vk_instance.h`:**
+  - `IsFragmentSubgroupSupported()` reads `vk11_props.subgroupSupportedStages`.
+  - `B4S_NO_SPARSE=1` makes `IsSparseBufferSupported()` false, a test for the dense arenas on the X6.
+- **`vk_pipeline_cache.cpp`:**
+  - It sets the mode before the cache folder is named.
+  - It logs one line: `Shaders: pixel shaders without subgroup operations (B4S_FRAG_SUBGROUP=auto; the GPU does
+    not offer them in fragment shaders): s_wqm_b64 as the identity, cache folder suffix -nfsg` (or `with ...`).
+- **`texture_cache/sampler.cpp`:** back to the e7b7b05 version. `B4S_MAX_ANISO` caps any GPU when set, and
+  there is no cap when unset.
+- **`tools/shader/shaderc/main.cpp`:** the `--profile turnip-a618` preset, which has no fragment subgroups.
+
+**Verified offline** (b4s-shaderc from this source, the PC recipe's 2,579 modules):
+- **turnip-a710 (the X6):** all 2,579 SPIR-V files are byte-identical to before, and so is `failures.txt`. The
+  same holds for turnip-a618 with `B4S_FRAG_SUBGROUP=on`.
+- **turnip-a618 (or `B4S_FRAG_SUBGROUP=off` on the a710 profile):** 2,093 pixel shaders change. All 2,579
+  modules pass `spirv-val --target-env vulkan1.3`, and bfb438c9 and d7a84cda have no subgroup operation left.
+- **Compiled with Turnip ir3 for the a618:** none of the 2,326 pixel shaders contains `getfiberid` or `movmsk`
+  (2,079 did). bfb438c9 is now 93 instructions and d7a84cda 110.
+- **Left over:** 7 pixel shaders keep some other subgroup instruction in SPIR-V, and none of them produces
+  `getfiberid`. No vertex shader of the recipe uses subgroup operations.
+
+**Build:** `build/a6xx/libmain.so` is the runtime of 1ea8103 (66356e2 plus these changes), built on rn4qsla by the hotfix pattern.
+md5 `915a294e5e0340e8b2f326ec54def35a`, sha256 `32afba6a…bf1f`.
 
 **Workarounds rejected:**
 - **A loop cap in translated shaders:** there is no loop in this shader. ir3 finds none in any of the
@@ -210,33 +284,39 @@ It reads `VK_KHR_pipeline_executable_properties` (statistics and IR3 assembly), 
 - **A NaN-flag variant:** already tested on the phone (0 and all), with no change.
 - **Disabling RelaxedPrecision / 16-bit on a6xx:** the SPIR-V has no RelaxedPrecision, and ir3 uses no half
   registers for it.
-- **Skipping the draw:** the stop-gap of e7b7b05 (`B4S_A6XX_SKIP_PS`). It hid part of the menu background, this
-  pair is also drawn in battle (Osaka pass 28), and on dev32 the hang simply moved to the next anisotropic draw.
+- **An anisotropy cap:** falsified (d32b).
+- **Skipping draws:** the hang moves to the next shader with `getfiberid` (d32). The game would lose its 3D
+  scene's lit materials.
+- **ir3 debug flags:** `IR3_SHADER_DEBUG=nopreamble` removes the preamble (checked offline: FS 146 → 229
+  instructions, no `shps`/`getone`/`stc`) but keeps `getfiberid`. `nodescprefetch` and `noearlypreamble` change
+  nothing on the a618.
 
-## Tester steps (Adreno 6xx phone, a build from 1b71339 on)
+## Tester steps (Adreno 618, dev34 = this libmain)
 Run each as its own start. Put the lines in `/sdcard/B4S/env.txt`, open the main menu (the 3D scene behind it),
 and send "Kirim Log".
 
-1. **The fix:** no lines (empty env.txt).
-   - Expected: no device loss, and the menu's 3D background is complete.
-   - `game.log` has the line `... (Adreno 618): anisotropic filtering off`.
-2. **Control:** `B4S_MAX_ANISO=16`. This confirms the cause; expect the old hang.
-3. **A safe partial cap:** `B4S_MAX_ANISO=4`, then `B4S_MAX_ANISO=8`.
-4. **Only if step 1 still hangs:** `TU_DEBUG=noubwc`. As a last resort, also add
-   `B4S_A6XX_SKIP_PS=bfb438c9,d7a84cda`.
+1. **The fix:** empty env.txt.
+   - Expected: no device loss, and the menu's 3D background is drawn.
+   - `game.log` has `Shaders: pixel shaders without subgroup operations (B4S_FRAG_SUBGROUP=auto; the GPU does
+     not offer them in fragment shaders) ...`.
+   - The first start translates the shaders again into the new cache folder.
+2. **Control:** `B4S_FRAG_SUBGROUP=on`. This should hang as before, which confirms the cause.
+3. If 1 passes, play a battle. The same lit materials are drawn there (Osaka pass 28).
 
-**On dev32** (the skip, without `AnisoCap`), the same test needed `B4S_A6XX_SKIP_PS=none` plus `B4S_MAX_ANISO=1`.
-
-**Results:**
-- If step 1 passes and step 2 hangs, the cause is confirmed.
-- If step 3 passes at 4 or 8, make that the a6xx cap in `AnisoCap`.
+**On the X6:**
+- `B4S_FRAG_SUBGROUP=off` runs the new translation (look for back-face or helper-pixel differences).
+- `B4S_NO_SPARSE=1` runs the a618's dense arenas.
+- With both unset, nothing changes on the X6.
 
 ## Tools and files (offline)
 - **On rn4qsla, `~/ag/a6xx/`:**
   - `gcn/`: the two programs from the pack, and `ps.dis` / `vs.dis`.
   - `spv-{def,f0,all}/`: b4s-shaderc output for the PC recipe.
+  - `spv2-{a710,a618,a618on,a710off}/`: the same with the fix, for the a710 and a618 profiles and both switch
+    values.
+  - `vi-a618.txt`, `vi-a710.txt`: vulkaninfo over the drm-shim.
   - `ir/`: per-GPU statistics and IR3 assembly.
-  - `batch/`: all 2,326 recipe FS for a618 and a710.
+  - `batch/`: all 2,326 recipe FS for a618 and a710 (`a618-new`: with the fix).
   - `tuc.cpp`: the Vulkan pipeline-statistics tool, built against the system loader.
   - `src/B4S-Android/tools/shader/shaderc/gcndis.cpp`: the GCN listing tool, built next to b4s-shaderc in
     `build-shaderc/`.
@@ -249,6 +329,6 @@ and send "Kirim Log".
   - The Mesa tree is `~/ag/recomp/lift/mesa`.
 - **Game data:** everything derived from the game (GCN, SPIR-V, the hang dumps) stays on rn4qsla or in the
   session scratchpad, never in git.
-- **ir3 debug flags are not a test here.** `IR3_SHADER_DEBUG` flags do not change Turnip's
-  `pipelineCacheUUID`, so with a warm `pipeline.bin` they have no effect on pipelines already in the driver
-  cache.
+- **ir3 debug flags need a fresh cache.** `IR3_SHADER_DEBUG` flags do not change Turnip's `pipelineCacheUUID`,
+  so a test with them also needs one, for example
+  `BB_GPU_USER_DIR=/data/user/0/io.github.dezer04.b4s/files/gpu-t1` (env.txt wins over GameActivity's value).
