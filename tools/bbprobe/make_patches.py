@@ -21,12 +21,18 @@ generator (launcher/basara4_patches.py in the read-only PC port clone, GPL-2.0-o
     patches-noshadow.bin (--no-canary --shadow-size 512 --no-shadows) on top of any preset's file
   - B4S (2026-12-07, agent MENURES, opt-in, untested on the phone): --menu-res, the menus' (title, main menu, character select)
     1920x1080 3D scene texture at the render size (docs/research/menu-resolution.md)
+  - B4S (2026-12-07, agent MAPFX-PATCH, opt-in, untested on the phone): map and stage effects
+    (docs/research/map-effects-patches.md): --effect-volume medium|low, --effect-cull-max, --effect-lod-scale (written by
+    aMission's battle start block 0x16b3b0, which runs under FEX until the module has a variant of 0x16b010),
+    --no-stage-fog and --no-stage-image-filter (vtable slots only, native)
 The eboot image comes from game/eboot.bin through prepare.parse_self (fake-signed SELF or ELF).
 
     python tools/bbprobe/make_patches.py <game dir> <out patches.bin> [--resolution 540p]
         [--scene-views] [--shadow-size 1024] [--shadow-bias-scale depth|both] [--no-shadow-cache]
         [--no-shadows] [--menu-res] [--no-canary] [--no-e2d] [--unlimited-fps]
         [--no-water-reflection] [--motion-blur full|simple|off] [--skip-filters dof,bokeh,...]
+        [--effect-volume high|medium|low] [--effect-cull-max 6000] [--effect-lod-scale 0.5]
+        [--no-stage-fog] [--no-stage-image-filter]
         [--pc-repo F:/basara_work/Basara-4-Sumeragi-Native-PC]
 """
 import argparse
@@ -240,7 +246,20 @@ def no_shadow_patches(bp, image, game):
     kind = kinds.pop()
     if kind is None or image[kind:kind + len(SHADOW_LIGHT_KIND)] != SHADOW_LIGHT_KIND:
         raise SystemExit(f'shadow light kind at {kind} is not "kind 4"')
-    # cUnit's defaults: the "not a light" function most vtables hold, and the empty draw most of those vtables hold.
+    unit_kind, unit_draw = unit_defaults(image, slots)
+    base = bp.EBOOT_BASE  # the loader rebases a whole pointer slot from the patches' base
+    writes = []
+    for vt in vtables:
+        writes.append((vt + UNIT_DRAW_SLOT, struct.pack('<Q', base + unit_draw)))
+        writes.append((vt + LIGHT_KIND_SLOT, struct.pack('<Q', base + unit_kind)))
+    note = (f'no shadows ({len(vtables)} vtables from {vtables[0]:#x}: unit draw {draw:#x} -> {unit_draw:#x}, '
+            f'light kind {kind:#x} -> {unit_kind:#x})')
+    return writes, note
+
+
+def unit_defaults(image, slots):
+    """cUnit's defaults (image offsets): the "not a light" function most vtables hold, and the empty draw most of
+    those vtables hold."""
     counts = {}
     for s, t in slots.items():
         if image[t:t + len(UNIT_LIGHT_KIND)] == UNIT_LIGHT_KIND:
@@ -256,15 +275,7 @@ def no_shadow_patches(bp, image, game):
             draws[t] = draws.get(t, 0) + 1
     if not draws:
         raise SystemExit('the default (empty) unit draw was not found')
-    unit_draw = max(draws, key=draws.get)
-    base = bp.EBOOT_BASE  # the loader rebases a whole pointer slot from the patches' base
-    writes = []
-    for vt in vtables:
-        writes.append((vt + UNIT_DRAW_SLOT, struct.pack('<Q', base + unit_draw)))
-        writes.append((vt + LIGHT_KIND_SLOT, struct.pack('<Q', base + unit_kind)))
-    note = (f'no shadows ({len(vtables)} vtables from {vtables[0]:#x}: unit draw {draw:#x} -> {unit_draw:#x}, '
-            f'light kind {kind:#x} -> {unit_kind:#x})')
-    return writes, note
+    return unit_kind, max(draws, key=draws.get)
 
 
 # B4S (2026-12-07, agent MENURES; docs/research/menu-resolution.md): --menu-res. The title, main menu and character select
@@ -299,6 +310,147 @@ def menu_res_patch(bp, image):
             bytes.fromhex('48 8b 05') + struct.pack('<i', srender - (at + STEX_SIZE_LEN)))  # mov rax, [rip+sRender]
     assert len(code) == STEX_SIZE_LEN
     return [(at, code)], f'menu scene texture at the render size (code {at:#x}, sRender pointer {srender:#x})'
+
+
+# B4S (2026-12-07, agent MAPFX-PATCH; docs/research/map-effects-patches.md, opt-in, untested on the phone): map and stage
+# effects through sEffect, MT Framework's effect manager (singleton pointer 0x1521ad8, property list 0xd97ae0).
+#
+# --effect-volume medium|low: EffectVolume (+0x1a0, EFC_VOLUME_LOW 0 / MEDIUM 1 / HIGH 2; the constructor 0xd970d0
+#   sets 2 at 0xd97336). A new effect unit takes min(EffectVolume, 2) as its mParticleVolume (uEffect +0x130 bits 8-11,
+#   0xb8af73), and the setter 0xb8c970 (child effects: 0xb90417, 0xc478e6, 0xc7c9e1) clamps every request to it: the
+#   engine's own effect quality tier (inferred: the elements an effect list authors for a higher volume are left out; the
+#   consumer, via the generators' +0x78 bits 28-31 at 0xcfd1a2, was not traced to the end).
+# --effect-cull-max N: the eight effect cull distances (+0x278 + 8 * group, each followed by its square; 20000, 15000,
+#   10000, 5000, 4000, 3000, 2000, 1000 units, 1 unit = 1 cm) capped at N. A particle generator of an effect with a
+#   culling group (uEffect mCullingGroup, +0x130 bits 4-7; 8 = none) takes the group's square when it is set up
+#   (0xc8f7cf and four more readers) and is not drawn beyond that distance from the camera.
+# --effect-lod-scale K: the near and far distances (+0x234 + 8 * type: 2000 and 5000) of the three LOD types whose detail
+#   falls with distance (HML, HMM, HHM; sEffect::GetLODLevel 0xd99e80, table 0x1097c60) times K. The reversed types
+#   (LMH, MMH, MHH: more detail far away) are left alone, so no effect gets more detail.
+# Where: no stage data sets these (the stage schedulers' sEffect track keys only EnvColorScale). The constructor sets them
+# at boot, but it is called directly from native code (0x1a813, 0x1a949, 0xd97073): a write there needs a module variant
+# lifted with the file, or the native callers run the unpatched lift and the switch silently does nothing. The game sets
+# the cull distances once more itself, in aMission's battle start (0x16b010, vtable 0x12ef138, no direct callers): stages
+# 14 and 49 get all eight at 20000 (0x16b3b0..0x16b472, 194 bytes). The patch rewrites that block so that it also
+# applies these switches, on every stage, before the stage's effects are set up (the moment the game picked for its own
+# override). 0x16b010 has no variant in the module and no direct B/BL to its lift, so the bridge runs it, patched, under
+# FEX (once per battle start); check_patches.py --module reports it. The block (rcx and rdx are free: neither is read
+# before it is written again or the function returns):
+#   mov rax,[r12]; mov eax,[rax+0x40db8]           ; the stage number (inferred), not rewritten
+#   mov rcx,[rip+sEffect pointer]; mov rcx,[rcx]
+#   [mov dword [rcx+0x1a0], volume]
+#   [movabs rdx,(near, far) * K; mov [rcx+0x234+8*type],rdx]          x3
+#   movabs rdx,(cull, cull^2)       ; min(20000, N), or 20000 without --effect-cull-max (the game's own override)
+#   cmp eax,14; je all; cmp eax,49; jne capped
+#   all:    mov [rcx+0x278+8*group],rdx for the groups the cap leaves alone (all eight without --effect-cull-max)
+#   capped: mov [rcx+0x278+8*group],rdx for the groups longer than N
+#   nop padding to 0x16b472
+EFFECT_VOLUMES = {'high': 2, 'medium': 1, 'low': 0}
+BATTLE_EFFECT_PAT = ('49 8b 04 24 8b 80 b8 0d 04 00 83 f8 0e 74 09 83 f8 31 0f 85 aa 00 00 00 48 8d 05 ?? ?? ?? ?? '
+                     '48 8b 00 ' + ' '.join(f'c7 80 {0x78 + 4 * i:02x} 02 00 00 ?? ?? ?? ??' for i in range(16)))
+BATTLE_EFFECT_LEN = 0xc2
+BATTLE_EFFECT_KEEP = 10  # mov rax,[r12]; mov eax,[rax+0x40db8]: not rewritten
+BATTLE_EFFECT_STAGES = (14, 49)  # the stages whose battle start sets every cull distance to 20000
+EFFECT_LOD_PAT = ' '.join(f'c7 83 {0x34 + 4 * i:02x} 02 00 00 ?? ?? ?? ??' for i in range(12))  # constructor, +0x234..
+EFFECT_LOD_FORWARD_TYPES = 3  # HML, HMM, HHM: (near, far) at +0x234 + 8 * type
+EFFECT_CULL_PAT = ('48 b8 ?? ?? ?? ?? ?? ?? ?? ?? 48 89 83 74 02 00 00 ' +  # constructor: mChildUnitLevel | group 0
+                   ' '.join(f'48 b8 ?? ?? ?? ?? ?? ?? ?? ?? 48 89 83 {0x7c + 8 * i:02x} 02 00 00' for i in range(7)) +
+                   ' c7 83 b4 02 00 00 ?? ?? ?? ??')  # (square k-1, distance k) per movabs; group 7's square last
+EFFECT_CULL_GROUPS = 8
+
+
+def effect_patches(bp, image, volume, cull_max, lod_scale):
+    """[(image offset, bytes)] and notes for --effect-volume, --effect-cull-max and --effect-lod-scale: aMission's battle
+    start block rewritten (above). The constructor's defaults are only read."""
+    if volume == 'high' and cull_max is None and lod_scale is None:
+        return [], []
+    at = one_site(bp, image, BATTLE_EFFECT_PAT, 'battle start effect block')
+    seffect = _rip_target(image, at + 27, at + 31)  # lea rax,[rip+sEffect pointer]
+    over = [struct.unpack_from('<f', image, at + 34 + 20 * k + 6)[0] for k in range(EFFECT_CULL_GROUPS)]
+    if len(set(over)) != 1:
+        raise SystemExit(f'battle start effect block: cull distances {over} are not one value')
+    ctor = one_site(bp, image, EFFECT_CULL_PAT, 'sEffect cull distances (constructor)')
+    defaults = []
+    for k in range(EFFECT_CULL_GROUPS):
+        dist, = struct.unpack_from('<f', image, ctor + 17 * k + 6)
+        square, = struct.unpack_from('<f', image, ctor + 17 * (k + 1) + 2 if k < 7 else ctor + 17 * 8 + 6)
+        if square != dist * dist:
+            raise SystemExit(f'sEffect cull group {k}: {square} is not {dist} squared')
+        defaults.append(dist)
+    if defaults != sorted(defaults, reverse=True):
+        raise SystemExit(f'sEffect cull distances {defaults} are not longest first')
+    code = bytearray(bytes.fromhex('49 8b 04 24 8b 80 b8 0d 04 00'))      # mov rax,[r12]; mov eax,[rax+0x40db8]
+    code += bytes.fromhex('48 8b 0d') + struct.pack('<i', seffect - (at + len(code) + 7))  # mov rcx,[rip+sEffect]
+    code += bytes.fromhex('48 8b 09')                                    # mov rcx,[rcx]
+    notes = []
+    if volume != 'high':
+        code += bytes.fromhex('c7 81 a0 01 00 00') + struct.pack('<I', EFFECT_VOLUMES[volume])
+        notes.append(f'EffectVolume {volume.upper()}')
+    if lod_scale is not None:
+        if not 0.1 <= lod_scale <= 1.0:
+            raise SystemExit('--effect-lod-scale: 0.1..1.0')
+        lod = one_site(bp, image, EFFECT_LOD_PAT, 'sEffect LOD distances (constructor)')
+        for t in range(EFFECT_LOD_FORWARD_TYPES):
+            near, = struct.unpack_from('<f', image, lod + 20 * t + 6)
+            far, = struct.unpack_from('<f', image, lod + 20 * t + 16)
+            code += b'\x48\xba' + struct.pack('<ff', near * lod_scale, far * lod_scale)   # movabs rdx
+            code += bytes.fromhex('48 89 91') + struct.pack('<I', 0x234 + 8 * t)          # mov [rcx+..],rdx
+        notes.append(f'effect LOD distances (HML/HMM/HHM) x{lod_scale:g}')
+    if cull_max is not None and not 100 <= cull_max <= over[0]:
+        raise SystemExit(f'--effect-cull-max: 100..{over[0]:g} units (1 unit = 1 cm)')
+    cull = over[0] if cull_max is None else float(cull_max)
+    capped = [k for k in range(EFFECT_CULL_GROUPS) if cull_max is not None and defaults[k] > cull]
+    rest = [k for k in range(EFFECT_CULL_GROUPS) if k not in capped]
+    stores = [bytes.fromhex('48 89 91') + struct.pack('<I', 0x278 + 8 * k) for k in range(EFFECT_CULL_GROUPS)]
+    code += b'\x48\xba' + struct.pack('<ff', cull, cull * cull)            # movabs rdx,(cull, cull^2)
+    code += bytes([0x83, 0xf8, BATTLE_EFFECT_STAGES[0], 0x74, 5])          # cmp eax,14; je all (skip the next 5)
+    code += bytes([0x83, 0xf8, BATTLE_EFFECT_STAGES[1], 0x75, 7 * len(rest)])  # cmp eax,49; jne capped
+    for k in rest + capped:
+        code += stores[k]
+    if len(code) > BATTLE_EFFECT_LEN:
+        raise SystemExit(f'battle start effect block: {len(code)} bytes, {BATTLE_EFFECT_LEN} available')
+    code += b'\x90' * (BATTLE_EFFECT_LEN - len(code))
+    if cull_max is not None:
+        groups = ', '.join(f'{k}: {defaults[k]:g}' for k in capped) or 'none'
+        notes.append(f'effect cull distances capped at {cull_max} (groups {groups}; stages 14/49: all {cull:g})')
+    # The first two instructions (mov rax,[r12]; mov eax,[rax+0x40db8]) stay as they are: the write starts after them.
+    keep = BATTLE_EFFECT_KEEP
+    if code[:keep] != image[at:at + keep]:
+        raise SystemExit('battle start effect block: its first two instructions differ')
+    return [(at + keep, bytes(code[keep:]))], [f'{", ".join(notes)} (battle start block {at:#x}, sEffect pointer '
+                                               f'{seffect:#x})']
+
+
+# --no-stage-fog, --no-stage-image-filter (B4S 2026-12-07, agent MAPFX-PATCH): stage units whose draw is pointed at
+# cUnit's empty draw in their vtables (slot +0x60, as --no-shadows does): pointer slots only, no code changes, so the
+# recompiled module runs everything natively.
+#   - Fog: uBasaraFog (vtable 0x12f0d60; in all 335 stage schedulers that place units) and its base uColorFog (0x13d3990,
+#     placed by no data) share the draw 0xae32e0: a full-screen pass over the scene's depth. It returns at its start
+#     when the scene has no depth input ([cDraw+0x310]/[+0x4f0]), so "fog not drawn" is a state the engine has. The
+#     other fog/scattering/haze classes (uColorFogFilter, uNoiseFogFilter, uLightScatteringFilter/Fog, uHazeFilter,
+#     uVolumeNoiseFilter) are placed by no file of the game (all 6,224 archives searched): nothing to skip.
+#   - uBasaraImagePlaneFilter (vtable 0x12f1210; 131 mission schedulers): the stage's screen overlay planes (a texture
+#     such as st\textures\imflter00, light position, front/back/left/right colours). Its draw 0x1db450 returns at its
+#     start without a texture. uImagePlaneFilter (the menus' scene texture) is another class and stays.
+STAGE_FOG_DRAW_PAT = ("55 48 89 e5 41 57 41 56 41 55 41 54 53 48 81 e4 e0 ff ff ff 48 81 ec 60 01 00 00 49 89 f4 "
+                      "48 89 fb 48 89 5c 24 30 48 8b 0d ?? ?? ?? ?? 48 8b 01 48 89 84 24 40 01 00 00 "
+                      "80 bb f4 02 00 00 00 0f 85 ?? ?? ?? ?? 49 8b 84 24 10 03 00 00 48 85 c0")
+STAGE_IMAGE_FILTER_DRAW_PAT = ("55 48 89 e5 41 57 41 56 41 55 41 54 53 48 81 ec a8 01 00 00 49 89 f7 49 89 fe "
+                               "48 8b 1d ?? ?? ?? ?? 48 8b 03 48 89 45 d0 e8 ?? ?? ?? ?? c4 c1 78 10 46 50 "
+                               "c5 f8 29 85 00 ff ff ff 49 83 7e 60 00 0f 84")
+
+
+def unit_draw_skip(bp, image, slots, pattern, what, count):
+    """[(image offset, 8-byte pointer)] and a note: every vtable slot holding the draw found by pattern pointed at
+    cUnit's empty draw. count: the number of vtables expected to hold it."""
+    draw = one_site(bp, image, pattern, f'{what} draw')
+    held = sorted(s for s, t in slots.items() if t == draw)
+    if len(held) != count:
+        raise SystemExit(f'{what}: {len(held)} vtable slots hold its draw {draw:#x} (need {count})')
+    _, empty = unit_defaults(image, slots)
+    writes = [(s, struct.pack('<Q', bp.EBOOT_BASE + empty)) for s in held]
+    return writes, (f'no {what} (draw {draw:#x} -> {empty:#x} in the vtables at '
+                    f'{", ".join(hex(s - UNIT_DRAW_SLOT) for s in held)})')
 
 
 def one_site(bp, image, pattern, what):
@@ -463,6 +615,18 @@ def main():
                     help='simple: no reconstruction filter (tile max passes); off: no motion blur (experimental)')
     ap.add_argument('--skip-filters', default='',
                     help=f'comma-separated post filters not drawn: {",".join(FILTER_DRAW_PATS)} (experimental)')
+    ap.add_argument('--effect-volume', choices=list(EFFECT_VOLUMES), default='high',
+                    help='sEffect EffectVolume, the engine\'s effect quality tier (battle start block, 0x16b010 under '
+                         'FEX; docs/research/map-effects-patches.md)')
+    ap.add_argument('--effect-cull-max', type=int, default=None,
+                    help='cap the effect cull distances at this many units (1 unit = 1 cm; defaults 1000-20000; '
+                         'battle start block)')
+    ap.add_argument('--effect-lod-scale', type=float, default=None,
+                    help='effect LOD distances (detail falling with distance) times this (0.1-1; battle start block)')
+    ap.add_argument('--no-stage-fog', action='store_true',
+                    help='stage fog (uBasaraFog) not drawn (vtable slots only)')
+    ap.add_argument('--no-stage-image-filter', action='store_true',
+                    help='stage screen overlay (uBasaraImagePlaneFilter) not drawn (vtable slot only)')
     ap.add_argument('--pc-repo', default='F:/basara_work/Basara-4-Sumeragi-Native-PC')
     a = ap.parse_args()
 
@@ -534,6 +698,18 @@ def main():
     mw, mn = mobile_patches(bp, image, not a.no_water_reflection, a.motion_blur, skip)
     writes += mw
     notes += mn
+    ew, en = effect_patches(bp, image, a.effect_volume, a.effect_cull_max, a.effect_lod_scale)
+    writes += ew
+    notes += en
+    if a.no_stage_fog or a.no_stage_image_filter:
+        slots = pointer_slots(a.game)
+        for on, pattern, what, count in ((a.no_stage_fog, STAGE_FOG_DRAW_PAT, 'stage fog', 2),
+                                         (a.no_stage_image_filter, STAGE_IMAGE_FILTER_DRAW_PAT,
+                                          'stage image filter', 1)):
+            if on:
+                sw, sn = unit_draw_skip(bp, image, slots, pattern, what, count)
+                writes += sw
+                notes.append(sn)
     bp.write_patches(a.out, writes)
     print(f'{a.out}: {len(writes)} writes: {", ".join(notes) or "none"}')
 
