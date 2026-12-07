@@ -738,6 +738,66 @@ void Rasterizer::PrepareRenderState(const GraphicsPipeline* pipeline) {
 // indirect draws alike (each draw closure had a cache of its own, so the two kinds did not see each
 // other's binds), and valid only in the DynamicState epoch it was bound in (a new command buffer, or
 // a pass recorded in between with a pipeline of its own: scene resampling, blits).
+// B4S, 2026-12-07: a Snapdragon 732G tester's Adreno 618 lost the device on the main menu scene's first draw,
+// pixel shader bfb438c9 (vertex 64c9bb88), with two Turnip builds (Mesa 27.0-devel, 26.3-devel), TU_DEBUG=sysmem,nolrz,
+// every B4S_SHADER_NANSAFE setting and without --menu-res; an Adreno 710 runs that draw in ~1.2 ms. Until the shader
+// is fixed for a6xx (docs/research/adreno6xx-menu-hang.md), on an Adreno 6xx the draws whose pixel shader is in
+// B4S_A6XX_SKIP_PS (hex hashes, comma-separated; default bfb438c9; "none": off) are not drawn: that part of the menu
+// background is missing. Other GPUs: B4S_A6XX_SKIP_PS=force applies the default list anywhere (a test).
+static bool A6xxSkipDraw(const Instance& instance, const GraphicsPipeline* pipeline) {
+    static const std::vector<u64> list = [&instance] {
+        std::vector<u64> hashes;
+        const char* env = std::getenv("B4S_A6XX_SKIP_PS");
+        std::string value = env && *env ? env : "bfb438c9";
+        if (value == "none") {
+            return hashes;
+        }
+        bool force = false;
+        if (value == "force") {
+            force = true;
+            value = "bfb438c9";
+        }
+        // "Turnip Adreno (TM) 618", "Adreno (TM) 618": the model after "Adreno".
+        const std::string_view name = instance.GetModelName();
+        const size_t at = name.find("Adreno");
+        int model = 0;
+        for (size_t i = at == std::string_view::npos ? name.size() : at; i < name.size(); ++i) {
+            if (name[i] >= '0' && name[i] <= '9') {
+                while (i < name.size() && name[i] >= '0' && name[i] <= '9') {
+                    model = model * 10 + (name[i++] - '0');
+                }
+                break;
+            }
+        }
+        if (!force && !(model >= 600 && model < 700)) {
+            return hashes;
+        }
+        for (size_t pos = 0; pos <= value.size();) {
+            const size_t end = std::min(value.find(',', pos), value.size());
+            const std::string part = value.substr(pos, end - pos);
+            if (!part.empty()) {
+                hashes.push_back(std::strtoull(part.c_str(), nullptr, 16));
+            }
+            pos = end + 1;
+        }
+        LOG_WARNING(Render_Vulkan, "{} (Adreno {}): draws with pixel shader {} are skipped (B4S_A6XX_SKIP_PS; "
+                    "docs/research/adreno6xx-menu-hang.md)", name, model, value);
+        return hashes;
+    }();
+    if (list.empty()) {
+        return false;
+    }
+    const auto* ps = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
+    if (!ps || std::find(list.begin(), list.end(), ps->pgm_hash) == list.end()) {
+        return false;
+    }
+    static std::atomic<u32> skipped{0};
+    if (skipped.fetch_add(1, std::memory_order_relaxed) == 0) {
+        LOG_WARNING(Render_Vulkan, "Skipped the first draw with pixel shader {:016x} (B4S_A6XX_SKIP_PS)", ps->pgm_hash);
+    }
+    return true;
+}
+
 static void BindGraphicsPipeline(vk::CommandBuffer cmdbuf, vk::Pipeline handle, u64 epoch) {
     static thread_local vk::Pipeline bound_pipe = VK_NULL_HANDLE;
     static thread_local vk::CommandBuffer bound_cmdbuf = VK_NULL_HANDLE;
@@ -1695,6 +1755,9 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
         }
     }
     BB_SECTION(DrawRecord);
+    if (A6xxSkipDraw(instance, pipeline)) [[unlikely]] {
+        return; // B4S: an Adreno 6xx hang (A6xxSkipDraw)
+    }
     MaybeEarlySubmit(); // B4S BB_EARLY_SUBMIT: before anything of this draw is recorded
     buffer_cache.NewPacket();
     if (DrawPipe::OnStageB()) {
