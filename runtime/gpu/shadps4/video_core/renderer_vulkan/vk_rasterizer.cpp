@@ -740,8 +740,9 @@ void Rasterizer::PrepareRenderState(const GraphicsPipeline* pipeline) {
 // a pass recorded in between with a pipeline of its own: scene resampling, blits).
 // B4S, 2026-12-07: a Snapdragon 732G tester's Adreno 618 lost the device on the main menu scene's first draw,
 // pixel shader bfb438c9 (vertex 64c9bb88), with two Turnip builds (Mesa 27.0-devel, 26.3-devel), TU_DEBUG=sysmem,nolrz,
-// every B4S_SHADER_NANSAFE setting and without --menu-res; an Adreno 710 runs that draw in ~1.2 ms. Until the shader
-// is fixed for a6xx (docs/research/adreno6xx-menu-hang.md), on an Adreno 6xx the draws whose pixel shader is in
+// every B4S_SHADER_NANSAFE setting and without --menu-res; an Adreno 710 runs that draw in ~1.2 ms. The shaders are
+// straight-line and not the cause (docs/research/adreno6xx-menu-hang.md). This stays a test switch: on an Adreno 6xx
+// the draws whose pixel shader is in
 // B4S_A6XX_SKIP_PS (hex hashes, comma-separated) are not drawn. Default "none" since the anisotropy cap
 // (texture_cache/sampler.cpp): with bfb438c9 skipped the tester's next menu draw (ps d7a84cda) hung the same way, so
 // the cause is the 16x anisotropic sampler, not one shader. "force" applies bfb438c9 on any GPU (a test).
