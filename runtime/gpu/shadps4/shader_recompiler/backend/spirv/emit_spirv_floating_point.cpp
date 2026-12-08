@@ -16,15 +16,27 @@ bool NanMinMax(const EmitContext& ctx) {
 bool NanClamp(const EmitContext& ctx) {
     return (ctx.profile.b4s_shader_flags & B4sNanClamp) != 0;
 }
+/// B4S_FS_RELAXED (b4s_shader_flags.h): RelaxedPrecision on an op of a colour instruction (EmitContext::
+/// b4s_relaxed), so Turnip runs it in 16 bits.
+Id Relax(EmitContext& ctx, Id op) {
+    if (ctx.b4s_relax_inst) {
+        ctx.Decorate(op, spv::Decoration::RelaxedPrecision);
+    }
+    return op;
+}
 } // namespace
 
+// B4S_FS_CONTRACT (b4s_shader_flags.h): a pixel shader's arithmetic may go without NoContraction; with "1" the
+// instructions in EmitContext::b4s_exact keep it. Every other stage keeps it everywhere.
 Id Decorate(EmitContext& ctx, IR::Inst* inst, Id op) {
-    ctx.Decorate(op, spv::Decoration::NoContraction);
-    return op;
+    if (!ctx.b4s_contract || ctx.b4s_exact.contains(inst)) {
+        ctx.Decorate(op, spv::Decoration::NoContraction);
+    }
+    return Relax(ctx, op);
 }
 
 Id EmitFPAbs32(EmitContext& ctx, Id value) {
-    return ctx.OpFAbs(ctx.F32[1], value);
+    return Relax(ctx, ctx.OpFAbs(ctx.F32[1], value));
 }
 
 Id EmitFPAbs64(EmitContext& ctx, Id value) {
@@ -55,9 +67,9 @@ Id EmitFPFma64(EmitContext& ctx, IR::Inst* inst, Id a, Id b, Id c) {
 // FMin/FMax leave it undefined.
 Id EmitFPMax32(EmitContext& ctx, Id a, Id b) {
     if (NanMinMax(ctx)) {
-        return ctx.OpNMax(ctx.F32[1], a, b);
+        return Relax(ctx, ctx.OpNMax(ctx.F32[1], a, b));
     }
-    return ctx.OpFMax(ctx.F32[1], a, b);
+    return Relax(ctx, ctx.OpFMax(ctx.F32[1], a, b));
 }
 
 Id EmitFPMax64(EmitContext& ctx, Id a, Id b) {
@@ -69,9 +81,9 @@ Id EmitFPMax64(EmitContext& ctx, Id a, Id b) {
 
 Id EmitFPMin32(EmitContext& ctx, Id a, Id b) {
     if (NanMinMax(ctx)) {
-        return ctx.OpNMin(ctx.F32[1], a, b);
+        return Relax(ctx, ctx.OpNMin(ctx.F32[1], a, b));
     }
-    return ctx.OpFMin(ctx.F32[1], a, b);
+    return Relax(ctx, ctx.OpFMin(ctx.F32[1], a, b));
 }
 
 Id EmitFPMin64(EmitContext& ctx, Id a, Id b) {
@@ -136,7 +148,7 @@ Id EmitFPDiv64(EmitContext& ctx, IR::Inst* inst, Id a, Id b) {
 }
 
 Id EmitFPNeg32(EmitContext& ctx, Id value) {
-    return ctx.OpFNegate(ctx.F32[1], value);
+    return Relax(ctx, ctx.OpFNegate(ctx.F32[1], value));
 }
 
 Id EmitFPNeg64(EmitContext& ctx, Id value) {
@@ -193,9 +205,9 @@ Id EmitFPSaturate32(EmitContext& ctx, Id value) {
     const Id zero{ctx.ConstF32(f32{0.0})};
     const Id one{ctx.ConstF32(f32{1.0})};
     if (NanClamp(ctx)) {
-        return ctx.OpNMin(ctx.F32[1], ctx.OpNMax(ctx.F32[1], value, zero), one);
+        return Relax(ctx, ctx.OpNMin(ctx.F32[1], Relax(ctx, ctx.OpNMax(ctx.F32[1], value, zero)), one));
     }
-    return ctx.OpFClamp(ctx.F32[1], value, zero, one);
+    return Relax(ctx, ctx.OpFClamp(ctx.F32[1], value, zero, one));
 }
 
 Id EmitFPSaturate64(EmitContext& ctx, Id value) {
@@ -209,9 +221,10 @@ Id EmitFPSaturate64(EmitContext& ctx, Id value) {
 
 Id EmitFPClamp32(EmitContext& ctx, Id value, Id min_value, Id max_value) {
     if (NanClamp(ctx)) {
-        return ctx.OpNMin(ctx.F32[1], ctx.OpNMax(ctx.F32[1], value, min_value), max_value);
+        return Relax(ctx, ctx.OpNMin(ctx.F32[1], Relax(ctx, ctx.OpNMax(ctx.F32[1], value, min_value)),
+                                     max_value));
     }
-    return ctx.OpFClamp(ctx.F32[1], value, min_value, max_value);
+    return Relax(ctx, ctx.OpFClamp(ctx.F32[1], value, min_value, max_value));
 }
 
 Id EmitFPClamp64(EmitContext& ctx, Id value, Id min_value, Id max_value) {

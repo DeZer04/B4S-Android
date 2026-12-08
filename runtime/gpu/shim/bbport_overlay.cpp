@@ -24,6 +24,7 @@
 #include "imgui.h"
 #include "imgui_internal.h" // RegisterUserTexture: the trophy pictures
 #include "imgui_impl_vulkan.h"
+#include "../../b4s/b4s_hud.h" // B4S: the performance overlay's numbers (b4s/perf_android.c)
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 
@@ -53,6 +54,9 @@ extern "C" const unsigned char bb_font_ttf[];
 extern "C" const unsigned char bb_font_ttf_end[];
 
 extern "C" void runtime_restart(void); // bb-probe (probe.c)
+// B4S, 2026-12-07 (agent CHEAT, docs/research/cheats.md): the cheat caves' three flag bytes in the guest image
+// (b4s/loader.c), NULL without patches-cheats.bin in the patch file in force.
+extern "C" __attribute__((weak)) unsigned char* b4s_cheat_flags(void);
 
 namespace BbOverlay {
 
@@ -62,6 +66,11 @@ std::mutex imgui_mutex; // the ImGui context: window thread (input) and present 
 bool initialized = false;
 std::atomic<bool> menu_open{false};
 std::atomic<bool> pad_rescan_requested{false}; // Engine: the menu's "Rescan controllers"
+#ifdef __ANDROID__
+// B4S, 2026-12-07: on a phone L3+R3 and Insert ask for GameActivity's own menu (PauseMenu.java), which polls this
+// (b4s_overlay_take_menu_request); the ImGui menu below never opens there. The performance bar (Hud) stays.
+std::atomic<bool> android_menu_requested{false};
+#endif
 bool l3_down = false, r3_down = false;
 bool dirty = false; // settings changed while open: saved on close
 float base_scale = 1.0f;
@@ -369,6 +378,42 @@ void Hint(const char* text) {
     }
 }
 
+bool HudOn();
+extern "C" void b4s_hud_set(int on) __attribute__((weak));
+
+// B4S, 2026-12-07 (agent CHEAT, docs/research/cheats.md): with patches-cheats.bin in force, the three cheats switch at
+// once: each code cave reads its flag byte whenever the game runs the hooked code. Not saved: the launcher's choices
+// (B4S_CHEATS) set them again at the next start. On Android the launcher lays the file over every preset (the cheats
+// start off), so this is the menu's first tab there; without the file (it could not be laid over) the tab says so.
+void CheatSection() {
+    unsigned char* cheat = b4s_cheat_flags ? b4s_cheat_flags() : nullptr;
+    if (!cheat) {
+#ifdef __ANDROID__
+        ImGui::TextWrapped("%s", BbSettings::MenuText(
+                                     "The cheats are not installed in this session. Start the game again from the launcher.",
+                                     "Читы не установлены в этом сеансе. Запустите игру заново из лаунчера."));
+#endif
+        return;
+    }
+    MenuSection(BbSettings::MenuText("Cheats", "Читы"));
+    static const char* const keys[3] = {"onehit", "basara", "drive"};
+    const char* const labels[3] = {
+        BbSettings::MenuText("1 Hit Kill (enemies die from one hit)", "1 Hit Kill (враги гибнут с одного удара)"),
+        BbSettings::MenuText("Basara Unlimited (BASARA gauge always full)", "Basara Unlimited (шкала BASARA всегда полна)"),
+        BbSettings::MenuText("Ulti / Sengoku Drive Unlimited (Drive gauge always full)",
+                             "Ulti / Sengoku Drive Unlimited (шкала Drive всегда полна)")};
+    for (int k = 0; k < 3; ++k) {
+        bool on = __atomic_load_n(&cheat[k], __ATOMIC_RELAXED) != 0;
+        if (ImGui::Checkbox(labels[k], &on)) {
+            __atomic_store_n(&cheat[k], static_cast<unsigned char>(on ? 1 : 0), __ATOMIC_RELAXED);
+            std::printf("Menu: cheat %s = %d (live)\n", keys[k], int(on));
+        }
+    }
+    Hint(BbSettings::MenuText(
+        "Applies at once. Cheats can break story events and trophies. The launcher's choices apply again at the next start.",
+        "Действует сразу. Читы могут сломать сюжетные события и трофеи. При следующем запуске снова действует выбор лаунчера."));
+}
+
 void Menu() {
     auto& s = BbSettings::Get();
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
@@ -385,10 +430,13 @@ void Menu() {
     ImGui::SetNextWindowSize(ImVec2(620.0f * base_scale, 0.0f), ImGuiCond_Appearing);
     bool keep_open = true;
     // Engine: the menu title.
-    if (!ImGui::Begin(
-            BbSettings::MenuText("Sengoku Basara 4 Sumeragi  ·  Insert / L3+R3###bbport_settings",
-                                 "Sengoku Basara 4 Sumeragi  ·  Insert / L3+R3###bbport_settings"),
-            &keep_open, ImGuiWindowFlags_NoCollapse)) {
+#ifdef __ANDROID__
+    // B4S, 2026-12-07: opened with the on-screen MENU button or L3+R3 on a phone.
+    static constexpr const char* kTitle = "Sengoku Basara 4 Sumeragi  ·  MENU / L3+R3###bbport_settings";
+#else
+    static constexpr const char* kTitle = "Sengoku Basara 4 Sumeragi  ·  Insert / L3+R3###bbport_settings";
+#endif
+    if (!ImGui::Begin(BbSettings::MenuText(kTitle, kTitle), &keep_open, ImGuiWindowFlags_NoCollapse)) {
         ImGui::End();
         return;
     }
@@ -706,6 +754,15 @@ void Menu() {
         ImGui::End();
         return;
     }
+#ifdef __ANDROID__
+    // B4S, 2026-12-07: on a phone the menu keeps what applies there. The launcher sets the resolution, the preset, the
+    // FPS limit and the image sharpener; the PC's upscalers (FSR, DLSS), output sizes, fullscreen and basara.ini game
+    // patches do nothing on Android, so the Picture and Game tabs, the FPS limit list and the Display section are PC only.
+    if (ImGui::BeginTabItem(BbSettings::MenuText("Cheats", "Читы"))) {
+        CheatSection();
+        ImGui::EndTabItem();
+    }
+#else
     const bool picture_tab = ImGui::BeginTabItem(BbSettings::MenuText("Picture", "Изображение"));
     if (picture_tab) {
     MenuSection(BbSettings::MenuText("Resolution and upscaling", "Разрешение и апскейл"));
@@ -874,8 +931,11 @@ void Menu() {
     Hint(BbSettings::MenuText("Game patches applied to the executable at start.",
                               "Патчи игры применяются к исполняемому файлу при запуске."));
 
+    CheatSection();
+
     ImGui::EndTabItem();
     }
+#endif
     // Engine: controller ports for split screen. Each port takes one connected gamepad; the
     // runtime logs the matching user in and reads that pad for it. Port 1 is the player.
     if (ImGui::BeginTabItem(BbSettings::MenuText("Controllers", "Контроллеры"))) {
@@ -940,6 +1000,20 @@ void Menu() {
     // Engine: performance (both apply at once).
     if (ImGui::BeginTabItem(BbSettings::MenuText("Performance", "Производительность"))) {
     MenuSection(BbSettings::MenuText("Performance", "Производительность"));
+#ifdef __ANDROID__
+    if (b4s_hud_set) {
+        bool hud = HudOn();
+        if (ImGui::Checkbox(BbSettings::MenuText("Performance overlay (FPS, CPU, GPU, RAM)",
+                                                 "Оверлей производительности (FPS, CPU, GPU, RAM)"),
+                            &hud)) {
+            b4s_hud_set(hud ? 1 : 0);
+            std::printf("Menu: performance overlay = %d (live)\n", int(hud));
+        }
+        Hint(BbSettings::MenuText(
+            "The bar at the top of the screen. Applies at once; the launcher's \"Overlay performa\" decides again at the next start.",
+            "Полоса вверху экрана. Действует сразу; при следующем запуске снова решает лаунчер."));
+    }
+#else
     {
         static constexpr int limits[] = {0, 30, 60, 72, 90, 120, 144, 240};
         const char* names[] = {BbSettings::MenuText("No limit", "Без ограничения"), "30", "60",
@@ -979,11 +1053,13 @@ void Menu() {
             "Новый шейдер больше не останавливает игру: эффект может появиться на кадр-два позже. "
             "Уже виденные шейдеры загружаются при запуске в любом случае. Экспериментально."));
     }
+#endif
 
     ImGui::EndTabItem();
     }
 
     if (ImGui::BeginTabItem(BbSettings::MenuText("General", "Общие"))) {
+#ifndef __ANDROID__
     MenuSection(BbSettings::MenuText("Display", "Экран"));
     {
         Checkbox(BbSettings::MenuText("Fullscreen", "Полный экран"), s.fullscreen);
@@ -995,6 +1071,9 @@ void Menu() {
 
     MenuSection(BbSettings::MenuText("Other", "Прочее"));
     Checkbox(BbSettings::MenuText("FPS counter in corner", "Счётчик FPS в углу"), s.show_fps);
+#else
+    MenuSection(BbSettings::MenuText("Other", "Прочее"));
+#endif
     {
         // Always readable, whatever the menu's language.
         static constexpr BbSettings::MenuLanguage lang_values[] = {
@@ -1076,49 +1155,189 @@ void Menu() {
     if (quit_armed && !ImGui::IsItemFocused() && !ImGui::IsItemHovered()) {
         quit_armed = false;
     }
+#ifndef __ANDROID__
     ImGui::SameLine();
     ImGui::TextDisabled("%s", BbSettings::MenuText("Settings are saved to basara.ini",
                                              "Настройки сохраняются в basara.ini"));
+#endif
     ImGui::End();
     if (!keep_open) {
         SetOpen(false);
     }
 }
 
-// B4S, 2026-12-07: the performance overlay's lines (b4s/perf_android.c, B4S_HUD=1), refreshed once a second there.
-extern "C" unsigned b4s_hud_text(char* out, size_t size) __attribute__((weak));
+// B4S, 2026-12-07: the performance overlay (B4S_HUD=1, launcher "Overlay performa"), one bar centred at the top as
+// in the Utage port: FPS, the worst frame of the last second, the game's speed when it falls behind, CPU, GPU where
+// the kernel lets the app read it, RAM, the battery's temperature, then a strip of the last frames' times. The
+// numbers come from b4s/perf_android.c once a second; the strip from each present (Render).
+extern "C" unsigned b4s_hud_values(B4sHud* out) __attribute__((weak));
 extern "C" int b4s_hud_enabled(void) __attribute__((weak));
 
+constexpr int kHudFrames = 120;
+float hud_frame_ms[kHudFrames] = {};
+int hud_frame_next = 0;
+
 bool HudOn() {
-    static const bool on = b4s_hud_enabled && b4s_hud_enabled();
-    return on;
+    return b4s_hud_enabled && b4s_hud_enabled(); // B4S, 2026-12-07: the menu switches it (b4s_hud_set)
+}
+
+void HudNoteFrame(float ms) {
+    hud_frame_ms[hud_frame_next] = ms;
+    hud_frame_next = (hud_frame_next + 1) % kHudFrames;
+}
+
+// The frame rate the game is held to (the launcher's B4S_FRAME_CAP; 30 without one).
+float HudTargetFps() {
+    static const float target = [] {
+        const char* env = std::getenv("B4S_FRAME_CAP");
+        const int cap = env ? std::atoi(env) : 0;
+        return cap >= 20 && cap <= 240 ? float(cap) : 30.0f;
+    }();
+    return target;
+}
+
+const ImVec4 kHudGood(0.45f, 1.0f, 0.45f, 1.0f), kHudWarn(1.0f, 0.85f, 0.3f, 1.0f), kHudBad(1.0f, 0.4f, 0.4f, 1.0f);
+const ImVec4 kHudValue(0.95f, 0.96f, 0.98f, 1.0f), kHudSoft(0.72f, 0.77f, 0.84f, 1.0f);
+
+// One item of the bar: a dim divider before all but the first, the label in its colour, the value drawn twice a
+// pixel apart (a heavier stroke that reads at a glance).
+void HudItem(bool& first, const char* label, const ImVec4& label_color, const ImVec4& value_color, const char* value) {
+    const float gap = ImGui::GetFontSize() * 0.35f;
+    if (!first) {
+        ImGui::SameLine(0.0f, gap);
+        ImGui::TextColored(ImVec4(1.0f, 1.0f, 1.0f, 0.22f), "|");
+        ImGui::SameLine(0.0f, gap);
+    }
+    first = false;
+    if (label) {
+        ImGui::TextColored(label_color, "%s", label);
+        ImGui::SameLine(0.0f, gap * 0.6f);
+    }
+    const ImVec2 pos = ImGui::GetCursorScreenPos();
+    const float stroke = std::max(1.0f, ImGui::GetFontSize() / 30.0f);
+    ImGui::GetWindowDrawList()->AddText(ImVec2(pos.x + stroke, pos.y), ImGui::GetColorU32(value_color), value);
+    ImGui::TextColored(value_color, "%s", value);
+}
+
+// The last frames' times as bars one line tall: green near the target, yellow up to 1.6x, red above.
+void HudFrameStrip(float target_ms) {
+    float peak = 0.0f;
+    for (const float t : hud_frame_ms) {
+        peak = std::max(peak, t);
+    }
+    const float line = ImGui::GetTextLineHeight();
+    const ImVec2 size(kHudFrames * line * 0.04f, line * 0.8f);
+    ImGui::SameLine(0.0f, ImGui::GetFontSize() * 0.4f);
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    ImGui::Dummy(size);
+    ImDrawList* list = ImGui::GetWindowDrawList();
+    const float top = std::max(target_ms * 1.6f, peak * 1.1f);
+    const auto y_of = [&](float ms) { return origin.y + size.y - std::min(ms / top, 1.0f) * size.y; };
+    list->AddRectFilled(origin, ImVec2(origin.x + size.x, origin.y + size.y), IM_COL32(0, 0, 0, 70), 3.0f);
+    list->AddLine(ImVec2(origin.x, y_of(target_ms)), ImVec2(origin.x + size.x, y_of(target_ms)),
+                  IM_COL32(255, 255, 255, 50));
+    const float w = size.x / kHudFrames;
+    for (int i = 0; i < kHudFrames; ++i) {
+        const float t = hud_frame_ms[(hud_frame_next + i) % kHudFrames];
+        if (t <= 0.0f) {
+            continue;
+        }
+        const ImU32 color = t < target_ms * 1.1f   ? IM_COL32(90, 220, 90, 230)
+                            : t < target_ms * 1.6f ? IM_COL32(240, 200, 60, 230)
+                                                   : IM_COL32(240, 80, 70, 240);
+        const float x = origin.x + i * w;
+        list->AddRectFilled(ImVec2(x, y_of(t)), ImVec2(x + std::max(w, 1.0f), origin.y + size.y), color);
+    }
 }
 
 void Hud() {
-    static char text[256];
-    static unsigned seen;
-    if (b4s_hud_text) {
-        char fresh[256];
-        const unsigned seq = b4s_hud_text(fresh, sizeof fresh);
-        if (seq && seq != seen) {
-            seen = seq;
-            std::memcpy(text, fresh, sizeof text);
-        }
+    static B4sHud v{};
+    static bool have = false;
+    if (b4s_hud_values && b4s_hud_values(&v)) {
+        have = true;
     }
-    if (!text[0]) {
+    if (!have) {
         return;
     }
+    const float target_fps = HudTargetFps(), target_ms = 1000.0f / target_fps;
+    // The worst frame of the last second (from the strip).
+    float worst = 0.0f, span = 0.0f;
+    for (int i = 1; i <= kHudFrames && span < 1000.0f; ++i) {
+        const float t = hud_frame_ms[(hud_frame_next + kHudFrames - i) % kHudFrames];
+        if (t <= 0.0f) {
+            break;
+        }
+        worst = std::max(worst, t);
+        span += t;
+    }
+
+    // Text about 2 % of the picture's height (the owner asked for a smaller bar than Utage's 3 %), at least ~10 px.
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    const float pad = 6.0f * base_scale;
-    ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + pad, viewport->WorkPos.y + pad), ImGuiCond_Always);
-    ImGui::SetNextWindowBgAlpha(0.45f);
-    ImGui::Begin("##b4s_hud", nullptr,
-                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs |
-                     ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing |
-                     ImGuiWindowFlags_NoSavedSettings);
-    ImGui::SetWindowFontScale(0.8f);
-    ImGui::TextUnformatted(text);
+    const float ui = std::clamp(std::min(viewport->Size.x, viewport->Size.y) * 0.02f / 13.0f, 0.75f, 2.0f);
+    ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x * 0.5f, viewport->WorkPos.y + 3.0f * ui),
+                            ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+    ImGui::SetNextWindowBgAlpha(0.38f); // the game shows through
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(7.0f * ui, 2.0f * ui));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 8.0f * ui);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    if (ImGui::Begin("##b4s_hud", nullptr,
+                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs |
+                         ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoMove |
+                         ImGuiWindowFlags_NoSavedSettings)) {
+        // FontScaleMain (Render) scales the size again: divided out, so the bar has the same size on every surface.
+        ImGui::PushFont(nullptr, 13.0f * ui / std::max(ImGui::GetStyle().FontScaleMain, 0.25f));
+        bool first = true;
+        char s[32];
+        std::snprintf(s, sizeof s, "%.0f", v.fps);
+        HudItem(first, "FPS", ImVec4(0.55f, 0.95f, 0.60f, 1.0f),
+                v.fps >= target_fps * 0.9f ? kHudGood : v.fps >= target_fps * 0.66f ? kHudWarn : kHudBad, s);
+        if (worst > 0.0f) {
+            std::snprintf(s, sizeof s, "%.0f ms", worst);
+            HudItem(first, "MAX", kHudSoft,
+                    worst > target_ms * 2.5f ? kHudBad : worst > target_ms * 1.5f ? kHudWarn : kHudGood, s);
+        }
+        if (v.speed >= 0.0f && v.speed < 95.0f) { // the game runs slower than real time
+            std::snprintf(s, sizeof s, "%.0f%%", v.speed);
+            HudItem(first, "SPD", kHudSoft, v.speed < 80.0f ? kHudBad : kHudWarn, s);
+        }
+        if (v.cpu_pct >= 0.0f) {
+            if (v.cpu_ghz > 0.0f) {
+                std::snprintf(s, sizeof s, "%.0f%% %.1fG", v.cpu_pct, v.cpu_ghz);
+            } else {
+                std::snprintf(s, sizeof s, "%.0f%%", v.cpu_pct);
+            }
+            HudItem(first, "CPU", ImVec4(0.40f, 0.78f, 1.0f, 1.0f), kHudValue, s);
+        }
+        if (v.gpu_pct >= 0.0f) {
+            if (v.gpu_mhz > 0.0f) {
+                std::snprintf(s, sizeof s, "%.0f%% %.0fM", v.gpu_pct, v.gpu_mhz);
+            } else {
+                std::snprintf(s, sizeof s, "%.0f%%", v.gpu_pct);
+            }
+            HudItem(first, "GPU", ImVec4(0.78f, 0.58f, 1.0f, 1.0f), v.gpu_pct >= 95.0f ? kHudWarn : kHudValue, s);
+        }
+        if (v.ram_gb >= 0.0f) {
+            if (v.free_gb >= 0.0f) {
+                std::snprintf(s, sizeof s, "%.1fG/%.1fG", v.ram_gb, v.free_gb);
+            } else {
+                std::snprintf(s, sizeof s, "%.1fG", v.ram_gb);
+            }
+            HudItem(first, "RAM", kHudSoft,
+                    v.free_gb >= 0.0f && v.free_gb < 0.5f   ? kHudBad
+                    : v.free_gb >= 0.0f && v.free_gb < 1.0f ? kHudWarn
+                                                            : kHudValue,
+                    s);
+        }
+        if (v.temp_c > 0.0f) {
+            std::snprintf(s, sizeof s, "%.0f°C", v.temp_c);
+            HudItem(first, nullptr, kHudSoft, v.temp_c >= 45.0f ? kHudBad : v.temp_c >= 40.0f ? kHudWarn : kHudValue,
+                    s);
+        }
+        HudFrameStrip(target_ms);
+        ImGui::PopFont();
+    }
     ImGui::End();
+    ImGui::PopStyleVar(3);
 }
 
 void FpsCounter() {
@@ -1371,7 +1590,11 @@ bool HandleEvent(const SDL_Event& event) {
                 return true;
             }
             if (event.key.key == SDLK_INSERT || (is_open && event.key.key == SDLK_ESCAPE)) {
+#ifdef __ANDROID__
+                android_menu_requested.store(true, std::memory_order_release); // B4S, 2026-12-07: GameActivity's menu
+#else
                 SetOpen(event.key.key == SDLK_INSERT ? !is_open : false);
+#endif
                 return true;
             }
         }
@@ -1396,7 +1619,13 @@ bool HandleEvent(const SDL_Event& event) {
             r3_down = down;
         }
         if (down && l3_down && r3_down) {
+#ifdef __ANDROID__
+            // B4S, 2026-12-07: GameActivity's menu; both clicks again for the next one (the menu takes the releases).
+            android_menu_requested.store(true, std::memory_order_release);
+            l3_down = r3_down = false;
+#else
             SetOpen(!is_open);
+#endif
             return true;
         }
         if (!is_open) {
@@ -1495,6 +1724,7 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
     last_present = now;
     if (ms > 0.0f && ms < 1000.0f) {
         frame_ms_avg = frame_ms_avg == 0.0f ? ms : frame_ms_avg * 0.95f + ms * 0.05f;
+        HudNoteFrame(ms);
     }
     if (!Visible()) {
         return;
@@ -1535,6 +1765,30 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
     }
     ImGui::Render();
 
+    // B4S, 2026-12-07: without a menu or a prompt open, the pass covers only what the overlay draws (the bar, the FPS
+    // counter, a notice): on a tiled GPU a full-image pass loads and stores every tile again for a small bar.
+    vk::Rect2D area{{0, 0}, extent};
+    if (!menu_open && !prompt_active) {
+        const ImDrawData* data = ImGui::GetDrawData();
+        float x0 = float(extent.width), y0 = float(extent.height), x1 = 0.0f, y1 = 0.0f;
+        for (int n = 0; n < data->CmdListsCount; ++n) {
+            for (const ImDrawCmd& cmd : data->CmdLists[n]->CmdBuffer) {
+                x0 = std::min(x0, cmd.ClipRect.x);
+                y0 = std::min(y0, cmd.ClipRect.y);
+                x1 = std::max(x1, cmd.ClipRect.z);
+                y1 = std::max(y1, cmd.ClipRect.w);
+            }
+        }
+        const s32 left = std::clamp(s32(std::floor(x0)), 0, s32(extent.width));
+        const s32 top = std::clamp(s32(std::floor(y0)), 0, s32(extent.height));
+        const s32 right = std::clamp(s32(std::ceil(x1)), 0, s32(extent.width));
+        const s32 bottom = std::clamp(s32(std::ceil(y1)), 0, s32(extent.height));
+        if (right <= left || bottom <= top) {
+            return; // nothing to draw
+        }
+        area = {{left, top}, {u32(right - left), u32(bottom - top)}};
+    }
+
     const vk::RenderingAttachmentInfo attachment{
         .imageView = view,
         .imageLayout = vk::ImageLayout::eColorAttachmentOptimal,
@@ -1542,7 +1796,7 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
         .storeOp = vk::AttachmentStoreOp::eStore,
     };
     cmdbuf.beginRendering(vk::RenderingInfo{
-        .renderArea = {{0, 0}, extent},
+        .renderArea = area,
         .layerCount = 1,
         .colorAttachmentCount = 1,
         .pColorAttachments = &attachment,
@@ -1556,3 +1810,16 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
 }
 
 } // namespace BbOverlay
+
+#ifdef __ANDROID__
+// B4S, 2026-12-07: for GameActivity's in-game menu (b4s/app_android.c): whether L3+R3 or Insert asked for it since the
+// last call (it polls every 100 ms), and its "Pindai ulang kontroler" (the ImGui menu's Rescan controllers: the pad
+// code re-enumerates at its next input sample, pcport/runtime_pad.c).
+extern "C" int b4s_overlay_take_menu_request(void) {
+    return BbOverlay::android_menu_requested.exchange(false, std::memory_order_acq_rel) ? 1 : 0;
+}
+
+extern "C" void b4s_overlay_request_pad_rescan(void) {
+    BbOverlay::pad_rescan_requested.store(true, std::memory_order_relaxed);
+}
+#endif

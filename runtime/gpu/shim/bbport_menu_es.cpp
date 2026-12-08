@@ -164,6 +164,20 @@ const char* Indonesian(const char* english) {
     {"Controllers", "Kontroler"},
     {"General", "Umum"},
     {"Language", "Bahasa"},
+    // B4S, 2026-12-07 (agent CHEAT, docs/research/cheats.md): the Game tab's cheats.
+    {"Cheats", "Cheat"},
+    {"1 Hit Kill (enemies die from one hit)", "1 Hit Kill (musuh mati sekali pukul)"},
+    {"Basara Unlimited (BASARA gauge always full)", "Basara Unlimited (gauge BASARA selalu penuh)"},
+    {"Ulti / Sengoku Drive Unlimited (Drive gauge always full)",
+     "Ulti / Sengoku Drive Unlimited (gauge Drive selalu penuh, waktunya tidak habis)"},
+    {"Applies at once. Cheats can break story events and trophies. The launcher's choices apply again at the next start.",
+     "Langsung berlaku. Cheat bisa merusak event cerita dan trofi. Pilihan di launcher berlaku lagi saat game dimulai berikutnya."},
+    // B4S, 2026-12-07: the menu on Android (bbport_overlay.cpp CheatSection, the Performance tab).
+    {"The cheats are not installed in this session. Start the game again from the launcher.",
+     "Cheat tidak terpasang di sesi ini. Mulai ulang game dari launcher."},
+    {"Performance overlay (FPS, CPU, GPU, RAM)", "Overlay performa (FPS, CPU, GPU, RAM)"},
+    {"The bar at the top of the screen. Applies at once; the launcher's \"Overlay performa\" decides again at the next start.",
+     "Bar di bagian atas layar. Langsung berlaku; pilihan \"Overlay performa\" di launcher berlaku lagi saat game dimulai berikutnya."},
     };
     const auto it = table.find(english);
     return it == table.end() ? english : it->second;

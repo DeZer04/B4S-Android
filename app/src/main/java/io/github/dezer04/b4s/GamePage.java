@@ -55,10 +55,39 @@ final class GamePage {
         }
         rows.addView(pkgRow("Game dasar", s.base(), "Belum dipilih (CUSA01159, kategori gd)"));
         rows.addView(pkgRow("Update 01.02", s.update(), "Belum dipilih: wajib, versi 01.02"));
+        // B4S, 2026-12-08: add-ons a .zip brought in (LauncherActivity.importDlcZips): DLC folders no chosen package names.
+        final java.util.Set<String> fromPkgs = new java.util.HashSet<>();
+        for (GameSource.Pkg d : s.dlc()) if (d.contentId != null) fromPkgs.add(d.contentId);
+        final File[] dlcFolders = AppFiles.hasFileAccess() ? AppFiles.dlcDir().listFiles(File::isDirectory) : null;
+        int fromZip = 0;
+        if (dlcFolders != null) for (File f : dlcFolders) if (!fromPkgs.contains(f.getName())) fromZip++;
+        if (fromZip > 0) {
+            final View r = row("DLC (.zip)", fromZip + " DLC terpasang", "Ketuk untuk menghapus DLC dari .zip", Ui.SUCCESS);
+            final int count = fromZip;
+            r.setOnClickListener(v -> {
+                if (a.busy()) return;
+                new Sheet(a, "Hapus DLC dari .zip?", count + " DLC yang dipasang dari file .zip dihapus dari " + AppFiles.dlcDir()
+                        + ". File .zip-nya sendiri tidak dihapus.")
+                        .action("Hapus", null, false, true, a::removeZipDlc)
+                        .action("Batal", null, false, false, null).show();
+            });
+            rows.addView(r);
+        }
         if (s.dlc().isEmpty()) {
-            rows.addView(row("DLC", "Tidak ada (opsional)", null, Ui.MUTED));
+            if (fromZip == 0) rows.addView(row("DLC", "Tidak ada (opsional)", null, Ui.MUTED));
         } else {
-            for (GameSource.Pkg d : s.dlc()) rows.addView(pkgRow("DLC", d, null));
+            // B4S, 2026-12-08: a tap on an add-on offers to remove that one alone (LauncherActivity.removeDlc).
+            for (GameSource.Pkg d : s.dlc()) {
+                final View r = pkgRow("DLC", d, null);
+                r.setOnClickListener(v -> {
+                    if (a.busy()) return;
+                    new Sheet(a, "Hapus DLC ini?", d.name + "\n\nAplikasi lupa file ini dan menghapus hasil bongkarnya di "
+                            + AppFiles.dlcDir() + ". File .pkg-nya sendiri tidak dihapus. Game disiapkan ulang sebelum main.")
+                            .action("Hapus DLC", null, false, true, () -> a.removeDlc(d))
+                            .action("Batal", null, false, false, null).show();
+                });
+                rows.addView(r);
+            }
         }
         if (kind == GameSource.Kind.PACKAGES) {
             final boolean prepared = s.prepared(a);
@@ -69,6 +98,10 @@ final class GamePage {
         final boolean any = !s.pkgs.isEmpty();
         actions.addView(button(R.drawable.ic_folder, any ? "Pilih File .pkg Lagi" : "Pilih File .pkg", any ? Ui.PLAIN : Ui.PRIMARY,
                 a::pickPackages));
+        // B4S, 2026-12-08: add-ons on their own, after the base game and the update (only DLC packages are taken).
+        if (kind == GameSource.Kind.PACKAGES && s.base() != null && s.update() != null) {
+            actions.addView(button(R.drawable.ic_folder, "Tambah DLC (.pkg / .zip)", Ui.PLAIN, a::pickDlc));
+        }
         if (kind == GameSource.Kind.PACKAGES && s.base() != null && s.update() != null) {
             actions.addView(button("Ganti Cara Memuat", Ui.PLAIN, () -> a.prepare(false)));
         }
@@ -90,7 +123,9 @@ final class GamePage {
                     .action("Batal", null, false, false, null).show()));
         }
         note.setText("Baca langsung: tidak perlu ruang tambahan, file .pkg tetap di tempatnya. Ekstrak: ~30 GB, sekali saja. "
-                + "PKG retail (terenkripsi PSN) tidak bisa dipakai.");
+                + "PKG retail (terenkripsi PSN) tidak bisa dipakai. DLC dibongkar ke " + AppFiles.dlcDir() + " saat game disiapkan; "
+                + "ketuk baris DLC untuk menghapusnya. Tambah DLC juga menerima .zip berisi banyak file .pkg DLC (langsung "
+                + "dibongkar, satu per satu).");
     }
 
     private View pkgRow(String what, GameSource.Pkg p, String missing) {

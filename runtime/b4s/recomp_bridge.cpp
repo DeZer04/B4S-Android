@@ -21,7 +21,9 @@
 //     results, the return address popped (b4s_cpu_hle_begin/end do the syscall path's bookkeeping);
 //   - anything else: FEX runs the guest code until it returns. c goes into the FEX state, the pushed return
 //     address is temporarily the callback-return marker (HandleCallback's own push lands exactly on it),
-//     and afterwards the state comes back into c with rsp as x86 leaves it after `ret`.
+//     and afterwards the state comes back into c with rsp as x86 leaves it after `ret`;
+//   - B4S, 2026-12-08: an address inside a recompiled function other than its entry (a jump the module took for
+//     a tail call, e.g. an unresolved jump table): FEX runs the rest of that function as an escape (JumpIntoBody).
 // Nesting (native -> FEX -> native -> ...) works because every native activation has its own context on
 // the host stack and the FEX state is only read at entries and written at exits, in LIFO order.
 //
@@ -409,7 +411,12 @@ struct Entry {
   bool checked;   // the hash was compared with the loaded image already (variant choice)
   const char* variant; // the chosen variant's label, nullptr for the original
   bool cave;           // left to FEX: its patched bytes jump into patch code outside it (LeaveCaveJumpersToFex)
+  // B4S, 2026-12-08 (JumpIntoBody): its x86 code starts with push rbp ; mov rbp, rsp, then pushes and sub rsp, imm,
+  // and frame = rbp - rsp after that prologue (read before the entry patches).
+  bool fp;
+  uint32_t frame;
   std::atomic<uint32_t> odd_returns;
+  std::atomic<uint32_t> inbody; // B4S, 2026-12-08: native jumps into its own body (JumpIntoBody; the first is logged)
 };
 
 struct MapSlot {
@@ -439,6 +446,7 @@ struct Module {
   unsigned abi = 0;
   bool x87 = false;    // ABI 2: contexts carry the x87 state
   bool resume = false; // ABI 3: escapes resume under FEX (B4S_RECOMP_ESCAPE=fatal, or older modules: they stop)
+  bool inbody = true;  // B4S, 2026-12-08: jumps into a function's own body run as escapes (B4S_RECOMP_INBODY=0: not)
 } g;
 
 // Per-thread counters for the 10 s report (one writer, read racily), never freed: the reporter may
@@ -446,7 +454,10 @@ struct Module {
 struct Counters {
   std::atomic<uint64_t> entries, native_calls, hle_calls, fex_calls, max_depth, escapes, stranded;
 };
-std::atomic<uint32_t> g_stranded_logged; // "never returned" warnings so far (the first few are logged)
+// "never returned" warnings so far. B4S, 2026-12-08: the first kStrandedPerThread of each thread are logged, up to
+// kStrandedLogged in all (before: the first 8 of the process, which named only the decodeProc threads).
+std::atomic<uint32_t> g_stranded_logged;
+constexpr uint32_t kStrandedPerThread = 4, kStrandedLogged = 32;
 constexpr size_t kCountedThreads = 1024;
 std::atomic<Counters*> g_counters[kCountedThreads];
 std::atomic<uint32_t> g_counted {0};
@@ -561,8 +572,9 @@ const char* ExportName(uint64_t address) {
   return it != g_exports.end() && it->addr == address ? it->label.c_str() : nullptr;
 }
 
-// What a b4s_recomp_call target is, cached per thread (direct-mapped by address).
-enum : uint8_t { kUnknown, kNative, kHle, kGuest };
+// What a b4s_recomp_call target is, cached per thread (direct-mapped by address). kInBody (B4S, 2026-12-08): an
+// address inside a recompiled function other than its entry; index is that entry (JumpIntoBody).
+enum : uint8_t { kUnknown, kNative, kHle, kGuest, kInBody };
 struct CallCache {
   uint64_t target;
   uint64_t resolved; // kGuest: where FEX starts (a PLT stub's destination)
@@ -581,6 +593,11 @@ struct BridgeThread {
   // (0: none) and image offset; stranded_level: the depth of the last one found stranded (EnterFromGuest).
   uint64_t live_sp, live_fn;
   uint32_t stranded_level;
+  // B4S, 2026-12-08: what the innermost live activation handed to FEX (CallGuest's target or an escape's
+  // address) and the guest return address of that handoff, 0 while it runs natively: what FEX was running
+  // when an activation is found stranded. stranded_logged: this thread's "never returned" warnings so far.
+  uint64_t fex_target, fex_return;
+  uint32_t stranded_logged;
   CallCache cache[kCacheSize];
 };
 thread_local BridgeThread tl_bridge;
@@ -690,6 +707,25 @@ inline void X87Reset(B4SX87& x) {
   x.fcw = 0x037F;
 }
 
+// The entry whose bytes hold a (its hashed size, else up to the next entry), or nullptr.
+Entry* Containing(uint64_t a) {
+  uint32_t lo = 0, hi = g.count;
+  while (lo < hi) {
+    const uint32_t mid = (lo + hi) / 2;
+    if (g.entries[mid].guest <= a) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  if (!lo) {
+    return nullptr;
+  }
+  Entry& e = g.entries[lo - 1];
+  const uint64_t end = e.size ? e.guest + e.size : lo < g.count ? g.entries[lo].guest : e.guest;
+  return a < end ? &e : nullptr;
+}
+
 const CallCache& Classify(BridgeThread& bt, uint64_t target) {
   CallCache& e = bt.cache[(target >> 4) & (kCacheSize - 1)];
   if (e.target == target && e.kind != kUnknown) {
@@ -733,6 +769,14 @@ const CallCache& Classify(BridgeThread& bt, uint64_t target) {
     }
     memcpy(&t, reinterpret_cast<const void*>(slot), 8);
     r.resolved = t;
+  }
+  // B4S, 2026-12-08: guest code inside the lifted bytes of a function that runs natively (sizes from b4s_recomp_src),
+  // not at its entry: a jump the module took for a tail call, from that function itself (JumpIntoBody).
+  if (r.kind == kGuest && g.inbody) {
+    if (const Entry* f = Containing(r.resolved); f && f->fn && f->size && f->guest != r.resolved) {
+      r.kind = kInBody;
+      r.index = uint32_t(f - g.entries);
+    }
   }
   e = r;
   return e;
@@ -783,8 +827,13 @@ void CallGuest(BridgeThread& bt, B4SRecompCtx* c, uint64_t target) {
     ++g_fex_targets[target];
   }
   const uint64_t outer_fn = b4s_recomp_native_fn;
+  const uint64_t outer_target = bt.fex_target, outer_return = bt.fex_return;
   b4s_recomp_native_fn = 0;
+  bt.fex_target = target;
+  bt.fex_return = return_address;
   backend::RunCallback(T, target);
+  bt.fex_target = outer_target;
+  bt.fex_return = outer_return;
   b4s_recomp_native_fn = outer_fn;
   FromGuest(T, *c);
   c->gpr[B4S_RSP] = backend::Gregs(T)[B4S_RSP] - 8; // CallbackReturn adds 8 after the ret: back to x86's rsp
@@ -809,14 +858,72 @@ void ResumeInGuest(BridgeThread& bt, B4SRecompCtx* c, uint64_t rip, uint64_t esc
   ToGuest(T, *c);
   backend::Gregs(T)[B4S_RSP] = sp - kEscapeGap + 16; // HandleCallback: rsp - 16 = sp - kEscapeGap, the marker there
   const uint64_t outer_fn = b4s_recomp_native_fn;
+  const uint64_t outer_target = bt.fex_target, outer_return = bt.fex_return;
   b4s_recomp_native_fn = 0;
+  bt.fex_target = rip;
+  bt.fex_return = return_address;
   backend::RunCallback(T, g.helper + kHelperEscape);
+  bt.fex_target = outer_target;
+  bt.fex_return = outer_return;
   b4s_recomp_native_fn = outer_fn;
   FromGuest(T, *c);
   c->gpr[B4S_RSP] = backend::Gregs(T)[B4S_RSP] - 8; // as after the function's own ret (any ret imm16 included)
   c->rip = return_address;
   *slot = return_address;
   backend::CallRetSp(T) = callret;
+}
+
+// B4S, 2026-12-08 (docs/research/crash-decodeproc-2026-12-08.md): native code jumped into the middle of recompiled
+// function f. In all6c only an indirect jump the module took for a tail call does that: the jump tables the lifter
+// could not resolve (9 jumps in 5 functions: the GUI file parser 0xd84090 that every GUI file load runs, 0x3452e0,
+// 0x554c60, 0x5625a0 and libc's demangler 0x158e9e0). f's frame is still on the stack, so the marker CallGuest puts
+// at [rsp] (a local) is never popped: FEX runs the rest of f, returns into its callers' code and never comes back to
+// the bridge, one native activation stranded per jump until the nesting limit stops the game.
+// Instead FEX runs the rest of f as an escape that ends where f returns. That needs f's return address: all five
+// keep a frame pointer (Entry::fp; rbp written nowhere but the prologue and the epilogue), so while their frame is
+// live rsp = rbp - Entry::frame, and the return address is at rbp + 8. [rsp] cannot tell a jump from a call: in a
+// live frame it may hold a stale return address from an earlier callee.
+// Anything else goes to CallGuest as before (logged once per function): right for a call or a real tail call into
+// f's bytes and for a function without a frame (the return address at [rsp]); if it was a jump inside f after all,
+// the "never returned" check names it. B4S_RECOMP_INBODY=0 turns this off (Classify then never returns kInBody).
+void JumpIntoBody(BridgeThread& bt, B4SRecompCtx* c, uint64_t target, Entry& f) {
+  const uint64_t sp = c->gpr[B4S_RSP], fp = c->gpr[B4S_RBP];
+  const char* why = nullptr;
+  if (!g.resume) {
+    why = "escapes do not resume (B4S_RECOMP_ESCAPE=fatal, or a module before ABI 3)";
+  } else if (!f.fp) {
+    why = "it does not start with push rbp ; mov rbp, rsp";
+  } else if (fp - sp != f.frame) { // also rbp below rsp (wraps)
+    why = "rbp - rsp is not its prologue's frame (a call or tail call into its bytes, or a frame grown in the body)";
+  } else if (const uint64_t ret = *reinterpret_cast<const uint64_t*>(fp + 8);
+             ret - g.image >= g.image_size && ret != backend::CallbackMarker(bt.T)) {
+    // Guest code returns into the image or to a host call's marker. Not ProtAt's PROT_EXEC: FEX runs the image from
+    // memory it need not map executable (bridge_test/fex maps it read-write).
+    why = "rbp + 8 holds no return address";
+  }
+  const bool first = !f.inbody.fetch_add(1, std::memory_order_relaxed);
+  if (why) {
+    if (first) {
+      Log("recomp: native code jumped into the body of image offset 0x%llx (to 0x%llx), but %s: FEX runs it from there "
+          "as a call",
+          (unsigned long long)(f.guest - g.image), (unsigned long long)(target - g.image), why);
+    }
+    CallGuest(bt, c, target);
+    return;
+  }
+  if (first) {
+    Log("recomp: image offset 0x%llx jumps into its own body (to 0x%llx: a jump the module took for a tail call, e.g. a "
+        "jump table it could not resolve): FEX runs the rest of the function, up to its return, as an escape",
+        (unsigned long long)(f.guest - g.image), (unsigned long long)(target - g.image));
+  }
+  Bump(bt.counters->escapes);
+  if (g_stats) {
+    std::lock_guard lock(g_fex_targets_mutex);
+    ++g_escape_sites[target];
+  }
+  c->rip = target;
+  c->escape_rsp = 0;
+  ResumeInGuest(bt, c, target, fp + 8);
 }
 
 // A native function started by b4s_recomp_call (the caller pushed the return address). The dispatch is the
@@ -896,28 +1003,38 @@ void EnterFromGuest(Thread* T, uint32_t k) {
   // the thread ends (docs/research/crash-evm014.md). Counted once per such activation (its depth level stays
   // taken), and the first few are named.
   const uint64_t outer_sp = bt.live_sp, outer_live_fn = bt.live_fn;
+  const uint64_t outer_target = bt.fex_target, outer_return = bt.fex_return;
   if (outer_sp && entry_sp >= outer_sp && bt.depth - 1 != bt.stranded_level) [[unlikely]] {
     bt.stranded_level = bt.depth - 1;
     Bump(n.stranded);
-    if (g_stranded_logged.fetch_add(1, std::memory_order_relaxed) < 8) {
+    // B4S, 2026-12-08: the first few of every thread, and what the stranded activation handed to FEX.
+    if (bt.stranded_logged < kStrandedPerThread && g_stranded_logged.fetch_add(1, std::memory_order_relaxed) < kStrandedLogged) {
+      ++bt.stranded_logged;
       char thread[32] = "?";
       pthread_getname_np(pthread_self(), thread, sizeof thread);
+      const auto off = [](uint64_t a) { return (unsigned long long)(a - g.image < g.image_size ? a - g.image : a); };
+      const auto in = [](uint64_t a) { return a - g.image < g.image_size ? "image offset " : "guest address "; };
       Warn("recomp: native code entered at image offset 0x%llx (guest rsp 0x%llx) never returned to the bridge: FEX "
            "runs code at or above its frame (the next entry is image offset 0x%llx at rsp 0x%llx; thread %s, %u "
-           "activations deep). Its host frames stay until the thread ends; most likely guest code jumped out of that "
-           "function (a patch's code cave?)",
+           "activations deep; it handed FEX %s0x%llx with return address %s0x%llx). Its host frames stay until the "
+           "thread ends; most likely guest code jumped out of that function (a patch's code cave, or a jump the module "
+           "took for a tail call)",
            (unsigned long long)outer_live_fn, (unsigned long long)outer_sp, (unsigned long long)(e.guest - g.image),
-           (unsigned long long)entry_sp, thread, bt.depth);
+           (unsigned long long)entry_sp, thread, bt.depth, in(outer_target), off(outer_target), in(outer_return),
+           off(outer_return));
     }
   }
   bt.live_sp = entry_sp;
   bt.live_fn = e.guest - g.image;
+  bt.fex_target = bt.fex_return = 0;
   const uint64_t outer_fn = b4s_recomp_native_fn;
   b4s_recomp_native_fn = e.guest - g.image;
   e.fn(&c);
   b4s_recomp_native_fn = outer_fn;
   bt.live_sp = outer_sp;
   bt.live_fn = outer_live_fn;
+  bt.fex_target = outer_target;
+  bt.fex_return = outer_return;
   --bt.depth;
 
   ToGuest(T, c);
@@ -1166,24 +1283,7 @@ void LeaveCaveJumpersToFex() {
   if (!nwrites || !writes) {
     return;
   }
-  // The entry whose bytes hold a (its hashed size, else up to the next entry), or nullptr.
-  const auto containing = [](uint64_t a) -> Entry* {
-    uint32_t lo = 0, hi = g.count;
-    while (lo < hi) {
-      const uint32_t mid = (lo + hi) / 2;
-      if (g.entries[mid].guest <= a) {
-        lo = mid + 1;
-      } else {
-        hi = mid;
-      }
-    }
-    if (!lo) {
-      return nullptr;
-    }
-    Entry& e = g.entries[lo - 1];
-    const uint64_t end = e.size ? e.guest + e.size : lo < g.count ? g.entries[lo].guest : e.guest;
-    return a < end ? &e : nullptr;
-  };
+  const auto containing = Containing;
   const auto is_entry = [&](uint64_t a) {
     const Entry* e = containing(a);
     return e && e->guest == a;
@@ -1572,6 +1672,7 @@ __attribute__((noinline)) void CallOther(B4SRecompCtx* c, uint64_t target, B4SRe
     CallHle(bt, c, hle);
     return;
   }
+  case kInBody: JumpIntoBody(bt, c, k.resolved, g.entries[k.index]); return;
   default: CallGuest(bt, c, k.resolved); return;
   }
 }
@@ -1873,7 +1974,10 @@ extern "C" int b4s_recomp_bridge_load_table(const B4SRecompEntry* table, unsigne
     e.checked = false;
     e.variant = nullptr;
     e.cave = false;
+    e.fp = false;
+    e.frame = 0;
     e.odd_returns.store(0, std::memory_order_relaxed);
+    e.inbody.store(0, std::memory_order_relaxed);
     if (from_table) {
       ++k;
     } else {
@@ -1917,6 +2021,39 @@ extern "C" int b4s_recomp_bridge_load_table(const B4SRecompEntry* table, unsigne
   }
 
   LeaveCaveJumpersToFex();
+
+  // B4S, 2026-12-08: the frame-pointer prologues (JumpIntoBody), read before PatchEntries overwrites the first 5
+  // bytes: push rbp ; mov rbp, rsp (55 48 89 E5, or 55 48 8B EC), then push r64 (5x, 41 5x) and sub rsp, imm
+  // (48 83 EC ib, 48 81 EC id); frame = the bytes they take below rbp.
+  if (const char* inbody = getenv("B4S_RECOMP_INBODY"); inbody && inbody[0] == '0') {
+    g.inbody = false;
+    Log("recomp: B4S_RECOMP_INBODY=0: a native jump into a function's own body is handed to FEX as a call");
+  }
+  for (uint32_t k = 0; k < total; ++k) {
+    Entry& e = g.entries[k];
+    const auto* p = reinterpret_cast<const uint8_t*>(e.guest);
+    if (!e.fn || !Readable(e.guest, 32) || p[0] != 0x55 || p[1] != 0x48 ||
+        !((p[2] == 0x89 && p[3] == 0xE5) || (p[2] == 0x8B && p[3] == 0xEC))) {
+      continue;
+    }
+    uint32_t i = 4, frame = 0;
+    while (i < 24 && ((p[i] >= 0x50 && p[i] <= 0x57) || (p[i] == 0x41 && p[i + 1] >= 0x50 && p[i + 1] <= 0x57))) {
+      frame += 8;
+      i += p[i] == 0x41 ? 2 : 1;
+    }
+    if (p[i] == 0x48 && p[i + 1] == 0x83 && p[i + 2] == 0xEC && p[i + 3] < 0x80) {
+      frame += p[i + 3];
+    } else if (p[i] == 0x48 && p[i + 1] == 0x81 && p[i + 2] == 0xEC) {
+      int32_t imm;
+      memcpy(&imm, p + i + 3, 4);
+      if (imm < 0) {
+        continue;
+      }
+      frame += uint32_t(imm);
+    }
+    e.fp = true;
+    e.frame = frame;
+  }
 
   int bits = 6;
   while ((uint64_t(1) << bits) < uint64_t(total) * 2) {

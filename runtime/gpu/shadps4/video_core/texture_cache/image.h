@@ -52,7 +52,8 @@ struct UniqueImage {
           image{std::exchange(other.image, VK_NULL_HANDLE)}, image_ci{std::move(other.image_ci)},
           size_bytes{std::exchange(other.size_bytes, 0)},
           reusable{std::exchange(other.reusable, false)}, memory_type{other.memory_type},
-          full_bytes{std::exchange(other.full_bytes, 0)} {}
+          full_bytes{std::exchange(other.full_bytes, 0)}, bc_bytes{std::exchange(other.bc_bytes, 0)},
+          transcoded{std::exchange(other.transcoded, false)} {}
     UniqueImage& operator=(UniqueImage&& other) {
         if (this == &other) return *this;
         Destroy();
@@ -65,6 +66,8 @@ struct UniqueImage {
         reusable = std::exchange(other.reusable, false);
         memory_type = other.memory_type;
         full_bytes = std::exchange(other.full_bytes, 0);
+        bc_bytes = std::exchange(other.bc_bytes, 0);
+        transcoded = std::exchange(other.transcoded, false);
         return *this;
     }
 
@@ -100,6 +103,11 @@ public:
     /// B4S B4S_TEX_MEM (tex_mem.h): the driver's size of this image with all the guest's levels when it
     /// was made without its top ones (0: not reduced); counted out of TexMem's totals when it goes.
     vk::DeviceSize full_bytes = 0;
+    /// B4S, 2026-12-08 (B4S_BC_TRANSCODE, tex_mem.h): an EAC/ETC2 image made in place of a BC one counts here the
+    /// driver's size of the same image in its BC format (0: not transcoded, or no BC on the driver); counted out of
+    /// TexMem's transcode totals when it goes.
+    vk::DeviceSize bc_bytes = 0;
+    bool transcoded = false; ///< B4S, 2026-12-08: an EAC/ETC2 image in place of a BC one (bc_bytes may be 0)
 };
 
 /// B4S BB_IMAGE_REUSE_MB: frees reuse-pool memory parked longer than BB_IMAGE_REUSE_S (called once a
@@ -109,9 +117,11 @@ void ExpireParkedImageMemory();
 struct Image {
     /// B4S B4S_TEX_MEM: `mip_skip` top levels of the guest's are left out of the Vulkan image
     /// (TexMem::SkipFor; only for images that are only ever sampled).
+    /// B4S, 2026-12-08 (B4S_BC_TRANSCODE): `transcode`, an EAC/ETC2 format the BC image is made in instead
+    /// (TexMem::TranscodeFor; only for images that are only ever sampled in their guest format).
     explicit Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime,
                    Common::SlotVector<ImageView>& slot_image_views, const ImageInfo& info,
-                   u32 mip_skip = 0);
+                   u32 mip_skip = 0, vk::Format transcode = vk::Format::eUndefined);
     ~Image();
 
     Image(const Image&) = delete;
@@ -145,6 +155,12 @@ struct Image {
     /// B4S B4S_TEX_MEM: the Vulkan image's level count (info.resources.levels less mip_skip).
     u32 HostLevels() const noexcept {
         return info.resources.levels - mip_skip;
+    }
+
+    /// B4S, 2026-12-08: made without its top levels (B4S_TEX_MEM) or in EAC/ETC2 (B4S_BC_TRANSCODE): its contents
+    /// are exactly guest memory's, and it is only ever sampled (TextureCache::PromoteImage for anything else).
+    bool SampledOnly() const noexcept {
+        return mip_skip != 0 || transcode != vk::Format::eUndefined;
     }
 
     bool IsTracked() {
@@ -198,6 +214,11 @@ public:
     /// level count are HostLevels() and info.size >> mip_skip. Such an image is only ever sampled: it is
     /// never GPU-written, copied, read back or bound as a target (TextureCache::PromoteImage first).
     u8 mip_skip = 0;
+    /// B4S, 2026-12-08 (B4S_BC_TRANSCODE, tex_mem.h): the EAC/ETC2 format of the Vulkan image, made in place of the
+    /// guest's BC format `info.pixel_format` (eUndefined: none). Its blocks are transcoded from the guest's on each
+    /// upload (TileManager::TranscodeImage); a view in the guest format uses this one (ImageView). Such an image is
+    /// only ever sampled in that format: anything else gets a BC image first (TextureCache::PromoteImage).
+    vk::Format transcode = vk::Format::eUndefined;
     VAddr track_addr = 0;
     VAddr track_addr_end = 0;
     VAddr guest_begin = 0; ///< info.guest_address

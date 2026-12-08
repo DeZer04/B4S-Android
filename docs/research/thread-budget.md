@@ -505,3 +505,37 @@ B4S_NGS2_STATS=1               # every 10 s: render ms/s, ATRAC9 decode ms/s, "A
   non-zero there and the empty polls near 0.
 - **Cause 2:** `underruns` and `cushion refilled` per 5 s, and `buffers/5s` against `expected`.
 - `B4S_AUDIO_LEAN=1` belongs in this A/B too (§5): it cuts the render that stalls.
+
+**Picture with the sound (2026-12-07, `B4S_AVPLAYER_SYNC`, default 1).** After the fix above a tester (Redmi
+Note 13 Pro 5G, dev38) still heard the cutscenes out of sync: in evm042_50 the game took 22 pictures in the first
+second (a load hitch) and then exactly 30 a second, all ~0.8 s behind the player's clock, then -1.2 and -1.6 s after
+later hitches. What uMovie does (eboot v1.02): its clock is the time since its `sceAvPlayerResume`, which also starts
+its movie voice (0xb3c660); per draw it moves on to the first frame not older than that clock once the shown one is
+33 ms late, else to its newest (0xb3c800); and its sound thread takes sound only up to **165 ms past the last
+picture it fetched** (0xb3da40; the picture's time is stored by 0xb3b160 and the prefill 0xb3d6b0). So when the
+pictures fall behind (one fetch per update below 29.97 updates, or after a hitch) they are shown late one by one, and
+the voice, held back by them, runs dry again and again (crackle) and goes on later than the game's clock.
+`avplayer_android.cpp` now drops, when the game fetches, every picture the clock has passed while the one behind it is
+due too (and, before the copy, the same in the host queue), so the game gets the newest picture not later than the
+clock (at most 34 ms late), its sound thread takes sound again, and both run in real time. The clock: in a movie with
+sound, where the game's voice is (from the game's first Resume, in real time, never past the end of the sound the
+game took through GetAudioData; this needs no latency guess, and the voice's own output delay roughly matches the
+picture's draw and present); without sound (menu backgrounds), the game's clock. Never ahead of the game's clock: a
+picture ahead of it waits in uMovie's 20-slot ring, and dropping against the player's own clock (it runs ahead of the
+game's by the prefill: 17 fetches, 0.33 s at 30 updates, 1.1 s at 15) is what gave `B4S_AVPLAYER_VIDEO=clock` its half
+rate (docs/phone-test-plan.md §7b).
+Nothing changes before the game's clock runs (the 17-frame prefill) or, with sound, before the game took any; a phone
+that keeps 30 updates has its pictures ahead of the clock (uMovie's cushion) and drops nothing. `B4S_AVPLAYER_SYNC=0`
+= every picture in order, as before. A host run of the real file against a fake MediaCodec and a model of these uMovie
+functions (not in the tree) gave: 30 updates/s, 0 drops, picture -34..+34 ms from the voice; 20 updates/s, before
+-163 ms and the voice dry 330 ms of every second, after -9..-23 ms, 10 drops/s, never dry; a 0.9 s hitch at 30/s,
+before -130 ms for good, after back within a frame in a second.
+- **In the tester's log** (`BB_AVPLAYER_STATS=1`), the end of each stats line: `sync on, following the sound:
+  dropped N late pictures (M before the copy), picture X ms from it (worst W), voice V ms behind the game's clock
+  (ours - B ms)`. On a phone below 30 updates: N about 30 minus the updates per second, X and W between 0 and -34
+  (a W far below -34 for seconds = the queues could not catch up: look at `queued host/game` and `empty`). A positive X
+  is uMovie's cushion (pictures ahead, nothing to drop). V grows only across hitches (the game's voice ran dry while
+  its updates stood) and the pictures follow it. B is the prefill: `drift` above counts it in, so drift no longer
+  measures the sync (X does). `following the game's clock` for a movie without sound (cs-bg_00, fr-bg_00).
+- Model only, not changed: with integer-ms timestamps uMovie's 33 ms rule shows about every other picture at 30 draws
+  a second (the same with SYNC=0); worth a look if cutscenes look choppy at a full 30 fps.

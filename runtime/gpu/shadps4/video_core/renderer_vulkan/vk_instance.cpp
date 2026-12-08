@@ -150,11 +150,20 @@ std::unordered_map<vk::Format, vk::FormatProperties3> GetFormatProperties(
         }
     }
     // Other miscellaneous formats, e.g. for color buffers, swizzles, or compatibility
+    // B4S, 2026-12-08: the EAC/ETC2 formats B4S_BC_TRANSCODE makes in place of BC (texture_cache/tex_mem.h).
     static constexpr std::array misc_formats = {
         vk::Format::eA2R10G10B10UnormPack32,
         vk::Format::eB8G8R8A8Unorm,
         vk::Format::eB8G8R8A8Srgb,
         vk::Format::eD24UnormS8Uint,
+        vk::Format::eEacR11UnormBlock,
+        vk::Format::eEacR11SnormBlock,
+        vk::Format::eEacR11G11UnormBlock,
+        vk::Format::eEacR11G11SnormBlock,
+        vk::Format::eEtc2R8G8B8A1UnormBlock,
+        vk::Format::eEtc2R8G8B8A1SrgbBlock,
+        vk::Format::eEtc2R8G8B8A8UnormBlock,
+        vk::Format::eEtc2R8G8B8A8SrgbBlock,
     };
     for (const auto& format : misc_formats) {
         if (!format_properties.contains(format)) {
@@ -609,6 +618,8 @@ bool Instance::CreateDevice(bool presentation) {
                 .wideLines = features.wideLines,
                 .multiViewport = features.multiViewport,
                 .samplerAnisotropy = features.samplerAnisotropy,
+                // B4S, 2026-12-08: B4S_BC_TRANSCODE samples EAC/ETC2 images (texture_cache/tex_mem.h).
+                .textureCompressionETC2 = features.textureCompressionETC2,
                 .vertexPipelineStoresAndAtomics = features.vertexPipelineStoresAndAtomics,
                 .fragmentStoresAndAtomics = features.fragmentStoresAndAtomics,
                 .shaderImageGatherExtended = features.shaderImageGatherExtended,

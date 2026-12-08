@@ -231,6 +231,11 @@ public:
     /// engine: stores the driver pipeline cache while workers are idle (game-local user/cache).
     void MaybeSavePipelineCache();
     void SavePipelineCache();
+    /// B4S, 2026-12-08: the GPU thread's flip; ends the frame whose draws MaybeSavePipelineCache counts.
+    void NoteFlip() {
+        last_frame_draws = frame_draws;
+        frame_draws = 0;
+    }
     [[nodiscard]] bool PipelineCompilersIdle();
 
 private:
@@ -243,6 +248,8 @@ private:
     std::chrono::steady_clock::time_point last_cache_save{};
     u32 saved_new_pipelines = 0;
     u32 save_polls = 0; ///< B4S: MaybeSavePipelineCache calls (the clock read every 64th)
+    u32 frame_draws = 0;      ///< B4S, 2026-12-08: draws since the last flip (GetGraphicsPipeline)
+    u32 last_frame_draws = ~0u; ///< the draws of the frame before (none counted yet: not light)
     vk::UniquePipelineLayout pipeline_layout;
     Shader::Profile profile{};
     Shader::Pools pools;
@@ -268,10 +275,48 @@ private:
     /// instead of the game standing still for the driver (18 ms a pipeline on a GTX 1060, 1-4 s
     /// hitches on a first session). Other passes (one-time renders) compile at once, as before.
     struct PendingPipeline;
-    bool AsyncSkippable(const PipelineSelection& sel, bool indirect);
+    /// B4S, 2026-12-08: `why`: the reason a draw may not go without its pipeline (null when it may).
+    bool AsyncSkippable(const PipelineSelection& sel, bool indirect, const char** why = nullptr);
     const GraphicsPipeline* FinishPipeline(const GraphicsPipelineKey& key, PendingPipeline& job);
     tsl::robin_map<GraphicsPipelineKey, std::shared_ptr<PendingPipeline>> pending_graphics;
     u64 async_started = 0, async_skipped = 0, async_waited = 0; ///< statistics
+
+    /// B4S, 2026-12-08 (docs/research/opt-plan-A-stutter.md L2): the GPU thread's side of the compile workers.
+    void EnsureCompiler();
+    /// Runs a background pipeline creation (on a worker, or on the GPU thread when it takes a job still queued).
+    void RunPipelineJob(PendingPipeline& job);
+    /// A pipeline the driver did not create: one log line; it stays in graphics_pipelines without a Handle, so it
+    /// is not created again, and it is not stored in the shader cache (a stored one wiped the whole cache at the
+    /// next start: WarmUp counts it as a damaged entry).
+    void NoteFailedPipeline(const GraphicsPipelineKey& key, const GraphicsPipeline& pipeline, bool background);
+    /// Every 5 s: draws dropped and compile work, one or two lines when there was any (GetGraphicsPipeline).
+    void ReportPipelineStats();
+    /// B4S_ASYNC_TRANSLATE: a new program of a draw that may go without it for a frame or two (AsyncSkippable) is
+    /// translated (GCN to SPIR-V, shader module) on a compile worker; the draw is dropped until it is adopted.
+    struct PendingTranslation;
+    bool DeferTranslation(const PipelineSelection& sel, Shader::HwStage hw_stage, Shader::SwStage sw_stage,
+                          const Shader::ShaderParams& params, const Shader::RuntimeInfo& runtime_info,
+                          const Shader::Backend::Bindings& start);
+    void RunTranslation(PendingTranslation& job);
+    tsl::robin_map<u64, std::shared_ptr<PendingTranslation>> pending_translations;
+    struct DeferContext {
+        bool active = false;   ///< GetGraphicsPipeline's own selection (not compute, warm-up or workers)
+        bool indirect = false; ///< its draw is indirect (never skipped)
+    } defer_ctx;
+    bool translation_deferred = false; ///< a stage of this draw is being translated in the background
+    const char* refused_why = nullptr; ///< why RefreshGraphicsKey refused the draw (for the drop count)
+    u32 report_frame = ~0u, report_second = 0;
+    struct PipelineStats {
+        u64 drop_failed = 0, drop_slot = 0, drop_refused = 0, drop_translating = 0, drop_pending_wait = 0;
+        u64 failed_pipelines = 0;
+        u64 translate_new = 0, translate_perm = 0, translate_ns = 0; ///< on the GPU thread
+        u64 sync_pipelines = 0, sync_pipeline_ns = 0;               ///< on the GPU thread
+        u64 waits = 0, wait_ns = 0, taken_over = 0;                 ///< for background jobs
+        u64 bg_pipelines = 0, bg_pipeline_ns = 0, bg_pipeline_max_ns = 0;
+        u64 bg_translations = 0, bg_translation_ns = 0, bg_translation_max_ns = 0, bg_translation_unused = 0;
+        const char* refused_first = nullptr;
+        u64 sync_why[5] = {}; ///< pipelines created on the GPU thread by AsyncSkippable's reason (SyncReason)
+    } stats;
     u64 recipe_id = 0; ///< SacredFire: the shader recipe of this session (0: none)
     std::unique_ptr<PipelineCompiler> compiler; ///< last: its threads are joined first
 };

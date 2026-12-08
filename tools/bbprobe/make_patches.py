@@ -25,14 +25,23 @@ generator (launcher/basara4_patches.py in the read-only PC port clone, GPL-2.0-o
     (docs/research/map-effects-patches.md): --effect-volume medium|low, --effect-cull-max, --effect-lod-scale (written by
     aMission's battle start block 0x16b3b0, which runs under FEX until the module has a variant of 0x16b010),
     --no-stage-fog and --no-stage-image-filter (vtable slots only, native)
+  - B4S (2026-12-07, agent LODMOD, opt-in, untested on the phone): --model-lod-scale and --actor-lod-scale, the
+    model LOD distances times K at the seven places the game picks a model's LOD (docs/research/model-lod-patch.md;
+    the patched functions need a module lifted with such a file, else check_patches.py --module fails)
+  - B4S (2026-12-08, agent WIDESCREEN, opt-in prototype; docs/research/widescreen-2026-12-08.md): --resolution WxH, any
+    render size (each side rounded up to whole 20 px motion blur tiles), e.g. 1060x480 for a 20:9 phone; the game's
+    cameras take their aspect from the render size, so a wider size is Hor+ by itself. --hor-plus-motion-camera:
+    uMotionCamera's horizontal-FOV mode (mFovType) keeps the 16:9 vertical FOV instead of the horizontal one.
+    --gui-uniform: HUD elements keep their shape on a wide render size (GUI modes 3/4 uniform, HUD projection widened)
 The eboot image comes from game/eboot.bin through prepare.parse_self (fake-signed SELF or ELF).
 
-    python tools/bbprobe/make_patches.py <game dir> <out patches.bin> [--resolution 540p]
+    python tools/bbprobe/make_patches.py <game dir> <out patches.bin> [--resolution 540p|1060x480]
+        [--hor-plus-motion-camera] [--gui-uniform]
         [--scene-views] [--shadow-size 1024] [--shadow-bias-scale depth|both] [--no-shadow-cache]
         [--no-shadows] [--menu-res] [--no-canary] [--no-e2d] [--unlimited-fps]
-        [--no-water-reflection] [--motion-blur full|simple|off] [--skip-filters dof,bokeh,...]
+        [--no-water-reflection | --water-reflection-quarter] [--motion-blur full|simple|off] [--skip-filters dof,bokeh,...]
         [--effect-volume high|medium|low] [--effect-cull-max 6000] [--effect-lod-scale 0.5]
-        [--no-stage-fog] [--no-stage-image-filter]
+        [--no-stage-fog] [--no-stage-image-filter] [--model-lod-scale 0.7] [--actor-lod-scale 0.7]
         [--pc-repo F:/basara_work/Basara-4-Sumeragi-Native-PC]
 """
 import argparse
@@ -141,6 +150,39 @@ WATER_REFL_SETTER_PAT = ("55 48 89 e5 41 57 41 56 41 54 53 48 83 ec 30 48 89 fb 
                          "39 c8 0f 84 ?? ?? ?? ?? 40 88 b3 b5 02 00 00")
 WATER_REFL_SETTER_AT = 18
 WATER_REFL_SETTER_BYTES = bytes.fromhex('31 f6 31 c0')  # xor esi,esi; xor eax,eax (was movzx eax,sil)
+
+# B4S (2026-12-08, the presets below Tinggi): --water-reflection-quarter keeps the live reflection, at a quarter
+# of the screen instead of half (1/16 of the pixels instead of 1/4). --no-water-reflection shows black water
+# on stages whose water has no static map: with +0x2b5 false the draws (0xb7d40b, 0xb7e370...) take
+# uWater+0x58 instead, and those stages leave it empty (testers: black water on Seimbang and below).
+# uWater's mode (+0x2c4: 1 half, the constructor's default; 0 quarter, uBasaraWater's default; else full) is
+# read where the reflection targets are made: the reflection setter (0xb7898b), the screen size change
+# (0xb78c8f) and the mode setter (0xb794a8). Each "cmp mode,1; jne" becomes a jump to the quarter branch; the
+# stored mode stays. These load-time functions run under FEX until a module is lifted with the file.
+WATER_QUARTER_PATS = (
+    # (pattern, offset of the cmp, jne size): mov eax,[rbx+2c4h]; mov r15,r14; cmp eax,1; jne; then the half branch
+    ("8b 83 c4 02 00 00 4d 89 f7 83 f8 01 0f 85 ?? ?? ?? ?? 44 89 f0 d1 e8 49 c1 ef 21", 9, 6),
+    ("41 8b 84 24 c4 02 00 00 4d 89 f7 83 f8 01 0f 85 ?? ?? ?? ?? 44 89 f0 d1 e8 49 c1 ef 21", 11, 6),
+    ("4c 8b b0 b8 00 00 00 4d 89 f7 83 fe 01 75 ?? 44 89 f0 d1 e8 49 c1 ef 21", 10, 2),
+)
+NOPS = {0: b'', 1: b'\x90', 2: b'\x66\x90', 3: b'\x0f\x1f\x00', 4: b'\x0f\x1f\x40\x00', 7: b'\x0f\x1f\x80\x00\x00\x00\x00'}
+
+
+def water_quarter_patches(bp, image):
+    """[(image offset, bytes)] and a note for --water-reflection-quarter (above)."""
+    writes = []
+    for pattern, cmp_at, jne_len in WATER_QUARTER_PATS:
+        cmp = one_site(bp, image, pattern, 'water reflection size') + cmp_at
+        end = cmp + 3 + jne_len
+        rel = struct.unpack_from('<i' if jne_len == 6 else '<b', image, end - (4 if jne_len == 6 else 1))[0]
+        other = end + rel  # test mode,mode; jne full; then the quarter branch
+        quarter = other + 4
+        if image[other] != 0x85 or image[other + 2] != 0x75 or image[quarter:quarter + 6] != bytes.fromhex('44 89 f0 c1 e8 02'):
+            raise SystemExit(f'water reflection size {cmp:#x}: no quarter branch at {quarter:#x}')
+        short = quarter - (cmp + 2)
+        jmp = bytes([0xeb, short]) if short < 0x80 else b'\xe9' + struct.pack('<i', quarter - (cmp + 5))
+        writes.append((cmp, jmp + NOPS[end - cmp - len(jmp)]))
+    return writes, 'water reflection at a quarter of the screen (' + ', '.join(f'{at:#x}' for at, _ in writes) + ')'
 
 # --motion-blur simple|off: uMotionBlurFilter. mReconstructBlur (bool +0x93, constructor 0xaa9cf0 sets 1,
 # setter 0xab0690 stores it and marks the targets for re-creation) selects the reconstruction filter:
@@ -455,6 +497,182 @@ def unit_draw_skip(bp, image, slots, pattern, what, count):
                     f'{", ".join(hex(s - UNIT_DRAW_SLOT) for s in held)})')
 
 
+# --model-lod-scale K, --actor-lod-scale K (B4S 2026-12-07, agent LODMOD; docs/research/model-lod-patch.md, opt-in,
+# untested on the phone): every model's LOD distances times K (0.25..1), so lower LODs come K times as near.
+#   Each uModel carries mLODLowDist (+0x178) and mLODMidDist (+0x17c): floats from the model file's two integers (rModel
+#   +0x124 and +0x120, copied by uModel's model setter 0xa77360; the constructor 0xa76b60 sets 1000 and 3000) or from the
+#   property list (0xa78aef, 0xa78bbb). Unless mLODType (bits 41-44 of +0x120; the constructor sets -1, "by distance")
+#   forces a level, the draw picks the parts' LOD mask m from the camera distance d, first truncated to whole units:
+#     vcvttss2si r32,xmm1; vcvtsi2ss xmm1,xmm0,r32           ; d = (float)(int)d
+#     vucomiss xmm1,[reg+0x178]; mov m,4; ja done            ; beyond mLODLowDist: low (4)
+#     mov m,2; vucomiss xmm1,[reg+0x17c]; ja done; mov m,1   ; beyond mLODMidDist: mid (2), else high (1)
+#   A part is drawn only when its LOD bits (0xa7c4e0: the top byte of its first qword) share a bit with m, so parts made
+#   only for the nearer levels also drop out beyond those distances.
+# Seven functions carry the choice (v1.02: every "+0x178 then +0x17c" compare pair in the eboot's code):
+#   --model-lod-scale: the uModel draw 0xa7c240 (site 0xa7c36b; vtable +0xe0 of the uModel / uBaseModel family, which by
+#     their DTI initialisers include uBasaraSdlBaseModel, uGroundMdl and uModelSky, and the fallback of the classes below)
+#     and 0xa7cbd0 (site 0xa7cc4f, xmm0, 12 bytes with a vxorps between; called from 0xa7dbb0);
+#   --actor-lod-scale: their own copies in the draws of uBasaraModel (0x1e18f0, the +0xe0 of 692 vtables: characters,
+#     horses, item boxes, SDL models with collision), uActorModel/uDemoModel (0xb12860), uSynchroModel (0xb2bce0),
+#     uSwingModel (0xb6de80, view depth instead of distance) and uSwingJointModel (0xb6f730).
+# The patch puts vmulss xmm1,xmm1,[rip+slot] (8 bytes; xmm0 and a 4-byte nop at 0xa7cc4f) in place of the truncation
+# pair: d / K is compared with the same distances. In all seven the integer register and the xmm register's upper lanes
+# are written again before any read after the choice, and vmulss leaves the flags alone as the pair does.
+# The factor 1/K is a float the patch writes into a slot of zero padding: the zero run 0x1063e11..0x1064220 of the
+# read-only segment, after krixsan's font canary trampoline (0x1063e20..0x1063e3e, which already lives in it; only an
+# address compare at 0xdb774 and no relocation reach the run). The code bytes therefore do not depend on K: one module variant per function serves every
+# K (the module hashes a function's own bytes). Two slots: --model-lod-scale's, then --actor-lod-scale's.
+# Module: none of the seven has a variant in all6c-sr, and native code calls 0xa7c240 (4 B/BL), 0xa7cbd0, 0xb12860 and
+# 0xb2bce0 (1 each) directly. Without a module lifted with such a file those calls run the unpatched lift.
+MODEL_LOD_SLOTS = 0x1063e40
+MODEL_LOD_SCALES = (0.25, 1.0)
+MODEL_LOD_BASE_PAT = ('c5 f2 5c 8f 94 02 00 00 c5 ea 5c 97 98 02 00 00 c5 e2 5c 9f 9c 02 00 00 c5 ea 59 d2 c5 f2 59 c9 '
+                      'c5 e2 59 db c5 f2 58 ca c5 f2 58 cb c5 fa 51 c9 c5 fa 2c c1 c5 fa 2a c8 c4 c1 78 2e 8f 78 01 00 00')
+MODEL_LOD_BASE_AT = 48  # the uModel draw's truncation pair (0xa7c36b)
+MODEL_LOD_BASE2_PAT = 'c5 fa 51 c0 c5 fa 2c c0 c5 f8 57 c0 c5 fa 2a c0 c4 c1 78 2e 85 78 01 00 00 bb 04 00 00 00 77 15'
+MODEL_LOD_BASE2_AT = 4  # vcvttss2si eax,xmm0; vxorps xmm0,xmm0,xmm0; vcvtsi2ss xmm0,xmm0,eax (0xa7cc4f)
+MODEL_LOD_PAIRS = 6     # 8-byte truncation pairs: the uModel draw's and the five copies
+
+
+def model_lod_pairs(image):
+    """Offsets of every vcvttss2si r32,xmm1; vcvtsi2ss xmm1,xmm0,r32 whose result goes straight into
+    vucomiss xmm1,[reg+0x178], with a vucomiss xmm1,[reg+0x17c] within 24 bytes after (the LOD choice above)."""
+    def compare(p, disp):  # vucomiss xmm1,[r8-r15 + disp32]: its length, else 0
+        if image[p:p + 4] != b'\xc4\xc1\x78\x2e' or image[p + 4] >> 3 != 0x11:
+            return 0
+        q = p + 5 + (image[p + 4] & 7 == 4)  # r12 takes a SIB byte
+        return q + 4 - p if struct.unpack_from('<I', image, q)[0] == disp else 0
+    found = []
+    at = image.find(b'\xc5\xfa\x2c')
+    while at != -1:
+        m1, m2 = image[at + 3], image[at + 7]
+        if (m1 & 0xC7 == 0xC1 and image[at + 4:at + 7] == b'\xc5\xfa\x2a' and m2 & 0xF8 == 0xC8
+                and m2 & 7 == (m1 >> 3) & 7):
+            n = compare(at + 8, 0x178)
+            if n and any(compare(q, 0x17c) for q in range(at + 8 + n, at + 8 + n + 24)):
+                found.append(at)
+        at = image.find(b'\xc5\xfa\x2c', at + 1)
+    return found
+
+
+def model_lod_patches(bp, image, game, model_scale, actor_scale):
+    """[(image offset, bytes)] and notes for --model-lod-scale and --actor-lod-scale (above)."""
+    if model_scale is None and actor_scale is None:
+        return [], []
+    lo, hi = MODEL_LOD_SCALES
+    for name, k in (('--model-lod-scale', model_scale), ('--actor-lod-scale', actor_scale)):
+        if k is not None and not lo <= k <= hi:
+            raise SystemExit(f'{name}: {lo:g}..{hi:g}')
+    base = one_site(bp, image, MODEL_LOD_BASE_PAT, 'uModel draw LOD choice') + MODEL_LOD_BASE_AT
+    base2 = one_site(bp, image, MODEL_LOD_BASE2_PAT, 'second uModel LOD choice') + MODEL_LOD_BASE2_AT
+    pairs = model_lod_pairs(image)
+    if len(pairs) != MODEL_LOD_PAIRS or base not in pairs:
+        raise SystemExit(f'model LOD choice: {len(pairs)} truncation pairs (need {MODEL_LOD_PAIRS}, '
+                         f'one of them at {base:#x})')
+    # The slots: zero padding in a read-only segment from the canary trampoline's end on, under no relocation.
+    _, _, ph, _, _ = prepare.parse_self((Path(game) / 'eboot.bin').read_bytes())
+    seg = [p for p in ph if p['type'] == PT_LOAD and p['vaddr'] <= MODEL_LOD_SLOTS < p['vaddr'] + p['filesz'] - 8]
+    pad = bp.CANARY_TRAMPOLINE + len(bp.CANARY_TRAMPOLINE_BYTES)
+    if len(seg) != 1 or seg[0]['flags'] & 2 or not pad <= MODEL_LOD_SLOTS or any(image[pad:MODEL_LOD_SLOTS + 24]):
+        raise SystemExit(f'model LOD slots at {MODEL_LOD_SLOTS:#x}: not zero padding of a read-only segment')
+    if any(MODEL_LOD_SLOTS - 8 < s < MODEL_LOD_SLOTS + 8 for s in pointer_slots(game)):
+        raise SystemExit(f'model LOD slots at {MODEL_LOD_SLOTS:#x}: under a relocation')
+    writes, notes = [], []
+    for what, k, sites, slot in (('model', model_scale, [base, base2], MODEL_LOD_SLOTS),
+                                 ('actor', actor_scale, [p for p in pairs if p != base], MODEL_LOD_SLOTS + 4)):
+        if k is None:
+            continue
+        for at in sites:
+            if at == base2:  # vmulss xmm0,xmm0,[rip+slot]; nop dword [rax+0]
+                code = bytes.fromhex('c5 fa 59 05') + struct.pack('<i', slot - (at + 8)) + bytes.fromhex('0f 1f 40 00')
+            else:            # vmulss xmm1,xmm1,[rip+slot]
+                code = bytes.fromhex('c5 f2 59 0d') + struct.pack('<i', slot - (at + 8))
+            writes.append((at, code))
+        writes.append((slot, struct.pack('<f', 1.0 / k)))
+        notes.append(f'{what} LOD distances x{k:g} (choice at {", ".join(hex(s) for s in sites)}; '
+                     f'1/K = {struct.unpack("<f", struct.pack("<f", 1.0 / k))[0]:.7g} at {slot:#x})')
+    return writes, notes
+
+
+# B4S (2026-12-08, agent WIDESCREEN; docs/research/widescreen-2026-12-08.md, opt-in prototype): --hor-plus-motion-camera.
+# Every perspective camera of the game is a uCamera (mFarPlane +0x40, mNearPlane +0x44, mAspect +0x48, mFov +0x4c in
+# degrees). sCamera's update (0xd91ee0) writes mAspect from its viewport each frame: the region's width / height, and the
+# region is the render size (sRender +0xb8/+0xbc, which the resolution patch writes; 0xd90990), the scene texture's size
+# for a viewport with one, or mVirtualRect (2x the render size) in mode 0xa. The projections (camera vtable +0xa8: the
+# game's camera 0x1d2ca0, MT's 0xae8a50, uMotionCamera's 0xb394e0) call the perspective builder 0x9d9d50, which takes mFov
+# as the VERTICAL field of view (m11 = 1/tan(fov/2), m00 = m11/aspect). A wider render size is therefore Hor+ already.
+# The exception: uMotionCamera (event and cutscene cameras that play an rCameraList) with mFovType (+0xe4) set multiplies
+# m00 and m11 by mAspect after the builder, which makes mFov the HORIZONTAL field of view: on a wider screen that keeps
+# the width and cuts the top and bottom (Vert-). The patch multiplies by 16/9 instead of mAspect (a float in the zero
+# padding after the model LOD slots), so such a camera shows the vertical field it showed on the PS4 and more at the
+# sides. The block (0xb3954c, 43 bytes, after the cmp of mFovType):
+#   vmovss xmm0,[rip+K]; vmulss xmm1,xmm0,[r14]; vmovss [r14],xmm1; vmulss xmm0,xmm0,[r14+0x14]; vmovss [r14+0x14],xmm0
+#   (was: vmovss xmm0,[rbx+0x48]; xmm1 = 1/xmm0; m00 = m00 / xmm1; m11 = m11 * xmm0); 13 bytes of nop
+# Module: 0xb394e0 is reached through vtables only; without a lifted variant it runs under FEX (once per motion camera
+# per frame; check_patches.py --module reports it).
+MOTION_CAM_HFOV_PAT = ('c5 fa 10 43 48 c5 fa 10 0d ?? ?? ?? ?? c5 f2 5e c8 c4 c1 7a 10 16 c5 ea 5e c9 c4 c1 7a 11 0e '
+                       'c4 c1 7a 59 46 14 c4 c1 7a 11 46 14 4c 89 f0')
+MOTION_CAM_HFOV_LEN = 43
+MOTION_CAM_FOVTYPE_PAT = '83 bb e4 00 00 00 00 74 2b'  # cmp dword [rbx+0xe4], 0; je (the block) - right before it
+WIDE_ASPECT_SLOT = 0x1063e48  # after MODEL_LOD_SLOTS' two floats, in the same zero run
+WIDE_ASPECT = 16.0 / 9.0
+
+
+def motion_camera_hor_plus(bp, image, game):
+    """[(image offset, bytes)] and a note: uMotionCamera's horizontal-FOV mode keeps the 16:9 vertical FOV (above)."""
+    at = one_site(bp, image, MOTION_CAM_HFOV_PAT, 'uMotionCamera horizontal FOV block')
+    if image[at - 9:at] != bytes.fromhex(MOTION_CAM_FOVTYPE_PAT):
+        raise SystemExit(f'uMotionCamera horizontal FOV block at {at:#x}: not right after the mFovType test')
+    _, _, ph, _, _ = prepare.parse_self((Path(game) / 'eboot.bin').read_bytes())
+    seg = [p for p in ph if p['type'] == PT_LOAD and p['vaddr'] <= WIDE_ASPECT_SLOT < p['vaddr'] + p['filesz'] - 4]
+    if len(seg) != 1 or seg[0]['flags'] & 2 or any(image[WIDE_ASPECT_SLOT:WIDE_ASPECT_SLOT + 8]):
+        raise SystemExit(f'16/9 slot at {WIDE_ASPECT_SLOT:#x}: not zero padding of a read-only segment')
+    if any(WIDE_ASPECT_SLOT - 8 < s < WIDE_ASPECT_SLOT + 4 for s in pointer_slots(game)):
+        raise SystemExit(f'16/9 slot at {WIDE_ASPECT_SLOT:#x}: under a relocation')
+    code = (bytes.fromhex('c5 fa 10 05') + struct.pack('<i', WIDE_ASPECT_SLOT - (at + 8)) +  # vmovss xmm0,[rip+K]
+            bytes.fromhex('c4 c1 7a 59 0e') +                                                 # vmulss xmm1,xmm0,[r14]
+            bytes.fromhex('c4 c1 7a 11 0e') +                                                 # vmovss [r14],xmm1
+            bytes.fromhex('c4 c1 7a 59 46 14') +                                              # vmulss xmm0,xmm0,[r14+0x14]
+            bytes.fromhex('c4 c1 7a 11 46 14'))                                               # vmovss [r14+0x14],xmm0
+    code += b'\x90' * (MOTION_CAM_HFOV_LEN - len(code))
+    return ([(at, code), (WIDE_ASPECT_SLOT, struct.pack('<f', WIDE_ASPECT))],
+            f'uMotionCamera horizontal FOV kept at the 16:9 vertical FOV (block {at:#x}, 16/9 at {WIDE_ASPECT_SLOT:#x})')
+
+
+# B4S (2026-12-08, agent WIDESCREEN; docs/research/widescreen-2026-12-08.md, opt-in prototype): --gui-uniform, for a render
+# size wider than 16:9. cGUI's scale table (0xaea860: sx = screen width / 1920, sy = screen height / 1080; 11
+# ResolutionAdjust modes) after krixsan's unclamp (GUI_SCALE_CLAMP_PAT) gives modes 3 and 4 the per-axis (sx, sy): the
+# HUD roots of the game's .gui files use mode 3 with an Alignment anchor (LeftTop, CenterCenter, RightTop; read from the
+# files), so on a 20:9 screen every HUD element is drawn 1.24x wider than tall. The switch puts min(sx, sy) in modes 3 and
+# 4 as well (the same bytes as krixsan's, xmm9..xmm12 from xmm2): identical at 16:9, shape kept and anchored to the
+# screen's corners when wider. The world-to-HUD projection (0x1d8bc0, HUD_PROJ_CLAMP_PAT) maps x into a 1920-wide design
+# space, which a uniform scale would squeeze into the left 16:9 part; with this switch its width constant is
+# 1080 * W / H (a float in the zero padding after the 16/9 slot), so x covers the whole wide screen at scale sy.
+# Module: both functions then match no lifted variant and run under FEX (0xaea860 per GUI layout update; check_patches).
+GUI_SCALE_UNIFORM = (bytes.fromhex('c5 78 28 c4 c5 f8 28 ec') +                # xmm8, xmm5 = max(x, y) (as krixsan)
+                     bytes.fromhex('c5 78 28 ca c5 78 28 d2 c5 78 28 da c5 78 28 e2') +  # xmm9..xmm12 = min(x, y)
+                     bytes.fromhex('c5 f8 28 fa c5 f8 28 da') +                # xmm7, xmm3 = min(x, y) (as krixsan)
+                     bytes.fromhex('0f 1f 84 00 00 00 00 00'))
+WIDE_DESIGN_W_SLOT = 0x1063e4c  # after WIDE_ASPECT_SLOT
+
+
+def gui_uniform_patches(bp, image, game, w, h):
+    """[(image offset, bytes)] and a note: --gui-uniform (above)."""
+    if len(GUI_SCALE_UNIFORM) != len(bp.GUI_SCALE_UNCLAMP):
+        raise SystemExit('GUI uniform scale: not the length of the unclamp')
+    gui = one_site(bp, image, bp.GUI_SCALE_CLAMP_PAT, 'GUI scale clamp')
+    proj = one_site(bp, image, bp.HUD_PROJ_CLAMP_PAT, 'HUD projection clamp')
+    if any(image[WIDE_DESIGN_W_SLOT:WIDE_DESIGN_W_SLOT + 4]) or any(
+            WIDE_DESIGN_W_SLOT - 8 < s < WIDE_DESIGN_W_SLOT + 4 for s in pointer_slots(game)):
+        raise SystemExit(f'design width slot at {WIDE_DESIGN_W_SLOT:#x}: not free zero padding')
+    width = 1080.0 * w / h
+    return ([(gui, GUI_SCALE_UNIFORM),
+             (proj + 4, struct.pack('<i', WIDE_DESIGN_W_SLOT - (proj + 8))),  # vmovss xmm4,[rip+slot] (was 1920.0)
+             (WIDE_DESIGN_W_SLOT, struct.pack('<f', width))],
+            f'GUI modes 3/4 uniform (code {gui:#x}), HUD projection {width:g} wide (code {proj:#x}, '
+            f'slot {WIDE_DESIGN_W_SLOT:#x})')
+
+
 def one_site(bp, image, pattern, what):
     """The single image offset of pattern; SystemExit unless there is exactly one."""
     sites = bp.find(image, pattern)
@@ -612,7 +830,9 @@ def main():
                     help='with --resolution: the menus\' 1920x1080 3D scene texture (ui\\scene\\scene_tex) at the '
                          'render size (code in a load-time function, under FEX; docs/research/menu-resolution.md)')
     ap.add_argument('--no-water-reflection', action='store_true',
-                    help='water without its dynamic reflection pass (experimental, mobile preset)')
+                    help='water without its dynamic reflection pass (black water on stages without a static map)')
+    ap.add_argument('--water-reflection-quarter', action='store_true',
+                    help='the water reflection at a quarter of the screen instead of half (the presets below Tinggi)')
     ap.add_argument('--motion-blur', choices=['full', 'simple', 'off'], default='full',
                     help='simple: no reconstruction filter (tile max passes); off: no motion blur (experimental)')
     ap.add_argument('--skip-filters', default='',
@@ -629,6 +849,18 @@ def main():
                     help='stage fog (uBasaraFog) not drawn (vtable slots only)')
     ap.add_argument('--no-stage-image-filter', action='store_true',
                     help='stage screen overlay (uBasaraImagePlaneFilter) not drawn (vtable slot only)')
+    ap.add_argument('--model-lod-scale', type=float, default=None,
+                    help='LOD distances of the uModel draw (stage models, ground, sky...) times this (0.25-1; '
+                         'needs a module lifted with the file; docs/research/model-lod-patch.md)')
+    ap.add_argument('--actor-lod-scale', type=float, default=None,
+                    help='LOD distances of the model classes with their own LOD choice (uBasaraModel: characters, '
+                         'horses...; uActorModel, uDemoModel, uSynchroModel, uSwingModel...) times this (0.25-1)')
+    ap.add_argument('--gui-uniform', action='store_true',
+                    help='with a render size wider than 16:9: HUD elements keep their shape (GUI modes 3/4 uniform) and '
+                         'the world-to-HUD projection spans the wide screen (prototype, docs/research/widescreen-2026-12-08.md)')
+    ap.add_argument('--hor-plus-motion-camera', action='store_true',
+                    help='uMotionCamera\'s horizontal-FOV mode keeps the 16:9 vertical FOV on a wider render size '
+                         '(event cameras; prototype, docs/research/widescreen-2026-12-08.md)')
     ap.add_argument('--pc-repo', default='F:/basara_work/Basara-4-Sumeragi-Native-PC')
     a = ap.parse_args()
 
@@ -636,6 +868,19 @@ def main():
     import basara4_patches as bp  # noqa: E402
     # B4S (2026-12-01): every preset at whole motion blur tiles, as in Razz's tree (480p: 860x480).
     bp.RESOLUTION_SIZES = {name: render_size(w, h) for name, (w, h) in bp.RESOLUTION_SIZES.items()}
+    # B4S, 2026-12-08 (docs/research/mali-lowend-2026-12-08.md section 2): 270p for Bifrost Malis, 500x280 (whole tiles,
+    # 16:9 within 0.5 %). Not in krixsan's table; its three sRender setup functions (0xdbc2e0, 0xdbcad0, 0xdbd080, run
+    # once at start) then match no module variant and run under FEX, the rest stays native (check_patches.py).
+    bp.RESOLUTION_SIZES.setdefault('270p', render_size(500, 270))
+    # B4S, 2026-12-08 (agent WIDESCREEN, docs/research/widescreen-2026-12-08.md): --resolution WxH, any render size at
+    # whole tiles (a phone's own aspect: 1060x480 on a 2712x1220 screen). Like 270p, the sRender setup functions then
+    # match no module variant and run under FEX once at start; the HUD projection and GUI fixes are the same bytes.
+    custom = a.resolution.lower().split('x') if a.resolution not in bp.RESOLUTION_SIZES else []
+    if len(custom) == 2 and all(s.isdigit() for s in custom):
+        w, h = render_size(int(custom[0]), int(custom[1]))
+        if not (320 <= w <= 3840 and 180 <= h <= 2160):
+            raise SystemExit(f'--resolution {a.resolution}: 320x180 .. 3840x2160')
+        bp.RESOLUTION_SIZES[a.resolution] = (w, h)
 
     image = eboot_image(a.game)
     writes, notes = [], []
@@ -673,6 +918,12 @@ def main():
             mw, mn = menu_res_patch(bp, image)
             writes += mw
             notes.append(mn)
+        if a.gui_uniform:
+            gw, gn = gui_uniform_patches(bp, image, a.game, *bp.RESOLUTION_SIZES[a.resolution])
+            writes = [wr for wr in writes if wr[0] != gw[0][0]] + gw  # in place of krixsan's unclamp
+            notes.append(gn)
+    elif a.gui_uniform:
+        raise SystemExit('--gui-uniform needs --resolution')
     elif a.menu_res:
         raise SystemExit('--menu-res needs --resolution (the scene texture follows the render size it sets)')
     if a.shadow_size != 2048:
@@ -700,6 +951,12 @@ def main():
     mw, mn = mobile_patches(bp, image, not a.no_water_reflection, a.motion_blur, skip)
     writes += mw
     notes += mn
+    if a.water_reflection_quarter:
+        if a.no_water_reflection:
+            raise SystemExit('--water-reflection-quarter and --no-water-reflection exclude each other')
+        qw, qn = water_quarter_patches(bp, image)
+        writes += qw
+        notes.append(qn)
     ew, en = effect_patches(bp, image, a.effect_volume, a.effect_cull_max, a.effect_lod_scale)
     writes += ew
     notes += en
@@ -712,6 +969,13 @@ def main():
                 sw, sn = unit_draw_skip(bp, image, slots, pattern, what, count)
                 writes += sw
                 notes.append(sn)
+    lw, ln = model_lod_patches(bp, image, a.game, a.model_lod_scale, a.actor_lod_scale)
+    writes += lw
+    notes += ln
+    if a.hor_plus_motion_camera:
+        hw, hn = motion_camera_hor_plus(bp, image, a.game)
+        writes += hw
+        notes.append(hn)
     bp.write_patches(a.out, writes)
     print(f'{a.out}: {len(writes)} writes: {", ".join(notes) or "none"}')
 

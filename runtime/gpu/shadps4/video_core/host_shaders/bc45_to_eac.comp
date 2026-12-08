@@ -1,0 +1,210 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// B4S, 2026-12-08 (B4S_BC_TRANSCODE, docs/research/mali-bc-transcode-2026-12-08.md): BC4/BC5 blocks to EAC
+// R11/RG11 blocks, one thread per 4x4 block, buffer to buffer. TileManager::TranscodeImage runs it on the detiled
+// blocks of a sampled-only texture (TextureCache::RefreshImage), and the image of format eEacR11(G11)Unorm/SnormBlock
+// is filled from its output with the copy regions of the BC image: both formats are 8 bytes per 4x4 block and
+// channel, in the same order (BC5 and EAC RG11: the red block, then the green block).
+// PanVK (faux123, JimVulkan) accepts BC4/BC5 but keeps them decompressed (BC5 SNORM 1024^2: 12 MiB for 1.3 MiB
+// of blocks). Mali samples EAC in hardware at the same 4 or 8 bits per texel.
+//
+// The encoder: the BC4 block is decoded as a GPU samples it (float palette), then for each of EAC's 16 modifier
+// tables the multiplier that spans the block's range (and, on near-flat blocks, the multiplier 0) is tried, with
+// the base codeword that centres the range; each texel takes its nearest modifier. tools/bench/bc_eac_proto.py
+// (the same search in numpy) measures it at 48 dB PSNR against the BC4 decode on game picture content; a wider
+// search (5 multipliers, 5 bases) gains 0.7 dB. tools/bench/bc_transcode_vk_test.sh runs this shader itself on
+// lavapipe and checks its output with Mesa's EAC decoder and tools/bench/etc2_check.py.
+//
+// Block layouts:
+//   BC4: byte 0 = r0, byte 1 = r1, bytes 2-7 = 16 3-bit indices, little-endian, texel (x, y) at bit 3 * (4y + x).
+//   EAC R11: big-endian 64 bits: base codeword (63-56), multiplier (55-52), table (51-48), 16 3-bit indices,
+//   texel (x, y) at bits 47 - 3 * (4x + y) (column-major).
+// CHECK_OUTPUT (tools/bench/bc_transcode_vk_test.cpp only): binding 3 gets the 11-bit value the encoder chose for
+// each texel, to compare with an independent decoder of its output.
+
+#version 450
+
+layout(local_size_x = 64) in;
+
+layout(std430, binding = 0) readonly buffer Src {
+    uint src_words[];
+};
+layout(std430, binding = 1) writeonly buffer Dst {
+    uint dst_words[];
+};
+layout(std140, binding = 2) uniform Params {
+    uint num_blocks; ///< 4x4 blocks to convert (BC4: 8 bytes each, BC5: 16)
+    uint src_offset; ///< in 4-byte words
+    uint dst_offset; ///< in 4-byte words
+    uint variant;    ///< bit 0: SNORM, bit 1: BC5 -> EAC RG11 (two channels)
+} params;
+
+#ifdef CHECK_OUTPUT
+layout(std430, binding = 3) writeonly buffer Check {
+    int check_values[]; ///< per block and channel, 16 values, texel 4y + x
+};
+#endif
+
+const int kTables[16][8] = int[16][8](
+    int[8](-3, -6, -9, -15, 2, 5, 8, 14), int[8](-3, -7, -10, -13, 2, 6, 9, 12),
+    int[8](-2, -5, -8, -13, 1, 4, 7, 12), int[8](-2, -4, -6, -13, 1, 3, 5, 12),
+    int[8](-3, -6, -8, -12, 2, 5, 7, 11), int[8](-3, -7, -9, -11, 2, 6, 8, 10),
+    int[8](-4, -7, -8, -11, 3, 6, 7, 10), int[8](-3, -5, -8, -11, 2, 4, 7, 10),
+    int[8](-2, -6, -8, -10, 1, 5, 7, 9), int[8](-2, -5, -8, -10, 1, 4, 7, 9),
+    int[8](-2, -4, -8, -10, 1, 3, 7, 9), int[8](-2, -5, -7, -10, 1, 4, 6, 9),
+    int[8](-3, -4, -7, -10, 2, 3, 6, 9), int[8](-1, -2, -3, -10, 0, 1, 2, 9),
+    int[8](-4, -6, -8, -9, 3, 5, 7, 8), int[8](-3, -5, -7, -9, 2, 4, 6, 8));
+// Every table's modifiers in increasing order (its indices 3, 2, 1, 0 are negative and falling, 4-7 rising).
+const int kSorted[8] = int[8](3, 2, 1, 0, 4, 5, 6, 7);
+
+uint ByteSwap(uint v) {
+    return (v >> 24) | ((v >> 8) & 0xff00u) | ((v << 8) & 0xff0000u) | (v << 24);
+}
+
+// The 16 texels of a BC4 block in EAC's value scale (0..2047 unsigned, -1023..1023 signed), row-major.
+void DecodeBc4(uvec2 block, bool is_signed, out float t[16]) {
+    float r0, r1;
+    bool eight; // the 8-value mode: r0 > r1 as stored (SNORM: -128 > -127 is false, -127 > -128 true)
+    if (is_signed) {
+        const int s0 = bitfieldExtract(int(block.x), 0, 8), s1 = bitfieldExtract(int(block.x), 8, 8);
+        eight = s0 > s1;
+        r0 = float(max(s0, -127)) / 127.0;
+        r1 = float(max(s1, -127)) / 127.0;
+    } else {
+        eight = (block.x & 0xffu) > ((block.x >> 8) & 0xffu);
+        r0 = float(block.x & 0xffu) / 255.0;
+        r1 = float((block.x >> 8) & 0xffu) / 255.0;
+    }
+    float palette[8];
+    palette[0] = r0;
+    palette[1] = r1;
+    if (eight) {
+        for (int i = 2; i < 8; ++i) {
+            palette[i] = (float(8 - i) * r0 + float(i - 1) * r1) / 7.0;
+        }
+    } else {
+        for (int i = 2; i < 6; ++i) {
+            palette[i] = (float(6 - i) * r0 + float(i - 1) * r1) / 5.0;
+        }
+        palette[6] = is_signed ? -1.0 : 0.0;
+        palette[7] = 1.0;
+    }
+    // 48 index bits: 16 in word x (bits 16-31), 32 in word y.
+    const float scale = is_signed ? 1023.0 : 2047.0;
+    for (int i = 0; i < 16; ++i) {
+        const int bit = 16 + 3 * i;
+        uint index;
+        if (bit + 3 <= 32) {
+            index = bitfieldExtract(block.x, bit, 3);
+        } else if (bit >= 32) {
+            index = bitfieldExtract(block.y, bit - 32, 3);
+        } else {
+            index = (block.x >> bit) | ((block.y << (32 - bit)) & 7u);
+        }
+        t[i] = palette[index] * scale;
+    }
+}
+
+uvec2 EncodeEac(float t[16], bool is_signed, uint check_at) {
+    float lo = t[0], hi = t[0];
+    for (int i = 1; i < 16; ++i) {
+        lo = min(lo, t[i]);
+        hi = max(hi, t[i]);
+    }
+    const float bias = is_signed ? 0.0 : 4.0;
+    const float vmin = is_signed ? -1023.0 : 0.0;
+    const float vmax = is_signed ? 1023.0 : 2047.0;
+    const int bmin = is_signed ? -127 : 0;
+    const int bmax = is_signed ? 127 : 255;
+    float best_err = 1e30;
+    int best_base = 0, best_mult = 0, best_table = 0;
+    // The multiplier 0 (modifiers as they are) spans at most 29 of the 2047 steps: tried only on near-flat blocks.
+    const int passes = hi - lo < 64.0 ? 2 : 1;
+    for (int table = 0; table < 16; ++table) {
+        const float mod_lo = float(kTables[table][3]);
+        const float mod_hi = float(kTables[table][7]);
+        for (int pass = 0; pass < passes; ++pass) {
+            // The multiplier that spans the block's range, then 0 (flat blocks).
+            const int mult = pass == 0 ? clamp(int(round((hi - lo) / (8.0 * (mod_hi - mod_lo)))), 1, 15) : 0;
+            const float step = mult == 0 ? 1.0 : 8.0 * float(mult);
+            const float centre = (hi + lo) * 0.5 - step * (mod_hi + mod_lo) * 0.5 - bias;
+            const int base = clamp(int(round(centre / 8.0)), bmin, bmax);
+            // The 8 values in increasing order; each texel's nearest is found by the midpoints between them.
+            float v[8], mid[7];
+            for (int s = 0; s < 8; ++s) {
+                v[s] = clamp(float(base) * 8.0 + bias + step * float(kTables[table][kSorted[s]]), vmin, vmax);
+            }
+            for (int s = 0; s < 7; ++s) {
+                mid[s] = 0.5 * (v[s] + v[s + 1]);
+            }
+            float err = 0.0;
+            for (int i = 0; i < 16; ++i) {
+                int s = 0;
+                for (int k = 0; k < 7; ++k) {
+                    s += t[i] > mid[k] ? 1 : 0;
+                }
+                err += (v[s] - t[i]) * (v[s] - t[i]);
+            }
+            if (err < best_err) {
+                best_err = err;
+                best_base = base;
+                best_mult = mult;
+                best_table = table;
+            }
+        }
+    }
+    // The indices for the chosen code, texel (x, y) at bits 47 - 3 * (4x + y) of the 64-bit block.
+    const float step = best_mult == 0 ? 1.0 : 8.0 * float(best_mult);
+    uint hi_bits = (uint(best_base) & 0xffu) << 24 | uint(best_mult) << 20 | uint(best_table) << 16;
+    uint lo_bits = 0u;
+    for (int x = 0; x < 4; ++x) {
+        for (int y = 0; y < 4; ++y) {
+            const float target = t[4 * y + x];
+            float best = 1e30;
+            uint index = 0u;
+            float chosen = 0.0;
+            for (int m = 0; m < 8; ++m) {
+                const float v = clamp(float(best_base) * 8.0 + bias + step * float(kTables[best_table][m]),
+                                      vmin, vmax);
+                const float d = (v - target) * (v - target);
+                if (d < best) {
+                    best = d;
+                    index = uint(m);
+                    chosen = v;
+                }
+            }
+#ifdef CHECK_OUTPUT
+            check_values[check_at + uint(4 * y + x)] = int(chosen);
+#endif
+            const int bit = 45 - 3 * (4 * x + y); // the index's lowest bit in the 64-bit block
+            if (bit >= 32) {
+                hi_bits |= index << (bit - 32);
+            } else if (bit + 3 <= 32) {
+                lo_bits |= index << bit;
+            } else {
+                lo_bits |= index << bit;
+                hi_bits |= index >> (32 - bit);
+            }
+        }
+    }
+    // Big-endian bytes in memory: the high word's bytes first.
+    return uvec2(ByteSwap(hi_bits), ByteSwap(lo_bits));
+}
+
+void main() {
+    const uint block = gl_GlobalInvocationID.x;
+    if (block >= params.num_blocks) {
+        return;
+    }
+    const bool is_signed = (params.variant & 1u) != 0u;
+    const uint channels = (params.variant & 2u) != 0u ? 2u : 1u;
+    for (uint c = 0u; c < channels; ++c) {
+        // BC5 and EAC RG11 both hold the red block, then the green block.
+        const uint at = (block * channels + c) * 2u;
+        const uvec2 src = uvec2(src_words[params.src_offset + at], src_words[params.src_offset + at + 1u]);
+        float t[16];
+        DecodeBc4(src, is_signed, t);
+        const uvec2 dst = EncodeEac(t, is_signed, (block * channels + c) * 16u);
+        dst_words[params.dst_offset + at] = dst.x;
+        dst_words[params.dst_offset + at + 1u] = dst.y;
+    }
+}

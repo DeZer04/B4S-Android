@@ -15,6 +15,10 @@
 #include "video_core/renderer_vulkan/vk_instance.h"
 
 extern "C" int runtime_memory_vma_info(uintptr_t address, int* prot, int* type, uintptr_t* end);
+// B4S, 2026-12-08: the driver's own logcat lines at a device loss (b4s/vk_driver.c).
+extern "C" void b4s_vulkan_driver_log(void);
+// B4S, 2026-12-08: the a6xx watch at a device loss (b4s/perf_android.c; docs/research/a6xx-13min-2026-12-08.md).
+extern "C" void b4s_a6xx_watch_at_loss(const char* where) __attribute__((weak));
 
 #include <vk_mem_alloc.h>
 
@@ -309,6 +313,12 @@ void ReportDeviceLost(const char* where) {
             Report("at device lost", where);
         }
         Checkpoints::Dump();
+        // B4S, 2026-12-08: what the driver said (docs/research/adreno6xx-hang-shaders-2026-12-08.md).
+        b4s_vulkan_driver_log();
+        // B4S, 2026-12-08: the GPU address map, the timelines and the phone's temperature at the loss.
+        if (b4s_a6xx_watch_at_loss) {
+            b4s_a6xx_watch_at_loss(where);
+        }
     }
 }
 

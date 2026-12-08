@@ -21,6 +21,8 @@
 // --shader-flags N: Profile::b4s_shader_flags (shader_recompiler/b4s_shader_flags.h: 0x01 legacy, 0x02 NANVIS,
 // 0x04 INVARIANT, 0x08 minmax, 0x10 clamp, 0x20 cvt, 0x40 rsq). Without it, the runtime's set from the same
 // B4S_SHADER_* environment (B4sShaderFlagsFromEnv): the default is the GCN NaN rules but cvt, 0x59. --opstats: GCN opcode use (and the clamp modifier) over the recipe's and the dump's programs.
+// The pixel shader precision switches come from the environment only, as on the device: B4S_FS_CONTRACT=1|all,
+// B4S_FS_RELAXED=1 (b4s_shader_flags.h B4sPrecisionFlags, docs/research/shader-precision.md).
 //
 // --a2m VALUE[:LOG2] (test only): every pixel shader translated as if its draw had DB_ALPHA_TO_MASK = VALUE
 // (and DB_EQAA.ALPHA_TO_MASK_NUM_SAMPLES = LOG2), in its colour buffer 0's export format, the way the
@@ -548,6 +550,9 @@ int main(int argc, char** argv) {
                 no_frag_subgroups ? "without" : "with", profile_name.c_str());
     std::printf("shader flags: %#x (default %#x)\n", unsigned{profile.b4s_shader_flags},
                 unsigned{Shader::B4sDefaultShaderFlags});
+    // B4S_FS_CONTRACT / B4S_FS_RELAXED as on the device (docs/research/shader-precision.md)
+    std::printf("pixel shader precision: %#x, cache folder suffix \"%s\"\n", unsigned{Shader::B4sPrecisionFlags()},
+                Shader::B4sShaderCacheSuffix(profile.b4s_shader_flags).c_str());
 
     if (opstats) {
         // GCN opcodes of the recipe's programs and the dump's, as TranslateProgram decodes them

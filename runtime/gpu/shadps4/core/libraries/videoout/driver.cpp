@@ -48,6 +48,8 @@ extern std::unique_ptr<AmdGpu::Liverpool> liverpool;
 namespace Vulkan {
 extern std::atomic<u64> g_bb_compile_ns;
 extern std::atomic<u32> g_bb_compiles;
+// B4S, 2026-12-08: the GPU thread's compile time by kind, never reset (vk_pipeline_cache.cpp)
+extern std::atomic<u64> g_b4s_translate_ns, g_b4s_pipeline_ns, g_b4s_wait_ns;
 } // namespace Vulkan
 
 #ifdef B4S_ANDROID
@@ -84,7 +86,24 @@ u32 g_inflight = 0;               ///< under g_inflight_mutex
 std::deque<int64_t> g_flip_times; ///< under the driver's mutex
 int64_t g_taken_flip_ns = 0;      ///< PresentThread only: the request it took last
 int64_t g_taken_release_ns = 0;
+Libraries::VideoOut::VideoOutDriver* g_b4s_driver = nullptr; ///< B4S, 2026-12-08: for the stall snapshot
 } // namespace
+#include "../../../../../b4s/gpu_stall.h" // B4S, 2026-12-08: the stall snapshot (runtime/b4s)
+
+// B4S, 2026-12-08 (docs/research/gpu-stall-transition-2026-12-08.md): the stall snapshot's GPU side, called by
+// b4s/gpu_stall.c on its own thread: the GPU command thread, the flips, then the Vulkan timelines (last: a driver
+// that hung may not answer).
+extern "C" void bbgpu_stall_report(void) {
+    if (liverpool) {
+        liverpool->B4sStallReport();
+    }
+    if (g_b4s_driver) {
+        g_b4s_driver->B4sStallReport();
+    }
+    if (presenter) {
+        presenter->B4sStallReport();
+    }
+}
 #endif
 
 namespace Libraries::VideoOut {
@@ -118,6 +137,9 @@ VideoOutDriver::VideoOutDriver(u32 width, u32 height) {
     main_port.resolution.pane_height = height;
     const char* separate = std::getenv("BB_PRESENT_THREAD");
     separate_swap = !(separate && separate[0] == '0');
+#ifdef B4S_ANDROID
+    g_b4s_driver = this; // B4S, 2026-12-08: the stall snapshot (bbgpu_stall_report)
+#endif
     if (separate_swap) {
         swap_thread = std::jthread([&](std::stop_token token) { SwapThread(token); });
     }
@@ -150,6 +172,9 @@ void VideoOutDriver::SwapThread(std::stop_token token) {
         {
             std::unique_lock lock{swap_mutex};
             swap_busy = false;
+#ifdef B4S_ANDROID
+            B4sWaitScope wait_scope{"present thread idle: no frame to present"}; // B4S, 2026-12-08
+#endif
             if (!swap_cv.wait(lock, token, [this] { return !swap_queue.empty(); })) {
                 return;
             }
@@ -528,6 +553,23 @@ void VideoOutDriver::Flip(const Request& req) {
                         static_cast<unsigned long long>(subs - last_subs), (user_us - last_user) / 1e3,
                         (sys_us - last_sys) / 1e3, static_cast<unsigned long long>(invol - last_invol),
                         static_cast<unsigned long long>(vol - last_vol));
+        }
+        {
+            // B4S, 2026-12-08: shader work the GPU thread did in this frame, by kind (a slow frame's compile share)
+            static u64 last_translate, last_pipeline, last_wait;
+            const u64 translate = Vulkan::g_b4s_translate_ns.load(std::memory_order_relaxed),
+                      pipeline = Vulkan::g_b4s_pipeline_ns.load(std::memory_order_relaxed),
+                      wait = Vulkan::g_b4s_wait_ns.load(std::memory_order_relaxed);
+            if (frame_ms > 40.0 && last_gpu_ns != 0 &&
+                (translate != last_translate || pipeline != last_pipeline || wait != last_wait)) {
+                std::printf("       compiles on the GPU thread: translations %.1f ms, pipelines %.1f ms, waits for "
+                            "background jobs %.1f ms\n",
+                            (translate - last_translate) / 1e6, (pipeline - last_pipeline) / 1e6,
+                            (wait - last_wait) / 1e6);
+            }
+            last_translate = translate;
+            last_pipeline = pipeline;
+            last_wait = wait;
         }
         if (frame_ms > 40.0 && last_gpu_ns != 0) {
             std::printf("       ms in: resident %.1f, protect %.1f, image create %.1f, "
@@ -1107,5 +1149,51 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
         std::this_thread::sleep_until(tick_deadline);
     }
 }
+
+#ifdef B4S_ANDROID
+// B4S, 2026-12-08: the flips for the stall snapshot (bbgpu_stall_report). Flips the game queued and the present
+// thread has not taken, frames queued for the swap thread, and the flip count (the next snapshot shows whether it
+// moved). Only try_lock.
+void VideoOutDriver::B4sStallReport() {
+    auto& port = main_port;
+    char flips[200] = "the flip status is locked";
+    {
+        std::unique_lock lock{port.port_mutex, std::try_to_lock};
+        if (lock.owns_lock()) {
+            std::snprintf(flips, sizeof(flips),
+                          "flips %llu, pending %d (EOP flips %d), current buffer %d, vblanks %llu",
+                          (unsigned long long)port.flip_status.count, int(port.flip_status.flip_pending_num),
+                          int(port.flip_status.gc_queue_num), int(port.flip_status.current_buffer),
+                          (unsigned long long)port.vblank_status.count);
+        }
+    }
+    long queued = -1, swaps = -1, inflight = -1;
+    int busy = -1;
+    {
+        std::unique_lock lock{mutex, std::try_to_lock};
+        if (lock.owns_lock()) {
+            queued = long(requests.size());
+        }
+    }
+    {
+        std::unique_lock lock{swap_mutex, std::try_to_lock};
+        if (lock.owns_lock()) {
+            swaps = long(swap_queue.size());
+            busy = swap_busy ? 1 : 0;
+        }
+    }
+    {
+        std::unique_lock lock{g_inflight_mutex, std::try_to_lock};
+        if (lock.owns_lock()) {
+            inflight = long(g_inflight);
+        }
+    }
+    b4s_stall_printf("VideoOut: port %s; %s; flip requests waiting for the present thread %ld, frames queued for the "
+                     "swap thread %ld (busy %d), flips not presented yet %ld (low latency %s); frame cap %u "
+                     "(-1: locked)",
+                     port.is_open ? "open" : "closed", flips, queued, swaps, busy, inflight,
+                     B4sPacing::LowLatency() ? "on" : "off", bbgpu_frame_cap());
+}
+#endif
 
 } // namespace Libraries::VideoOut

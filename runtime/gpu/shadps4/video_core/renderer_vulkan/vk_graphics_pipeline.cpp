@@ -43,6 +43,23 @@ static u32 PipelineCreateRetries() {
     return retries;
 }
 
+// B4S, 2026-12-08 (test only): B4S_PIPELINE_FAIL_TEST=N makes every Nth graphics pipeline created while playing (not one
+// preloaded from the cache) fail as if the driver had refused it (ErrorUnknown, no retries), to see the failure path:
+// its log line, its draws counted in "GPU: draws dropped", and that it is not created again or stored.
+static bool PipelineFailTest() {
+    static const u32 every = [] {
+        const char* env = std::getenv("B4S_PIPELINE_FAIL_TEST");
+        const u32 n = env && *env ? u32(std::strtoul(env, nullptr, 10)) : 0u;
+        if (n != 0) {
+            std::printf("GPU: B4S_PIPELINE_FAIL_TEST=%u: every %uth pipeline created while playing fails (a test)\n", n,
+                        n);
+        }
+        return n;
+    }();
+    static std::atomic<u32> created{0};
+    return every != 0 && (created.fetch_add(1, std::memory_order_relaxed) + 1) % every == 0;
+}
+
 GraphicsPipeline::GraphicsPipeline(
     const Instance& instance, Scheduler& scheduler, DescriptorHeap& desc_heap,
     const Shader::Profile& profile, const GraphicsPipelineKey& key_,
@@ -441,13 +458,15 @@ GraphicsPipeline::GraphicsPipeline(
         .layout = *pipeline_layout,
     };
 
-    auto [pipeline_result, pipe] =
-        device.createGraphicsPipelineUnique(pipeline_cache, pipeline_info);
+    const bool fail_test = !preloading && PipelineFailTest(); // B4S, 2026-12-08: B4S_PIPELINE_FAIL_TEST
+    using Created = decltype(device.createGraphicsPipelineUnique(pipeline_cache, pipeline_info));
+    auto [pipeline_result, pipe] = fail_test ? Created{vk::Result::eErrorUnknown, {}}
+                                             : device.createGraphicsPipelineUnique(pipeline_cache, pipeline_info);
     // B4S, 2026-12-03: a failed creation is tried again, from razzconnect/basara4-native-pc (Razz),
     // commit 2101b12 (its fixes a95093b, cb954c2), GPL-2.0-or-later: up to 10 more tries 20 ms apart,
     // the last 5 without the pipeline cache (a driver briefly out of memory, or a cache it rejects).
     // Not for a pipeline preloaded from the disk cache (rebuilt below). B4S_PIPELINE_RETRY=0: off.
-    for (u32 retry = 0; !preloading && pipeline_result != vk::Result::eSuccess &&
+    for (u32 retry = 0; !preloading && !fail_test && pipeline_result != vk::Result::eSuccess &&
                         retry < PipelineCreateRetries();
          ++retry) {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -471,6 +490,7 @@ GraphicsPipeline::GraphicsPipeline(
                     vk::to_string(pipeline_result));
         std::fprintf(stderr, "[PIPELINE FAILED] graphics %s: %s (draws skipped)\n",
                      debug_str.c_str(), vk::to_string(pipeline_result).c_str());
+        create_result = pipeline_result; // B4S, 2026-12-08: remembered (PipelineCache: not created again, not stored)
         return;
     }
     pipeline = std::move(pipe);

@@ -26,12 +26,17 @@ Pipeline::~Pipeline() = default;
 namespace {
 // The descriptor set the heap path (no push descriptors) bound last on this recording thread, to skip binding
 // it again. B4S M2: a set 0 bound for the slot layout resets it (it replaces whatever set 0 was bound).
+// B4S, 2026-12-07 (B4S_TLS_SLOTS): per recording thread as before, without the TLSDESC call of a thread_local; the
+// raw handles (vulkan-hpp's handle constructors are not constexpr, and the slots are constant-initialized).
 struct BoundSet {
-    vk::DescriptorSet set;
-    vk::CommandBuffer cmdbuf;
-    vk::PipelineLayout layout;
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    VkCommandBuffer cmdbuf = VK_NULL_HANDLE;
+    VkPipelineLayout layout = VK_NULL_HANDLE;
 };
-thread_local BoundSet bound_set{};
+constinit BbPm4::ThreadSlots<BoundSet, 8> bound_sets;
+BoundSet& BoundSetOfThread() {
+    return bound_sets.Get<BoundSet>();
+}
 } // namespace
 
 void Pipeline::BindResources(DescriptorWrites& set_writes, const Shader::PushData& push_data,
@@ -52,7 +57,7 @@ void Pipeline::BindResources(DescriptorWrites& set_writes, const Shader::PushDat
     if (slot_layout) {
         if (set0) {
             scheduler.Record([bind_point, layout, set0](vk::CommandBuffer cmdbuf) {
-                bound_set = {};
+                BoundSetOfThread() = {};
                 cmdbuf.bindDescriptorSets(bind_point, layout, 0, set0, {});
             });
         }
@@ -91,9 +96,12 @@ void Pipeline::BindResources(DescriptorWrites& set_writes, const Shader::PushDat
     }
     instance.GetDevice().updateDescriptorSets(set_writes, {});
     scheduler.Record([bind_point, layout, desc_set](vk::CommandBuffer cmdbuf) {
-        if (bound_set.cmdbuf != cmdbuf || bound_set.set != desc_set || bound_set.layout != layout) {
+        auto& bound_set = BoundSetOfThread();
+        const BoundSet now{static_cast<VkDescriptorSet>(desc_set), static_cast<VkCommandBuffer>(cmdbuf),
+                           static_cast<VkPipelineLayout>(layout)};
+        if (bound_set.cmdbuf != now.cmdbuf || bound_set.set != now.set || bound_set.layout != now.layout) {
             cmdbuf.bindDescriptorSets(bind_point, layout, 0, desc_set, {});
-            bound_set = {desc_set, cmdbuf, layout};
+            bound_set = now;
         }
     });
 }

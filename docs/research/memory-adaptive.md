@@ -134,7 +134,7 @@ The two phones differ mainly in two places:
 | item | Mali now | lever | saving | risk | status |
 |---|---|---|---|---|---|
 | dense arenas | ~700 MiB | smaller arena pages (`B4S_ARENA_MB=32` or `16`; default 64) | est. −300 to −500 | Bindings that cross a page edge merge arenas. The merged arena is new, and the replaced ones stay allocated (see below). More merges also mean more whole-arena GPU copies. | **measure first** (§6, Poco with `B4S_NO_SPARSE=1`). The split line now prints the arenas and the replaced ones. |
-| replaced dense arenas | 64 MiB | free them once the GPU finished the tick | 64 (more with smaller pages) | Descriptor and bind caches may still name the old VkBuffer. Not done. | follow-up |
+| replaced dense arenas | 64 MiB | free them once the GPU finished the tick | 64 (more with smaller pages) | A draw bound before the merge may still name the old VkBuffer (§6.3). | `B4S_FREE_REPLACED_ARENAS=1`, off by default; not run on a phone yet (§6.3) |
 | upload staging | 128 MiB | 32 made at start, kept 32-64 (`B4S_STAGING_PREWARM_MB`, `BB_STAGING_KEEP_MB`); the governor trims at runtime | −96 | A load needing more grows a 16 MiB block (~2 ms) | profile and governor |
 | stream ring | 128 MiB | `B4S_STREAM_MB=64` (32 on the Mali) | −64 (−96) | A round of the ring must outlast the frames in flight. The Poco streams up to 705 MB/s (64 MiB = 0.09 s ≈ 5 frames at 60 fps). The Mali streams 60-100 MB/s. | profile (64) |
 | idle textures | 0 now (dev27 evicted them; dev30's never collected) | the governor arms the idle rule (5 s when short) | 0 to −170 (the Poco: 135-165 MiB unused for 20 s) | Textures that come back are uploaded again: the churn guard doubles the idle time | governor |
@@ -267,7 +267,8 @@ tight,short,critical) are:
   textures freed by the collector N, images made M; staging trimmed X MiB; residency chunks given back Y MiB; Vulkan
   …; available …, major faults/s, swap MB/s`.
 - **New in the existing `Memory split: GPU memory` line** (with `B4S_MEM_STATS` / `BB_FRAME_STATS`):
-  - `; dense arenas X MiB in N, of it Y in M replaced and kept` inside device-local;
+  - `; dense arenas X MiB in N, of it Y in M replaced and kept` inside device-local (with
+    `B4S_FREE_REPLACED_ARENAS=1`: `; dense arenas X MiB in N (Y in M pending free, F in K freed)`, §6.3);
   - `block slack: Z free in VMA blocks` inside other.
 
 **Cost:** three small /proc reads every 2 s on the perf thread, and three relaxed atomic loads per guest submission.
@@ -300,6 +301,7 @@ tight,short,critical) are:
 | `B4S_MEM_ADAPT_KEEP_MB` | 64,32,16 | staging rings kept per level |
 | `B4S_MEM_ADAPT_FLOOR_MB` | 512 | the texture budget's floor |
 | `B4S_MEM_PROFILE` | off | `low`: the sizes below; `auto`: `low` when MemTotal ≤ 8.5 GB |
+| `B4S_FREE_REPLACED_ARENAS` | 0 | 1: dense arenas a merge replaced are freed once the GPU is done with them (§6.3) |
 
 Existing switches the plan uses: `B4S_NO_SPARSE`, `B4S_ARENA_MB`, `B4S_STREAM_MB`, `B4S_STAGING_PREWARM_MB`,
 `BB_STAGING_KEEP_MB`, `BB_VMA_BLOCK_MB`, `B4S_RESIDENCY_MB`, `B4S_GC_IDLE_MB`, `BB_GC_IDLE_SECONDS`,
@@ -382,6 +384,24 @@ Every arm needs `BB_FRAME_STATS=1`, which turns on `B4S_MEM_STATS`.
   - images made per 30 s not higher than without the governor.
 - **Stop:** the churn line every minute, or lower fps.
 
+### 6.3 Freeing replaced dense arenas (`B4S_FREE_REPLACED_ARENAS=1`, 2026-12-07)
+
+- **What it does:** a merge (`GetDenseArena`) still copies the old arenas into the new one. With the switch, the old
+  arenas' VkBuffers and memory then go back to the driver once the GPU has finished every command that may name
+  them. Off (unset or 0), they stay allocated as before, and the split line keeps its old text.
+- **When "finished" is known:** the packet (draw, dispatch) being bound during the merge may still record the old
+  VkBuffer, a submission or more later (a draw bound one slot before the merge; a stream ring wait or an image read
+  back can submit before its draw is recorded). So the first call in a later packet gives the old arenas the current
+  tick, and they are freed once the GPU has passed it (`ReapRetiredDenseArenas`: `Maintain`, each submission, before
+  a new arena). Their `Buffer`s stay in `arenas` as empty shells, so no arena pointer is ever reused.
+- **Phone A/B (Poco X6, `tools/phone/battle_bench.sh`, `BB_FRAME_STATS=1`):** `B4S_NO_SPARSE=1` (the Mali's path)
+  with `B4S_FREE_REPLACED_ARENAS=0` and `=1`, each at `B4S_ARENA_MB=64`, `32` and `16`. Enter battle twice in each
+  run (menu, prep, battle, back to the menu, battle again).
+- **Pass:** the startup line `arenas a merge replaces are freed … (B4S_FREE_REPLACED_ARENAS=1)`; in the split line
+  `pending free` back to `0 in 0` within seconds after each merge burst and `freed` above 0; dense arenas below the
+  `=0` arm at the same page size; no `VK_ERROR_DEVICE_LOST` or device lost, and no geometry or particle artefacts
+  over the two battle entries. Only then the Mali tester (§6.2) with the better `B4S_ARENA_MB`.
+
 ## 7. Build
 
 - **Files:**
@@ -412,9 +432,11 @@ Every arm needs `BB_FRAME_STATS=1`, which turns on `B4S_MEM_STATS`.
 
 ## 8. Limits and next steps
 
-- **Arenas:** freeing replaced dense arenas after their tick is the prerequisite for small arena pages. Who else
-  holds the old VkBuffer must be checked first: descriptor caches, the bind cache, the nDraw descriptor cache.
-  After that, a sub-allocated dense scheme (bound blocks only) would bring the Mali near the Poco's 128 MiB.
+- **Arenas:** freeing replaced dense arenas after their tick is the prerequisite for small arena pages. It is in,
+  behind `B4S_FREE_REPLACED_ARENAS=1` (§6.3), after checking who else holds the old VkBuffer (2026-12-07: the
+  descriptor-set cache holds images and samplers only, buffer descriptors are written per draw, the vertex/index
+  bind cache lives one command buffer, the memos key on arena pointers that are never reused). After that, a
+  sub-allocated dense scheme (bound blocks only) would bring the Mali near the Poco's 128 MiB.
 - **onTrimMemory:** Android 13 still sends RUNNING_LOW and RUNNING_CRITICAL to the foreground app; 14 and later do
   not. GameActivity only logs them. Passing the level to native code as one more governor input is a small Java +
   JNI change.

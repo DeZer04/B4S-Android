@@ -8,7 +8,17 @@
 #include "video_core/texture_cache/image.h"
 #include "video_core/texture_cache/image_info.h"
 #include "video_core/texture_cache/image_view.h"
+#include "video_core/texture_cache/tex_mem.h"
 #include "video_core/texture_cache/tile_manager.h"
+
+#include <algorithm>
+
+// B4S, 2026-12-08 (B4S_BC_TRANSCODE): the BC -> EAC/ETC2 transcode shaders.
+#include "video_core/host_shaders/bc45_to_eac_comp.h"
+#include "video_core/host_shaders/bc_to_etc2_bc1_comp.h"
+#include "video_core/host_shaders/bc_to_etc2_bc2_comp.h"
+#include "video_core/host_shaders/bc_to_etc2_bc3_comp.h"
+#include "video_core/host_shaders/bc_to_etc2_bc7_comp.h"
 
 #include "video_core/host_shaders/tiling_macro_128_comp.h"
 #include "video_core/host_shaders/tiling_macro_16_comp.h"
@@ -278,6 +288,143 @@ std::pair<const Buffer*, u64> TileManager::DetileImage(const VideoCore::Buffer* 
                          vk::PipelineStageFlagBits2::eComputeShader,
                          vk::AccessFlagBits2::eShaderWrite);
 
+    return {staging.buffer, staging.offset};
+}
+
+vk::Pipeline TileManager::GetTranscodePipeline(u32 kind) {
+    if (transcode_pipelines[kind]) {
+        return *transcode_pipelines[kind];
+    }
+    static constexpr std::array<const char*, 5> names = {"BC4/BC5 -> EAC", "BC1 -> ETC2 RGB8A1",
+                                                         "BC2 -> ETC2 RGBA8", "BC3 -> ETC2 RGBA8",
+                                                         "BC7 -> ETC2 RGBA8"};
+    std::span<const u32> code;
+    switch (kind) {
+    case 0:
+        code = BC45_TO_EAC_COMP;
+        break;
+    case 1:
+        code = BC_TO_ETC2_BC1_COMP;
+        break;
+    case 2:
+        code = BC_TO_ETC2_BC2_COMP;
+        break;
+    case 3:
+        code = BC_TO_ETC2_BC3_COMP;
+        break;
+    default:
+        code = BC_TO_ETC2_BC7_COMP;
+        break;
+    }
+    const auto device = instance.GetDevice();
+    const auto module = Vulkan::CompileSPV(code, device);
+    LOG_INFO(Render_Vulkan, "Creating transcode pipeline {}", names[kind]);
+    Vulkan::SetObjectName(device, module, "transcode {}", names[kind]);
+    const vk::ComputePipelineCreateInfo compute_pipeline_ci = {
+        .stage =
+            {
+                .stage = vk::ShaderStageFlagBits::eCompute,
+                .module = module,
+                .pName = "main",
+            },
+        .layout = *pl_layout,
+    };
+    auto [result, pipeline] = device.createComputePipelineUnique(VK_NULL_HANDLE, compute_pipeline_ci);
+    ASSERT_MSG(result == vk::Result::eSuccess, "Transcode pipeline creation failed {}", vk::to_string(result));
+    device.destroyShaderModule(module);
+    transcode_pipelines[kind] = std::move(pipeline);
+    return *transcode_pipelines[kind];
+}
+
+std::pair<const Buffer*, u64> TileManager::TranscodeImage(const VideoCore::Buffer* in_buffer, u64 in_offset,
+                                                          const ImageInfo& info, u64 skip) {
+    // The shader and its variant (bc45: bit 0 SNORM, bit 1 two channels) for the guest format.
+    u32 kind = 0, variant = 0;
+    switch (info.pixel_format) {
+    case vk::Format::eBc4SnormBlock:
+        variant = 1;
+        break;
+    case vk::Format::eBc5UnormBlock:
+        variant = 2;
+        break;
+    case vk::Format::eBc5SnormBlock:
+        variant = 3;
+        break;
+    case vk::Format::eBc1RgbaUnormBlock:
+    case vk::Format::eBc1RgbaSrgbBlock:
+        kind = 1;
+        break;
+    case vk::Format::eBc2UnormBlock:
+    case vk::Format::eBc2SrgbBlock:
+        kind = 2;
+        break;
+    case vk::Format::eBc3UnormBlock:
+    case vk::Format::eBc3SrgbBlock:
+        kind = 3;
+        break;
+    case vk::Format::eBc7UnormBlock:
+    case vk::Format::eBc7SrgbBlock:
+        kind = 4;
+        break;
+    default: // BC4 UNORM
+        break;
+    }
+    struct Params {
+        u32 num_blocks;
+        u32 src_offset; ///< in words, from the source binding's (aligned) offset
+        u32 dst_offset; ///< in words, from the destination binding's offset
+        u32 variant;
+    };
+    const u64 block_bytes = info.num_bits / 8; // 8 or 16 (BC and EAC/ETC2 alike)
+    const u64 begin = std::min<u64>(skip, info.guest_size) / block_bytes * block_bytes;
+    const u64 size = (info.guest_size - begin) / block_bytes * block_bytes;
+    const u64 align = std::max<u64>(instance.StorageMinAlignment(), 4);
+    const auto staging =
+        runtime.GetStagingPool().Request(info.guest_size, MemoryType::DeviceLocal, align);
+    if (size == 0) {
+        return {staging.buffer, staging.offset};
+    }
+    // Storage buffer bindings start at aligned offsets; the shader skips the words up to the blocks.
+    const u64 src_at = in_offset + begin, dst_at = staging.offset + begin;
+    const u64 src_base = src_at / align * align, dst_base = dst_at / align * align;
+    if ((src_at - src_base) % 4 != 0) {
+        LOG_ERROR(Render_Vulkan, "TranscodeImage: {:#x} at buffer offset {:#x}, not a multiple of 4: not transcoded",
+                  info.guest_address, src_at);
+        return {staging.buffer, staging.offset};
+    }
+    const Params params{
+        .num_blocks = static_cast<u32>(size / block_bytes),
+        .src_offset = static_cast<u32>((src_at - src_base) / 4),
+        .dst_offset = static_cast<u32>((dst_at - dst_base) / 4),
+        .variant = variant,
+    };
+    const vk::DescriptorBufferInfo params_buffer_info{
+        .buffer = stream_buffer.Handle(),
+        .offset = stream_buffer.Copy(&params, sizeof(params), instance.UniformMinAlignment()),
+        .range = sizeof(params),
+    };
+
+    scheduler.EndRendering();
+    runtime.FlushBarriers();
+
+    const vk::DescriptorBufferInfo src_buffer_info{
+        .buffer = in_buffer->Handle(),
+        .offset = src_base,
+        .range = src_at - src_base + size,
+    };
+    const vk::DescriptorBufferInfo dst_buffer_info{
+        .buffer = staging.buffer->Handle(),
+        .offset = dst_base,
+        .range = dst_at - dst_base + size,
+    };
+    // One thread per 4x4 block, 64 a group (the tiling layout: source, destination, parameters).
+    RecordTilingDispatch(GetTranscodePipeline(kind), src_buffer_info, dst_buffer_info, params_buffer_info,
+                         (params.num_blocks + 63) / 64);
+    runtime.AccessBuffer(in_buffer, src_at, size, vk::PipelineStageFlagBits2::eComputeShader,
+                         vk::AccessFlagBits2::eShaderRead);
+    runtime.AccessBuffer(staging.buffer, dst_at, size, vk::PipelineStageFlagBits2::eComputeShader,
+                         vk::AccessFlagBits2::eShaderWrite);
+    TexMem::NoteTranscodeUpload(params.num_blocks);
     return {staging.buffer, staging.offset};
 }
 

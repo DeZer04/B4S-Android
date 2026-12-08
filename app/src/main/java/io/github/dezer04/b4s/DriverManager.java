@@ -233,6 +233,30 @@ final class DriverManager {
      */
     static List<Remote> recommended(String gpu) {
         final List<Remote> out = new ArrayList<>();
+        // B4S, 2026-12-08: Adreno 8xx (Snapdragon 8s Gen 4's 825 in the POCO F7, the 8 Elite's 830): the bundled Turnip is
+        // not verified there, so StevenMXZ's Turnip Gen8 builds (Mesa, MIT) go first. V37 ran a tester's Xiaomi 15 (8 Elite,
+        // Android 17) on dev45 without a crash, battle 29 fps at a 30 cap; V39 is the newest (Mesa 27.0, Vulkan 1.4.367).
+        if (DeviceInfo.adrenoModel(gpu) >= 800) {
+            out.add(new Remote("Terbaru untuk " + gpu + " (Turnip Gen8 V39, Mesa 27.0)", "turnip-gen8-v39", "Turnip_Gen8_V39.zip",
+                    "https://github.com/StevenMXZ/Adreno-Tools-Drivers/releases/download/v39/Turnip_Gen8_V39.zip",
+                    "2026-11-07", 2668050, false));
+            out.add(new Remote("Teruji di Snapdragon 8 Elite (Turnip Gen8 V37)", "turnip-gen8-v37", "Turnip_Gen8_V37.zip",
+                    "https://github.com/StevenMXZ/Adreno-Tools-Drivers/releases/download/v37/Turnip_Gen8_V37.zip",
+                    "2026-09-30", 2767183, false));
+            return out;
+        }
+        // B4S, 2026-12-08: TurnipZ (AlexSanz0902/turnip-sd865-z, Mesa-based) for the Adreno 6xx and the 740. Its builds are
+        // tuned for the Adreno 650 and, since v0.5.0, the 740. It ran a tester's POCO F4 (Adreno 650) 21 and 34 minutes without
+        // a crash (dev35 Kualitas 28 fps, dev40 Seimbang 26 fps). The bundled Turnip lost the device there after 6-30 minutes,
+        // and on a realme GT Master (642L) in its first minutes of an Ultimate battle.
+        final int adreno = DeviceInfo.adrenoModel(gpu);
+        if ((adreno >= 600 && adreno < 700) || adreno == 740) {
+            out.add(new Remote((adreno == 650 ? "Teruji di " : "Bisa dicoba untuk ") + gpu
+                    + " (TurnipZ v0.5.0: stabil di POCO F4 / Adreno 650)", "turnipz-v0.5.0", "TurnipZ-0.5.0.zip",
+                    "https://github.com/AlexSanz0902/turnip-sd865-z/releases/download/v0.5.0/TurnipZ-0.5.0.zip",
+                    "2026-11-30", 2986440, false));
+            return out;
+        }
         if (!DeviceInfo.isMali(gpu)) return out;
         final int model = DeviceInfo.maliModel(gpu);
         final boolean jim = model >= 600 || DeviceInfo.bifrostMali(gpu);

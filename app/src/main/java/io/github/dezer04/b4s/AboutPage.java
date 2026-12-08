@@ -17,10 +17,14 @@ import java.nio.charset.StandardCharsets;
  * The Tentang tab: the version (for matching reports to builds), who made what (the repository's NOTICE.md,
  * shown in full from the APK's assets), "Kirim log" and the last crash's report, the source link, and that no
  * game data is included. Release notes: none in the repository yet (docs/research/launcher-relayout.md).
+ * B4S, 2026-12-08 (quick win 4): "Yang baru" and "Panduan game" (TextPage, from the APK's assets/teks).
+ * B4S, 2026-12-08: "Cek Update" under the version (UpdateFlow, Updater: the project's GitHub releases).
  */
 final class AboutPage {
     private final LauncherActivity a;
     private final LinearLayout card;
+    /** B4S, 2026-12-08 (Updater): under Cek Update, what the last check found (refresh). */
+    private final TextView updateLine;
 
     AboutPage(LauncherActivity activity) {
         a = activity;
@@ -32,6 +36,12 @@ final class AboutPage {
         card.addView(app);
         card.addView(Ui.text(a, "Sengoku Basara 4 Sumeragi untuk Android  ·  v" + BuildConfig.VERSION_NAME + " (build "
                 + BuildConfig.VERSION_CODE + ", " + BuildConfig.BUILD_TYPE + ")", 12.5f, Ui.SECONDARY));
+        // B4S, 2026-12-08 (Updater, docs/release/UPDATER.md): Cek Update, and what the last check found under it.
+        card.addView(button(R.drawable.ic_download, "Cek Update", () -> a.updates().checkNow()));
+        updateLine = Ui.text(a, "", 12, Ui.MUTED);
+        updateLine.setPadding(a.dp(2), a.dp(6), a.dp(2), 0);
+        card.addView(updateLine);
+        refresh();
         card.addView(Ui.line(a));
         card.addView(credit("Kode game native", recomp.isFile() ? "librecomp.so, " + Math.round(recomp.length() / 1e6) + " MB"
                 : "tidak ada (FEX saja)"));
@@ -51,6 +61,8 @@ final class AboutPage {
                 + "Vulkan-Headers · VMA · Boost · robin-map · AMD FidelityFX · Snapdragon GSR (Qualcomm, BSD-3) · Dear ImGui · "
                 + "sirit · xbyak · miniz · magic_enum · "
                 + "half · DejaVu · LLVM libc++ · pembaca .pkg mengikuti shadPS4 (GPL-2.0-or-later)"));
+        card.addView(button("Yang baru di v" + BuildConfig.VERSION_NAME, () -> TextPage.showWhatsNew(a)));
+        card.addView(button("Panduan game (menu Jepang)", () -> TextPage.showGuide(a, false)));
         card.addView(button("Lisensi & Kredit Lengkap", this::showNotice));
         card.addView(button(R.drawable.ic_share, "Kirim Log", () -> LogShare.share(a)));
         card.addView(button("Laporan Crash Terakhir", this::showCrash));
@@ -73,6 +85,30 @@ final class AboutPage {
 
     View view() {
         return card;
+    }
+
+    /** The line under Cek Update: a newer release found, else when the last check ran and what it said. */
+    void refresh() {
+        final String found = Updater.foundVersion(a);
+        final String override = Updater.overrideUrl(a);
+        final StringBuilder s = new StringBuilder();
+        int color = Ui.MUTED;
+        if (found != null) {
+            s.append("Update tersedia: ").append(found).append(". Ketuk Cek Update untuk melihat yang baru dan memasang.");
+            color = Ui.ACCENT_PRESSED;
+        } else {
+            final long at = Updater.lastChecked(a);
+            final String note = Updater.lastNote(a);
+            s.append(at > 0 ? "Terakhir dicek " + new java.text.SimpleDateFormat("dd-MM-yyyy HH:mm", java.util.Locale.ROOT)
+                    .format(new java.util.Date(at)) + (note != null ? ": " + note : ".") : "Belum pernah dicek.");
+        }
+        if (!Updater.autoCheck(a)) s.append(" Cek otomatis mati (Pengaturan › Lanjutan).");
+        if (!override.isEmpty()) {
+            s.append("\nSumber update uji: ").append(override);
+            if (found == null) color = Ui.PENDING;
+        }
+        updateLine.setText(s);
+        updateLine.setTextColor(color);
     }
 
     private View credit(String what, String who) {

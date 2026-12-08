@@ -55,5 +55,12 @@ foreach(BPP IN ITEMS 8 16 32 64 96 128)
     add_host_shader(tiling.comp tiling_macro_${BPP}_comp BITS_PER_PIXEL=${BPP} IS_MACRO_TILED=1)
 endforeach()
 
+# B4S, 2026-12-08: BC -> EAC/ETC2 transcode (B4S_BC_TRANSCODE, texture_cache/tex_mem.h).
+add_host_shader(bc45_to_eac.comp bc45_to_eac_comp)
+foreach(BC IN ITEMS BC1 BC2 BC3 BC7)
+    string(TOLOWER ${BC} BC_NAME)
+    add_host_shader(bc_to_etc2.comp bc_to_etc2_${BC_NAME}_comp SRC_${BC}=1)
+endforeach()
+
 list(REMOVE_DUPLICATES SHADER_FILES)
 add_custom_target(host_shaders DEPENDS ${SHADER_HEADERS} SOURCES ${SHADER_FILES})

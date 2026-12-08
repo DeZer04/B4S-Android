@@ -76,6 +76,9 @@ inline std::atomic<u64> stream_bytes{0}, stream_wraps{0}, stream_waits{0}, strea
 /// of them, bytes and count, and of those the ones a merge replaced (GetDenseArena keeps them: recorded commands may
 /// still name them). Part of buffer_bytes[DeviceLocal].
 inline std::atomic<u64> dense_arena_bytes{0}, dense_arenas{0}, replaced_arena_bytes{0}, replaced_arenas{0};
+/// B4S, 2026-12-07 (B4S_FREE_REPLACED_ARENAS=1): replaced arenas whose memory went back to the driver once the GPU had
+/// finished with them, since the start. A freed one leaves the four counts above.
+inline std::atomic<u64> freed_replaced_arena_bytes{0}, freed_replaced_arenas{0};
 } // namespace MemStats
 
 /// B4S B4S_MEM_ADAPT=1 (b4s/mem_pressure.c, docs/research/memory-adaptive.md): what the memory governor asks of the

@@ -14,6 +14,16 @@
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <!-- The PC runtime's NetCtl/NP HLE opens sockets (the game itself stays offline). -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- B4S, 2026-12-08: GameSessionService: the game's process stays a foreground-service one while the game is in the
+         background, so Android does not end it for memory when the player opens another app. Its "Game berjalan"
+         notification needs POST_NOTIFICATIONS on Android 13+ (asked once before the first Main; without it the service
+         still runs, the notification is just not shown). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- B4S, 2026-12-08 (Updater): Cek Update hands a release's APK to the system installer (PackageInstaller); Android
+         asks the player once to allow installs from this app. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
         android:allowBackup="false"
@@ -22,6 +32,7 @@
         android:hardwareAccelerated="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:theme="@style/AppTheme">
 
         <!-- simpleperf from adb shell can profile the release build. -->
@@ -42,6 +53,11 @@
             </intent-filter>
         </activity>
 
+        <!-- B4S, 2026-12-08 (Updater): what the system did with a committed update (its confirmation, a failure). -->
+        <receiver
+            android:name=".UpdateReceiver"
+            android:exported="false" />
+
         <!-- "Share log": a copy of game.log for the share sheet (LogProvider), read with a one-off grant. -->
         <provider
             android:name=".LogProvider"
@@ -61,6 +77,29 @@
             android:screenOrientation="sensorLandscape"
             android:resizeableActivity="false"
             android:preferMinimalPostProcessing="true"
+            android:theme="@style/GameTheme"
+            android:configChanges="layoutDirection|locale|fontScale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation|density|colorMode|touchscreen|mcc|mnc|fontWeightAdjustment|grammaticalGender" />
+
+        <!-- B4S, 2026-12-08: in the game's process, for as long as the game runs (GameActivity starts and stops it; as the
+             sibling port's). It touches nothing native. -->
+        <service
+            android:name=".GameSessionService"
+            android:exported="false"
+            android:process=":game"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps a paused game session in memory while the player briefly uses another app" />
+        </service>
+
+        <!-- B4S, 2026-12-07: "Edit layout tombol" (Pengaturan › Kontrol): the on-screen controls in edit mode, landscape
+             and full screen as the game, taking the same configuration changes itself. In the launcher's process: it
+             writes the preference the game's process reads when it starts. -->
+        <activity
+            android:name=".LayoutEditorActivity"
+            android:exported="false"
+            android:screenOrientation="sensorLandscape"
+            android:resizeableActivity="false"
             android:theme="@style/GameTheme"
             android:configChanges="layoutDirection|locale|fontScale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation|density|colorMode|touchscreen|mcc|mnc|fontWeightAdjustment|grammaticalGender" />
     </application>

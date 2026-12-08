@@ -1,0 +1,331 @@
+package io.github.dezer04.b4s;
+
+import android.view.InputDevice;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.widget.Toast;
+
+import java.io.File;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * B4S, 2026-12-08 (docs/research/fitur-tambahan-2026-12-08.md, quick win 3; after the sibling port's GamepadButtons, same
+ * author): Pengaturan › Kontrol › Tombol gamepad, which gamepad button presses each PS4 button. Tap a PS4 button, then press
+ * the gamepad button for it; a gamepad button another PS4 button had goes over to this one, and that one gets this one's old
+ * button(s) (a swap). Written as the PC port's lines pad.<input>=<SDL gamepad button names> into /sdcard/B4S/basara.ini
+ * (AppFiles.configFile), only for the buttons that differ from the runtime's defaults; the rest of the file stays as it is.
+ * The runtime reads them once, when the game starts (runtime/pcport/runtime_pad.c load_bindings, through BB_CONFIG:
+ * GameActivity.prepareEnvironment), for every gamepad. The on-screen controls and the in-game menu's L3+R3 are not
+ * affected. "Reset ke bawaan" removes every pad.* line again.
+ */
+final class GamepadButtons {
+    /**
+     * The PS4 buttons in the list's order: the runtime's input name (runtime_pad.c input_names), the name shown, and the
+     * runtime's default (bind_defaults; SDL's names, "back,touchpad": two buttons). touchpad_right is left out.
+     */
+    private static final String[][] INPUTS = {
+            {"cross", "× (Cross)", "a"}, {"circle", "○ (Circle)", "b"}, {"square", "□ (Square)", "x"},
+            {"triangle", "△ (Triangle)", "y"}, {"l1", "L1", "leftshoulder"}, {"r1", "R1", "rightshoulder"},
+            {"l2", "L2", "lefttrigger"}, {"r2", "R2", "righttrigger"}, {"l3", "L3 (tekan analog kiri)", "leftstick"},
+            {"r3", "R3 (tekan analog kanan)", "rightstick"}, {"options", "OPTIONS", "start"},
+            {"touchpad", "TOUCHPAD", "back,touchpad"}, {"up", "D-pad atas", "dpup"}, {"down", "D-pad bawah", "dpdown"},
+            {"left", "D-pad kiri", "dpleft"}, {"right", "D-pad kanan", "dpright"},
+    };
+    /** runtime_pad.c MAX_BIND: at most this many gamepad buttons per PS4 button. */
+    private static final int MAX_BIND = 4;
+    private static final String HEADER = "# B4S: tombol gamepad dari Pengaturan › Kontrol › Tombol gamepad "
+            + "(pad.<tombol PS4>=<nama tombol SDL>), dibaca saat game dimulai.";
+
+    private final LauncherActivity a;
+    private final Runnable changed;
+    /** Something was written while this list was open (Selesai offers to close a game still running). */
+    private boolean edited;
+
+    GamepadButtons(LauncherActivity activity, Runnable changed) {
+        a = activity;
+        this.changed = changed;
+    }
+
+    /** One line for the Pengaturan row: the defaults, or how many PS4 buttons were set. */
+    static String summary() {
+        final Map<String, List<String>> map = load();
+        int set = 0;
+        for (String[] in : INPUTS) {
+            if (!map.get(in[0]).equals(defaults(in))) set++;
+        }
+        return set == 0 ? "Bawaan: × di tombol bawah (A), ○ kanan (B), □ kiri (X), △ atas (Y); Back/Select = TOUCHPAD."
+                : set + " tombol diubah (basara.ini).";
+    }
+
+    /** The list of PS4 buttons; a tap on one asks for its gamepad button. */
+    void show() {
+        if (!AppFiles.hasFileAccess()) {
+            Toast.makeText(a, "Izinkan akses file dulu: tombol gamepad disimpan di " + AppFiles.configFile() + ".",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        final Map<String, List<String>> map = load();
+        final Sheet sheet = new Sheet(a, "Tombol gamepad", "Ketuk tombol PS4, lalu tekan tombol gamepad untuknya. Berlaku untuk "
+                + "semua gamepad saat game dimulai berikutnya.");
+        for (String[] in : INPUTS) {
+            final List<String> now = map.get(in[0]);
+            sheet.action(in[1] + (now.equals(defaults(in)) ? "" : "  ·  diubah"), names(now), false, false, () -> ask(in));
+        }
+        sheet.note("Disimpan di " + AppFiles.configFile() + " (baris pad.*).");
+        sheet.action("Selesai", null, true, false, this::done);
+        sheet.action("Reset ke bawaan", null, false, true, () -> {
+            write(defaultMap());
+            show();
+        });
+        sheet.onCancel(this::done);
+        sheet.show();
+    }
+
+    /** Selesai or Back: a change while a game still runs in the background asks to close it (that one keeps the old buttons). */
+    private void done() {
+        if (!edited) return;
+        edited = false;
+        a.settingChangedNeedsRestart("Tombol gamepad");
+    }
+
+    /** "Tekan tombol gamepad": the next gamepad button (a trigger or a D-pad hat too) goes to `in`. */
+    private void ask(String[] in) {
+        final Sheet sheet = new Sheet(a, "Tekan tombol gamepad", "Untuk " + in[1] + ". Sekarang: " + names(load().get(in[0])) + ".");
+        final boolean[] done = {false};
+        final java.util.function.Consumer<String> pick = button -> {
+            if (done[0]) return;
+            done[0] = true;
+            assign(in[0], button);
+            sheet.dismiss();
+        };
+        sheet.onGamepad((dialog, keyCode, event) -> {
+            // Cheap USB pads send their keys with the keyboard source: the device's sources count too.
+            if (!fromGamepad(event.getSource()) && !fromGamepad(deviceSources(event.getDevice()))) return false;
+            final String button = keyButton(keyCode);
+            if (button == null) return false;
+            if (event.getAction() == KeyEvent.ACTION_DOWN) pick.accept(button);
+            return true;
+        }, event -> {
+            if ((!fromGamepad(event.getSource()) && !fromGamepad(deviceSources(event.getDevice())))
+                    || event.getAction() != MotionEvent.ACTION_MOVE) return false;
+            final String button = motionButton(event);
+            if (button != null) pick.accept(button);
+            return true;
+        });
+        sheet.action("Batal", null, false, false, null);
+        sheet.action("Tidak dipasang", null, false, true, () -> assign(in[0], null));
+        sheet.onDismiss(this::show);
+        sheet.show();
+    }
+
+    /**
+     * Gives PS4 button `input` the gamepad button `button` (null: none). Another PS4 button that had it gets this one's old
+     * button(s) in its place, so no gamepad button is lost. A button the PS4 button already has changes nothing.
+     */
+    private void assign(String input, String button) {
+        final Map<String, List<String>> map = load();
+        final List<String> old = map.get(input);
+        if (button != null && old.contains(button)) return;
+        if (button != null) {
+            for (Map.Entry<String, List<String>> e : map.entrySet()) {
+                if (e.getKey().equals(input) || !e.getValue().contains(button)) continue;
+                final List<String> swapped = new ArrayList<>();
+                for (String b : e.getValue()) {
+                    for (String put : b.equals(button) ? old : Arrays.asList(b)) {
+                        if (!put.equals(button) && !swapped.contains(put) && swapped.size() < MAX_BIND) swapped.add(put);
+                    }
+                }
+                e.setValue(swapped);
+            }
+        }
+        map.put(input, button != null ? new ArrayList<>(Arrays.asList(button)) : new ArrayList<>());
+        write(map);
+    }
+
+    private void write(Map<String, List<String>> map) {
+        try {
+            save(map);
+            edited = true;
+        } catch (IOException e) {
+            Toast.makeText(a, "Tidak bisa menyimpan " + AppFiles.configFile().getName() + ": " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+        changed.run();
+    }
+
+    // --- basara.ini ---------------------------------------------------------------------------------------------
+
+    private static List<String> defaults(String[] in) {
+        return new ArrayList<>(Arrays.asList(in[2].split(",")));
+    }
+
+    private static Map<String, List<String>> defaultMap() {
+        final Map<String, List<String>> map = new LinkedHashMap<>();
+        for (String[] in : INPUTS) map.put(in[0], defaults(in));
+        return map;
+    }
+
+    /** The key of a pad.<input>= line for one of INPUTS, else null. */
+    private static String padInput(String line) {
+        final int eq = line.indexOf('=');
+        if (!line.startsWith("pad.") || eq < 0) return null;
+        final String input = line.substring(4, eq);
+        for (String[] in : INPUTS) {
+            if (in[0].equals(input)) return input;
+        }
+        return null;
+    }
+
+    /** Every PS4 button's gamepad buttons now: the defaults, and the file's pad.* lines over them (the last one wins). */
+    static Map<String, List<String>> load() {
+        final Map<String, List<String>> map = defaultMap();
+        final String text = AppFiles.readText(AppFiles.configFile());
+        if (text == null) return map;
+        for (String line : text.split("\n")) {
+            final String input = padInput(line);
+            if (input == null) continue;
+            final List<String> buttons = new ArrayList<>();
+            for (String name : line.substring(line.indexOf('=') + 1).split(",")) {
+                final String n = name.trim().toLowerCase(Locale.ROOT);
+                if (!n.isEmpty() && buttons.size() < MAX_BIND) buttons.add(n);
+            }
+            map.put(input, buttons);
+        }
+        return map;
+    }
+
+    /**
+     * The file again: its own lines but the pad.* ones for INPUTS, then one line for each PS4 button not at its default.
+     * Created only when there is a line to write; when only comments and empty lines would be left, it is removed.
+     */
+    private static void save(Map<String, List<String>> map) throws IOException {
+        final File file = AppFiles.configFile();
+        final String text = AppFiles.readText(file);
+        final StringBuilder out = new StringBuilder();
+        boolean meaningful = false;
+        if (text != null) {
+            for (String line : text.split("\n", -1)) {
+                if (padInput(line) != null) continue;
+                final String t = line.trim();
+                if (!t.isEmpty() && !t.startsWith("#")) meaningful = true;
+                out.append(line).append('\n');
+            }
+            while (out.length() > 0 && out.charAt(out.length() - 1) == '\n' && (out.length() == 1 || out.charAt(out.length() - 2) == '\n')) {
+                out.setLength(out.length() - 1); // no growing tail of empty lines
+            }
+        } else {
+            out.append(HEADER).append('\n');
+        }
+        boolean any = false;
+        for (String[] in : INPUTS) {
+            final List<String> buttons = map.get(in[0]);
+            if (buttons.equals(defaults(in))) continue;
+            out.append("pad.").append(in[0]).append('=').append(String.join(",", buttons)).append('\n');
+            any = true;
+        }
+        if (!any && !meaningful) {
+            if (file.exists() && !file.delete()) throw new IOException("tidak bisa menghapus " + file);
+            return;
+        }
+        final File dir = file.getParentFile();
+        if (dir != null && !dir.isDirectory() && !dir.mkdirs()) throw new IOException("tidak bisa membuat " + dir);
+        final File tmp = new File(file.getPath() + ".tmp");
+        AppFiles.writeText(tmp, out.toString());
+        if (!tmp.renameTo(file)) {
+            //noinspection ResultOfMethodCallIgnored
+            tmp.delete();
+            throw new IOException("tidak bisa menulis " + file);
+        }
+    }
+
+    // --- gamepad buttons ---------------------------------------------------------------------------------------
+
+    /** Cheap USB pads are joysticks whose key events arrive with the keyboard source (as SDLActivity notes). */
+    private static int deviceSources(InputDevice device) {
+        return device == null ? 0 : device.getSources();
+    }
+
+    private static boolean fromGamepad(int source) {
+        return (source & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+                || (source & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK;
+    }
+
+    /** Android's gamepad key codes by SDL's names (SDL's Android joystick code maps them the same way). */
+    private static String keyButton(int keyCode) {
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_BUTTON_A: return "a";
+            case KeyEvent.KEYCODE_BUTTON_B: return "b";
+            case KeyEvent.KEYCODE_BUTTON_X: return "x";
+            case KeyEvent.KEYCODE_BUTTON_Y: return "y";
+            case KeyEvent.KEYCODE_BUTTON_L1: return "leftshoulder";
+            case KeyEvent.KEYCODE_BUTTON_R1: return "rightshoulder";
+            case KeyEvent.KEYCODE_BUTTON_L2: return "lefttrigger";
+            case KeyEvent.KEYCODE_BUTTON_R2: return "righttrigger";
+            case KeyEvent.KEYCODE_BUTTON_THUMBL: return "leftstick";
+            case KeyEvent.KEYCODE_BUTTON_THUMBR: return "rightstick";
+            case KeyEvent.KEYCODE_BUTTON_START:
+            case KeyEvent.KEYCODE_MENU: return "start";
+            case KeyEvent.KEYCODE_BUTTON_SELECT:
+            case KeyEvent.KEYCODE_BACK: return "back";
+            case KeyEvent.KEYCODE_BUTTON_MODE: return "guide";
+            case KeyEvent.KEYCODE_DPAD_UP: return "dpup";
+            case KeyEvent.KEYCODE_DPAD_DOWN: return "dpdown";
+            case KeyEvent.KEYCODE_DPAD_LEFT: return "dpleft";
+            case KeyEvent.KEYCODE_DPAD_RIGHT: return "dpright";
+            default: return null;
+        }
+    }
+
+    /** Triggers that only report as an axis, and a D-pad that reports as a hat. */
+    private static String motionButton(MotionEvent event) {
+        if (Math.max(event.getAxisValue(MotionEvent.AXIS_LTRIGGER), event.getAxisValue(MotionEvent.AXIS_BRAKE)) > 0.6f) {
+            return "lefttrigger";
+        }
+        if (Math.max(event.getAxisValue(MotionEvent.AXIS_RTRIGGER), event.getAxisValue(MotionEvent.AXIS_GAS)) > 0.6f) {
+            return "righttrigger";
+        }
+        final float hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X), hatY = event.getAxisValue(MotionEvent.AXIS_HAT_Y);
+        if (hatY < -0.5f) return "dpup";
+        if (hatY > 0.5f) return "dpdown";
+        if (hatX < -0.5f) return "dpleft";
+        if (hatX > 0.5f) return "dpright";
+        return null;
+    }
+
+    /** The gamepad buttons as a player reads them; none: "Tidak dipasang". */
+    private static String names(List<String> buttons) {
+        if (buttons.isEmpty()) return "Tidak dipasang";
+        final StringBuilder s = new StringBuilder();
+        for (String b : buttons) s.append(s.length() > 0 ? " atau " : "").append(name(b));
+        return s.toString();
+    }
+
+    private static String name(String button) {
+        switch (button) {
+            case "a": return "A / × (bawah)";
+            case "b": return "B / ○ (kanan)";
+            case "x": return "X / □ (kiri)";
+            case "y": return "Y / △ (atas)";
+            case "leftshoulder": return "LB / L1";
+            case "rightshoulder": return "RB / R1";
+            case "lefttrigger": return "LT / L2";
+            case "righttrigger": return "RT / R2";
+            case "leftstick": return "L3 (tekan analog kiri)";
+            case "rightstick": return "R3 (tekan analog kanan)";
+            case "start": return "Start / Options";
+            case "back": return "Back / Select";
+            case "guide": return "Home / Guide";
+            case "touchpad": return "Touchpad (DualShock 4 / DualSense)";
+            case "dpup": return "D-pad atas";
+            case "dpdown": return "D-pad bawah";
+            case "dpleft": return "D-pad kiri";
+            case "dpright": return "D-pad kanan";
+            default: return button; // a name from a hand-written line (misc1, paddle1, ...)
+        }
+    }
+}

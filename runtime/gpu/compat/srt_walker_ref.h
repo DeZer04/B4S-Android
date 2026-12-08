@@ -19,6 +19,14 @@ void RunSrtProgram(const SrtProgram* program, const uint32_t* user_data, uint32_
 // The compact form of the walker at `code` (up to `size` bytes, ending at its ret), or null:
 // translation off (B4S_SRT_FAST=0) or a walker it cannot translate. Never freed, like the arena.
 const SrtProgram* CompileSrtWalker(const uint8_t* code, size_t size);
+// B4S, 2026-12-07: the same with the switches given (the test, tools/bench/srt_vm_test.cpp).
+// B4S_SRT_FAST: Ops = the op list (unset or any other value: the default), Off = the interpreter
+// ("0"), Pure = 8-byte ops for b4s_srt_run_pure where the walker allows it, else the op list
+// ("pure"; the default in dev45 only). verify (B4S_SRT_VERIFY=1): each run is checked against the interpreter; a difference
+// stops the process.
+enum class SrtFastMode : uint8_t { Off, Ops, Pure };
+const SrtProgram* CompileSrtWalker(const uint8_t* code, size_t size, SrtFastMode mode, bool verify);
+bool IsPureSrtProgram(const SrtProgram* program);
 
 // arm64 stand-in for the walker function pointer: points at bytecode, callable like the x86 one.
 class SrtWalkerRef {
@@ -44,5 +52,8 @@ private:
 
 // Installs the fault handler that makes faulting guest loads in the walker return 0.
 void RegisterSrtWalkerFaultHandler();
+// The handler itself (context: the signal's ucontext_t); the test's arm64 build calls it from its
+// own SIGSEGV handler.
+bool SrtWalkerFaultHandler(void* context, void* fault_address);
 
 } // namespace Shader

@@ -265,7 +265,9 @@ public final class GamePreparer {
                     l.log("dlc: " + fs.info() + " -> " + out + " (" + bytes + " bytes)");
                 }
             }
-            writeDlcProfile(p, r.dlcLabels, l);
+            // B4S, 2026-12-08: the profile declares every add-on unpacked in dlcDir, the ones a .zip brought in
+            // (LauncherActivity.importDlcZips) too, not only this preparation's packages.
+            writeDlcProfile(p, installedDlcLabels(p.dlcDir), l);
 
             // Hook: a shader prewarm step goes here (docs/research/launcher-pkg.md, "Later: shader prewarm").
             // TODO: build the pipeline cache from a seed list before the first start; nothing is done yet.
@@ -328,6 +330,37 @@ public final class GamePreparer {
             int k;
             while ((k = in.read(buf)) > 0) o.write(buf, 0, k);
         }
+    }
+
+    /**
+     * B4S, 2026-12-08: the add-ons unpacked in dlcDir, as their 16-character labels: from the folder's name when it is
+     * a content id (PkgExtractor's <content id>/ folders), else from its sce_sys/param.sfo. Sorted, so the profile
+     * does not change with the folder listing's order.
+     */
+    public static List<String> installedDlcLabels(File dlcDir) {
+        final List<String> labels = new ArrayList<>();
+        final File[] folders = dlcDir != null ? dlcDir.listFiles(File::isDirectory) : null;
+        if (folders == null) return labels;
+        for (File f : folders) {
+            String id = f.getName();
+            if (!id.matches("[A-Z]{2}\\d{4}-[A-Z]{4}\\d{5}_\\d{2}-[0-9A-Z]{16}")) {
+                id = null;
+                final File sfo = new File(f, "sce_sys/param.sfo");
+                try {
+                    if (sfo.isFile()) id = Sfo.parse(Files.readAllBytes(sfo.toPath())).getString("CONTENT_ID");
+                } catch (IOException ignored) {
+                    // not an add-on folder
+                }
+            }
+            if (id != null && id.length() >= 36 && !labels.contains(id.substring(20, 36))) labels.add(id.substring(20, 36));
+        }
+        Collections.sort(labels);
+        return labels;
+    }
+
+    /** B4S, 2026-12-08: the content profile again from what dlcDir holds (after a .zip import or a removal). */
+    public static void rewriteDlcProfile(Paths p, Listener l) throws IOException {
+        writeDlcProfile(p, installedDlcLabels(p.dlcDir), l);
     }
 
     /**

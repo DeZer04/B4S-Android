@@ -87,6 +87,7 @@ final class SettingsPage {
         }
         // B4S, 2026-12-07 (agent SHADOW, docs/research/shadows-60fps-720p.md): AppFiles.NO_SHADOW_PATCH over any preset.
         card.addView(shadowsToggle());
+        card.addView(wideToggle());
         group("Gambar");
         card.addView(choice("Resolusi layar", "Ukuran gambar yang dikirim ke layar." + envLine("B4S_DISPLAY",
                 AppFiles.DISPLAY_NAMES[AppFiles.display(a)]), AppFiles.DISPLAY_NAMES, "display", AppFiles.displayChoice(a)));
@@ -111,10 +112,11 @@ final class SettingsPage {
                 "game_fps30", AppFiles.gameFps30(a)));
         // B4S, 2026-12-06: B4S_LOW_LATENCY=1 (shim/b4s_pacing.h; docs/research/present-gsr2-pacing.md).
         card.addView(toggle("Mode latensi rendah", "Aktif secara bawaan. Tombol terasa lebih cepat: paling banyak satu frame "
-                + "antre antara game dan layar (Poco X6: delay 112 -> ~50 ms). Matikan hanya kalau fps turun di HP Anda.",
+                + "antre antara game dan layar (Poco X6: delay 112 -> ~50 ms). Matikan hanya kalau fps turun di HP Anda. "
+                + "Mali: hanya G720/G925 ke atas (6+ core); Mali lain tetap tanpa mode ini karena GPU-nya pernah macet.",
                 "low_latency", AppFiles.lowLatency(a)));
         // B4S, 2026-12-07: B4S_HUD=1 (b4s/perf_android.c, gpu/shim/bbport_overlay.cpp).
-        card.addView(toggle("Overlay performa", "Pojok kiri atas saat main: FPS, kecepatan game, CPU, GPU (kalau HP mengizinkan), "
+        card.addView(toggle("Overlay performa", "Bar di tengah atas layar saat main: FPS, kecepatan game, CPU, GPU (kalau HP mengizinkan), "
                 + "RAM dan suhu baterai. Diperbarui sekali per detik, sangat ringan.", "hud", AppFiles.hud(a)));
         group("Panas dan memori");
         card.addView(toggle("Turunkan FPS saat HP panas", "Thermal governor: membatasi frame rate sebelum HP mulai throttle.",
@@ -128,9 +130,67 @@ final class SettingsPage {
     }
 
     private void controlRows() {
+        group("Tombol sentuh");
         card.addView(toggle("Tombol sentuh di layar", "Disembunyikan otomatis saat gamepad dipakai.", "touch", AppFiles.touchControls(a)));
         card.addView(toggle("Tukar ○ dan ×", "Tombol × di layar jadi konfirmasi (game Jepang memakai ○).", "swap_confirm",
                 AppFiles.swapConfirm(a)));
+        // B4S, 2026-12-08 (quick win 1, TouchLayout.OPACITY_KEY, SCALE_KEY, HAPTICS_KEY): every control's look; the in-game
+        // menu's Kontrol changes them while playing, and a game in the background takes them when it comes back.
+        card.addView(percentSlider("Opasitas tombol", "0 % = tak terlihat tapi tetap berfungsi (untuk rekam layar). Bawaan "
+                + TouchLayout.OPACITY_DEFAULT + " %.", 0, 100, TouchLayout.opacity(a), TouchLayout.OPACITY_KEY));
+        card.addView(percentSlider("Ukuran semua tombol", "Semua tombol sekaligus, di atas ukuran tiap tombol dari Edit layout. "
+                + "Bawaan 100 %.", TouchLayout.SCALE_MIN, TouchLayout.SCALE_MAX, TouchLayout.scale(a), TouchLayout.SCALE_KEY));
+        card.addView(toggle("Getar saat sentuh", "Getaran kecil setiap tombol di layar ditekan.", TouchLayout.HAPTICS_KEY,
+                TouchLayout.haptics(a)));
+        card.addView(toggle("Geser layar untuk kamera", "Geser jari di area kosong sisi kanan layar untuk memutar kamera, "
+                + "seperti stik kanan. Jari berhenti, kamera berhenti.", TouchLayout.CAMERA_KEY, TouchLayout.cameraSwipe(a)));
+        // B4S, 2026-12-07: LayoutEditorActivity, the saved layout in TouchLayout.KEY.
+        final int changed = TouchLayout.load(a).changed();
+        card.addView(button("Edit layout tombol", "Pindahkan, ubah ukuran atau sembunyikan tombol sentuh. " + (changed > 0
+                ? changed + " tombol sudah diubah." : "Sekarang: layout bawaan."), Ui.PLAIN, a::editTouchLayout));
+        note("Opasitas, ukuran dan getar juga bisa diubah saat main: ≡ MENU › Kontrol.");
+        // B4S, 2026-12-08 (quick win 3): the gamepad's buttons (GamepadButtons: pad.* lines in basara.ini, read at the start)
+        // and how a second player joins (runtime_pad.c: ports 2-4 join by pressing; Back/Select is the touchpad).
+        group("Gamepad");
+        card.addView(button("Tombol gamepad", (AppFiles.hasFileAccess() ? GamepadButtons.summary() : "Butuh akses file.")
+                + "\nBerlaku saat game dimulai berikutnya.", Ui.PLAIN, () -> new GamepadButtons(a, this::refresh).show()));
+        info("Pemain 2", "Pemain 2: sambungkan gamepad kedua, tekan Back/Select di layar pilih karakter (Back/Select = TOUCHPAD "
+                + "PS4). Layar dibagi atas-bawah; berat untuk HP, jadi turunkan preset.");
+    }
+
+    /**
+     * B4S, 2026-12-08: a percent setting with a slider (the touch controls' opacity and size): its name, the value in the
+     * accent, what it does, the slider under them. Saved when the finger lets go (no redraw: the slider stays in hand).
+     */
+    private View percentSlider(String title, String about, int min, int max, int value, String key) {
+        final LinearLayout box = new LinearLayout(a);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(a.dp(14), a.dp(11), a.dp(14), a.dp(6));
+        box.setBackground(Ui.box(a, Ui.CARD, 0, Ui.RADIUS_CARD));
+        final TextView t = Ui.text(a, title, 14, Ui.TEXT);
+        t.setTypeface(Ui.MEDIUM);
+        box.addView(t);
+        final TextView v = Ui.text(a, value + " %", 12.5f, Ui.ACCENT_PRESSED);
+        v.setTypeface(Typeface.DEFAULT_BOLD);
+        box.addView(v, Ui.matchWidth(a.dp(1)));
+        box.addView(Ui.text(a, about, 12, Ui.SECONDARY), Ui.matchWidth(a.dp(2)));
+        box.addView(Ui.slider(a, min, max, TouchLayout.PERCENT_STEP, value, now -> v.setText(now + " %"),
+                done -> AppFiles.prefs(a).edit().putInt(key, done).apply()), Ui.matchWidth(a.dp(4)));
+        box.setLayoutParams(cardParams());
+        return box;
+    }
+
+    /** B4S, 2026-12-08: a card to read (no action): its name and the text under it. */
+    private void info(String title, String text) {
+        final LinearLayout box = new LinearLayout(a);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(a.dp(14), a.dp(11), a.dp(14), a.dp(11));
+        box.setBackground(Ui.box(a, Ui.CARD, 0, Ui.RADIUS_CARD));
+        final TextView t = Ui.text(a, title, 14, Ui.TEXT);
+        t.setTypeface(Ui.MEDIUM);
+        box.addView(t);
+        box.addView(Ui.text(a, text, 12, Ui.SECONDARY), Ui.matchWidth(a.dp(2)));
+        card.addView(box, cardParams());
     }
 
     /** The driver choice (its sheet as before), the same download, import and delete as rows, and what the phone has. */
@@ -208,6 +268,12 @@ final class SettingsPage {
                             })
                             .action("Batal", null, false, false, null).show()));
         }
+        // B4S, 2026-12-08 (quick win 5, ResetClean): the shader caches, the settings, env.txt and the logs, ticked in one sheet.
+        card.addView(button("Reset & Bersihkan…", "Hapus cache shader, reset setelan, hapus env.txt, hapus log. Untuk game yang "
+                + "crash saat mulai atau gambar rusak setelah update.", Ui.DANGER, () -> ResetClean.show(a, () -> {
+                    a.refresh();
+                    refresh();
+                })));
     }
 
     /**
@@ -239,12 +305,24 @@ final class SettingsPage {
             card.addView(button("Save di lokasi lain", about.toString(), Ui.PLAIN, () -> saves.importFile(other)));
         }
         final File[] auto = SaveData.autoBackups();
-        note("Save: " + SaveData.titleDir() + "\nBackup otomatis (" + SaveData.KEEP_AUTO + " terakhir): " + SaveData.backupDir()
+        // B4S, 2026-12-08: and one as each game starts (SaveData.startBackup), kept apart.
+        note("Save: " + SaveData.titleDir() + "\nBackup otomatis setiap game dimulai, dan sebelum impor/reset (" + SaveData.KEEP_AUTO
+                + " terakhir masing-masing): " + SaveData.backupDir()
                 + (auto.length > 0 ? " · " + auto.length + " ada, terbaru " + SaveData.date(auto[0].lastModified()) : "")
                 + "\nCatatan: logs/savedata.log (ikut Kirim Log).");
     }
 
     private void advancedRows() {
+        // B4S, 2026-12-07 (agent CHEAT, docs/research/cheats.md): AppFiles.CHEAT_PATCH over any preset, three cheats.
+        cheatRows();
+        // B4S, 2026-12-08 (Updater, UpdateFlow): the quiet check when the launcher opens, and a check now.
+        group("Update aplikasi");
+        card.addView(toggle("Cek update otomatis", "Saat launcher dibuka, paling sering 12 jam sekali, memeriksa rilis baru di "
+                + "GitHub (tidak pernah saat game berjalan). Kalau ada, Beranda menampilkannya; update baru dipasang setelah "
+                + "kamu setuju.", Updater.AUTO_KEY, Updater.autoCheck(a)));
+        final String found = Updater.foundVersion(a);
+        card.addView(button("Cek Update Sekarang", "Versi sekarang v" + BuildConfig.VERSION_NAME + " (build " + BuildConfig.VERSION_CODE
+                + ")" + (found != null ? " · tersedia " + found : ""), found != null ? Ui.PRIMARY : Ui.PLAIN, () -> a.updates().checkNow()));
         group("Pemecahan masalah");
         card.addView(toggle("Mode aman", "Tanpa kode native (librecomp): semua kode game lewat FEX. Jauh lebih lambat; "
                 + "nyalakan hanya kalau game langsung tertutup/crash di HP ini.", "safe_mode", AppFiles.safeMode(a)));
@@ -324,6 +402,30 @@ final class SettingsPage {
     }
 
     /**
+     * B4S, 2026-12-08 (docs/research/widescreen-2026-12-08.md): "Layar lebar (eksperimen)", off by default. On, the game
+     * renders as wide as the screen at the preset's height (AppFiles.wideSize) with the "wide" patch layer: more of the
+     * world at the sides, nothing stretched. Off by itself on a screen no wider than 16:9 and on Kustom.
+     */
+    private View wideToggle() {
+        final boolean on = AppFiles.wideChoice(a);
+        final int forced = AppFiles.wideFromEnv();
+        final int[] wide = AppFiles.wideSize(a);
+        final String about = "Gambar memenuhi layar tanpa gepeng: dunia 3D terlihat lebih luas di kiri-kanan, HUD battle tetap "
+                + "proporsional di pojok. Masih eksperimen: sebagian menu (persiapan battle, menu utama) tetap di area 16:9 kiri, "
+                + "film menu ikut melebar, dan GPU bekerja ±20-25 % lebih berat."
+                + (wide != null ? "\nUkuran game di HP ini: " + wide[0] + "x" + wide[1] + "." : on ? "\nTidak berlaku di layar ini / preset Kustom." : "")
+                + (forced >= 0 ? "\nenv.txt (B4S_WIDE) memakai " + (forced == 1 ? "Aktif" : "Mati") + "." : "");
+        final View row = toggle("Layar lebar (eksperimen)", about, "widescreen", on);
+        row.setOnClickListener(v -> {
+            AppFiles.prefs(a).edit().putBoolean("widescreen", !on).apply();
+            a.refresh();
+            refresh();
+            a.settingChangedNeedsRestart("Layar lebar");
+        });
+        return row;
+    }
+
+    /**
      * B4S, 2026-12-07 (agent SHADOW, docs/research/shadows-60fps-720p.md): "Bayangan", on by default. Off, no shadow map
      * is drawn (fewer draws for the GPU command thread, the battle's limit, and less GPU work) and surfaces are lit.
      * env.txt's B4S_SHADOWS wins over the saved one (phone tests), and the row says so.
@@ -342,6 +444,41 @@ final class SettingsPage {
             a.settingChangedNeedsRestart("Bayangan");
         });
         return row;
+    }
+
+    /**
+     * B4S, 2026-12-07 (agent CHEAT, docs/research/cheats.md): "Cheat", off by default. On, AppFiles.CHEAT_PATCH is laid over
+     * the preset at the next start and the three cheats show under it, each its own switch (AppFiles.CHEAT_KEYS: the flag
+     * it starts with); the in-game menu (Insert or L3+R3) switches them while playing. Each change applies at the next start.
+     */
+    private void cheatRows() {
+        group("Cheat");
+        final boolean on = AppFiles.cheats(a);
+        // B4S, 2026-12-07 (dev42): the cheats are always in the in-game menu (AppFiles.patchLayers); this switch picks the
+        // ones that start on.
+        final View row = toggle("Cheat saat game dimulai", "Cheat selalu ada di menu dalam game: tombol ≡ MENU (atau "
+                + "L3+R3) › tab Cheat, bisa dinyalakan kapan saja. Nyalakan ini untuk memilih cheat yang langsung aktif "
+                + "saat game dimulai.\nPeringatan: cheat bisa merusak event cerita dan trofi.", "cheats", on);
+        row.setOnClickListener(v -> {
+            AppFiles.prefs(a).edit().putBoolean("cheats", !on).apply();
+            a.refresh();
+            refresh();
+            a.settingChangedNeedsRestart("Cheat");
+        });
+        card.addView(row);
+        if (!on) return;
+        for (int k = 0; k < AppFiles.CHEAT_KEYS.length; k++) {
+            final String key = "cheat_" + AppFiles.CHEAT_KEYS[k], name = AppFiles.CHEAT_NAMES[k];
+            final boolean picked = AppFiles.cheat(a, k);
+            final View cheat = toggle(name, AppFiles.CHEAT_ABOUT[k], key, picked);
+            cheat.setOnClickListener(v -> {
+                AppFiles.prefs(a).edit().putBoolean(key, !picked).apply();
+                a.refresh();
+                refresh();
+                a.settingChangedNeedsRestart(name);
+            });
+            card.addView(cheat);
+        }
     }
 
     /**
@@ -412,8 +549,11 @@ final class SettingsPage {
         values.add(AppFiles.DRIVER_SYSTEM);
         final int[] vk = DeviceInfo.systemVulkan(a);
         final boolean systemOk = DeviceInfo.systemVulkanUsable(a);
-        names.add(systemOk ? "Driver bawaan HP (Vulkan " + vk[0] + "." + vk[1] + ")"
-                : "Driver bawaan HP (tidak bisa: hanya Vulkan " + vk[0] + "." + vk[1] + ", game butuh 1.3)");
+        // B4S, 2026-12-08: a Mali's own driver has no BC textures (the game's are BC): it crashes on the first frames.
+        final boolean mali = DeviceInfo.isMali(AppFiles.prefs(a).getString("gpu_name", ""));
+        names.add(!systemOk ? "Driver bawaan HP (tidak bisa: hanya Vulkan " + vk[0] + "." + vk[1] + ", game butuh 1.3)"
+                : mali ? "Driver bawaan HP (Vulkan " + vk[0] + "." + vk[1] + "; belum bisa di Mali: tanpa tekstur BC)"
+                : "Driver bawaan HP (Vulkan " + vk[0] + "." + vk[1] + ")");
         final String current = AppFiles.driverChoice(a);
         final int at = values.indexOf(current);
         // What "Otomatis" comes to here (the GPU's name from the launcher's query).
@@ -524,6 +664,11 @@ final class SettingsPage {
                 final Sheet s = new Sheet(a, "Unduh driver", "Disarankan: \"Otomatis\" (Turnip bawaan aplikasi, yang dipakai di semua "
                         + "pengujian), tidak perlu unduh. Build Turnip lain (Mesa, MIT) dari " + DriverManager.REPO_URL
                         + ". \"sync\": varian dengan sinkronisasi lain; coba yang biasa dulu. A8XX/gen8: untuk Adreno 8xx.");
+                // B4S, 2026-12-08: Adreno 8xx gets the Turnip Gen8 builds first (DriverManager.recommended).
+                for (DriverManager.Remote r : DriverManager.recommended(gpu)) {
+                    s.option(r.file + "\n" + r.release + " · " + r.date + " · "
+                            + String.format(java.util.Locale.ROOT, "%.1f MB", r.size / 1e6), false, () -> download(r));
+                }
                 for (DriverManager.Remote r : found) {
                     s.option(r.file + "\n" + r.release + (r.prerelease ? " (pra-rilis)" : "") + " · " + r.date + " · "
                             + String.format(java.util.Locale.ROOT, "%.1f MB", r.size / 1e6), false, () -> download(r));
@@ -533,6 +678,11 @@ final class SettingsPage {
                 s.action("Tutup", null, false, false, null).show();
             });
         }, "b4s:driver-list").start();
+    }
+
+    /** B4S, 2026-12-08: the first recommended driver for this GPU (crash notice after a device lost), as a tap on it. */
+    void downloadRecommended(DriverManager.Remote r) {
+        download(r);
     }
 
     private void download(DriverManager.Remote r) {

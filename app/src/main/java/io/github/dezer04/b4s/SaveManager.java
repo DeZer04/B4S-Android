@@ -107,8 +107,9 @@ final class SaveManager {
                 false, false, a::pickSaveFolder);
         final File[] auto = SaveData.autoBackups();
         if (auto.length > 0) {
-            s.action("Backup otomatis…", auto.length + " backup terakhir di " + SaveData.backupDir() + " (dibuat sebelum impor dan reset).",
-                    false, false, () -> autoList(auto));
+            // B4S, 2026-12-08: the ones made as the game starts too (SaveData.startBackup).
+            s.action("Backup otomatis…", auto.length + " backup terakhir di " + SaveData.backupDir() + " (dibuat setiap game "
+                    + "dimulai, dan sebelum impor dan reset).", false, false, () -> autoList(auto));
         }
         s.action("Batal", null, false, false, null).show();
     }
@@ -117,7 +118,8 @@ final class SaveManager {
         final Sheet s = new Sheet(a, "Backup otomatis", "Pilih backup untuk dipasang kembali. Save sekarang dibackup dulu.");
         for (File f : auto) {
             final String n = f.getName();
-            final String reason = n.contains("sebelum-reset") ? " · sebelum reset" : n.contains("sebelum-impor") ? " · sebelum impor" : "";
+            final String reason = n.contains("sebelum-reset") ? " · sebelum reset" : n.contains("sebelum-impor") ? " · sebelum impor"
+                    : SaveData.isStartBackup(f) ? " · saat game dimulai" : "";
             s.option(SaveData.date(f.lastModified()) + reason, SaveData.size(f.length()) + " · " + n, false, () -> importFile(f));
         }
         s.action("Tutup", null, false, false, null).show();

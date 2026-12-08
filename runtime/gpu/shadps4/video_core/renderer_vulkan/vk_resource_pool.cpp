@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <atomic>
 #include <cstddef>
+#include <cstdio>
 #include <optional>
 
 #include "common/assert.h"
@@ -10,6 +12,21 @@
 #include "video_core/renderer_vulkan/vk_semaphore.h"
 
 namespace Vulkan {
+
+// B4S, 2026-12-08 (docs/research/a6xx-13min-2026-12-08.md): what these pools hand out over a session, for the a6xx
+// watch line (b4s/perf_android.c): command buffers allocated, descriptor pools created and reset, descriptor set
+// batches allocated.
+namespace {
+std::atomic<unsigned long long> g_cmdbufs{0}, g_pools_created{0}, g_pool_resets{0}, g_set_batches{0};
+} // namespace
+
+extern "C" void bbgpu_pool_line(char* out, size_t size) {
+    std::snprintf(out, size,
+                  "pools: %llu command buffers allocated; descriptor pools %llu created, %llu reset; %llu descriptor "
+                  "set batches allocated",
+                  g_cmdbufs.load(std::memory_order_relaxed), g_pools_created.load(std::memory_order_relaxed),
+                  g_pool_resets.load(std::memory_order_relaxed), g_set_batches.load(std::memory_order_relaxed));
+}
 
 ResourcePool::ResourcePool(Semaphore* work_semaphore_, std::size_t grow_step_)
     : work_semaphore{work_semaphore_}, grow_step{grow_step_} {}
@@ -91,6 +108,7 @@ void CommandPool::Allocate(std::size_t begin, std::size_t end) {
     const auto result =
         device.allocateCommandBuffers(&buffer_alloc_info, cmd_buffers.data() + begin);
     ASSERT(result == vk::Result::eSuccess);
+    g_cmdbufs.fetch_add(COMMAND_BUFFER_POOL_SIZE, std::memory_order_relaxed); // B4S, 2026-12-08
 
     for (std::size_t i = begin; i < end; ++i) {
         SetObjectName(device, cmd_buffers[i], "CommandPool: Command Buffer {}", i);
@@ -141,6 +159,7 @@ vk::DescriptorSet DescriptorHeap::Commit(vk::DescriptorSetLayout set_layout) {
 
     // Attempt to allocate the descriptor set batch.
     auto result = device.allocateDescriptorSets(&alloc_info, desc_sets.data());
+    g_set_batches.fetch_add(1, std::memory_order_relaxed); // B4S, 2026-12-08
     if (result == vk::Result::eSuccess) {
         const auto desc_set = desc_sets.back();
         desc_sets.pop_back();
@@ -158,6 +177,7 @@ vk::DescriptorSet DescriptorHeap::Commit(vk::DescriptorSetLayout set_layout) {
         pending_pools.pop_front();
 
         const auto reset_result = device.resetDescriptorPool(curr_pool);
+        g_pool_resets.fetch_add(1, std::memory_order_relaxed); // B4S, 2026-12-08
         ASSERT_MSG(reset_result == vk::Result::eSuccess,
                    "Unexpected error resetting descriptor pool: {}", vk::to_string(reset_result));
     } else {
@@ -186,6 +206,7 @@ void DescriptorHeap::CreateDescriptorPool() {
         .pPoolSizes = pool_sizes.data(),
     };
     auto [pool_result, pool] = device.createDescriptorPool(pool_info);
+    g_pools_created.fetch_add(1, std::memory_order_relaxed); // B4S, 2026-12-08
     ASSERT_MSG(pool_result == vk::Result::eSuccess, "Failed to create descriptor pool: {}",
                vk::to_string(pool_result));
     curr_pool = pool;

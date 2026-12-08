@@ -426,6 +426,62 @@ static void apply_patches(const char *path, Segment *segments, uint64_t ns, cons
     printf("Patches: %" PRIu64 " writes, %" PRIu64 " bytes from %s\n", count, bytes, path);
 }
 
+/* B4S, 2026-12-07 (agent CHEAT, docs/research/cheats.md): patches-cheats.bin (tools/bbprobe/make_cheats.py), which the
+ * launcher lays over the preset's file when its "Cheat" switch is on, puts jumps into code caves (the zero run
+ * 0x1063e58..0x1064220) at five sites of v1.02. Each cave reads its own flag byte at CHEAT_FLAGS (+0 1 Hit Kill, +1 the
+ * BASARA gauge, +2 the Sengoku Drive gauge) and runs only the replaced instructions while it is 0. The bytes lie after
+ * the eboot's data segment end (0x153de50) on its last page: protect() maps that page read/write with the segment, no
+ * code of the game runs there (FEX sees no code change when they flip), and the game never reaches past its segment.
+ * Here, when all five hooks are in the image: B4S_CHEATS (onehit,basara,drive; the launcher's choices) sets them. The
+ * in-game menu (gpu/shim/bbport_overlay.cpp) reads and flips them through b4s_cheat_flags; NULL without the file. */
+#define CHEAT_FLAGS 0x153df00u
+#define CHEAT_COUNT 3
+static unsigned char *cheat_flags;
+unsigned char *b4s_cheat_flags(void) { return cheat_flags; }
+static void setup_cheats(Segment *segments, uint64_t ns) {
+    static const uint64_t hooks[] = {0x1b2280, 0x1b2ae0, 0x1b2b70, 0x74d81, 0x750fd};
+    static const char *names[CHEAT_COUNT] = {"onehit", "basara", "drive"};
+    unsigned found = 0;
+    for (size_t k = 0; k < sizeof hooks / sizeof hooks[0]; ++k) {
+        if (hooks[k] + 5 > image_size || image[hooks[k]] != 0xe9) continue;
+        int32_t rel;
+        memcpy(&rel, image + hooks[k] + 1, 4);
+        const int64_t to = (int64_t)hooks[k] + 5 + rel;
+        if (to >= 0x1063e58 && to < 0x1064220) ++found;
+    }
+    if (!found) return;
+    if (found != sizeof hooks / sizeof hooks[0]) {
+        printf("B4S: cheats: %u of %zu hooks in the image (not this build's patches-cheats.bin): off\n", found,
+               sizeof hooks / sizeof hooks[0]);
+        return;
+    }
+    /* the flags' page: right after a read/write segment's end, outside every segment, on that segment's last 4 KiB page */
+    int page_ok = 0;
+    for (uint64_t i = 0; i < ns; ++i) {
+        const uint64_t end = segments[i].address + segments[i].size;
+        if ((segments[i].flags & 2) && end <= CHEAT_FLAGS && CHEAT_FLAGS + CHEAT_COUNT <= ((end + 4095) & ~(uint64_t)4095))
+            page_ok = 1;
+    }
+    if (!page_ok || mapped(segments, ns, CHEAT_FLAGS, CHEAT_COUNT) || CHEAT_FLAGS + CHEAT_COUNT > image_size) {
+        puts("B4S: cheats: the flag bytes are not after the data segment in this image: off");
+        return;
+    }
+    cheat_flags = image + CHEAT_FLAGS;
+    const char *env = getenv("B4S_CHEATS");
+    for (int k = 0; k < CHEAT_COUNT; ++k) {
+        int on = 0;
+        for (const char *p = env; p && *p;) { /* comma or space separated names */
+            const size_t n = strcspn(p, ", ");
+            if (n == strlen(names[k]) && !strncmp(p, names[k], n)) on = 1;
+            p += n;
+            p += strspn(p, ", ");
+        }
+        cheat_flags[k] = (unsigned char)on;
+    }
+    printf("B4S: cheats (patches-cheats.bin): flags at image offset 0x%x: onehit %d, basara %d, drive %d (B4S_CHEATS=%s; "
+           "the in-game menu switches them)\n", CHEAT_FLAGS, cheat_flags[0], cheat_flags[1], cheat_flags[2], env ? env : "");
+}
+
 void b4s_thread_placed(const char *name); /* b4s/thread_placement.c */
 
 static void watchdog(int sig) {
@@ -461,6 +517,15 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--timeout") && i + 1 < argc) timeout_seconds = (unsigned)strtoul(argv[++i], NULL, 10);
         else if (argv[i][0] != '-' && !boot_path) boot_path = argv[i];
         else { fprintf(stderr, "Unknown option: %s\n", argv[i]); return 1; }
+    }
+    /* B4S, 2026-12-08 (docs/research/mali-lowend-2026-12-08.md section 2): B4S_PATCH_FILE=<file> in env.txt takes the
+     * place of the launcher's patch file (its preset, shadows and cheat layers), so a preset file the launcher does not
+     * list yet (the 270p one for Bifrost Malis) can be tried without a launcher build. "none": no patches at all. */
+    const char *patch_override = getenv("B4S_PATCH_FILE");
+    if (patch_override && patch_override[0]) {
+        printf("B4S: B4S_PATCH_FILE=%s replaces the launcher's patch file %s\n", patch_override,
+               patch_file ? patch_file : "(none)");
+        patch_file = strcmp(patch_override, "none") ? patch_override : NULL;
     }
     if (!boot_path || !app0) {
         fprintf(stderr, "usage: %s boot-linked.bin --app0 <game dir> [--user dir] [--import-names file] "
@@ -654,6 +719,7 @@ int main(int argc, char **argv) {
     }
 
     if (patch_file) apply_patches(patch_file, segments, ns, relocs, nr);
+    setup_cheats(segments, ns); /* B4S (agent CHEAT): only with patches-cheats.bin's hooks in the image */
     if (unlock_fps && !unlock_60fps(image, size)) fail("60 FPS limiter signature not found");
     raise_delta_limit(image, size);
     force_30fps_mode(image, size);

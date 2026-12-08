@@ -2,12 +2,18 @@
 // B4S-Android: interpreter for the SRT walker bytecode recorded by srt_vm.h (arm64).
 #include "srt_vm.h"
 
+#include <algorithm>
+#include <atomic>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <vector>
-#ifndef B4S_SRT_HOST_TEST // B4S: tools/bench/srt_vm_test.sh builds this file on a PC
+// B4S: tools/bench/srt_vm_test.sh builds this file on a PC, and for arm64 to run under qemu-aarch64
+// (srt_vm_loads.S and the fault handler below, without Core::Signals).
+#if !defined(B4S_SRT_HOST_TEST) || defined(__aarch64__)
 #include <ucontext.h>
-
+#endif
+#ifndef B4S_SRT_HOST_TEST
 #include "core/signals.h"
 #endif
 
@@ -15,6 +21,11 @@ extern "C" uint64_t b4s_srt_load64(const void* address);
 extern "C" uint32_t b4s_srt_load32(const void* address);
 extern "C" uint32_t b4s_srt_copy32(const void* source, void* dest, size_t count);
 extern "C" char b4s_srt_load64_insn[], b4s_srt_load32_insn[], b4s_srt_copy32_insn[];
+#if defined(__aarch64__)
+// B4S, 2026-12-07 (B4S_SRT_FAST=pure): ops are SrtPureOps (below).
+extern "C" void b4s_srt_run_pure(const void* ops, const uint32_t* user_data, uint32_t* flat_dst);
+extern "C" char b4s_srt_pure_load64_insn[], b4s_srt_pure_copy64_insn[], b4s_srt_pure_copy32_insn[];
+#endif
 
 namespace Xbyak {
 
@@ -245,8 +256,38 @@ struct SrtFastOp {
     const Insn* insn; // Slow: the recorded instruction
 };
 
+// B4S, 2026-12-07 (B4S_SRT_FAST=pure): the op list in 8 bytes an op, run by b4s_srt_run_pure
+// (srt_vm_loads.S) in one loop that keeps the current table in a register and calls nothing. For
+// walkers that only enter tables at immediate offsets with the 48-bit mask and copy dwords from them
+// (no Slow op, no push or pop but rdi's, at most 16 tables deep, dword offsets below 0x10000), which
+// is what VisitPointer records without computed offsets. rdi at depth 0 is always user_data, so the
+// first table of a root is read straight from it (EnterRoot pushes nothing and its pop goes), and
+// pops right before the ret go too: nothing reads a table after them. The assembly reads the fields
+// from one 64-bit load: kind [7:0], count [31:16], src_dw [47:32], dst_dw [63:48].
+enum class PureOp : uint8_t { CopyRun, Ret, EnterRoot, Enter, Pop };
+
+struct SrtPureOp {
+    PureOp op;
+    uint8_t pad;
+    uint16_t count;  // CopyRun: dwords, at least 1
+    uint16_t src_dw; // CopyRun, Enter: dword offset in the current table; EnterRoot: in user_data
+    uint16_t dst_dw; // CopyRun: dword offset in the flat buffer
+};
+static_assert(sizeof(SrtPureOp) == 8 && offsetof(SrtPureOp, count) == 2 && offsetof(SrtPureOp, src_dw) == 4 &&
+              offsetof(SrtPureOp, dst_dw) == 6);
+
+constexpr int kPureMaxDepth = 16; // b4s_srt_run_pure's 128-byte stack: 15 outer tables (user_data is not pushed)
+constexpr uint64_t kTableMask = 0xFFFFFFFFFFFFULL;
+
 struct SrtProgram {
     std::vector<SrtFastOp> ops;
+    // B4S, 2026-12-07: B4S_SRT_FAST and B4S_SRT_VERIFY as they were when it was translated, so that a
+    // run reads no switch.
+    bool pure = false;   // runs pure_ops (b4s_srt_run_pure) instead of ops
+    bool verify = false; // B4S_SRT_VERIFY=1: every run is checked against the interpreter
+    uint32_t flat_dw = 0;          // verify: the flat buffer dwords the walker reads or writes
+    const uint8_t* code = nullptr; // verify: the recorded walker
+    std::vector<SrtPureOp> pure_ops;
 };
 
 namespace {
@@ -264,14 +305,117 @@ bool IsEnter(const Insn* p, size_t left) {
            IsReg(p[3].src, R10, 64);
 }
 
+// The op list as pure ops, or false: a walker b4s_srt_run_pure cannot run (see SrtPureOp).
+bool BuildPureOps(const std::vector<SrtFastOp>& ops, std::vector<SrtPureOp>& out) {
+    const auto dword = [](int64_t offset) { return offset >= 0 && offset % 4 == 0 && offset / 4 <= 0xFFFF; };
+    int depth = 0;
+    for (const SrtFastOp& op : ops) {
+        switch (op.op) {
+        case FastOp::Ret:
+            while (!out.empty() && out.back().op == PureOp::Pop) {
+                out.pop_back();
+            }
+            out.push_back({PureOp::Ret, 0, 0, 0, 0});
+            return true;
+        case FastOp::Enter:
+            if (uint64_t(op.b) != kTableMask || !dword(op.a) || depth == kPureMaxDepth) {
+                return false;
+            }
+            out.push_back({depth == 0 ? PureOp::EnterRoot : PureOp::Enter, 0, 0, uint16_t(op.a / 4), 0});
+            ++depth;
+            break;
+        case FastOp::Copy:
+        case FastOp::CopyRun: {
+            // At depth 0 the current table is user_data, which the pure form does not keep; a copy
+            // register of rdi or rsi would move the next reads or writes.
+            if (depth == 0 || op.reg == RDI || op.reg == RSI || !dword(op.a) || !dword(op.b)) {
+                return false;
+            }
+            uint32_t src = uint32_t(op.a / 4), dst = uint32_t(op.b / 4);
+            for (uint32_t left = op.count; left > 0;) {
+                if (src > 0xFFFF || dst > 0xFFFF) {
+                    return false;
+                }
+                const uint32_t n = std::min<uint32_t>(left, 0xFFFF);
+                out.push_back({PureOp::CopyRun, 0, uint16_t(n), uint16_t(src), uint16_t(dst)});
+                src += n;
+                dst += n;
+                left -= n;
+            }
+            break;
+        }
+        case FastOp::Pop:
+            if (op.reg != RDI || depth == 0) {
+                return false;
+            }
+            if (--depth > 0) {
+                out.push_back({PureOp::Pop, 0, 0, 0, 0});
+            }
+            break;
+        case FastOp::Push:
+        case FastOp::Slow:
+            return false;
+        }
+    }
+    return false;
+}
+
+// B4S_SRT_VERIFY: the flat buffer dwords the first `count` instructions read or write (at least the 16
+// user-data dwords), or 0 if an address there is not a constant.
+uint32_t FlatDwords(const Insn* insns, size_t count) {
+    int64_t end = 16 * 4;
+    for (size_t i = 0; i < count; ++i) {
+        if (insns[i].op == Op::CopyGuest32) {
+            end = std::max(end, insns[i].imm3 + 4);
+            continue;
+        }
+        for (const Operand* o : {&insns[i].dst, &insns[i].src}) {
+            if (o->kind == Kind::Mem && o->reg == RSI) {
+                if (o->has_index || o->value < 0) {
+                    return 0;
+                }
+                end = std::max(end, o->value + o->bits / 8);
+            }
+        }
+    }
+    return uint32_t((end + 3) / 4);
+}
+
 } // namespace
 
 const SrtProgram* CompileSrtWalker(const uint8_t* code, size_t size) {
-    static const bool enabled = [] {
+    // B4S, 2026-12-08: the op list again by default; B4S_SRT_FAST=pure opts in. dev45 made pure the default (512/512
+    // walkers verified on the Poco), but its measured gain was nil (the 20261208-cpu-* fps gain came from the
+    // recorder's spin), and a realme GT Master (Adreno 642L) on dev45 lost the device in its first Ultimate battle,
+    // 4,096 walkers in, where dev41 had played it (tester log 20261208-134119). Pure stays opt-in until a
+    // B4S_SRT_VERIFY=1 run over such scenes is clean.
+    static const SrtFastMode mode = [] {
         const char* env = std::getenv("B4S_SRT_FAST");
-        return !(env && env[0] == '0');
+        if (env && env[0] == '0') {
+            return SrtFastMode::Off;
+        }
+        return env && std::strcmp(env, "pure") == 0 ? SrtFastMode::Pure : SrtFastMode::Ops;
     }();
-    if (!enabled || !code) {
+    static const bool verify = [] {
+        const char* env = std::getenv("B4S_SRT_VERIFY");
+        return env && env[0] == '1';
+    }();
+    const SrtProgram* program = CompileSrtWalker(code, size, mode, verify);
+    if (program && (mode == SrtFastMode::Pure || verify)) {
+        // B4S, 2026-12-07: how many walkers the pure form takes, at 1, 64, 128, 256, ... translated.
+        static std::atomic<uint32_t> translated{0}, pure{0};
+        const uint32_t n = translated.fetch_add(1) + 1;
+        const uint32_t p = program->pure ? pure.fetch_add(1) + 1 : pure.load();
+        if (n == 1 || (n >= 64 && (n & (n - 1)) == 0)) {
+            std::fprintf(stderr, "B4S: SRT walkers (B4S_SRT_FAST=%s%s): %u translated, %u pure\n",
+                         mode == SrtFastMode::Pure ? "pure" : "ops", verify ? ", B4S_SRT_VERIFY=1" : "", n, p);
+        }
+    }
+    return program;
+}
+
+const SrtProgram* CompileSrtWalker(const uint8_t* code, size_t size, SrtFastMode mode, bool verify) {
+    if (mode == SrtFastMode::Off || !code) {
         return nullptr;
     }
     const auto* insns = reinterpret_cast<const Insn*>(code);
@@ -284,6 +428,16 @@ const SrtProgram* CompileSrtWalker(const uint8_t* code, size_t size) {
         if (insn.op == Op::Ret) {
             op.op = FastOp::Ret;
             ops.push_back(op);
+            if (std::vector<SrtPureOp> pure_ops; mode == SrtFastMode::Pure && BuildPureOps(ops, pure_ops)) {
+                program->pure = true;
+                program->pure_ops = std::move(pure_ops);
+                std::vector<SrtFastOp>().swap(ops);
+            }
+            if (verify) {
+                program->flat_dw = FlatDwords(insns, i + 1);
+                program->code = code;
+                program->verify = program->flat_dw != 0; // else run unchecked
+            }
             return program.release();
         }
         if (IsEnter(insns + i, count - i)) {
@@ -326,7 +480,13 @@ const SrtProgram* CompileSrtWalker(const uint8_t* code, size_t size) {
     return nullptr; // no ret within the size: keep interpreting
 }
 
-void RunSrtProgram(const SrtProgram* program, const uint32_t* user_data, uint32_t* flat_dst) {
+bool IsPureSrtProgram(const SrtProgram* program) {
+    return program && program->pure;
+}
+
+namespace {
+
+void RunOps(const SrtProgram* program, const uint32_t* user_data, uint32_t* flat_dst) {
     Vm vm;
     vm.regs[RDI] = reinterpret_cast<uint64_t>(user_data);
     vm.regs[RSI] = reinterpret_cast<uint64_t>(flat_dst);
@@ -369,15 +529,116 @@ void RunSrtProgram(const SrtProgram* program, const uint32_t* user_data, uint32_
     }
 }
 
-#ifndef B4S_SRT_HOST_TEST
-namespace {
+#if defined(__aarch64__)
+void RunPure(const SrtPureOp* op, const uint32_t* user_data, uint32_t* flat_dst) {
+    b4s_srt_run_pure(op, user_data, flat_dst);
+}
+#else
+// B4S: b4s_srt_run_pure in C++ for builds without srt_vm_loads.S (the PC test): the same reads, one
+// dword at a time.
+void RunPure(const SrtPureOp* op, const uint32_t* user_data, uint32_t* flat_dst) {
+    uint64_t stack[kPureMaxDepth];
+    int sp = 0;
+    uint64_t table = 0;
+    for (;; ++op) {
+        switch (op->op) {
+        case PureOp::CopyRun:
+            b4s_srt_copy32(reinterpret_cast<const void*>(table + uint64_t(op->src_dw) * 4), flat_dst + op->dst_dw,
+                           op->count);
+            break;
+        case PureOp::Ret:
+            return;
+        case PureOp::EnterRoot:
+            table = b4s_srt_load64(reinterpret_cast<const uint8_t*>(user_data) + uint64_t(op->src_dw) * 4) & kTableMask;
+            break;
+        case PureOp::Enter:
+            stack[sp++] = table;
+            table = b4s_srt_load64(reinterpret_cast<const void*>(table + uint64_t(op->src_dw) * 4)) & kTableMask;
+            break;
+        case PureOp::Pop:
+            table = stack[--sp];
+            break;
+        }
+    }
+}
+#endif
 
+void RunCompact(const SrtProgram* program, const uint32_t* user_data, uint32_t* flat_dst) {
+    if (program->pure) {
+        RunPure(program->pure_ops.data(), user_data, flat_dst);
+    } else {
+        RunOps(program, user_data, flat_dst);
+    }
+}
+
+// B4S_SRT_VERIFY=1: the compact form into flat_dst and the interpreter into a copy of it as it was
+// before. A difference that a second run of both from that copy repeats stops the process; one that
+// goes away was the guest writing a table in between (the walker reads live guest memory).
+[[gnu::noinline]] void RunVerified(const SrtProgram* program, const uint32_t* user_data, uint32_t* flat_dst) {
+    const size_t n = program->flat_dw;
+    const std::vector<uint32_t> before(flat_dst, flat_dst + n);
+    std::vector<uint32_t> ref = before;
+    RunCompact(program, user_data, flat_dst);
+    RunSrtWalker(program->code, user_data, ref.data());
+    if (std::memcmp(flat_dst, ref.data(), n * 4) == 0) [[likely]] {
+        return;
+    }
+    std::vector<uint32_t> again = before;
+    ref = before;
+    RunCompact(program, user_data, again.data());
+    RunSrtWalker(program->code, user_data, ref.data());
+    size_t at = 0;
+    while (at < n && again[at] == ref[at]) {
+        ++at;
+    }
+    if (at == n) {
+        static std::atomic<uint32_t> changed{0};
+        if (changed.fetch_add(1) < 8) {
+            std::fprintf(stderr, "B4S_SRT_VERIFY: walker %p read a guest table while it changed (not a difference)\n",
+                         static_cast<const void*>(program->code));
+        }
+        return;
+    }
+    std::fprintf(stderr,
+                 "STOP: B4S_SRT_VERIFY: SRT walker %p (%s, %zu ops) wrote 0x%08x to flat dword %zu, the interpreter "
+                 "0x%08x (on both runs)\n",
+                 static_cast<const void*>(program->code), program->pure ? "pure" : "op list",
+                 program->pure ? program->pure_ops.size() : program->ops.size(), again[at], at, ref[at]);
+    if (program->pure) {
+        for (const SrtPureOp& op : program->pure_ops) {
+            std::fprintf(stderr, "  op %u count %u src_dw %u dst_dw %u\n", unsigned(op.op), op.count, op.src_dw,
+                         op.dst_dw);
+        }
+    }
+    std::abort();
+}
+
+} // namespace
+
+void RunSrtProgram(const SrtProgram* program, const uint32_t* user_data, uint32_t* flat_dst) {
+    if (program->verify) [[unlikely]] {
+        RunVerified(program, user_data, flat_dst);
+    } else if (program->pure) {
+        RunPure(program->pure_ops.data(), user_data, flat_dst);
+    } else {
+        RunOps(program, user_data, flat_dst);
+    }
+}
+
+#if !defined(B4S_SRT_HOST_TEST) || defined(__aarch64__)
 // A guest load in the walker faulted: return 0 from it, like the x86 path's `xor reg, reg` patch.
 bool SrtWalkerFaultHandler(void* context, void* fault_address) {
     auto* uc = static_cast<ucontext_t*>(context);
     const auto pc = static_cast<uintptr_t>(uc->uc_mcontext.pc);
-    if (pc == reinterpret_cast<uintptr_t>(b4s_srt_copy32_insn)) { // B4S: the run loop loads into w3
+    if (pc == reinterpret_cast<uintptr_t>(b4s_srt_copy32_insn) || // B4S: the run loops load into w3/x3
+        pc == reinterpret_cast<uintptr_t>(b4s_srt_pure_copy64_insn) ||
+        pc == reinterpret_cast<uintptr_t>(b4s_srt_pure_copy32_insn)) {
         uc->uc_mcontext.regs[3] = 0;
+        uc->uc_mcontext.pc = pc + 4;
+        return true;
+    }
+    if (pc == reinterpret_cast<uintptr_t>(b4s_srt_pure_load64_insn)) { // B4S: the pure walker's table, x4
+        uc->uc_mcontext.regs[4] = 0;
         uc->uc_mcontext.pc = pc + 4;
         return true;
     }
@@ -389,9 +650,9 @@ bool SrtWalkerFaultHandler(void* context, void* fault_address) {
     uc->uc_mcontext.pc = pc + 4;
     return true;
 }
+#endif
 
-} // namespace
-
+#ifndef B4S_SRT_HOST_TEST
 void RegisterSrtWalkerFaultHandler() {
     static bool registered = false;
     if (!registered) {

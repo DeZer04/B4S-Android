@@ -207,6 +207,112 @@ final class Ui {
         return bar;
     }
 
+    /** B4S, 2026-12-07: the same with `right` (small, dim) at its end, as the sibling port's in-game menu (PauseMenu). */
+    static LinearLayout titleBar(Context c, String title, String right) {
+        final LinearLayout bar = titleBar(c, title);
+        if (right != null) bar.addView(text(c, right, 11, MUTED));
+        return bar;
+    }
+
+    /**
+     * B4S, 2026-12-07: touchBox with a ring in the accent while it has the focus: a gamepad's D-pad moves the focus
+     * through the in-game menu (PauseMenu), and the ring shows where it is.
+     */
+    static Drawable focusBox(Context c, int fill, int border, float radiusDp) {
+        final GradientDrawable ring = box(c, fill, 0, radiusDp);
+        ring.setStroke(dp(c, 2), fill == ACCENT ? Color.WHITE : ACCENT_PRESSED); // white around an accent button
+        final android.graphics.drawable.StateListDrawable states = new android.graphics.drawable.StateListDrawable();
+        states.addState(new int[] {android.R.attr.state_focused}, ring);
+        states.addState(new int[0], box(c, fill, border, radiusDp));
+        return new RippleDrawable(ColorStateList.valueOf(Color.argb(70, 255, 99, 105)), states, box(c, Color.WHITE, 0, radiusDp));
+    }
+
+    /** B4S, 2026-12-07: a pill button (the sibling port's chip): the primary one filled in the accent, the others raised. */
+    static TextView chip(Context c, String label, boolean primary, View.OnClickListener onClick) {
+        final TextView chip = text(c, label, 13, primary ? Color.WHITE : TEXT);
+        chip.setGravity(Gravity.CENTER);
+        chip.setSingleLine(true);
+        chip.setTypeface(MEDIUM);
+        chip.setPadding(dp(c, 14), dp(c, 6), dp(c, 14), dp(c, 6));
+        chip.setMinWidth(dp(c, 36));
+        chip.setMinHeight(dp(c, 32));
+        chip.setBackground(focusBox(c, primary ? ACCENT : RAISED, primary ? 0 : BORDER, RADIUS_PILL));
+        chip.setOnClickListener(onClick);
+        return chip;
+    }
+
+    /** B4S, 2026-12-07: a window over the game (the in-game menu, its sheets) without the status and navigation bars. */
+    static void hideBars(android.view.Window w) {
+        if (w == null) return;
+        w.setDecorFitsSystemWindows(false);
+        final android.view.WindowInsetsController controller = w.getInsetsController();
+        if (controller == null) return;
+        // The behaviour before hide(), as the game's own window (GameActivity.hideSystemBars).
+        controller.setSystemBarsBehavior(android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+        controller.hide(android.view.WindowInsets.Type.statusBars() | android.view.WindowInsets.Type.navigationBars());
+    }
+
+    /**
+     * B4S, 2026-12-08: a slider from `min` to `max` in steps of `step` (the touch controls' opacity and size), with a round
+     * − and + beside it for exact steps without a steady finger (as the sibling port's layout editor). `live` gets every
+     * value while it moves (the controls follow it); `done` the value it was let go at, a − / + tap or a D-pad step (a
+     * gamepad in the in-game menu moves a focused slider with left and right): the one to save.
+     */
+    static LinearLayout slider(Context c, int min, int max, int step, int value, java.util.function.IntConsumer live,
+                               java.util.function.IntConsumer done) {
+        final android.widget.SeekBar bar = new android.widget.SeekBar(c);
+        bar.setMax((max - min) / step);
+        bar.setProgress(Math.max(0, Math.min(bar.getMax(), (value - min) / step)));
+        bar.setKeyProgressIncrement(1);
+        bar.setProgressTintList(ColorStateList.valueOf(ACCENT));
+        bar.setThumbTintList(ColorStateList.valueOf(Color.WHITE));
+        bar.setProgressBackgroundTintList(ColorStateList.valueOf(BORDER_STRONG));
+        final boolean[] dragging = {false};
+        bar.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(android.widget.SeekBar b, int progress, boolean fromUser) {
+                if (!fromUser) return;
+                live.accept(min + progress * step);
+                if (!dragging[0]) done.accept(min + progress * step); // a D-pad step
+            }
+
+            @Override
+            public void onStartTrackingTouch(android.widget.SeekBar b) {
+                dragging[0] = true;
+            }
+
+            @Override
+            public void onStopTrackingTouch(android.widget.SeekBar b) {
+                dragging[0] = false;
+                done.accept(min + b.getProgress() * step);
+            }
+        });
+        final LinearLayout row = new LinearLayout(c);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.addView(stepButton(c, "−", bar, -1, min, step, live, done), new LinearLayout.LayoutParams(dp(c, 32), dp(c, 32)));
+        row.addView(bar, new LinearLayout.LayoutParams(0, dp(c, 36), 1f));
+        row.addView(stepButton(c, "+", bar, 1, min, step, live, done), new LinearLayout.LayoutParams(dp(c, 32), dp(c, 32)));
+        return row;
+    }
+
+    private static TextView stepButton(Context c, String sign, android.widget.SeekBar bar, int direction, int min, int step,
+                                       java.util.function.IntConsumer live, java.util.function.IntConsumer done) {
+        final TextView b = text(c, sign, 16, TEXT);
+        b.setGravity(Gravity.CENTER);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setBackground(focusBox(c, RAISED, BORDER_STRONG, RADIUS_PILL));
+        b.setFocusable(true);
+        b.setContentDescription(sign);
+        b.setOnClickListener(v -> {
+            final int next = Math.max(0, Math.min(bar.getMax(), bar.getProgress() + direction));
+            if (next == bar.getProgress()) return;
+            bar.setProgress(next);
+            live.accept(min + next * step);
+            done.accept(min + next * step);
+        });
+        return b;
+    }
+
     static LinearLayout.LayoutParams matchWidth(int topMarginPx) {
         final LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT);

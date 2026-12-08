@@ -8,9 +8,9 @@
  *    and the renderer print their log there; LOG_* lines also go to logcat), changes to
  *    B4S_WORKDIR (basara.ini and the other relative paths), and runs the loader (b4s/loader.c)
  *    with the arguments GameActivity.getArguments() gave.
- *  - JNI: the on-screen controls (GameActivity.nativeSetTouchState) and the surface hook
- *    (SDLSurface.b4sNativeSurface), which hands the renderer each new ANativeWindow so it can
- *    make its swapchain again after a pause (gpu/shim/window.cpp). */
+ *  - JNI: the on-screen controls (GameActivity.nativeSetTouchState), the in-game menu (B4S, 2026-12-07: its
+ *    pause and switches, below) and the surface hook (SDLSurface.b4sNativeSurface), which hands the renderer
+ *    each new ANativeWindow so it can make its swapchain again after a pause (gpu/shim/window.cpp). */
 #include <android/log.h>
 #include <android/native_window_jni.h>
 #include <errno.h>
@@ -73,6 +73,91 @@ JNIEXPORT void JNICALL Java_io_github_dezer04_b4s_GameActivity_nativeSetTouchSta
     (void)env;
     (void)cls;
     runtime_pad_set_touch((uint32_t)buttons, lx, ly, rx, ry);
+}
+
+/* B4S, 2026-12-07: GameActivity's in-game menu (PauseMenu.java), in place of the ImGui one on Android. It opens from the
+ * on-screen "MENU" button, or when L3+R3 on a gamepad or Insert on a keyboard asked for it (gpu/shim/bbport_overlay.cpp;
+ * the activity polls nativeTakeMenuRequest). While it is open the game stands still at its flip (gpu/shim/window.cpp).
+ * Its switches act at once: the cheat caves' flag bytes (b4s/loader.c), the performance overlay (b4s/perf_android.c),
+ * a controller rescan; each change goes to the game's log as the ImGui menu's did. */
+void bbgpu_android_set_menu_pause(int paused);                 /* gpu/shim/window.cpp */
+int b4s_overlay_take_menu_request(void) __attribute__((weak));  /* gpu/shim/bbport_overlay.cpp */
+void b4s_overlay_request_pad_rescan(void) __attribute__((weak)); /* gpu/shim/bbport_overlay.cpp */
+unsigned char *b4s_cheat_flags(void) __attribute__((weak));     /* b4s/loader.c: NULL without patches-cheats.bin */
+void b4s_hud_set(int on) __attribute__((weak));                 /* b4s/perf_android.c */
+int b4s_hud_enabled(void) __attribute__((weak));
+
+#define MENU_CHEATS 3
+static const char *const menu_cheat_keys[MENU_CHEATS] = {"onehit", "basara", "drive"};
+
+/* A line in the game's log, written to its descriptor at once (the UI thread takes no stdio lock, as b4sNativeLog). */
+static void menu_log(const char *line) {
+    char buf[256];
+    int n = snprintf(buf, sizeof buf, "%s\n", line);
+    if (n <= 0) return;
+    if (n >= (int)sizeof buf) n = (int)sizeof buf - 1;
+    const ssize_t written = write(1, buf, (size_t)n);
+    (void)written;
+}
+
+JNIEXPORT jboolean JNICALL Java_io_github_dezer04_b4s_GameActivity_nativeTakeMenuRequest(JNIEnv *env, jclass cls) {
+    (void)env;
+    (void)cls;
+    return b4s_overlay_take_menu_request && b4s_overlay_take_menu_request() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL Java_io_github_dezer04_b4s_GameActivity_nativeSetMenuPause(JNIEnv *env, jclass cls,
+                                                                                  jboolean paused) {
+    (void)env;
+    (void)cls;
+    menu_log(paused ? "Menu: open (the game waits)" : "Menu: closed");
+    bbgpu_android_set_menu_pause(paused ? 1 : 0);
+}
+
+/* The cheats switched on as bits (1 onehit, 2 basara, 4 drive), or -1 when the cheat file is not in force. */
+JNIEXPORT jint JNICALL Java_io_github_dezer04_b4s_GameActivity_nativeCheats(JNIEnv *env, jclass cls) {
+    (void)env;
+    (void)cls;
+    unsigned char *flags = b4s_cheat_flags ? b4s_cheat_flags() : NULL;
+    if (!flags) return -1;
+    jint bits = 0;
+    for (int k = 0; k < MENU_CHEATS; ++k)
+        if (__atomic_load_n(&flags[k], __ATOMIC_RELAXED)) bits |= 1 << k;
+    return bits;
+}
+
+JNIEXPORT void JNICALL Java_io_github_dezer04_b4s_GameActivity_nativeSetCheat(JNIEnv *env, jclass cls, jint which,
+                                                                              jboolean on) {
+    (void)env;
+    (void)cls;
+    unsigned char *flags = b4s_cheat_flags ? b4s_cheat_flags() : NULL;
+    if (!flags || which < 0 || which >= MENU_CHEATS) return;
+    __atomic_store_n(&flags[which], (unsigned char)(on ? 1 : 0), __ATOMIC_RELAXED);
+    char line[96];
+    snprintf(line, sizeof line, "Menu: cheat %s = %d (live)", menu_cheat_keys[which], on ? 1 : 0);
+    menu_log(line);
+}
+
+JNIEXPORT jboolean JNICALL Java_io_github_dezer04_b4s_GameActivity_nativeHudOn(JNIEnv *env, jclass cls) {
+    (void)env;
+    (void)cls;
+    return b4s_hud_enabled && b4s_hud_enabled() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL Java_io_github_dezer04_b4s_GameActivity_nativeSetHud(JNIEnv *env, jclass cls, jboolean on) {
+    (void)env;
+    (void)cls;
+    if (!b4s_hud_set) return;
+    b4s_hud_set(on ? 1 : 0);
+    menu_log(on ? "Menu: performance overlay = 1 (live)" : "Menu: performance overlay = 0 (live)");
+}
+
+JNIEXPORT void JNICALL Java_io_github_dezer04_b4s_GameActivity_nativeRescanPads(JNIEnv *env, jclass cls) {
+    (void)env;
+    (void)cls;
+    if (!b4s_overlay_request_pad_rescan) return;
+    b4s_overlay_request_pad_rescan();
+    menu_log("Menu: rescan controllers (at the game's next input sample)");
 }
 
 /* B4S, 2026-12-02 (0.1.2): a line in the game's log from Java (GameActivity's lifecycle, SDLSurface's callbacks,

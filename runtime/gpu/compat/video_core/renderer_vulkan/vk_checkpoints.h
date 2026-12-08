@@ -24,12 +24,17 @@ class Instance;
 namespace Vulkan::Checkpoints {
 
 namespace Stats {
+// B4S, 2026-12-07: a plain byte once read (every draw), no function-local static's guard (a load-acquire).
+inline std::atomic<signed char> enabled_state{-1};
 inline bool Enabled() {
-    static const bool enabled = [] {
-        const char* env = std::getenv("B4S_GPU_STATS");
-        return env && env[0] == '1';
-    }();
-    return enabled;
+    const signed char state = enabled_state.load(std::memory_order_relaxed);
+    if (state >= 0) [[likely]] {
+        return state != 0;
+    }
+    const char* env = std::getenv("B4S_GPU_STATS");
+    const bool on = env && env[0] == '1';
+    enabled_state.store(on ? 1 : 0, std::memory_order_relaxed);
+    return on;
 }
 inline std::atomic<u64> draws{0};
 inline std::atomic<u64> dispatches{0};

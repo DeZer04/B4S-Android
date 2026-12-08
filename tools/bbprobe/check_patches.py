@@ -13,7 +13,8 @@ docs/research/graphics-presets.md):
     safe when every function it touches gets the same bytes as in a file the module was lifted with.
     A function whose patched bytes branch into patch code outside it (a code cave, as the font canary's jump
     from 0xc32cf2 to 0x1063e20) runs under FEX whatever its hash: the bridge's rule, mirrored here
-    (docs/research/crash-evm014.md).
+    (docs/research/crash-evm014.md). Such a function still needs a variant when the module calls its lift directly
+    (B4S, 2026-12-07, agent CHEAT, docs/research/cheats.md): those B/BL skip the bridge, so the check fails then.
     For a function without variants the failure line also counts the module's direct B/BL to its lift: the bridge
     runs such a function under FEX (with the patch) from its entry and from b4s_recomp_call, so with none every
     call takes the patch (docs/research/menu-resolution.md); the check still fails until the module has a variant.
@@ -280,6 +281,16 @@ def main():
                 line += f', {len(fex)} under FEX ({", ".join(hex(f) for f in fex)})'
             for f, (site, target) in sorted(caves.items()):
                 line += f'; {f:#x} jumps into patch code outside it ({site:#x} -> {target:#x}): FEX'
+            # B4S, 2026-12-07 (agent CHEAT): the bridge sends such a function to FEX from its entry and from
+            # b4s_recomp_call only. Without variants the lifter leaves the module's direct B/BL to its unpatched
+            # lift (AddLife: 47 of them in all6c-sr), so those callers would skip the patch: a failure, as for bypass.
+            unrouted = [f for f in caves if f not in tables[1]]
+            if unrouted:
+                direct = direct_branches(a.module, set(unrouted))
+                for f in sorted(unrouted):
+                    if direct[f]:
+                        problems.append(f'{f:#x} jumps into patch code but has no variant: {len(direct[f])} direct B/BL '
+                                        f'to its unpatched lift in the module (at {", ".join(hex(x) for x in direct[f][:4])})')
             if bypass:
                 direct = direct_branches(a.module, set(bypass))
                 problems.append(f'module functions without a variant: {", ".join(hex(f) for f in bypass)} ('

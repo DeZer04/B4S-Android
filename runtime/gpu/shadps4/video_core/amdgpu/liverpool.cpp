@@ -47,6 +47,25 @@ extern "C" int runtime_memory_vma_info(uintptr_t address, int* prot, int* type, 
 
 namespace AmdGpu {
 
+#ifdef B4S_ANDROID
+namespace {
+// B4S, 2026-12-08: where the GPU command thread is, for the stall snapshot (Liverpool::B4sStallReport): the packet
+// it is at (its address and header word: two relaxed stores a packet), the queue and since when it decodes the
+// submission it is in (a store per submission). Its waits say what they wait on (B4sWaitScope).
+std::atomic<const u32*> g_b4s_packet{nullptr};
+std::atomic<u32> g_b4s_header{0};
+std::atomic<s32> g_b4s_queue{-1};
+std::atomic<s64> g_b4s_decode_since{0};
+std::atomic<u64> g_b4s_decode_starts{0};
+s64 B4sNowNs() {
+    return std::chrono::steady_clock::now().time_since_epoch().count();
+}
+} // namespace
+#define B4S_WAIT_SCOPE(...) B4sWaitScope b4s_wait_scope{__VA_ARGS__}
+#else
+#define B4S_WAIT_SCOPE(...) (void)0
+#endif
+
 
 static const char* dcb_task_name{"DCB_TASK"};
 static const char* ccb_task_name{"CCB_TASK"};
@@ -191,6 +210,7 @@ void Liverpool::Process(std::stop_token stoken) {
                 }
             }
             std::unique_lock lk{submit_mutex};
+            B4S_WAIT_SCOPE("idle: no submission, command or frame end to handle");
             Common::CondvarWait(submit_cv, lk, stoken,
                                 [this] { return num_commands || num_submits || submit_done; });
             BbStats::gpu_idle_ns.fetch_add(
@@ -225,10 +245,18 @@ void Liverpool::Process(std::stop_token stoken) {
             if (task.address() != last_decoded) {
                 last_decoded = task.address();
                 BbTimeline::Note(BbTimeline::DecodeBegin, curr_qid, decoded_total);
+#ifdef B4S_ANDROID
+                g_b4s_queue.store(curr_qid, std::memory_order_relaxed); // B4S, 2026-12-08: the stall snapshot
+                g_b4s_decode_since.store(B4sNowNs(), std::memory_order_relaxed);
+                g_b4s_decode_starts.fetch_add(1, std::memory_order_relaxed);
+#endif
             }
             task.resume();
 
             if (task.done()) {
+#ifdef B4S_ANDROID
+                g_b4s_decode_since.store(0, std::memory_order_relaxed);
+#endif
                 task.destroy();
                 BbTimeline::Note(BbTimeline::DecodeEnd, curr_qid, decoded_total + 1);
 
@@ -633,6 +661,7 @@ void SignalFlip(Vulkan::Rasterizer& rasterizer, const u8*) {
         BbFrameMemory::Refresh();
     }
     rasterizer.WaitDeferredSignals();
+    rasterizer.GetPipelineCache().NoteFlip(); // B4S, 2026-12-08: the frame's draws, for the save's light-frame test
     rasterizer.GetPipelineCache().MaybeSavePipelineCache();
     Platform::IrqC::Instance()->Signal(Platform::InterruptId::GfxFlip);
 }
@@ -1249,6 +1278,8 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
         if ((++b4s_packets & 63) == 0) {
             b4s_gpu_progress();
         }
+        g_b4s_packet.store(dcb.data(), std::memory_order_relaxed); // B4S, 2026-12-08: the stall snapshot
+        g_b4s_header.store(dcb.front(), std::memory_order_relaxed);
 #endif
 
         const auto* header = reinterpret_cast<const PM4Header*>(dcb.data());
@@ -1912,6 +1943,8 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                     if (rasterizer) {
                         rasterizer->DrainDrawPipe(static_cast<u32>(opcode));
                     }
+                    B4S_WAIT_SCOPE("WAIT_REG_MEM on a display buffer's label (its flip shown)",
+                                   reinterpret_cast<uint64_t>(wait_addr), wait_reg_mem->ref);
                     vo_port->WaitVoLabel([&] { return wait_reg_mem->Test(regs.reg_array); });
                     break;
                 }
@@ -1926,6 +1959,8 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                 }
                 // Else the value may come from a fence that thread has yet to write: let it
                 // catch up before yielding to other queues.
+                B4S_WAIT_SCOPE("WAIT_REG_MEM (address, reference value), spinning", wait_reg_mem->Address<u64>(),
+                               wait_reg_mem->ref);
                 while (!wait_reg_mem->Test(regs.reg_array)) {
                     if (rasterizer && !rasterizer->DrawPipeIdle()) {
                         rasterizer->DrainDrawPipe(static_cast<u32>(opcode));
@@ -2070,6 +2105,8 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
         if ((++b4s_packets & 63) == 0) {
             b4s_gpu_progress();
         }
+        g_b4s_packet.store(acb.data(), std::memory_order_relaxed); // B4S, 2026-12-08: the stall snapshot
+        g_b4s_header.store(acb.front(), std::memory_order_relaxed);
 #endif
         if (rasterizer) {
             rasterizer->DrainDrawPipe(Vulkan::DrawPipe::ReasonCompute); // engine: compute work uses the caches
@@ -2305,6 +2342,8 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
         case PM4ItOpcode::WaitRegMem: {
             const auto* wait_reg_mem = reinterpret_cast<const PM4CmdWaitRegMem*>(header);
             ASSERT(wait_reg_mem->engine.Value() == PM4CmdWaitRegMem::Engine::Me);
+            B4S_WAIT_SCOPE("compute WAIT_REG_MEM (address, reference value), spinning",
+                           wait_reg_mem->Address<u64>(), wait_reg_mem->ref);
             while (!wait_reg_mem->Test(regs.reg_array)) {
                 // BB_HONEST_LABELS: the value may come from a fence waiting for work not
                 // submitted yet; this thread would spin on it forever.
@@ -2652,5 +2691,69 @@ void Liverpool::CheckSubmittedCopy(const SubmittedCopy& copy, u64 seq) {
     }
     std::printf("\n");
 }
+
+#ifdef B4S_ANDROID
+// B4S, 2026-12-08 (docs/research/gpu-stall-transition-2026-12-08.md): the GPU command thread for the stall snapshot.
+// Idle with nothing queued while the game waits for a label: the label's EOP never reached this thread (the game
+// did not submit it, or it went elsewhere). At a packet: what it waits on there is in the thread table (its wait
+// and stack). Only try_lock: a lock this thread holds forever must not stop the snapshot.
+void Liverpool::B4sStallReport() {
+    const s64 now = B4sNowNs();
+    const s64 since = g_b4s_decode_since.load(std::memory_order_relaxed);
+    const u32* packet = g_b4s_packet.load(std::memory_order_relaxed);
+    const u32 header = g_b4s_header.load(std::memory_order_relaxed);
+    std::string queues;
+    for (u32 q = 0; q < num_mapped_queues && q < NumTotalQueues; ++q) {
+        std::unique_lock lock{mapped_queues[q].m_access, std::try_to_lock};
+        char item[48];
+        if (lock.owns_lock()) {
+            std::snprintf(item, sizeof(item), " %u:%zu", q, mapped_queues[q].submits.size());
+        } else {
+            std::snprintf(item, sizeof(item), " %u:locked", q);
+        }
+        queues += item;
+    }
+    b4s_stall_printf("GPU command thread (tid %u): %s; submissions queued %u (per queue%s), commands from other "
+                     "threads %u, frame end pending %d, work retired %d; %llu submissions begun decoding so far",
+                     gpu_tid,
+                     since ? "decoding a submission" : "between submissions (idle, or nothing left to decode)",
+                     num_submits.load(), queues.c_str(), num_commands.load(), int(submit_done.load()),
+                     int(work_retired.load()),
+                     (unsigned long long)g_b4s_decode_starts.load(std::memory_order_relaxed));
+    if (since) {
+        b4s_stall_printf("GPU command thread: in queue %d's submission for %.1f ms", g_b4s_queue.load(),
+                         double(now - since) / 1e6);
+    }
+    std::unique_lock lock{submit_mutex, std::try_to_lock};
+    if (lock.owns_lock()) {
+        b4s_stall_printf("GPU command thread: submissions decoded %llu of %llu (graphics %llu of %llu), frame ends "
+                         "waiting for their submissions %zu",
+                         (unsigned long long)decoded_total, (unsigned long long)submissions_total,
+                         (unsigned long long)gfx_decoded, (unsigned long long)gfx_submitted, frame_ends.size());
+        lock.unlock();
+    } else {
+        b4s_stall_printf("GPU command thread: its submission lock is held (by it, or by a thread submitting)");
+    }
+    const u32 opcode = (header >> 8) & 0xff;
+    const std::string name{(header >> 30) == 3 ? magic_enum::enum_name(static_cast<PM4ItOpcode>(opcode)) : "-"};
+    b4s_stall_printf("GPU command thread: last packet header %08x (type %u, %s 0x%x, %u dwords) at %p, nested "
+                     "buffer depth %d; EOP labels decoded %llu, written %llu",
+                     header, header >> 30, name.empty() ? "opcode" : name.c_str(),
+                     opcode, ((header >> 16) & 0x3fff) + 2, static_cast<const void*>(packet), g_dcb_depth,
+                     (unsigned long long)BbStats::eop_decoded.load(), (unsigned long long)BbStats::eop_written.load());
+    if (vo_port) {
+        std::string labels;
+        for (std::size_t i = 0; i < vo_port->buffer_labels.size(); ++i) {
+            if (vo_port->buffer_labels[i]) {
+                char item[40];
+                std::snprintf(item, sizeof(item), " %zu:%llx", i, (unsigned long long)vo_port->buffer_labels[i]);
+                labels += item;
+            }
+        }
+        b4s_stall_printf("display buffer labels not 0 (buffer:value; a WAIT_REG_MEM on one waits for its flip to be "
+                         "shown):%s", labels.empty() ? " none" : labels.c_str());
+    }
+}
+#endif
 
 } // namespace AmdGpu

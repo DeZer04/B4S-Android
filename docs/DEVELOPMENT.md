@@ -1,7 +1,8 @@
 # Development guide
 
 How to build B4S-Android, prepare the game from your own copy, test on a phone and contribute.
-Updated 2026-12-06 (branch `static-recomp`, the default branch).
+Updated 2026-12-07 for 0.1.4 (branch `static-recomp`, the default branch). What changed per release:
+[CHANGELOG.md](../CHANGELOG.md); how a release is cut: [release/CHECKLIST.md](release/CHECKLIST.md).
 
 B4S-Android runs Sengoku Basara 4 Sumeragi (PS4, Japan, CUSA01159, update 01.02) on Android arm64. The
 repository holds no game data: every developer and player uses a dump of their own copy.
@@ -86,8 +87,9 @@ have paths near the 260-character limit.
 ```
 git clone https://github.com/PotatoRecomp/B4S-Android.git
 cd B4S-Android
-bash tools/deps/fetch_deps.sh            # FEX + patches, deps, ext, the bundled Turnip
+bash tools/deps/fetch_deps.sh            # FEX + patches, deps, ext, the bundled Turnip, libdeflate
 bash tools/deps/fetch_deps.sh recomp     # librecomp.so from the release recomp-all6c (gh auth login first)
+bash tools/deps/fetch_deps.sh framegen   # optional: Bloodframe sources for tools/framegen/build_bloodframe.sh
 ```
 
 `fetch_deps.sh` fetches the exact versions the owner builds with and checks every download's SHA-256. Run it
@@ -100,12 +102,15 @@ again any time: parts already present at the right version are left alone.
 | `third_party/deps/VulkanMemoryAllocator` | | `v3.5.0` (`0f1a757`) | GPUOpen | MIT |
 | `third_party/deps/robin-map` | | `v1.4.1` (`bd14e68`) | Tessil | MIT |
 | `third_party/deps/boost` | headers only (`boost/`, `LICENSE_1_0.txt`) | 1.88.0 release tarball | archives.boost.io | BSL-1.0 |
+| `third_party/deps/snapdragon-gsr` | Snapdragon GSR 1's fragment shader and LICENSE only (`B4S_UPSCALE=gsr`) | `d926f07` | github.com/SnapdragonStudios | BSD-3-Clause |
+| `third_party/deps/libdeflate` | the `.pkg` reader's inflate (`fetch_deps.sh deflate`, in the default set; without it the reader uses zlib) | `v1.25` (`c8c56a2`) | github.com/ebiggers | MIT |
 | `third_party/ext/Basara-4-Sumeragi-Native-PC` | krixsan's PC port: LibAtrac9 for the build, `launcher/basara4_patches.py` and `scripts/link_modules.py` for `tools/bbprobe` | `9fa72fd` | github.com/krixsan | GPL-2.0-or-later (LibAtrac9 MIT) |
 | `third_party/ext/SDL` | SDL3 | 3.4.4 release tarball | libsdl-org | zlib |
 | `third_party/ext/libadrenotools` | with `lib/linkernsbypass` | `8fae8ce` | github.com/bylaws | BSD-2-Clause |
 | `third_party/drivers/vauzi-710-v4.6` | Turnip for Adreno 710/720/722, bundled in the APK | release 4.6, `Turnip-710-720-722-v4.6.zip` | github.com/Vauzi-17/710 | Mesa: MIT |
 | `third_party/drivers/k11mch1-turnip-v26-r8` | optional (`fetch_deps.sh k11`): the adb tests' fallback driver | v26.0.0 R8 | github.com/K11MCH1/AdrenoToolsDrivers | Mesa: MIT |
-| `build/librecomp/librecomp.so` | optional (`fetch_deps.sh recomp`): the recompiled game code | all6c, SHA-256 `0a2bf574…64cd` | this repository's release `recomp-all6c` | derived from the game; distributed with the APK by the owner's decision |
+| `third_party/ext/bloodframe` | optional (`fetch_deps.sh framegen`): Bloodframe with dxbc, pe-parse, volk, sources for `libbloodframe.so` | `c290275` | github.com/ducvd89 | MIT (dxbc zlib) |
+| `build/librecomp/librecomp.so` | optional (`fetch_deps.sh recomp`): the recompiled game code | all6c, SHA-256 `0a2bf574…64cd` | this repository's release `recomp-all6c` | derived from the game; distributed with the APK by the owner's decision. The APKs since Super Ringan bundle the newer all6c-sr (71 variants, md5 `676542ab…`), which is not a release asset yet |
 
 On the owner's PC the build takes the PC port, SDL and libadrenotools from sibling folders
 (`F:\basara_work\Basara-4-Sumeragi-Native-PC`, `F:\basara_work\U3Wii-Android\third_party\...`; the CMake defaults
@@ -120,7 +125,7 @@ also carries a Wii remote change in `SDL_hidapi_wii.c` from U3Wii-Android; B4S d
    `bash tools/fex/build_fexcore.sh` → `build/fex-android` (`NDK=`, `CMAKE=`, `NINJA=` to override).
 2. libmain.so and the APK, from PowerShell:
    ```
-   powershell -File tools\app\build_apk.ps1 -Mode all -Version 0.1.3-dev19 -Code 19 [-Online]
+   powershell -File tools\app\build_apk.ps1 -Mode all -Version 0.1.4 -Code 62 [-Online]
    ```
    - Modes: `configure`, `build` (libmain.so in `build\app-android`), `stage` (stripped libraries, the Turnip
      driver and `librecomp.so` into `build\app-native`), `apk` (Gradle), `all`.
@@ -144,7 +149,7 @@ This builds FEXCore and libmain.so into `$WS/build` and writes the stripped libr
 1. Copy them into `build/app-native/jniLibs/arm64-v8a/`, with `librecomp.so`, and the Turnip driver
    (`third_party/drivers/vauzi-710-v4.6/libvulkan_freedreno.so`) into `build/app-native/assets/gpu_driver/`.
 2. On Windows: `build_apk.ps1 -Mode apk ...` (packages whatever is in `build\app-native`). On Linux: Gradle 9.1
-   from the repository root, `gradle assembleRelease -Pb4sVersionCode=19 -Pb4sVersionName=0.1.3-dev19`, with
+   from the repository root, `gradle assembleRelease -Pb4sVersionCode=62 -Pb4sVersionName=0.1.4`, with
    `sdk.dir` in `local.properties`; the APK is in `app/build/outputs/apk/release/`.
 
 The owner's heavy builds run this script on a second PC over SSH: [tools/remote/README.md](../tools/remote/README.md).
@@ -186,8 +191,9 @@ What is in `/sdcard/B4S`:
 | `boot/content-nodlc.bin`, `boot/content-dlc.bin` | the add-on profile: bundled (no DLC), or written by the launcher from the DLC packages |
 | `boot/patches-*.bin` | bundled: our replacement bytes for the eboot (render resolution, shadow map size, effects, fixes), made by `tools/bbprobe/make_patches.py <game dir> <out> --pc-repo third_party/ext/Basara-4-Sumeragi-Native-PC ...` and checked with `tools/bbprobe/check_patches.py`; the launcher's graphics preset picks one (Kustom: its resolution setting), [graphics-presets.md](research/graphics-presets.md) |
 | `dlc/<content id>/` | add-ons unpacked from DLC packages |
-| `user/` | saves |
-| `logs/game.log`, `logs/game-prev.log` | the last two runs' logs |
+| `user/` | saves: `user/savedata/1/CUSA01159/CUSA011590000` (README "Save data", [savedata-backup-import.md](research/savedata-backup-import.md)) |
+| `backup/` | the launcher's automatic save backups (`B4S-save-auto-*.zip`, the newest 10) |
+| `logs/game.log`, `logs/game-prev.log` | the last two runs' logs; `logs/savedata.log` has the launcher's save backups, imports and resets |
 | `driver/*.so` | optional: another Turnip build |
 | `env.txt` | optional: `KEY=VALUE` lines for the game's environment (section 7) |
 | `basara.ini` | optional: the PC port's settings file |
@@ -203,7 +209,7 @@ regularly. The APK needs arm64, Android 11 (API 30) or newer and a Vulkan 1.3 dr
 for Adreno 710/720/722.
 
 ```
-adb install --no-streaming -r build/apk/b4s-0.1.3-dev19-android-arm64.apk     # HyperOS refuses streamed installs
+adb install --no-streaming -r build/apk/b4s-0.1.4-android-arm64.apk     # HyperOS refuses streamed installs
 adb shell appops set --uid io.github.dezer04.b4s MANAGE_EXTERNAL_STORAGE allow  # or allow it in the launcher
 ```
 
@@ -285,11 +291,68 @@ Set them in `/sdcard/B4S/env.txt`. Defaults are as on `static-recomp` today. The
 The launcher sets some flags itself (log file, working folders, `BB_UPSCALER=none`, `BB_RCAS=0`, the GPU driver,
 frame caps from its settings): `GameActivity.prepareEnvironment`. env.txt overrides them all.
 
+### Flags added since 0.1.3-dev18 (in 0.1.4)
+
+Defaults are as in the code for 0.1.4. "Launcher" means the app sets the flag from a setting; env.txt still wins.
+"Under test" means off by default until phone runs decide. Research docs are in `docs/research/`.
+
+| Flag | Default | Values and effect | Doc |
+|---|---|---|---|
+| `B4S_LOW_LATENCY` | on (launcher "Mode latensi rendah", on) | at most one frame between the game's flip and the display (`BB_FRAMES_AHEAD` 1, minimum swapchain images); `0` off | [present-gsr2-pacing.md](research/present-gsr2-pacing.md) |
+| `B4S_DELTA_LIMIT` | 6 | the game's frame step clamp in frames: real speed down to 10 fps (5 in its 30 fps scenes); `2` keeps the game's value; at most 16 | [slow-motion.md](research/slow-motion.md) |
+| `B4S_PAD_BUFFERED` | 1 | a tap shorter than a game frame is held for one pad read; `0` counts misses only; `none` the old path | [input-path.md](research/input-path.md) |
+| `B4S_PAD_MIN_TAP_MS` | 20 | pad changes shorter than this are ignored | [input-path.md](research/input-path.md) |
+| `B4S_FRAG_SUBGROUP` | `auto` | `auto`: pixel shaders without subgroup operations when the GPU has none in fragment shaders (Adreno 618; own cache folder `-nfsg`); `off`, `on` force it | [adreno6xx-menu-hang.md](research/adreno6xx-menu-hang.md) |
+| `B4S_A6XX_SKIP_PS` | `none` | hex pixel-shader hashes whose draws are skipped on an Adreno 600-699; `force`: skip `bfb438c9` on any GPU (a test) | [adreno6xx-menu-hang.md](research/adreno6xx-menu-hang.md) |
+| `B4S_MAX_ANISO` | unset: the game's own (16x) (launcher: 4 on Ringan and Super Ringan) | `<n>`: anisotropic filtering capped at n on every sampler (1 = none) | [poco-runs-2026-12-07.md](research/poco-runs-2026-12-07.md) §8 |
+| `B4S_NO_SPARSE` | 0 | `1`: no sparse buffers, the dense-arena path of the Mali and Adreno 6xx, on any GPU (a test) | [memory-adaptive.md](research/memory-adaptive.md) |
+| `B4S_TEX_MEM` | `auto` (launcher "Kualitas tekstur", Otomatis) | `auto`: `low` when the driver stores BC textures decompressed (PanVK), else `full`; `low`; `full` | [mali-texture-memory.md](research/mali-texture-memory.md) |
+| `B4S_TEX_MEM_MIN`, `B4S_TEX_MEM_CAP` | 1024, 1024 | `low`: sampled BC textures of this side or more lose their top level(s), down to the cap | [mali-texture-memory.md](research/mali-texture-memory.md) |
+| `B4S_BC_TRANSCODE` | `auto` | sampled BC textures made in EAC/ETC2 and transcoded on the GPU at upload (BC4/BC5 -> EAC R11/RG11, BC1 -> ETC2 RGB8A1, BC2/BC3/BC7 -> ETC2 RGBA8). `auto`: every format where the driver stores BC decompressed or has none (PanVK, stock Mali), into EAC/ETC2 formats it keeps as blocks; `off`; `all`, `eac` (BC4/BC5), `etc2` (BC1/BC2/BC3/BC7) or a list (`bc1,bc5`) force it on any driver that samples EAC/ETC2 (the Adreno check) | [mali-bc-transcode-2026-12-08.md](research/mali-bc-transcode-2026-12-08.md) |
+| `B4S_BDA_TABLE` | unset: placeholders unless `BB_DIRECT_MEMORY_ACCESS` shaders need them | `full`: the whole BDA page table and fault buffer (Poco X6: +~520 MiB) | [memory-footprint.md](research/memory-footprint.md) |
+| `B4S_CORE_CLASS` | unset: by `cpu_capacity` when every CPU has one and they differ, else by clock | `freq`: the old clock rule (within 85 % of the fastest) | [thread-budget.md](research/thread-budget.md) §9 |
+| `B4S_NARROW_PLACE`, `B4S_NARROW_OTHER` | 1; `bb:Copy*,bb:DrawPrep*,bb:DrawScan,JobThread,AudioOutThread,renderingSub` | with 1-2 fast cores: the frame threads on them, the named helpers on the others; `B4S_NARROW_PLACE=0` or `B4S_NARROW_OTHER=none` off | [thread-budget.md](research/thread-budget.md) §9 |
+| `B4S_KEEP_MIDDLE` | 1 | with fewer than 3 fast cores and a middle cluster (Snapdragon 8 Gen 1): keep every core but the slowest cluster; `0`: the fast cores alone | [adpf.md](research/adpf.md), `runtime/b4s/thread_placement.c` |
+| `B4S_ADPF` | 1 | the ADPF hint session (degrades to nothing on API 30-32 or a refusal); `0` off | [adpf.md](research/adpf.md) |
+| `B4S_ADPF_THREADS`, `B4S_ADPF_HELPERS` | `shadPS4:GpuComm,bb:VkRecorder*,main,rendering`; `bb:DrawPrep*,bb:DrawScan` (API 35+) | thread names per session (`name*` = prefix); `none`: no session | [adpf.md](research/adpf.md) |
+| `B4S_ADPF_WORK`, `B4S_ADPF_LATE` | running + runnable; 60 | `cpu`: report running time only; the busy % above which a late frame reports its length (0 off) | [adpf.md](research/adpf.md) |
+| `B4S_GOV_COOL_S` | 30 | seconds of cool forecast before the thermal governor (`B4S_THERMAL_GOV`, launcher "Turunkan FPS saat HP panas", off) steps back up | [adpf.md](research/adpf.md) §5 |
+| `B4S_MEM_ADAPT` | 0 | `1`: the memory governor (idle textures, staging rings, spare residency chunk by memory level). **Under test** | [memory-adaptive.md](research/memory-adaptive.md) |
+| `B4S_MEM_ADAPT_*` | as in the doc's §4 | period, thresholds per level (`_AVAIL_MB`, `_FAULTS`, `_SWAP_MBS`, `_PSI`, `_VK_SHARE`) and actions (`_IDLE_S`, `_KEEP_MB`, `_FLOOR_MB`) | [memory-adaptive.md](research/memory-adaptive.md) §4 |
+| `B4S_MEM_PROFILE` | off | `low`: smaller stream ring, upload staging, kept staging, VMA blocks and residency where env.txt names none; `auto`: `low` with 8.5 GB or less. **Under test** | [memory-adaptive.md](research/memory-adaptive.md) §5 |
+| `B4S_STREAM_MB`, `B4S_STAGING_PREWARM_MB`, `B4S_RESIDENCY_MB` | 128, 128, 64 | the stream ring (32-128), the upload staging made at start, the residency chunk (8-64) | [memory-footprint.md](research/memory-footprint.md) |
+| `B4S_GC_IDLE_MB` | 0 | `<MiB>`: textures unused for `BB_GC_IDLE_SECONDS` are freed from that much device memory on | [memory-footprint.md](research/memory-footprint.md) |
+| `B4S_MEM_STATS` | follows `BB_FRAME_STATS` | "Memory pressure", "CPU contention", "Reclaim" and "Memory split" lines | [battle-stutter.md](research/battle-stutter.md) |
+| `B4S_CRIT_NICE`, `B4S_MEM_HEADROOM_MB` | unset, 0 | a nice value for the frame threads; reclaim forced during a load. Neither helped measurably | [battle-stutter.md](research/battle-stutter.md) |
+| `B4S_PM4_STREAM_REUSE` | 0 | `1`: a stream copy is reused by later direct draws of the same submission (dev23 logs: 14.9 → 12.2 µs a draw). **Under test** | [cpu-per-draw-plan.md](research/cpu-per-draw-plan.md) |
+| `B4S_STREAM_REUSE_SLOTS` | 256 | slots of the reuse memo, a power of two up to 8192 (larger tables hash better). **Under test** | [cpu-per-draw-plan.md](research/cpu-per-draw-plan.md) §3.1 |
+| `B4S_CRUMB_EVERY` | 1 | GPU breadcrumbs around groups of N draws (1-1024); a hang report then names N candidates. **Under test** | [cpu-per-draw-plan.md](research/cpu-per-draw-plan.md) §3.2 |
+| `B4S_CPU_STATS` | follows `BB_FRAME_STATS` | the "CPU per frame" line every 5 s (ms on a CPU and waiting per thread group, µs a draw, guest yields) | [cpu-per-draw-plan.md](research/cpu-per-draw-plan.md) §3.3 |
+| `B4S_PM4_PREP_EARLY` | 0 | `1`: the mesh path's draw preparation for PM4 buffers | [gpu-thread-cost.md](research/gpu-thread-cost.md) |
+| `B4S_THREAD_BUDGET` | 0 | `1`: roles by thread name, nice values, smaller pools on phones with 4 fast cores or fewer (`B4S_BUDGET_*` tune it) | [thread-budget.md](research/thread-budget.md) |
+| `B4S_AUDIO_LEAN` | 0 | `1`: lean audio mixing (bit-exact on the host test) | [thread-budget.md](research/thread-budget.md) |
+| `B4S_PKG_INFLATE` | libdeflate (when built in) | `zlib`: the old inflate | [pkg-fast-read.md](research/pkg-fast-read.md) |
+| `B4S_PKG_THREADS`, `B4S_PKG_THREADS_CORES`, `B4S_PKG_READAHEAD_KB` | 0, `little`, 0 | read-ahead into the RAM cache by a decode pool (0-4 threads; `little`, `big`, `any`) | [pkg-fast-read.md](research/pkg-fast-read.md) |
+| `B4S_PKG_RAM_CACHE_MB` | 4 | the package reader's RAM cache (1-1024) | [pkg-fast-read.md](research/pkg-fast-read.md) |
+| `B4S_PKG_DISK_CACHE`, `B4S_PKG_DISK_CACHE_MB` | unset (launcher "Cache data game", Mati) | a folder for decoded blocks and its size (2048 when only the folder is set) | [pkg-fast-read.md](research/pkg-fast-read.md) |
+| `B4S_PKG_STATS`, `B4S_PKG_TRACE` | follows `BB_FRAME_STATS`; 0 | "pkgfs stats" and "pkgfs load" lines; a read trace for replay | [pkg-fast-read.md](research/pkg-fast-read.md) |
+| `B4S_SPEED_SAMPLED` | 0 | `1`: the perf line also prints the old sampled game speed | [slow-motion.md](research/slow-motion.md) |
+| `B4S_FRAMEGEN` | 0 (launcher) | `1`: frame generation through `libbloodframe.so` and the player's own `Lossless.dll` (`B4S_FRAMEGEN_*` tune it) | [frame-generation.md](research/frame-generation.md) |
+| `B4S_UPSCALE` | unset: the blit (launcher "Penajam gambar" sets `gsr`) | `gsr`: Snapdragon GSR 1 instead of the presenter's blit | [present-gsr2-pacing.md](research/present-gsr2-pacing.md) |
+| `B4S_PACE_VSYNC` | 0 | `1`: the 30 fps cap on whole refresh periods, Choreographer phase | [present-gsr2-pacing.md](research/present-gsr2-pacing.md) |
+| `B4S_DISPLAY` | unset: the launcher's "Resolusi layar" (the game's size) | read by the app: `720`, `540`, `1080`, `screen`, `game` | [present-gsr2-pacing.md](research/present-gsr2-pacing.md) |
+| `B4S_NDRAW_PREP_LANES`, `B4S_NDRAW_PREP_CORES`, `B4S_NDRAW_SLOT_CACHE`, `B4S_NDRAW_PHASES` | `auto`, `little`, 1, 0 | with `B4S_NDRAW_NATIVE=mesh`: prep lanes per buffer, the cores of the helpers (`any`), stored slot pipelines, the per-step breakdown | [ndraw-native-design.md](research/ndraw-native-design.md) |
+| `BB_GPU_PROFILE` | unset | `2` (new): one timestamp per pass and a "by target set" block | [gpu-time.md](research/gpu-time.md) |
+| `BB_TU_TRACE`, `BB_TBR_DISCARD` | 0, 0 | Turnip's render-pass trace into game.log; depth/stencil stores learned dead over 60 frames become DONT_CARE | [gpu-time.md](research/gpu-time.md) |
+| `BB_TBR_UPLOAD_ONCE`, `BB_TBR_PREPASS` | 0, 0 | `1`: arena pages a draw uploaded are not uploaded again in the same decoder window (the per-frame vertex buffer once, not once per sprite draw); an upload needed inside an open pass goes in front of the pass's begin instead of ending it | [mali-lowend-2026-12-08.md](research/mali-lowend-2026-12-08.md) |
+| `B4S_PATCH_FILE` | unset: the launcher's patch file | a patch file path that replaces the launcher's (preset, shadow and cheat layers); `none`: no patches (e.g. `/sdcard/B4S/boot/patches-270p-shadow512-mobile-max-noshadow.bin`) | [mali-lowend-2026-12-08.md](research/mali-lowend-2026-12-08.md) |
+
 ## 9. The static recompiler
 
 Regenerating `librecomp.so` needs your own game binary (the v1.02 `eboot.bin`, or `boot-linked.bin` for the
 linked modules). The lifter's C output and the module are derived from the game: keep them in `build/recomp/` or
-outside the repository, never commit them. The bundled module is the release `recomp-all6c`.
+outside the repository, never commit them. The release asset is `recomp-all6c`. The APKs since Super Ringan bundle
+the newer module all6c-sr (71 variants, with the menu-size and 360p variants), which is not a release asset yet.
 
 | Tool | What |
 |---|---|
@@ -308,7 +371,12 @@ Plan, census and status: [static-recomp-plan.md](research/static-recomp-plan.md)
 | Document | What |
 |---|---|
 | [PLAN.md](../PLAN.md) | the port plan and its phases |
+| [CHANGELOG.md](../CHANGELOG.md), [release/CHECKLIST.md](release/CHECKLIST.md) | what changed per release; the steps to cut one |
 | [NOTICE.md](../NOTICE.md) | credits and licenses (bundled in the APK) |
+| [research/poco-runs-2026-12-07.md](research/poco-runs-2026-12-07.md) | every measured run behind the README's status table |
+| [research/performance-plan.md](research/performance-plan.md) | the performance-first plan: presets, GPU time, memory, CPU, heat, device coverage |
+| [research/savedata-backup-import.md](research/savedata-backup-import.md) | save data: where it is, backup, import formats, reset |
+| [research/memory-adaptive.md](research/memory-adaptive.md), [research/cpu-per-draw-plan.md](research/cpu-per-draw-plan.md), [research/adpf.md](research/adpf.md) | the memory governor and profile; CPU per draw; ADPF and the thermal governor |
 | [docs/phone-test-plan.md](phone-test-plan.md) | the phone test plan and checklists |
 | [research/static-recomp-progress.md](research/static-recomp-progress.md) | the current state, measurements and next steps (Indonesian) |
 | [research/ndraw-native-design.md](research/ndraw-native-design.md) | nDraw design, milestones, results (§19: stage 2 and the 2026-12-06 phone runs) |

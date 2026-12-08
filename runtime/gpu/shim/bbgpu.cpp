@@ -183,7 +183,9 @@ namespace {
 // with one entry ~40 % of ClampRangeSize went to runtime_memory_region (2026-12-02 profile). All
 // entries are of one generation; a new generation empties the cache (as before).
 using RegionCache = BbPm4::RegionWays<4>;
-thread_local RegionCache region_cache;
+// B4S, 2026-12-07 (B4S_TLS_SLOTS): the same cache per thread without the TLSDESC call of a thread_local
+// (ThreadSlots: the GPU command thread, the recording threads, the copy threads; a thread_local beyond them).
+constinit BbPm4::ThreadSlots<RegionCache, 16> region_cache;
 
 bool CachedMapped(VAddr address, u64 size) {
     u64 generation;
@@ -202,8 +204,8 @@ bool CachedMapped(VAddr address, u64 size) {
     if (generation & 1) {
         return false; // being changed
     }
-    auto& cache = region_cache;
-    static const u32 ways = BbPm4::RegionCache4() ? 4u : 1u;
+    auto& cache = region_cache.Get<RegionCache>();
+    const u32 ways = BbPm4::RegionCache4() ? 4u : 1u; // B4S, 2026-12-07: a plain byte, no static's guard
     if (cache.Contains(generation, address, size, ways)) {
         return true;
     }

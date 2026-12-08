@@ -36,6 +36,16 @@ public:
         return *pipeline;
     }
 
+    /// B4S, 2026-12-08: the driver's answer when it did not create the pipeline (no Handle), else eSuccess. A
+    /// pipeline asked for in the slot layout whose stages do not fit it has no Handle either, with eSuccess here.
+    vk::Result CreateResult() const noexcept {
+        return create_result;
+    }
+    /// B4S, 2026-12-08: its stages' programs, as "fs_0x...,vs_0x..." (for the log).
+    std::string DebugName() const {
+        return GetDebugString();
+    }
+
     vk::PipelineLayout GetLayout() const noexcept {
         return *pipeline_layout;
     }
@@ -101,6 +111,7 @@ protected:
     DescriptorHeap& desc_heap;
     const Shader::Profile& profile;
     vk::UniquePipeline pipeline;
+    vk::Result create_result = vk::Result::eSuccess; ///< B4S, 2026-12-08: CreateResult
     vk::UniquePipelineLayout pipeline_layout;
     vk::UniqueDescriptorSetLayout desc_layout;
     std::array<const Shader::Info*, Shader::MaxStageTypes> stages{};

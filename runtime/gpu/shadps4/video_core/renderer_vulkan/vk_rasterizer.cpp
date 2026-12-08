@@ -749,6 +749,12 @@ void Rasterizer::PrepareRenderState(const GraphicsPipeline* pipeline) {
 // (texture_cache/sampler.cpp): with bfb438c9 skipped the tester's next menu draw (ps d7a84cda) hung the same way, so
 // the cause is the 16x anisotropic sampler, not one shader. "force" applies bfb438c9 on any GPU (a test).
 static bool A6xxSkipDraw(const Instance& instance, const GraphicsPipeline* pipeline) {
+    // B4S, 2026-12-07: once the list is known to be empty (the default) a plain byte says so, not the list's guard
+    // (a load-acquire on every draw).
+    static constinit std::atomic<signed char> none{-1};
+    if (none.load(std::memory_order_relaxed) == 1) [[likely]] {
+        return false;
+    }
     static const std::vector<u64> list = [&instance] {
         std::vector<u64> hashes;
         const char* env = std::getenv("B4S_A6XX_SKIP_PS");
@@ -789,6 +795,7 @@ static bool A6xxSkipDraw(const Instance& instance, const GraphicsPipeline* pipel
         return hashes;
     }();
     if (list.empty()) {
+        none.store(1, std::memory_order_relaxed);
         return false;
     }
     const auto* ps = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
@@ -802,15 +809,37 @@ static bool A6xxSkipDraw(const Instance& instance, const GraphicsPipeline* pipel
     return true;
 }
 
+// B4S, 2026-12-07 (B4S_TLS_SLOTS): the pipeline bound last per recording thread, one state per bind site as before
+// (BindGraphicsPipeline, the direct and the indirect draw closures), kept in ThreadSlots: each thread_local of a
+// site cost a TLSDESC call per draw. Raw handles: vulkan-hpp's handle constructors are not constexpr, and the
+// slots are constant-initialized.
+struct BoundPipeline {
+    VkPipeline pipe = VK_NULL_HANDLE;
+    VkCommandBuffer cmdbuf = VK_NULL_HANDLE;
+    u64 epoch = 0;
+
+    /// Whether `handle` is the pipeline bound last in `buffer` (and, with BB_REC_DEDUP, in `at`'s epoch);
+    /// if not, it is from now on.
+    bool Same(vk::CommandBuffer buffer, vk::Pipeline handle, u64 at = 0) {
+        const auto raw_buffer = static_cast<VkCommandBuffer>(buffer);
+        const auto raw_pipe = static_cast<VkPipeline>(handle);
+        if (cmdbuf == raw_buffer && pipe == raw_pipe && epoch == at) {
+            return true;
+        }
+        *this = {raw_pipe, raw_buffer, at};
+        return false;
+    }
+};
+template <int Site>
+static BoundPipeline& BoundPipelineOf() {
+    struct Tag;
+    static constinit BbPm4::ThreadSlots<BoundPipeline, 8> bound;
+    return bound.Get<Tag>();
+}
+
 static void BindGraphicsPipeline(vk::CommandBuffer cmdbuf, vk::Pipeline handle, u64 epoch) {
-    static thread_local vk::Pipeline bound_pipe = VK_NULL_HANDLE;
-    static thread_local vk::CommandBuffer bound_cmdbuf = VK_NULL_HANDLE;
-    static thread_local u64 bound_epoch = 0;
-    if (bound_cmdbuf != cmdbuf || bound_pipe != handle || bound_epoch != epoch) {
+    if (!BoundPipelineOf<0>().Same(cmdbuf, handle, epoch)) {
         cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, handle);
-        bound_pipe = handle;
-        bound_cmdbuf = cmdbuf;
-        bound_epoch = epoch;
     }
 }
 
@@ -1015,7 +1044,7 @@ void Rasterizer::NoteCommandWriteInOrder(VAddr addr, const void* data, u64 size)
         VAddr addr;
         u64 size;
     };
-    thread_local std::vector<u8> payload;
+    auto& payload = in_order_payload; // B4S, 2026-12-07: stage A only (checked above)
     payload.resize(sizeof(Header) + size);
     const Header header{addr, size};
     std::memcpy(payload.data(), &header, sizeof(header));
@@ -2013,6 +2042,12 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
         last_pass_images = images;
     }
     MarkPass(pipeline, state);
+    // B4S, 2026-12-08 (BB_TBR_PREPASS): a new pass gets a front, where uploads its later draws need
+    // still go before its begin (BufferCache::PrePassUpload), keyed on the decoder window it begins in.
+    if (tbr_prepass && scheduler.WillBeginRendering(state)) {
+        const auto [window, epoch] = buffer_cache.UploadWindow();
+        scheduler.ArmPrePass(window, epoch);
+    }
     scheduler.BeginRendering(state);
 
     const auto& vs_info = pipeline->GetStage(Shader::SwStage::Vertex);
@@ -2037,19 +2072,13 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     };
     const u32 checkpoint = Checkpoints::Note("draw vs/ps/indices", vs_info.pgm_hash,
                                              ps_info ? ps_info->pgm_hash : 0, num_indices);
-    const u64 bind_epoch = Rec::Dedup() ? scheduler.GetDynamicState().Epoch() + 1 : 0;
+    // B4S, 2026-12-08: the pipeline bind is keyed on the DynamicState epoch with or without BB_REC_DEDUP. Without
+    // it, direct and indirect draws kept a bound-pipeline cache each, keyed on the command buffer only: after an
+    // indirect draw, or a pass with a pipeline of its own (scene resampling, blits), the next direct draw of the
+    // pipeline bound before was not bound again and drew with the other pipeline.
+    const u64 bind_epoch = scheduler.GetDynamicState().Epoch() + 1;
     scheduler.RecordCrumb(crumb, [=](vk::CommandBuffer cmdbuf) {
-        if (bind_epoch) {
-            BindGraphicsPipeline(cmdbuf, handle, bind_epoch); // B4S BB_REC_DEDUP
-        } else {
-            static thread_local vk::Pipeline bound_pipe = VK_NULL_HANDLE;
-            static thread_local vk::CommandBuffer bound_cmdbuf = VK_NULL_HANDLE;
-            if (bound_cmdbuf != cmdbuf || bound_pipe != handle) {
-                cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, handle);
-                bound_pipe = handle;
-                bound_cmdbuf = cmdbuf;
-            }
-        }
+        BindGraphicsPipeline(cmdbuf, handle, bind_epoch); // B4S BB_REC_DEDUP's bind, now for every draw
         Checkpoints::Start(cmdbuf, checkpoint);
         if (is_indexed) {
             cmdbuf.drawIndexed(num_indices, num_instances, 0, s32(first_vertex), first_instance);
@@ -2197,19 +2226,13 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
     const u32 checkpoint = Checkpoints::Note("draw indirect vs/ps/count",
                                              vs_crumb ? vs_crumb->pgm_hash : 0,
                                              ps_crumb ? ps_crumb->pgm_hash : 0, max_count);
-    const u64 bind_epoch = Rec::Dedup() ? scheduler.GetDynamicState().Epoch() + 1 : 0;
+    // B4S, 2026-12-08: the pipeline bind is keyed on the DynamicState epoch with or without BB_REC_DEDUP. Without
+    // it, direct and indirect draws kept a bound-pipeline cache each, keyed on the command buffer only: after an
+    // indirect draw, or a pass with a pipeline of its own (scene resampling, blits), the next direct draw of the
+    // pipeline bound before was not bound again and drew with the other pipeline.
+    const u64 bind_epoch = scheduler.GetDynamicState().Epoch() + 1;
     scheduler.RecordCrumb(crumb, [=](vk::CommandBuffer cmdbuf) {
-        if (bind_epoch) {
-            BindGraphicsPipeline(cmdbuf, handle, bind_epoch); // B4S BB_REC_DEDUP
-        } else {
-            static thread_local vk::Pipeline bound_pipe = VK_NULL_HANDLE;
-            static thread_local vk::CommandBuffer bound_cmdbuf = VK_NULL_HANDLE;
-            if (bound_cmdbuf != cmdbuf || bound_pipe != handle) {
-                cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, handle);
-                bound_pipe = handle;
-                bound_cmdbuf = cmdbuf;
-            }
-        }
+        BindGraphicsPipeline(cmdbuf, handle, bind_epoch); // B4S BB_REC_DEDUP's bind, now for every draw
         Checkpoints::Start(cmdbuf, checkpoint);
         if (is_indexed) {
             if (counts) {
@@ -2769,7 +2792,10 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
 
     bool uses_dma = false;
 
-    static const bool stats = std::getenv("BB_FRAME_STATS") != nullptr;
+    // B4S, 2026-12-07: a plain byte once read (every draw), no function-local static's guard.
+    static constinit std::atomic<signed char> stats_known{-1};
+    const bool stats =
+        BbPm4::Detail::KnownFlag(stats_known, [] { return std::getenv("BB_FRAME_STATS") != nullptr; });
     if (stats && ((helper_full + helper_partial + helper_serial) & 1023) == 0) {
         static auto window = std::chrono::steady_clock::now();
         const auto now = std::chrono::steady_clock::now();
@@ -3737,11 +3763,12 @@ namespace {
 // size, written or read, where the data is (in place: the game's memory over PCIe on a discrete
 // GPU; VRAM; partly), how often; printed every 5 s.
 bool ShaderTraceWanted() {
-    static const bool wanted = [] {
+    // B4S, 2026-12-07: a plain byte once read (asked for every buffer binding), no function-local static's guard.
+    static constinit std::atomic<signed char> wanted{-1};
+    return BbPm4::Detail::KnownFlag(wanted, [] {
         const char* env = std::getenv("BB_TRACE_SHADER");
         return env && env[0];
-    }();
-    return wanted;
+    });
 }
 void TraceShaderBinding(const Shader::Info& stage, VAddr addr, u64 size, bool written,
                         bool in_place, bool any_in_place) {
@@ -4030,7 +4057,10 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
         const auto tsharp =
             prepared ? prepared->image_sharps[image_index] : image_desc.GetSharp(stage);
         // engine: a hash lookup per texture per draw for a diagnostic only.
-        static const bool warn_meta = std::getenv("BB_WARN_META_TEXTURE") != nullptr;
+        // B4S, 2026-12-07: a plain byte once read, no function-local static's guard (per texture per draw).
+        static constinit std::atomic<signed char> warn_meta_known{-1};
+        const bool warn_meta = BbPm4::Detail::KnownFlag(
+            warn_meta_known, [] { return std::getenv("BB_WARN_META_TEXTURE") != nullptr; });
         if (warn_meta && texture_cache.IsMeta(tsharp.Address())) {
             LOG_WARNING(Render_Vulkan, "Unexpected metadata read by a shader (texture)");
         }

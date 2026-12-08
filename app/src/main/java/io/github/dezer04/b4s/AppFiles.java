@@ -74,24 +74,36 @@ final class AppFiles {
      * B4S, 2026-12-07 (agent SUPERRINGAN, docs/research/graphics-presets.md): Super Ringan, index 5, listed after
      * Ringan: Ringan's switches at 640x360 (krixsan's 360p, whole motion blur tiles, the same below-540p fixes), for
      * Snapdragon 7xx (732G) / Helio G99 class phones. Its resolution functions have native variants from all6c-sr on.
+     * B4S, 2026-12-08 (agent MALI46, docs/research/mali-lowend-2026-12-08.md §2): Ultra Ringan, index 6, listed after
+     * Super Ringan: Super Ringan's switches at 500x280 (make_patches.py --resolution 270p: whole 20 px motion blur
+     * tiles, 16:9 within 0.5 %), 61 % of 360p's pixels, for the Bifrost Malis (G52, G76) at 3-10 fps. Its three
+     * sRender setup functions have no 500x280 variant in librecomp and run under FEX, once at start.
      */
-    static final String[] PRESET_NAMES = {"Kualitas", "Seimbang", "Ringan", "Kustom", "Tinggi", "Super Ringan"};
+    static final String[] PRESET_NAMES = {"Kualitas", "Seimbang", "Ringan", "Kustom", "Tinggi", "Super Ringan", "Ultra Ringan"};
     static final String[] PRESET_ABOUT = {
-            "540p, bayangan 512, semua efek (tampilan bawaan). Untuk HP kelas atas (Snapdragon 8 Gen 1 ke atas).",
-            "Kualitas tanpa pantulan air langsung, motion blur sederhana. Untuk Snapdragon 7s Gen 2 (Poco X6) dan sekelasnya.",
+            "540p, bayangan 512, semua efek. Untuk HP kelas atas (Snapdragon 8 Gen 1 ke atas).",
+            "Kualitas dengan motion blur sederhana dan pantulan air lebih ringan (¼ layar). Untuk Snapdragon 7s Gen 2 (Poco X6) dan sekelasnya.",
             "Seimbang di 480p, tanpa motion blur, depth of field, bloom dan god rays. Untuk HP yang lebih lemah atau cepat panas. "
                     + "Nyalakan Penajam gambar (GSR) supaya 480p tidak terlalu buram; biayanya kecil.",
             "Pilih sendiri resolusi game dan patch-nya (untuk penguji).",
             "720p, bayangan penuh 2048 seperti di PS4, semua efek. Untuk HP paling kuat (Snapdragon 8 Gen 2 ke atas).",
             "Ringan di 360p: gambar lebih lembut (kurang tajam), tapi GPU jauh lebih ringan. Untuk HP kelas Snapdragon 7xx "
-                    + "lama (mis. 732G) / Helio G99. Penajam gambar (GSR) membantu supaya tidak terlalu buram."};
+                    + "lama (mis. 732G) / Helio G99. Penajam gambar (GSR) membantu supaya tidak terlalu buram.",
+            "Super Ringan di 270p (500x280): gambar paling lembut, GPU paling ringan. Untuk HP di bawah Helio G99 "
+                    + "(Mali-G52, G76) atau yang masih patah-patah di Super Ringan. Nyalakan Penajam gambar (GSR)."};
+    // B4S, 2026-12-08 (1.0): the presets below Kualitas keep the water's live reflection at a quarter of the screen
+    // (--water-reflection-quarter) instead of none: without it the stages whose water has no static map drew it black
+    // (testers, Seimbang and lighter since dev21; Kualitas in dev48). Kualitas is back to the half-screen reflection.
     static final String[] PRESET_FILES = {"patches-540p-shadow512.bin", "patches-540p-shadow512-mobile.bin",
-            "patches-480p-shadow512-mobile-max.bin", null, "patches-720p.bin", "patches-360p-shadow512-mobile-max.bin"};
+            "patches-480p-shadow512-mobile-max.bin", null, "patches-720p.bin", "patches-360p-shadow512-mobile-max.bin",
+            "patches-270p-shadow512-mobile-max.bin"};
     /** env.txt's B4S_PRESET values (scripted tests choose a preset without the screen). */
-    static final String[] PRESET_KEYS = {"kualitas", "seimbang", "ringan", "kustom", "tinggi", "superringan"};
-    static final int PRESET_BALANCED = 1, PRESET_LIGHT = 2, PRESET_CUSTOM = 3, PRESET_HIGH = 4, PRESET_SUPER_LIGHT = 5;
+    static final String[] PRESET_KEYS = {"kualitas", "seimbang", "ringan", "kustom", "tinggi", "superringan", "ultraringan"};
+    static final int PRESET_BALANCED = 1, PRESET_LIGHT = 2, PRESET_CUSTOM = 3, PRESET_HIGH = 4, PRESET_SUPER_LIGHT = 5,
+            PRESET_ULTRA_LIGHT = 6;
     /** The order the launcher lists the presets in (heaviest first, Kustom last): indexes into PRESET_NAMES. */
-    static final int[] PRESET_ORDER = {PRESET_HIGH, 0, PRESET_BALANCED, PRESET_LIGHT, PRESET_SUPER_LIGHT, PRESET_CUSTOM};
+    static final int[] PRESET_ORDER = {PRESET_HIGH, 0, PRESET_BALANCED, PRESET_LIGHT, PRESET_SUPER_LIGHT, PRESET_ULTRA_LIGHT,
+            PRESET_CUSTOM};
 
     /**
      * B4S, 2026-12-07 (agent SHADOW, docs/research/shadows-60fps-720p.md): "Bayangan" ("shadows", on by default).
@@ -100,6 +112,24 @@ final class AppFiles {
      * is drawn and every surface takes the game's own no-shadow path; the unused maps stay at 512².
      */
     static final String NO_SHADOW_PATCH = "patches-noshadow.bin";
+
+    /**
+     * B4S, 2026-12-07 (agent CHEAT, docs/research/cheats.md): "Cheat" (Lanjutan, off by default). On, the launcher lays this
+     * bundled file (tools/bbprobe/make_cheats.py: the hooks and code caves of the three cheats) over the preset's, after
+     * NO_SHADOW_PATCH, and B4S_CHEATS names the cheats switched on (CHEAT_KEYS, the "cheat_<key>" choices): the runtime
+     * writes them into the caves' flag bytes (b4s/loader.c), and the in-game menu (Insert or L3+R3) switches them while
+     * playing. Off, the patch file in force is the one without it, byte for byte.
+     * B4S, 2026-12-07 (dev42): the file is laid over every preset, the switch off too, with every cheat off at the start, so
+     * the in-game menu's "Cheat" tab (the on-screen MENU button) always has them; "Cheat" picks which ones start on. A
+     * Poco X6 battle with and without the file ran at the same speed (26.2 vs 25.5 fps, within run-to-run noise).
+     */
+    static final String CHEAT_PATCH = "patches-cheats.bin";
+    static final String[] CHEAT_KEYS = {"onehit", "basara", "drive"};
+    static final String[] CHEAT_NAMES = {"1 Hit Kill", "Basara Unlimited", "Ulti / Sengoku Drive Unlimited"};
+    static final String[] CHEAT_ABOUT = {
+            "Musuh mati sekali pukul. Pemain, pasukan sekutu dan unit yang dilindungi cerita tidak terpengaruh.",
+            "Gauge BASARA pemain (1P dan 2P) selalu penuh.",
+            "Gauge Boost (Iki / Sengoku Drive) selalu penuh dan waktunya tidak habis."};
 
     /**
      * The surface's height (the compositor scales it to the screen for free); 0 = the screen's own;
@@ -175,6 +205,14 @@ final class AppFiles {
         return new File(dataDir(), "env.txt");
     }
 
+    /**
+     * B4S, 2026-12-08: the PC port's settings file, where Pengaturan › Kontrol › Tombol gamepad writes its pad.<input>=
+     * lines (GamepadButtons); the runtime reads them at the start through BB_CONFIG (GameActivity.prepareEnvironment).
+     */
+    static File configFile() {
+        return new File(dataDir(), "basara.ini");
+    }
+
     static File customDriverDir() {
         return new File(dataDir(), "driver");
     }
@@ -225,6 +263,16 @@ final class AppFiles {
         return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
+    /**
+     * B4S, 2026-12-08: the same preferences, read again from the file when the other process wrote it since (the
+     * launcher and the game each keep a copy; a write from a stale copy would put the other's changes back). The
+     * in-game menu's touch settings write from the game's process, the launcher's Pengaturan from its own.
+     */
+    @SuppressWarnings("deprecation")
+    static SharedPreferences freshPrefs(Context context) {
+        return context.getSharedPreferences(PREFS, Context.MODE_MULTI_PROCESS);
+    }
+
     static int patchChoice(Context c) {
         return clamp(prefs(c).getInt("patch", 0), PATCH_FILES.length);
     }
@@ -269,14 +317,21 @@ final class AppFiles {
      * - a small Mali (DeviceInfo.smallMali: the Helio G99/G100's G57 MC2, 10-19 fps in battle, BC textures 5-9x
      *   their size in PanVK) and an Adreno below the 630 (the Snapdragon 720G/732G's 618 and the 6xx class, about
      *   half a 710): Super Ringan, shadows off (Poco X6 at a 60 fps limit: +28 % against Ringan);
+     * - a 5th-generation Mali with 6 cores or more (DeviceInfo.bigNewMali: G720, G925; B4S, 2026-12-08): Seimbang,
+     *   shadows on (a Mali-G720 MC7 held 30 fps with shadows up to Kualitas);
      * - a bigger Mali (G610/G615/G710 and later) and an Adreno 630-729 (the 7s Gen 2's 710 holds 30 fps on
-     *   Ringan): Ringan; shadows off on a Mali (its drivers are the least tested), on otherwise;
+     *   Ringan): Ringan; shadows off on these Malis (their drivers are the least tested), on otherwise;
      * - the Adreno 730 (Snapdragon 8 Gen 1: a tester's phone throttled to 1.0-1.4 GHz): Seimbang;
      * - Adreno 740 and newer: Kualitas.
      * Other GPUs and an unknown name: none.
      */
     static int recommendedPreset(String gpu) {
-        if (DeviceInfo.isMali(gpu)) return DeviceInfo.smallMali(gpu) ? PRESET_SUPER_LIGHT : PRESET_LIGHT;
+        if (DeviceInfo.isMali(gpu)) {
+            // B4S, 2026-12-08: a Bifrost Mali (G52, G76: 3-10 fps on Super Ringan) gets Ultra Ringan (270p).
+            if (DeviceInfo.bifrostMali(gpu)) return PRESET_ULTRA_LIGHT;
+            if (DeviceInfo.smallMali(gpu)) return PRESET_SUPER_LIGHT;
+            return DeviceInfo.bigNewMali(gpu) ? PRESET_BALANCED : PRESET_LIGHT;
+        }
         final int model = DeviceInfo.adrenoModel(gpu);
         if (model >= 600 && model < 630) return PRESET_SUPER_LIGHT;
         if (model >= 630 && model < 730) return PRESET_LIGHT;
@@ -285,15 +340,16 @@ final class AppFiles {
         return -1;
     }
 
-    /** B4S, 2026-12-07: Ringan and Super Ringan cap anisotropic filtering at 4x (GameActivity sets B4S_MAX_ANISO). */
+    /** B4S, 2026-12-07: Ringan, Super Ringan and Ultra Ringan cap anisotropic filtering at 4x (GameActivity sets B4S_MAX_ANISO). */
     static boolean anisoCap4(Context c) {
         final int preset = preset(c);
-        return preset == PRESET_LIGHT || preset == PRESET_SUPER_LIGHT;
+        return preset == PRESET_LIGHT || preset == PRESET_SUPER_LIGHT || preset == PRESET_ULTRA_LIGHT;
     }
 
-    /** Shadows in the suggested settings (recommendedPreset's notes): off on Super Ringan and on any Mali. */
+    /** Shadows in the suggested settings (recommendedPreset's notes): off on (Ultra/Super) Ringan's lightest and on a Mali older than bigNewMali. */
     static boolean recommendedShadows(String gpu) {
-        return recommendedPreset(gpu) != PRESET_SUPER_LIGHT && !DeviceInfo.isMali(gpu);
+        final int preset = recommendedPreset(gpu);
+        return preset != PRESET_SUPER_LIGHT && preset != PRESET_ULTRA_LIGHT && (!DeviceInfo.isMali(gpu) || DeviceInfo.bigNewMali(gpu));
     }
 
     /**
@@ -342,7 +398,14 @@ final class AppFiles {
         return PRESET_NAMES[preset] + " (" + (name.isEmpty() ? "no patch" : name) + ")"
                 + (forced >= 0 ? " from env.txt B4S_PRESET" : "")
                 + (shadows(c) ? "; shadows on" : "; shadows off (+ " + NO_SHADOW_PATCH + ")")
-                + (shadowsForced >= 0 ? " from env.txt B4S_SHADOWS" : "");
+                + (shadowsForced >= 0 ? " from env.txt B4S_SHADOWS" : "")
+                + wideDescription(c);
+    }
+
+    /** B4S, 2026-12-08: "; wide 1060x480 (Layar lebar)" when the wide layer is in force, else "". */
+    static String wideDescription(Context c) {
+        final int[] wide = wideSize(c);
+        return wide == null ? "" : "; wide " + wide[0] + "x" + wide[1] + " (Layar lebar" + (wideFromEnv() >= 0 ? ", env.txt B4S_WIDE" : "") + ")";
     }
 
     /** The saved "Bayangan" choice (on by default). */
@@ -368,6 +431,128 @@ final class AppFiles {
     static boolean shadows(Context c) {
         final int forced = shadowsFromEnv();
         return forced >= 0 ? forced == 1 : shadowsChoice(c);
+    }
+
+    /** B4S, 2026-12-08: the saved "Layar lebar" choice (off by default). */
+    static boolean wideChoice(Context c) {
+        return prefs(c).getBoolean("widescreen", false);
+    }
+
+    /** env.txt's B4S_WIDE (0/off/mati, 1/on/aktif) as 0 or 1; -1 when unset or unknown. */
+    static int wideFromEnv() {
+        final String value = readEnvFile().get("B4S_WIDE");
+        if (value == null) return -1;
+        final String v = value.toLowerCase(Locale.ROOT);
+        if (v.equals("0") || v.equals("off") || v.equals("mati")) return 0;
+        if (v.equals("1") || v.equals("on") || v.equals("aktif")) return 1;
+        Log.w(TAG, "env.txt: unknown B4S_WIDE " + value);
+        return -1;
+    }
+
+    /**
+     * B4S, 2026-12-08 (docs/research/widescreen-2026-12-08.md §11): the wide render size for this screen when "Layar lebar"
+     * is on (env.txt's B4S_WIDE wins), else null. The height stays the preset's; the width follows the screen's shape,
+     * rounded to whole 20 px motion blur tiles: Poco X6 (2712x1220) at 480 lines gives 1060x480. The game's cameras take
+     * their aspect from the render size with a vertical field of view, so a wider size is Hor+ (more at the sides, nothing
+     * stretched). Null on a screen no wider than 16:9 (tablets: the feature switches itself off), for Kustom and without a
+     * patch file (no known size to start from).
+     */
+    static int[] wideSize(Context c) {
+        final int forced = wideFromEnv();
+        if (!(forced >= 0 ? forced == 1 : wideChoice(c))) return null;
+        final int[] base = baseRenderSize(c);
+        if (preset(c) == PRESET_CUSTOM || base[1] >= 1080) return null;
+        int w = 0, h = 0;
+        try {
+            final android.graphics.Rect r = c.getSystemService(android.view.WindowManager.class).getMaximumWindowMetrics().getBounds();
+            w = Math.max(r.width(), r.height());
+            h = Math.min(r.width(), r.height());
+        } catch (RuntimeException e) {
+            Log.w(TAG, "screen size for Layar lebar: " + e);
+        }
+        if (w <= 0 || h <= 0 || w * 9 <= h * 16 + h / 10) return null;
+        final int wide = Math.round(base[1] * (float) w / h / 20f) * 20;
+        return wide > base[0] ? new int[] {wide, base[1]} : null;
+    }
+
+    /**
+     * B4S, 2026-12-08: the "Layar lebar" layer (G3PATCH2, 13 writes; make_patches.py --resolution WxH --gui-uniform
+     * --hor-plus-motion-camera, minus what every preset file already has), laid over the preset's file:
+     * - the render size: the 8 writes of krixsan's resolution patch (sRender +0xb8/+0xbc, +0xc0/+0xc4 and the two
+     *   (H << 32) | W immediates);
+     * - --gui-uniform: GUI modes 3/4 at min(sx, sy) in place of krixsan's unclamp (HUD shapes kept, anchored to the
+     *   corners), and the world-to-HUD projection 1080 * W / H wide (enemy names and HP bars over their owners);
+     * - --hor-plus-motion-camera: uMotionCamera's horizontal-FOV mode keeps the 16:9 vertical field (cutscenes not cut).
+     * Bytes from tools/bbprobe/make_patches.py on v1.02 (build/widescreen/tpl-1060x480.bin). Menus without an Alignment
+     * anchor stay in the left 16:9 part (widescreen-2026-12-08.md §12), and the GUI scale, HUD projection and motion
+     * camera functions run under FEX (no lifted variant for these bytes yet).
+     */
+    static byte[] widePatch(int w, int h) {
+        final java.nio.ByteBuffer b = java.nio.ByteBuffer.allocate(1024).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        b.put("G3PATCH2".getBytes(StandardCharsets.US_ASCII)).putLong(0x400000L).putLong(13);
+        final java.util.function.BiConsumer<Long, byte[]> put = (off, data) -> b.putLong(off).putLong(data.length).put(data);
+        final byte[] wb = java.nio.ByteBuffer.allocate(4).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(w).array();
+        final byte[] hb = java.nio.ByteBuffer.allocate(4).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(h).array();
+        final byte[] pair = java.nio.ByteBuffer.allocate(8).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(w).putInt(h).array();
+        put.accept(0xdbc322L, wb);
+        put.accept(0xdbc32dL, hb);
+        put.accept(0xdbc362L, pair);
+        put.accept(0xdbcbebL, pair);
+        put.accept(0xdbd21dL, wb);
+        put.accept(0xdbd227L, hb);
+        put.accept(0xdbd28aL, wb);
+        put.accept(0xdbd294L, hb);
+        put.accept(0xaea909L, hex("c57828c4c5f828ecc57828cac57828d2c57828dac57828e2c5f828fac5f828da0f1f840000000000"));
+        put.accept(0x1d8f5bL, hex("edaee800"));
+        put.accept(0x1063e4cL, java.nio.ByteBuffer.allocate(4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                .putFloat(1080f * w / h).array());
+        put.accept(0xb3954cL, hex("c5fa1005f4a85200c4c17a590ec4c17a110ec4c17a594614c4c17a11461490909090909090909090909090"));
+        put.accept(0x1063e48L, hex("398ee33f"));
+        return java.util.Arrays.copyOf(b.array(), b.position());
+    }
+
+    private static byte[] hex(String s) {
+        final byte[] out = new byte[s.length() / 2];
+        for (int i = 0; i < out.length; i++) out[i] = (byte) Integer.parseInt(s.substring(2 * i, 2 * i + 2), 16);
+        return out;
+    }
+
+    /** B4S, 2026-12-07 (agent CHEAT): the saved "Cheat" switch (off by default): CHEAT_PATCH laid over the preset. */
+    static boolean cheats(Context c) {
+        return prefs(c).getBoolean("cheats", false);
+    }
+
+    /** One cheat's saved choice (CHEAT_KEYS[k], off by default): its flag at the start, under the "Cheat" switch. */
+    static boolean cheat(Context c, int k) {
+        return prefs(c).getBoolean("cheat_" + CHEAT_KEYS[k], false);
+    }
+
+    /** B4S_CHEATS: the cheats switched on, "onehit,basara,drive" in CHEAT_KEYS' order; "none" without one. */
+    static String cheatList(Context c) {
+        final StringBuilder s = new StringBuilder();
+        for (int k = 0; k < CHEAT_KEYS.length; k++) {
+            if (cheat(c, k)) s.append(s.length() > 0 ? "," : "").append(CHEAT_KEYS[k]);
+        }
+        return s.length() > 0 ? s.toString() : "none";
+    }
+
+    /** Whether CHEAT_PATCH is in the patch file in force (the layered file written; since dev42 with the switch off too). */
+    static boolean cheatsInForce(Context c) {
+        final List<String> layers = patchLayers(c);
+        return layeredPatchFile(c, patchName(c), layers).isFile();
+    }
+
+    /** For game.log's device line: the cheats and whether their file is in force. */
+    static String cheatDescription(Context c) {
+        if (!cheatsInForce(c)) return CHEAT_PATCH + " could not be laid over the preset (no cheats in the menu)";
+        final String list = cheats(c) ? cheatList(c) : "none";
+        return CHEAT_PATCH + " in force; at the start: " + (list.equals("none") ? "none on" : list)
+                + (cheats(c) ? "" : " (the launcher's switch is off)") + " (B4S_CHEATS; switchable in the in-game menu)";
+    }
+
+    /** B4S_CHEATS for the loader: the chosen cheats with the launcher's "Cheat" switch on, none with it off. */
+    static String cheatsAtStart(Context c) {
+        return cheats(c) ? cheatList(c) : "none";
     }
 
     static int displayChoice(Context c) {
@@ -522,10 +707,24 @@ final class AppFiles {
         return prefs(c).getBoolean("safe_mode", false);
     }
 
-    /** The game's render size {width, height} with the patch file in force (1920x1080 without one). */
+    /**
+     * The game's render size {width, height} with the patch file in force (1920x1080 without one). B4S, 2026-12-08: with
+     * "Layar lebar" the wide size (wideSize), which the "wide" patch layer sets (patchLayers).
+     */
     static int[] gameRenderSize(Context c) {
+        final int[] base = baseRenderSize(c);
+        final int[] wide = wideSize(c);
+        return wide != null ? wide : base;
+    }
+
+    /** The preset's own (16:9) render size, from its patch file's name. */
+    static int[] baseRenderSize(Context c) {
         final String name = patchName(c);
-        if (patchFile(c) == null) return new int[] {1920, 1080};
+        // B4S, 2026-12-08 (dev48.1): from the name only. dev48 asked patchFile here, whose patchLayers asks wideSize, which
+        // asked this again: an endless recursion (each step reading env.txt) that froze Pengaturan and the game's start.
+        // A named preset file is copied from the APK at the start (installPatchFile), so its size follows the name.
+        if (name.isEmpty()) return new int[] {1920, 1080};
+        if (name.contains("270p")) return new int[] {500, 280}; // Ultra Ringan (make_patches.py --resolution 270p)
         if (name.contains("360p")) return new int[] {640, 360}; // Super Ringan (already whole 20 px tiles)
         if (name.contains("480p")) return new int[] {860, 480}; // whole 20 px motion blur tiles (make_patches.py)
         if (name.contains("540p")) return new int[] {960, 540};
@@ -640,47 +839,89 @@ final class AppFiles {
         final String name = patchName(c);
         final File f = name.isEmpty() ? null : new File(bootDir(), name);
         final File base = f != null && f.isFile() ? f : null;
-        if (shadows(c)) return base;
+        final List<String> layers = patchLayers(c);
+        if (layers.isEmpty()) return base;
         // B4S, 2026-12-07: shadows off: the preset's file with NO_SHADOW_PATCH over it, written at each start
         // (installPatchFile); without it (it could not be written) the preset's own file, shadows on.
-        final File layered = layeredPatchFile(c, name);
+        // B4S, 2026-12-07 (agent CHEAT): the same with CHEAT_PATCH after it when the "Cheat" switch is on.
+        final File layered = layeredPatchFile(c, name, layers);
         return layered.isFile() ? layered : base;
     }
 
-    /** The patch file in force with NO_SHADOW_PATCH over it, in the app's own files. */
-    static File layeredPatchFile(Context c, String name) {
-        final String stem = name.isEmpty() ? "none" : name.endsWith(".bin") ? name.substring(0, name.length() - 4) : name;
-        return new File(new File(c.getFilesDir(), "patches"), stem + "+noshadow.bin");
+    /**
+     * B4S, 2026-12-07 (agent CHEAT): the bundled files laid over the preset's, in this order: NO_SHADOW_PATCH when
+     * "Bayangan" is off, then CHEAT_PATCH (since dev42 always: the in-game menu's cheats; they start off unless "Cheat"
+     * picks them).
+     */
+    static List<String> patchLayers(Context c) {
+        final List<String> layers = new ArrayList<>();
+        if (!shadows(c)) layers.add(NO_SHADOW_PATCH);
+        // B4S, 2026-12-08: "Layar lebar": the wide layer, made by the app for this screen (widePatch), not an asset.
+        final int[] wide = wideSize(c);
+        if (wide != null) layers.add(WIDE_PATCH_PREFIX + wide[0] + "x" + wide[1] + ".bin");
+        layers.add(CHEAT_PATCH);
+        return layers;
+    }
+
+    /** B4S, 2026-12-08: the name of the "Layar lebar" layer ("patches-wide-1060x480.bin"); widePatch makes its bytes. */
+    static final String WIDE_PATCH_PREFIX = "patches-wide-";
+
+    /** A layer's bytes: the wide layer from widePatch, the others from the APK's boot assets. */
+    private static byte[] layerBytes(Context c, String layer) throws IOException {
+        if (layer.startsWith(WIDE_PATCH_PREFIX)) {
+            final String[] wh = stemOf(layer).substring(WIDE_PATCH_PREFIX.length()).split("x");
+            return widePatch(Integer.parseInt(wh[0]), Integer.parseInt(wh[1]));
+        }
+        try (InputStream in = c.getAssets().open(io.github.dezer04.b4s.boot.BootFiles.ASSET_DIR + "/" + layer)) {
+            return readBytes(in);
+        }
+    }
+
+    /**
+     * The patch file in force with the layers over it, in the app's own files: "<preset>+noshadow.bin" as before, and
+     * "+cheats" after it with the cheats ("patches-" and ".bin" of each layer's name dropped).
+     */
+    static File layeredPatchFile(Context c, String name, List<String> layers) {
+        final StringBuilder stem = new StringBuilder(name.isEmpty() ? "none" : stemOf(name));
+        for (String layer : layers) stem.append('+').append(stemOf(layer).replaceFirst("^patches-", ""));
+        return new File(new File(c.getFilesDir(), "patches"), stem + ".bin");
+    }
+
+    private static String stemOf(String name) {
+        return name.endsWith(".bin") ? name.substring(0, name.length() - 4) : name;
     }
 
     /**
      * B4S, 2026-12-07 (agent SHADOW): one G3PATCH2 file (the loader takes one --patches) with base's writes, then the
      * layer's; the loader applies them in order, so the layer wins where both write (the shadow map size). Checked
      * with tools/bbprobe/check_patches.py for every bundled file (docs/research/shadows-60fps-720p.md).
+     * B4S, 2026-12-07 (agent CHEAT): any number of layers, each one's writes after the ones before it (the cheats after
+     * the shadows: their writes overlap no bundled file's, make_cheats.py checks). One layer gives the bytes as before.
      */
-    static void layerPatches(File base, byte[] layer, File out) throws IOException {
+    static void layerPatches(File base, byte[][] layers, File out) throws IOException {
         final byte[] b = base != null ? readBytes(base) : null;
-        for (byte[] d : new byte[][] {b, layer}) {
-            if (d == null) continue;
+        final List<byte[]> files = new ArrayList<>();
+        if (b != null) files.add(b);
+        for (byte[] layer : layers) files.add(layer);
+        if (files.isEmpty() || layers.length == 0) throw new IOException("no patch layer");
+        long patchBase = 0, count = 0;
+        for (int i = 0; i < files.size(); i++) {
+            final byte[] d = files.get(i);
             final String magic = d.length >= 24 ? new String(d, 0, 8, StandardCharsets.US_ASCII) : "";
             if (!magic.equals("G3PATCH2") && !magic.equals("BBPATCH2")) throw new IOException("not a patch file");
-        }
-        final java.nio.ByteBuffer lh = java.nio.ByteBuffer.wrap(layer, 8, 16).order(java.nio.ByteOrder.LITTLE_ENDIAN);
-        final long layerBase = lh.getLong(), layerCount = lh.getLong();
-        long count = layerCount;
-        if (b != null) {
-            final java.nio.ByteBuffer bh = java.nio.ByteBuffer.wrap(b, 8, 16).order(java.nio.ByteOrder.LITTLE_ENDIAN);
-            if (bh.getLong() != layerBase) throw new IOException("patch files with different bases");
-            count += bh.getLong();
+            final java.nio.ByteBuffer h = java.nio.ByteBuffer.wrap(d, 8, 16).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            final long fileBase = h.getLong();
+            if (i > 0 && fileBase != patchBase) throw new IOException("patch files with different bases");
+            patchBase = fileBase;
+            count += h.getLong();
         }
         final java.nio.ByteBuffer head = java.nio.ByteBuffer.allocate(24).order(java.nio.ByteOrder.LITTLE_ENDIAN);
-        head.put(b != null ? b : layer, 0, 8).putLong(layerBase).putLong(count);
+        head.put(files.get(0), 0, 8).putLong(patchBase).putLong(count);
         final File dir = out.getParentFile();
         if (dir != null && !dir.isDirectory() && !dir.mkdirs()) throw new IOException("cannot create " + dir);
         try (OutputStream o = new FileOutputStream(out)) {
             o.write(head.array());
-            if (b != null) o.write(b, 24, b.length - 24);
-            o.write(layer, 24, layer.length - 24);
+            for (byte[] d : files) o.write(d, 24, d.length - 24);
         }
     }
 
@@ -718,19 +959,23 @@ final class AppFiles {
             }
         }
         // B4S, 2026-12-07: "Bayangan" off: the file in force with NO_SHADOW_PATCH (read from the APK) over it.
-        final File layered = layeredPatchFile(c, name);
+        // B4S, 2026-12-07 (agent CHEAT): and CHEAT_PATCH after it with "Cheat" on (patchLayers).
+        final List<String> layers = patchLayers(c);
+        if (layers.isEmpty()) return;
+        final File layered = layeredPatchFile(c, name, layers);
         if (layered.exists() && !layered.delete()) Log.w(TAG, "cannot delete " + layered);
-        if (shadows(c)) return;
         if (!name.isEmpty() && !out.isFile()) {
-            Log.w(TAG, "shadows off: no " + name + " to lay " + NO_SHADOW_PATCH + " over (shadows stay on)");
+            Log.w(TAG, "patch layers " + layers + ": no " + name + " to lay them over (shadows stay on, no cheats)");
             return;
         }
-        try (InputStream in = c.getAssets().open(io.github.dezer04.b4s.boot.BootFiles.ASSET_DIR + "/" + NO_SHADOW_PATCH)) {
-            layerPatches(name.isEmpty() ? null : out, readBytes(in), layered);
-            Log.i(TAG, "shadows off: " + layered + " = " + (name.isEmpty() ? "" : name + " + ") + NO_SHADOW_PATCH);
+        try {
+            final byte[][] data = new byte[layers.size()][];
+            for (int i = 0; i < data.length; i++) data[i] = layerBytes(c, layers.get(i));
+            layerPatches(name.isEmpty() ? null : out, data, layered);
+            Log.i(TAG, "patch layers: " + layered + " = " + (name.isEmpty() ? "" : name + " + ") + String.join(" + ", layers));
         } catch (IOException e) {
             if (layered.exists() && !layered.delete()) Log.w(TAG, "cannot delete " + layered);
-            Log.w(TAG, "shadows off: " + NO_SHADOW_PATCH + " could not be laid over " + name + ": " + e + " (shadows stay on)");
+            Log.w(TAG, "patch layers " + layers + " could not be laid over " + name + ": " + e + " (shadows stay on, no cheats)");
         }
     }
 

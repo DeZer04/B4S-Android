@@ -66,8 +66,10 @@ final class CrashReport {
         String stallDriver;
         double stallSeconds;
         int stallCount;
-        /** It ended with a crash or an error (Mode aman and the other driver are worth a try). */
+        /** It ended with a crash or an error (the other driver is worth a try). */
         boolean failed;
+        /** A native crash (a signal in the game's or the port's code): the only end Mode aman can help with. */
+        boolean nativeCrash;
         /** The driver in use had no Vulkan 1.3 ("Vulkan 1.3 is required" in the log): only Turnip helps. */
         boolean vulkanTooOld;
     }
@@ -131,6 +133,10 @@ final class CrashReport {
             // notice does not offer Mode aman for it. A Helio G99 tester took it after a SIGKILL at 2.1 GB PSS and
             // then ran every function under FEX (10-15 fps in battle).
             r.failed = r.what != null && !killedBySystem(newest);
+            // B4S, 2026-12-07: Mode aman takes the recompiled code away; it cannot help a GPU error (exit 23: device
+            // lost, a driver refusing something). A Mali-G615 tester took it after every device lost and played under
+            // FEX for hours (slower, the cutscene sound crackling) while the overlay was what failed.
+            r.nativeCrash = r.failed && newest.getReason() == ApplicationExitInfo.REASON_CRASH_NATIVE;
             readStall(c, newest.getPid(), r);
             if (r.what == null && r.stallDriver == null) return null;
             final File d = dir(c);

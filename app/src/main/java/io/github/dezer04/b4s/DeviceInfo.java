@@ -90,6 +90,17 @@ final class DeviceInfo {
     }
 
     /**
+     * B4S, 2026-12-08: a Mali of the 5th generation and up (G720, G725, G925 and later) with 6 cores or more. A POCO
+     * X7 Pro (Mali-G720 MC7, JimVulkan r10) held 30 fps with shadows on Ringan, Seimbang and Kualitas in the Osaka
+     * battle (p10 29.8 / 30.0 / 29.1), its thermal headroom at most 0.40.
+     */
+    static boolean bigNewMali(String gpu) {
+        if (maliModel(gpu) < 720) return false;
+        final java.util.regex.Matcher mc = java.util.regex.Pattern.compile("mc(\\d+)").matcher(gpu.toLowerCase(Locale.ROOT));
+        return mc.find() && Integer.parseInt(mc.group(1)) >= 6;
+    }
+
+    /**
      * B4S, 2026-12-07: a Mali of the Bifrost generation (G31, G51, G52, G71, G72, G76). With PanVK there (a Mali-G52 tester,
      * faux123 v1.1.9) the GPU hung entering every battle until the swapchain ran FIFO without the low-latency minimum
      * image count; GameActivity sets that for these.

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <atomic>
 #include "common/logging/log.h"
 #include "shader_recompiler/resource.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
@@ -150,6 +151,22 @@ ImageView::ImageView(const Vulkan::Instance& instance, const ImageViewInfo& info
         Vulkan::LiverpoolToVK::IsFormatStencilCompatible(format)) {
         format = image.info.pixel_format;
         aspect = vk::ImageAspectFlagBits::eStencil;
+    }
+    // B4S, 2026-12-08 (B4S_BC_TRANSCODE, tex_mem.h): an EAC/ETC2 image made in place of a BC one is viewed in its
+    // own format. FindImage hands it only to bindings that sample it in the guest's BC format (any other use gets
+    // a BC image first, TextureCache::PromoteImage), so another format here is a missed promotion: logged, and the
+    // view still made in the image's format (a view of another class would be invalid).
+    if (image.transcode != vk::Format::eUndefined) {
+        if (format != image.info.pixel_format) {
+            static std::atomic<u32> logged{0};
+            if (logged.fetch_add(1, std::memory_order_relaxed) < 8) {
+                LOG_ERROR(Render_Vulkan, "ImageView: {:#x} ({} made as {}) asked for as {}; viewed as {}",
+                          image.info.guest_address, vk::to_string(image.info.pixel_format),
+                          vk::to_string(image.transcode), vk::to_string(format),
+                          vk::to_string(image.transcode));
+            }
+        }
+        format = image.transcode;
     }
 
     // engine: storage writes never convert to sRGB and sRGB formats cannot be storage images

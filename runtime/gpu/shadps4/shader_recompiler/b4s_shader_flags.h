@@ -170,8 +170,69 @@ inline bool B4sSetNoFragSubgroups(bool device_has_fragment_subgroups) {
     return without;
 }
 
+/// B4S, 2026-12-07 (docs/research/shader-precision.md): float precision of pixel shaders, all off by default (the
+/// translation as before, byte for byte). Like B4S_FRAG_SUBGROUP not part of the Profile (it has no spare byte):
+/// read once from the environment, by the runtime and b4s-shaderc alike, and each switch adds its own suffix to the
+/// cache folder (B4sShaderCacheSuffix), so SPIR-V of two settings never mixes. Vertex, geometry and compute shaders
+/// are never changed (the game's packages hold no compute shader).
+enum B4sPrecisionFlag : u8 {
+    /// B4S_FS_CONTRACT=1: pixel shader arithmetic without NoContraction, so the driver may fuse a multiply into an
+    /// add and reassociate (Mesa turns NoContraction into nir_fp_exact: no contraction, no reassociation, no
+    /// real-number transforms). Kept: the arithmetic a depth, stencil or coverage export, a discard, a branch or a
+    /// memory write depends on (a depth pre-pass and the colour pass must agree), and the sums directly under a
+    /// sqrt, rsq, rcp, log, pow or a divisor (a fused 1 - x*x - y*y can go below 0 where GCN gives 0).
+    /// Suffix -fsc.
+    B4sFsContract = 1u << 0,
+    /// B4S_FS_CONTRACT=all: every pixel shader instruction without NoContraction, like shadPS4's fast_shader_math
+    /// for the fragment stage (#5455). Suffix -fsca.
+    B4sFsContractAll = 1u << 1,
+    /// B4S_FS_RELAXED=1 (experiment): RelaxedPrecision (16-bit ALU on Turnip, ignored by PanVK) on pixel shader
+    /// add, sub, mul, fma, min, max, clamp, abs and neg whose every use is such an instruction or the colour export
+    /// of a target with at most 10-bit unorm/snorm/srgb or 16-bit float channels (or a pack to 16 bits). Never on
+    /// depth, texture coordinate, address, comparison or transcendental math. Suffix -fsr.
+    B4sFsRelaxed = 1u << 2,
+};
+
+/// The precision switches from B4S_FS_CONTRACT (unset/0 = off, 1, all) and B4S_FS_RELAXED (unset/0 = off, 1).
+inline u8 B4sPrecisionFlagsFromEnv() {
+    u8 flags = 0;
+    if (const char* value = std::getenv("B4S_FS_CONTRACT"); value && *value && std::strcmp(value, "0")) {
+        flags |= !std::strcmp(value, "all") ? B4sFsContractAll : B4sFsContract;
+    }
+    if (const char* value = std::getenv("B4S_FS_RELAXED"); value && value[0] == '1') {
+        flags |= B4sFsRelaxed;
+    }
+    return flags;
+}
+
+inline std::atomic<int> b4s_precision_flags{-1};
+
+/// The precision switches, read from the environment at the first call (the renderer's first is the cache folder's
+/// name, before any translation). Logs one line when any is on.
+inline u8 B4sPrecisionFlags() {
+    int flags = b4s_precision_flags.load(std::memory_order_relaxed);
+    if (flags < 0) {
+        int expected = -1;
+        const int read = B4sPrecisionFlagsFromEnv();
+        if (b4s_precision_flags.compare_exchange_strong(expected, read, std::memory_order_relaxed)) {
+            if (read != 0) {
+                std::printf("Shaders: pixel shader precision B4S_FS_CONTRACT=%s B4S_FS_RELAXED=%d (own cache folder; "
+                            "docs/research/shader-precision.md)\n",
+                            (read & B4sFsContractAll) ? "all" : (read & B4sFsContract) ? "1" : "0",
+                            (read & B4sFsRelaxed) ? 1 : 0);
+                std::fflush(stdout);
+            }
+            flags = read;
+        } else {
+            flags = expected;
+        }
+    }
+    return u8(flags);
+}
+
 /// The pipeline cache folder's suffix for a set: none for the default set; "-nfsg" added for pixel shaders
-/// without subgroup operations (B4sNoFragSubgroups).
+/// without subgroup operations (B4sNoFragSubgroups); "-fsc" / "-fsca" and "-fsr" for the precision switches
+/// (B4sPrecisionFlags).
 inline std::string B4sShaderCacheSuffix(u8 flags) {
     std::string suffix;
     if (flags != B4sDefaultShaderFlags) {
@@ -181,6 +242,15 @@ inline std::string B4sShaderCacheSuffix(u8 flags) {
     }
     if (B4sNoFragSubgroups()) {
         suffix += "-nfsg";
+    }
+    const u8 precision = B4sPrecisionFlags();
+    if (precision & B4sFsContractAll) {
+        suffix += "-fsca";
+    } else if (precision & B4sFsContract) {
+        suffix += "-fsc";
+    }
+    if (precision & B4sFsRelaxed) {
+        suffix += "-fsr";
     }
     return suffix;
 }

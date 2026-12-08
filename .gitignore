@@ -19,3 +19,9 @@ local.properties
 third_party/FEX/
 third_party/deps/
 third_party/ext/
+
+# Release signing (B4S, 2026-12-08, 1.0): the keystore and its properties live outside the repo (F:/keys/b4s);
+# never commit one by accident.
+*.jks
+*.keystore
+signing*.properties

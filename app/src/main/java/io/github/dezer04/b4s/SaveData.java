@@ -363,10 +363,57 @@ final class SaveData {
         if (!hasAny()) return null;
         final Backup b = writeBackup(unique(backupDir(), AUTO_PREFIX + stamp() + "-" + reason), reason);
         log("AUTO-BACKUP ok " + b.zip + " (" + b.files + " file, " + size(b.bytes) + ")");
-        final File[] all = autoBackups();
-        for (int i = KEEP_AUTO; i < all.length; i++) {
-            if (all[i].delete()) log("AUTO-BACKUP removed old " + all[i].getName());
+        prune(false);
+        return b;
+    }
+
+    /**
+     * B4S, 2026-12-08: the newest KEEP_AUTO automatic backups of one kind are kept: the ones before a game start (`start`)
+     * and the ones before an import or a reset each count on their own, so ten starts never take the backup an import made.
+     */
+    private static void prune(boolean start) {
+        int kept = 0;
+        for (File f : autoBackups()) {
+            if (isStartBackup(f) != start) continue;
+            if (++kept > KEEP_AUTO && f.delete()) log("AUTO-BACKUP removed old " + f.getName());
         }
+    }
+
+    /** B4S, 2026-12-08: the reason in the name of the backup made as a game starts (startBackup). */
+    static final String START_REASON = "sebelum-main";
+    /** startBackup's note of the save it last backed up (its files' paths, sizes and times) and that zip's name. */
+    private static final String START_MARK = ".last-start-backup";
+
+    static boolean isStartBackup(File f) {
+        return f.getName().contains("-" + START_REASON);
+    }
+
+    /**
+     * B4S, 2026-12-08 (docs/research/fitur-tambahan-2026-12-08.md, quick win 5): a backup of the save each time the game
+     * starts, made by GameActivity before the runtime starts (the game never writes meanwhile), as
+     * /sdcard/B4S/backup/B4S-save-auto-<date>-sebelum-main.zip; the newest KEEP_AUTO of these are kept (prune). A save
+     * that did not change since the last one (the same files, sizes and times) is not backed up again, so the ten kept
+     * are ten different saves. Null when nothing was written. The game has only one autosave slot, and a crash while it
+     * writes could spoil it: Impor Save › Backup otomatis puts one of these back.
+     */
+    static Backup startBackup() throws IOException {
+        final List<Entry> entries = files();
+        if (entries.isEmpty()) return null;
+        final StringBuilder print = new StringBuilder();
+        for (Entry e : entries) print.append(e.path).append(':').append(e.file.length()).append(':').append(e.file.lastModified()).append('\n');
+        final File mark = new File(backupDir(), START_MARK);
+        final String last = AppFiles.readText(mark);
+        if (last != null) {
+            final int cut = last.lastIndexOf("\nzip=");
+            if (cut >= 0 && last.substring(0, cut + 1).equals(print.toString())
+                    && new File(backupDir(), last.substring(cut + 5).trim()).isFile()) {
+                return null; // unchanged since that backup, which is still there
+            }
+        }
+        final Backup b = writeBackup(unique(backupDir(), AUTO_PREFIX + stamp() + "-" + START_REASON), START_REASON);
+        log("START-BACKUP ok " + b.zip + " (" + b.files + " file, " + size(b.bytes) + ")");
+        AppFiles.writeText(mark, print + "zip=" + b.zip.getName() + "\n");
+        prune(true);
         return b;
     }
 

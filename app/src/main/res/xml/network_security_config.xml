@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- B4S, 2026-12-08: plain HTTP only to this device itself, for the update test server (debug.b4s.update_url with
+     adb reverse, docs/release/UPDATER.md; as the sibling port's). Everything else keeps the platform default: HTTPS only,
+     the system's certificate authorities. -->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
+    </domain-config>
+</network-security-config>

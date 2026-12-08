@@ -1,6 +1,18 @@
 # B4S-Android — Sengoku Basara 4 Sumeragi Android Port Plan
 
-Draft, updated 2026-11-30.
+Draft, updated 2026-11-30; status line updated 2026-12-07.
+
+**Status 2026-12-07 (release 0.1.4):**
+- **Playable on phones.** The game's code runs as arm64 code recompiled ahead of time (`librecomp.so`, the
+  hybrid of Phase 6). FEXCore runs what the module leaves out.
+- **Launcher.** It reads the player's `.pkg` files and builds the boot files on the phone.
+- **GPUs.** Adreno 6xx/7xx run the bundled Turnip; Mali phones run a custom PanVK driver.
+- **Current work:** Phase 6 (performance per phone class:
+  [docs/research/performance-plan.md](docs/research/performance-plan.md)) and Phase 7 (tester builds since 0.1.0
+  on 2026-12-02).
+- **Where the current state is.** The phase checklists below are kept as first written. The current state is in
+  [README.md](README.md) and [CHANGELOG.md](CHANGELOG.md).
+
 - **Project:** `F:\basara_work\B4S-Android`
 - **Base:** `krixsan/Basara-4-Sumeragi-Native-PC` @ `9fa72fd` (v2.1.2), cloned read-only at `F:\basara_work\Basara-4-Sumeragi-Native-PC`
 
@@ -210,6 +222,13 @@ Status 2026-11-30: **the APK builds** (`tools/app/build_apk.ps1`, `build/apk/b4s
 8.6 MB, debug-signed) but **has not run on a phone** (phone tests were on hold). Details and the list
 of what is untested: `docs/research/phase5-app.md`; test order: `docs/phone-test-plan.md`.
 
+Status 2026-12-07: **done for testers.**
+- Since 0.1.0 (2026-12-02) the launcher reads the game from the player's `.pkg` files in place and links the boot
+  files on the phone.
+- It has graphics presets, suggested settings per GPU, a driver manager, Kirim Log, and save data backup, import
+  and reset.
+- Not done: the updater and the beta channel.
+
 - [x] **App module — built, untested:** `app/` (`io.github.dezer04.b4s`), a lean app in the sibling
   ports' structure (AGP 8.13.1 / Gradle 9.1 offline, SDL3 3.4.4's Java glue, `:game` process):
   `LauncherActivity` (status, settings, Start, last log) and `GameActivity` (SDLActivity, libmain.so =
@@ -260,6 +279,11 @@ of what is untested: `docs/research/phase5-app.md`; test order: `docs/phone-test
 - [ ] Reuse the benchmark and crash tools: `b-bench.sh`, `b-tombstone.py`, `b-sym.sh`.
 
 ### Phase 7 — Beta & release (S)
+
+Status 2026-12-07:
+- Tester builds since 0.1.0. GitHub pre-release `dev-0.1.3-dev18`; Pixeldrain builds 0.1.3 to 0.1.3-dev35.
+- 0.1.4 is the next release ([docs/release/CHECKLIST.md](docs/release/CHECKLIST.md)).
+- The README's status table lists the phones tested so far.
 
 - [ ] Closed beta on several phones, from the Poco X6 class up to flagships, with a tested-devices table in the README.
 - [ ] Releases through the B2HWii flow: GitHub releases, the in-app updater and the beta channel.

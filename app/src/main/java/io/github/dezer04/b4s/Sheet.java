@@ -186,9 +186,59 @@ final class Sheet {
         return this;
     }
 
+    /**
+     * B4S, 2026-12-08 (GamepadButtons, after the sibling port's Sheet.onGamepad): a gamepad's keys go to `keys` before the
+     * sheet's buttons see them, its motion events (triggers that only report an axis, a D-pad that reports a hat) to
+     * `motion` (true: taken).
+     */
+    Sheet onGamepad(android.content.DialogInterface.OnKeyListener keys, java.util.function.Predicate<android.view.MotionEvent> motion) {
+        dialog.setOnKeyListener(keys);
+        final Window window = dialog.getWindow();
+        if (window != null && motion != null) {
+            // A motion event only reaches a focused view, so it is taken at the window instead.
+            final Window.Callback inner = window.getCallback();
+            window.setCallback((Window.Callback) java.lang.reflect.Proxy.newProxyInstance(
+                    Window.Callback.class.getClassLoader(), new Class<?>[] {Window.Callback.class},
+                    (proxy, method, args) -> {
+                        if (method.getName().equals("dispatchGenericMotionEvent")
+                                && motion.test((android.view.MotionEvent) args[0])) {
+                            return true;
+                        }
+                        try {
+                            return method.invoke(inner, args);
+                        } catch (java.lang.reflect.InvocationTargetException e) {
+                            throw e.getCause();
+                        }
+                    }));
+        }
+        return this;
+    }
+
     Sheet onDismiss(Runnable run) {
         dialog.setOnDismissListener(d -> {
             if (run != null) run.run();
+        });
+        return this;
+    }
+
+    /**
+     * B4S, 2026-12-07: a sheet over the game (the in-game menu's PauseMenu, Back in the game): the status and navigation
+     * bars stay hidden, and a gamepad's A presses the button with the focus (the D-pad moves it), B cancels.
+     */
+    Sheet inGame() {
+        final Window w = dialog.getWindow();
+        dialog.setOnShowListener(d -> Ui.hideBars(w));
+        dialog.setOnKeyListener((d, code, e) -> {
+            if (code == android.view.KeyEvent.KEYCODE_BUTTON_B) {
+                if (e.getAction() == android.view.KeyEvent.ACTION_UP) dialog.cancel();
+                return true;
+            }
+            if (code == android.view.KeyEvent.KEYCODE_BUTTON_A) {
+                final View focused = w != null ? w.getCurrentFocus() : null;
+                if (e.getAction() == android.view.KeyEvent.ACTION_UP && focused != null) focused.performClick();
+                return focused != null;
+            }
+            return false;
         });
         return this;
     }
@@ -224,7 +274,8 @@ final class Sheet {
         b.setSingleLine(true);
         b.setMinWidth(dp(80));
         b.setPadding(dp(12), 0, dp(12), 0);
-        b.setBackground(Ui.touchBox(activity, primary ? Ui.ACCENT : Ui.HOVER, 0, Ui.RADIUS_CONTROL));
+        // B4S, 2026-12-07: a ring while it has a gamepad's focus (Ui.focusBox; inGame).
+        b.setBackground(Ui.focusBox(activity, primary ? Ui.ACCENT : Ui.HOVER, 0, Ui.RADIUS_CONTROL));
         b.setClickable(true);
         return b;
     }

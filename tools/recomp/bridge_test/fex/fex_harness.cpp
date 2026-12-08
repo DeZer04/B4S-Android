@@ -12,6 +12,10 @@
 // leaves it to FEX) and cave-old (no patch writes reported: the bridge runs the lift, and every call strands a
 // native activation; with n > 2048 the bridge stops at its nesting limit, as on the tester's phone). Both load
 // the module with sizes and hashes (b4s_recomp_src) computed from the image.
+// B4S, 2026-12-08 (docs/research/crash-decodeproc-2026-12-08.md): inbody (FEX calls jt_fn n times, a recompiled
+// function whose lift takes an in-body jump-table dispatch for a tail call; the bridge runs the rest of it as an
+// escape) and inbody-old (B4S_RECOMP_INBODY=0, the handoff before the fix: every call strands a native
+// activation, and with n > 2048 the bridge stops at its nesting limit, as decodeProc did on the testers' phones).
 #include "b4s_cpu.h"
 #include "b4s_recomp.h"
 #include "recomp_bridge.h"
@@ -115,9 +119,13 @@ int main(int argc, char** argv) {
   // hashes of the image, as a lifted module carries them: the bridge needs the sizes to tell a jump out of a
   // function from one inside it.
   const bool cave = !strcmp(mode, "cave") || !strcmp(mode, "cave-old");
+  const bool inbody = !strcmp(mode, "inbody") || !strcmp(mode, "inbody-old");
   g_report_writes = !strcmp(mode, "cave");
+  if (!strcmp(mode, "inbody-old")) {
+    setenv("B4S_RECOMP_INBODY", "0", 1);
+  }
   B4SRecompSrcInfo src[16] = {};
-  for (int k = 0; cave && b4s_recomp_table[k].fn && k < 16; ++k) {
+  for (int k = 0; (cave || inbody) && b4s_recomp_table[k].fn && k < 16; ++k) {
     const uint64_t at = b4s_recomp_table[k].image_offset;
     const uint64_t next = b4s_recomp_table[k + 1].fn ? b4s_recomp_table[k + 1].image_offset : kImageSize;
     src[k].size = uint32_t(next - at < 0x100 ? next - at : 0x100);
@@ -127,7 +135,7 @@ int main(int argc, char** argv) {
     }
     src[k].fnv1a = h;
   }
-  if (b4s_recomp_bridge_load_table(b4s_recomp_table, b4s_recomp_abi, cave ? src : nullptr, nullptr, nullptr,
+  if (b4s_recomp_bridge_load_table(b4s_recomp_table, b4s_recomp_abi, cave || inbody ? src : nullptr, nullptr, nullptr,
                                    "fex harness module")) {
     return 2;
   }
@@ -181,6 +189,12 @@ int main(int argc, char** argv) {
   } else if (cave) {
     r = B4S_GUEST_CALL1(kBase + 0x5100, n);
     want = 101 * n;
+  } else if (inbody) {
+    r = B4S_GUEST_CALL1(kBase + 0x6200, n);
+    want = 0;
+    for (uint64_t i = 0; i < n; ++i) {
+      want += 10 * ((want & 3) + 1) + 1;
+    }
   } else {
     fprintf(stderr, "unknown scenario %s\n", mode);
     return 2;

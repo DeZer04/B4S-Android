@@ -1,6 +1,7 @@
 package io.github.dezer04.b4s;
 
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -23,7 +24,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 /**
- * "Kirim log": one zip for a bug report, through the share sheet (chat, mail, Drive): device.txt (the phone,
+ * "Kirim log": one zip for a bug report, to the developer's Telegram (toTelegram; the share sheet without Telegram): device.txt (the phone,
  * the app version and every setting), the last two game logs, prepare.log, savedata.log, the last crash's report
  * and tombstone, env.txt. LogProvider hands the zip out with a one-off read grant (and a save backup, shareFile).
  */
@@ -52,11 +53,79 @@ final class LogShare {
                     new Sheet(a, "Kirim log", "Log tidak bisa dikemas: " + error).action("OK", null, true, false, null).show();
                     return;
                 }
-                send(a, done, "B4S-Android " + BuildConfig.VERSION_NAME + " log", "B4S-Android " + BuildConfig.VERSION_NAME + " ("
-                        + BuildConfig.VERSION_CODE + "), " + android.os.Build.MANUFACTURER + " " + android.os.Build.MODEL
-                        + ". Ceritakan apa yang terjadi:", "Kirim log B4S");
+                toTelegram(a, done, caption(a));
             });
         }, "b4s:logshare").start();
+    }
+
+    // --- Telegram (as SB3Utage's LogShare) -----------------------------------------------------------------
+
+    /** The developer's chat, where Kirim Log goes. */
+    static final String TELEGRAM_URL = "https://t.me/deoexp";
+    /** Telegram and its common forks, tried in this order; with none of them, the share sheet. */
+    private static final String[] TELEGRAM_APPS = {"org.telegram.messenger", "org.telegram.messenger.web",
+            "org.telegram.messenger.beta", "org.thunderdog.challegram", "tw.nekomimi.nekogram", "nekox.messenger",
+            "org.telegram.plus"};
+
+    /** The message before the zip: the app, the phone, the GPU, and a line for the player's story. */
+    private static String caption(Context c) {
+        return "B4S-Android " + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + "), " + android.os.Build.MANUFACTURER
+                + " " + android.os.Build.MODEL + "\nGPU: " + AppFiles.prefs(c).getString("gpu_name", "?")
+                + "\nCeritakan apa yang terjadi: ";
+    }
+
+    /**
+     * B4S, 2026-12-08: Kirim Log to the developer's Telegram. Telegram lets no app put a file into one chat by itself
+     * (without a bot, whose token would sit in the APK), and a player who never wrote to deoexp doesn't find that
+     * chat in Telegram's share list. So two steps, each a button on a sheet that stays open: the chat opens with the
+     * phone's details typed in (tg://resolve with text finds it for anyone), then the zip goes to Telegram's share
+     * list, where deoexp is at the top once written to, with the same details as its caption. The first dev46 sent the
+     * zip by itself when the launcher came back to the screen: a player who stayed in Telegram, or whose launcher
+     * Android had closed meanwhile, sent the text without the file. Without Telegram: the share sheet, as before.
+     */
+    private static void toTelegram(Activity a, File zip, String caption) {
+        final Sheet s = new Sheet(a, "Kirim log ke Telegram", "Ke pengembang (" + TELEGRAM_URL + "), dua langkah:");
+        s.step("1", "Buka Chat", "Chat deoexp terbuka dengan info HP sudah terisi. Tulis ceritanya, lalu tekan Kirim di Telegram.");
+        s.step("2", "Kirim File Log", "Kembali ke sini dan tekan Kirim File Log, pilih deoexp di paling atas, lalu kirim. "
+                + "Tanpa file ini log tidak sampai.");
+        s.note(zip.getName());
+        s.actionStay("Buka Chat", false, b -> openChat(a, zip, caption));
+        s.actionStay("Kirim File Log", false, b -> sendFile(a, zip, caption));
+        s.action("Selesai", null, false, false, null).show();
+    }
+
+    /** Step 1: the developer's chat with the details typed in; without Telegram, the zip through the share sheet. */
+    private static void openChat(Activity a, File zip, String caption) {
+        final Uri chat = Uri.parse("tg://resolve?domain=deoexp&text=" + Uri.encode(caption));
+        // startActivity reaches an app by its package without a <queries> entry; a missing one throws.
+        for (String app : TELEGRAM_APPS) {
+            try {
+                a.startActivity(new Intent(Intent.ACTION_VIEW, chat).setPackage(app));
+                return;
+            } catch (ActivityNotFoundException ignored) {
+                // the next fork
+            }
+        }
+        Toast.makeText(a, "Telegram tidak terpasang: kirim log ke " + TELEGRAM_URL + " lewat aplikasi lain.", Toast.LENGTH_LONG).show();
+        send(a, zip, "B4S-Android " + BuildConfig.VERSION_NAME + " log", caption, "Kirim log B4S");
+    }
+
+    /** Step 2: the zip to Telegram's own chat list, the details as its caption; without Telegram, the share sheet. */
+    private static void sendFile(Activity a, File zip, String caption) {
+        final Uri uri = Uri.parse("content://" + LogProvider.AUTHORITY + "/" + zip.getName());
+        for (String app : TELEGRAM_APPS) {
+            final Intent send = new Intent(Intent.ACTION_SEND).setType("application/zip").putExtra(Intent.EXTRA_STREAM, uri)
+                    .putExtra(Intent.EXTRA_TEXT, caption).setPackage(app).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            send.setClipData(ClipData.newRawUri(zip.getName(), uri));
+            try {
+                a.startActivity(send);
+                Toast.makeText(a, "Pilih deoexp di paling atas, lalu kirim.", Toast.LENGTH_LONG).show();
+                return;
+            } catch (ActivityNotFoundException ignored) {
+                // the next fork
+            }
+        }
+        send(a, zip, "B4S-Android " + BuildConfig.VERSION_NAME + " log", caption, "Kirim log B4S");
     }
 
     /** A zip in LogProvider's folder through the share sheet, with a one-off read grant. */
@@ -132,6 +201,9 @@ final class LogShare {
                 for (String n : new String[] {"game.log", "game-prev.log", "prepare.log", "ngs2-prev.log", "savedata.log"}) {
                     add(out, new File(logs, n), n);
                 }
+                // B4S, 2026-12-07: the last run's sound graph log (B4S_NGS2_LOG=1) before the next start moves it to
+                // ngs2-prev.log (AppFiles.keepPrivateLog): a tester sends the log right after the music went silent.
+                add(out, new File(c.getFilesDir(), "ngs2.log"), "ngs2.log");
                 add(out, AppFiles.envFile(), "env.txt");
                 // B4S, 2026-12-07: the shaders a GPU hang named (vk_breadcrumbs.cpp writes hang_shader_<hash>.bin into
                 // the game's folder, or its out/): a Snapdragon 732G tester's Turnip hung on one, and only these show

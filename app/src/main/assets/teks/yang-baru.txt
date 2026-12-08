@@ -1,0 +1,113 @@
+// B4S, 2026-12-08: "Yang baru" (TextPage, Tentang; once per versionCode after an update). Newest build first. Marks: TextPage's
+// class comment (# heading, > dim line, ## group, + added, * fixed/faster, ! known problem, - plain).
+
+# 1.0
+> Rilis 1.0: semua perbaikan dev44 sampai dev48.1, kompresi tekstur untuk Mali, pengaman panas untuk Adreno 6xx.
+
+! Versi 1.0 ditandatangani dengan kunci rilis baru: hapus (uninstall) versi uji lama dulu, lalu pasang 1.0. Save di /sdcard/B4S tetap aman; setelan aplikasi dan cache shader dibuat ulang.
+
+## Ditambah
++ Mali dengan driver PanVK (Helio G99, G100, Exynos, Dimensity): tekstur BC dikonversi ke format yang dibaca GPU Mali langsung (EAC/ETC2), sehingga memori GPU jauh lebih kecil (perkiraan Galaxy S10+: 450-570 MB lebih hemat). Otomatis; B4S_BC_TRANSCODE=off di env.txt untuk mematikan.
++ Adreno 6xx (Snapdragon 778G, 870, 732G): saat HP sangat panas, batas FPS otomatis turun dari 30 ke 25. GPU Adreno 6xx sering macet (device lost) justru saat suhu HP di level parah. B4S_THERMAL_GOV=0 untuk mematikan.
++ Log mencatat pesan error dari driver Turnip dan keadaan GPU tiap menit di Adreno 6xx, supaya penyebab macet bisa dilacak.
+
+## Diperbaiki
+* Air hitam di stage berair pada Seimbang, Ringan, Super Ringan dan Ultra Ringan (juga Kualitas sejak dev48). Pantulan air tidak lagi dimatikan, tapi digambar di ¼ layar: air tampil normal lagi dan GPU tetap lebih ringan daripada pantulan penuh. Kualitas kembali ke pantulan air aslinya (½ layar).
+
+# 0.1.3-dev48.1
+> Perbaikan dev48: Pengaturan dan mulai game membeku.
+
+## Diperbaiki
+* dev48 membeku (tidak menanggapi) saat membuka Pengaturan atau memulai game: penghitungan ukuran layar lebar memanggil dirinya sendiri tanpa henti. Terjadi walaupun Layar lebar mati.
+
+# 0.1.3-dev48
+> Layar lebar (eksperimen), preset Ultra Ringan untuk HP di bawah Helio G99, DLC dari .zip.
+
+## Ditambah
++ Layar lebar (eksperimen), di Pengaturan › Grafis: gambar memenuhi layar tanpa gepeng. Dunia 3D terlihat lebih luas di kiri-kanan, HUD battle tetap proporsional di pojok, kamera cutscene tidak terpotong. Mati bawaan. Masih eksperimen: sebagian menu (persiapan battle, menu utama) tetap di area 16:9 kiri, film menu ikut melebar, dan GPU bekerja sekitar 20-25 % lebih berat. Tidak berlaku di tablet / layar 16:9 dan preset Kustom.
++ Preset grafis Ultra Ringan (270p, 500x280): Super Ringan dengan resolusi lebih kecil, untuk Mali-G52 / G76 dan HP lain yang masih patah-patah di Super Ringan. Setelan disarankan memilihnya otomatis di Mali-G52 dan G76. Gambar lebih lembut; nyalakan Penajam gambar (GSR).
+* Kualitas: air memakai pantulan statis, seperti Seimbang dan preset di bawahnya. Pantulan dinamis menggambar ulang seluruh stage (sekitar 4,6 ms GPU per frame di stage berair). Hanya Tinggi yang masih memakai pantulan dinamis.
++ Tambah DLC menerima file .zip berisi banyak .pkg DLC sekaligus. Isinya langsung dibongkar satu per satu (ruang tambahan cukup sebesar satu .pkg, bukan seluruh zip). Baris "DLC (.zip)" di Data game untuk menghapusnya.
+
+# 0.1.3-dev47
+> Perbaikan crash setelah main lama, kedip setelah kembali dari latar belakang, driver baru untuk Adreno 6xx.
+
+## Diperbaiki
+* Game tidak lagi tertutup sendiri setelah main lama (30-50 menit, paling cepat di mode cerita; log: "2049 nested native activations"). Setiap layar menu atau cerita yang dimuat meninggalkan satu sisa di jembatan kode game; sekarang tidak lagi.
+* Setelah game lama di latar belakang (atau setelah menu dalam game), layar tidak lagi berkedip gambar lama setiap 3 frame. Terjadi di HP Adreno yang drivernya memakai sparse buffer (misalnya POCO X6).
+* Adreno 6xx (Snapdragon 778G, 870, 732G, dan lainnya) dengan driver bawaan: aplikasi otomatis memakai Turnip yang lebih baru (Mesa dengan perbaikan macet a6xx). Driver lama membuat GPU macet (device lost) di shader yang berbeda-beda. Untuk kembali ke driver lama: baris B4S_A6XX_DRIVER=bundled di env.txt.
+
+## Ditambah
++ Kalau layar macet (GPU macet), log mencatat keadaan GPU dan thread game di detik 3, 10 dan 30. Biarkan game 40 detik setelah macet, lalu Kirim Log.
+
+! Build uji: perbaikan di atas belum semuanya dicoba di HP. Kalau ada yang lebih buruk dari dev46, kirim log dan kembali ke dev46.1.
+
+# 0.1.3-dev46.1
+> Perbaikan Kirim Log.
+
+## Diperbaiki
+* Kirim Log ke Telegram: file log kadang tidak ikut terkirim (hanya teks info HP). Sekarang ada dua tombol yang tetap terbuka: Buka Chat, lalu Kirim File Log. File log dikirim bersama info HP.
+
+# 0.1.3-dev46
+> Suara cutscene mode cerita normal lagi, kamera dengan geser layar, pilih DLC sendiri.
+
+## Diperbaiki
+* Suara intro karakter di awal stage mode cerita dan suara cutscene cerita tidak lagi berdecit dan putus-putus. Suara 5.1 movie dibaca sebagai 6 kanal padahal datanya stereo, jadi diputar 3x lebih cepat lalu hening. Di POCO X6 suara intro kini utuh 5,6 dari 5,7 detik (sebelumnya 1,9 detik dalam potongan pendek).
+
+## Ditambah
++ DLC bisa dipilih sendiri: Pengaturan › Data game › Tambah DLC (.pkg), setelah game dasar dan update dipilih (hanya file DLC yang diterima). Ketuk baris DLC untuk menghapusnya; hasil bongkarnya ikut dihapus, lalu game disiapkan ulang.
++ Geser layar untuk kamera: geser jari di area kosong sisi kanan layar untuk memutar kamera (seperti stik kanan; jari berhenti, kamera berhenti). Bisa dimatikan di Pengaturan › Kontrol atau ≡ MENU › Kontrol.
++ Kirim Log langsung ke Telegram pengembang (t.me/deoexp), dua tombol: Buka Chat (info HP sudah terisi, tulis ceritanya lalu Kirim), lalu kembali ke B4S dan tekan Kirim File Log (pilih deoexp di paling atas). Tanpa Telegram, log dibagikan lewat aplikasi lain seperti sebelumnya.
+
+## Diubah
+* Adreno 8xx (POCO F7 / Snapdragon 8s Gen 4, Snapdragon 8 Elite): Pengaturan › Driver GPU › Unduh menampilkan Turnip Gen8 V39 (terbaru) dan V37 (teruji di 8 Elite) paling atas.
+* Adreno 6xx dan 740: TurnipZ v0.5.0 bisa diunduh langsung dari Pengaturan › Driver GPU › Unduh (paling atas). Di POCO F4 (Adreno 650) driver ini jauh lebih stabil daripada Turnip bawaan.
+* Setelah GPU macet (device lost) dengan Turnip bawaan di Adreno 6xx/7xx/8xx, pemberitahuan crash langsung menawarkan unduh driver yang disarankan (TurnipZ, atau Turnip Gen8 di Adreno 8xx). Turnip bawaan macet di shader yang sama di POCO F4 dan realme GT Master (saat Ultimate).
+* HP yang semua core-nya cepat (Snapdragon 8 Elite, 8 Gen 3, Dimensity 9400/9500): thread game tidak lagi ditahan di 2 core. Di 8 Elite dua core itu sering dibatasi ke 1 GHz sehingga fps tertahan sekitar 28.
+* Mali G720/G925 ke atas (6+ core): Mode latensi rendah sekarang aktif. Di POCO X7 Pro delay dari game ke layar turun dari 73-246 ms ke sekitar 50 ms, fps tetap 30.
+
+# 0.1.3-dev45
+> Update aplikasi dari dalam aplikasi.
+
+## Ditambah
++ Update aplikasi: aplikasi memeriksa rilis baru di GitHub saat dibuka (paling sering 12 jam sekali). Kalau ada, muncul baris "Update aplikasi" di Beranda: baca catatannya, lalu Unduh & Pasang. File diperiksa (SHA-256 dan tanda tangan) sebelum dipasang. Cek manual di Tentang › Cek Update, dan cek otomatis bisa dimatikan di Pengaturan › Lanjutan › Update aplikasi. Mulai berfungsi setelah repo GitHub dibuka untuk publik.
+
+## Diubah
+* Setelan disarankan untuk Mali generasi baru dengan 6 core atau lebih (Mali-G720, G925): Seimbang dengan bayangan, sebelumnya Ringan tanpa bayangan. Di POCO X7 Pro (Mali-G720 MC7) battle tetap 30 fps dengan bayangan, sampai preset Kualitas.
+
+## Diperbaiki
+* POCO F4 / Snapdragon 870 (preset Tinggi): game tidak lagi berhenti karena "barrier for mip" setelah main lama.
+* Shader yang gagal dibuat driver (terlihat di Mali dengan PanVK) tidak lagi menghapus seluruh cache shader di start berikutnya, dan tidak dicoba ulang setiap frame.
+* Draw yang harus menunggu shader tidak lagi mengantre di belakang semua shader lain.
+* HP Mali: setelah game crash, launcher tidak lagi menyarankan "Driver bawaan HP". Driver Mali bawaan tidak punya tekstur BC dan pasti crash (dicoba di POCO X7 Pro). Di Pengaturan › Driver GPU pilihan itu kini diberi keterangan.
+* Kirim Log mencatat draw yang dilewati dan shader yang dikompilasi saat main, untuk menyelidiki bagian karakter yang tidak tampil.
+
+# 0.1.3-dev44
+> Fitur kenyamanan seperti di Utage. Semuanya bagian aplikasi (Java); kode game sama dengan dev43.
+
+## Ditambah
++ Tombol sentuh: Opasitas 0-100 % (0 % = tak terlihat tapi tetap berfungsi, untuk rekam layar), Ukuran semua tombol, dan sakelar Getar saat sentuh. Ada di Pengaturan › Kontrol, di Edit layout tombol, dan di ≡ MENU › Kontrol (langsung berlaku saat main).
++ Game tetap hidup saat pindah aplikasi: selama game berjalan ada notifikasi "Game berjalan". Ketuk notifikasinya untuk kembali ke game. Menggeser game dari daftar Recent tetap menutupnya.
++ Tombol gamepad (Pengaturan › Kontrol › Gamepad): ketuk tombol PS4, lalu tekan tombol gamepad untuknya. Tombol yang sudah dipakai ditukar, ada Reset ke bawaan. Berlaku saat game dimulai berikutnya.
++ Petunjuk Pemain 2: sambungkan gamepad kedua, tekan Back/Select di layar pilih karakter.
++ Halaman ini, dan Panduan game (Tentang): istilah menu Jepang, cara melewati layar judul, Pemain 2, gauge BASARA dan Sengoku Drive.
++ Reset & Bersihkan (Pengaturan › Data game): hapus cache shader, reset setelan, hapus env.txt, hapus log, sekaligus.
++ Backup save otomatis setiap game dimulai (hanya kalau save berubah). 10 terakhir disimpan di /sdcard/B4S/backup. Pulihkan lewat Impor Save › Backup otomatis.
+
+# 0.1.3-dev43
+> Menu dalam game dan battle yang lebih mulus.
+
+## Ditambah
++ Menu dalam game seperti Utage: tombol ≡ MENU di layar (atau L3+R3 di gamepad). Game dijeda selama menu terbuka.
++ Cheat selalu ada di menu dalam game (tab Cheat), bisa dinyalakan kapan saja.
++ Kirim Log juga membawa log suara.
+
+## Diperbaiki dan lebih cepat
+* 1 Hit Kill diperbaiki: musuh kalah sekali pukul, karakter pemain tidak.
+* Ringan dan Super Ringan lebih ringan untuk CPU (fps sedikit naik, lebih sedikit frame patah).
+* Pacing frame di Adreno lebih rata.
+* Tidak ada lagi patah 40-87 ms di tengah battle saat cache pipeline disimpan.
+
+## Masalah yang diketahui
+! Layar persiapan battle paling berat. Bayangan Mati membantu.
+! HP RAM 8 GB: kalau memori penuh, Android masih bisa menutup game di latar belakang. Notifikasi "Game berjalan" mengurangi ini, tapi tidak menghapusnya.

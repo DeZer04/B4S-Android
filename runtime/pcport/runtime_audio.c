@@ -141,7 +141,8 @@ static int sdl_audio(void) {
  * flip, but its sound threads go on mixing, so the device kept playing the last sounds over and over while the
  * player was in another app (a tester's "sound stuck"). Every open port's device is paused until the app is
  * back; what the feeder queued meanwhile plays on return (a few tens of ms). B4S_BACKGROUND_PAUSE=0 keeps the
- * old behaviour for the picture and the sound alike. */
+ * old behaviour for the picture and the sound alike.
+ * B4S, 2026-12-07: 2 is the in-game menu's pause (window.cpp WaitWhileMenuPaused), the same pause under its own name. */
 void b4s_audio_background(int background) {
     pthread_mutex_lock(&table_lock);
     int n = 0;
@@ -152,7 +153,8 @@ void b4s_audio_background(int background) {
         ++n;
     }
     pthread_mutex_unlock(&table_lock);
-    printf("Runtime: audio %s (%d ports)\n", background ? "paused in the background" : "resumed", n);
+    printf("Runtime: audio %s (%d ports)\n",
+           background == 2 ? "paused for the in-game menu" : background ? "paused in the background" : "resumed", n);
     fflush(stdout);
 }
 

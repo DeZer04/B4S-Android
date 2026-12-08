@@ -23,6 +23,14 @@
 //                     continue the pass.
 //   BB_TBR_DISCARD=1  (2026-12-06) a depth/stencil aspect whose stored contents were dead (cleared before
 //                     anything read them) in 60 frames in a row is stored DONT_CARE (vk_tbr_discard.h).
+//   BB_TBR_UPLOAD_ONCE=1 (2026-12-08) pages a draw's binding uploaded into the arena are not uploaded again
+//                     for the later draws of the same decoder window (B4S_PM4_STREAM_REUSE's window, same
+//                     submission, no CPU write fault since). The game's per-frame vertex buffer is "hot" (always
+//                     counted as CPU-written): each sprite draw's V# runs to its end, so every draw uploaded the
+//                     same pages again, and each upload ended the render pass (docs/research/mali-lowend-2026-12-08.md).
+//   BB_TBR_PREPASS=1  (2026-12-08) an upload that a draw needs while its render pass is open is recorded in front
+//                     of that pass's begin (with one barrier) instead of ending the pass, while the pass is still
+//                     in the decoder window it began in and the recording thread has not reached its begin.
 
 #pragma once
 
@@ -96,6 +104,21 @@ inline bool Hoist() {
     return on;
 }
 
+/// B4S, 2026-12-08: see the list at the top. Read once by their users' constructors.
+inline bool UploadOnce() {
+    static const bool on = Detail::Flag(
+        "BB_TBR_UPLOAD_ONCE", "pages uploaded for a draw are not uploaded again in the same decoder "
+                              "window (the per-frame vertex buffer once, not once per draw)");
+    return on;
+}
+
+inline bool PrePass() {
+    static const bool on = Detail::Flag(
+        "BB_TBR_PREPASS", "uploads needed inside an open render pass are recorded before its begin "
+                          "(the pass goes on)");
+    return on;
+}
+
 /// What the buffer being obtained is for (BB_TBR_STATS: which uploads end render passes). Set by
 /// the GPU command thread around its ObtainBuffer calls.
 enum class Upload : u8 { Other, Vertex, Index, Shader, Indirect, Count };
@@ -152,6 +175,13 @@ inline std::atomic<u64> streams_ring{0}, streams_arena{0}, streams_skipped_bytes
 /// New passes on the same images as the open one, without a clear (a depth-write or stencil toggle
 /// changes the depth view and layout); clears recorded inside the pass (BB_TBR_CLEARATT).
 inline std::atomic<u64> image_flips{0}, clears_in_pass{0};
+/// B4S, 2026-12-08: BB_TBR_UPLOAD_ONCE's syncs that found every page already uploaded in the window,
+/// and the bytes it left out; BB_TBR_PREPASS's uploads moved in front of their pass (and bytes), and
+/// those it could not move: the pass's front already recorded or another window ("sealed"), an earlier
+/// access of the range in the barrier tracker or GPU-written data ("hazard").
+inline std::atomic<u64> once_skipped{0}, once_skipped_bytes{0};
+inline std::atomic<u64> prepass_moved{0}, prepass_moved_bytes{0}, prepass_sealed{0},
+    prepass_hazard{0};
 
 /// Image barriers that ended an open render pass, by the strongest kind in the flush: after a
 /// write (a real hazard), a layout change between reads, a part of an image (per mip/layer

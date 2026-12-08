@@ -48,6 +48,8 @@ import io.github.dezer04.b4s.boot.BootFiles;
 import io.github.dezer04.b4s.boot.BootLinker;
 import io.github.dezer04.b4s.boot.BootStatus;
 import io.github.dezer04.b4s.pkg.GamePreparer;
+import io.github.dezer04.b4s.pkg.PkgExtractor;
+import io.github.dezer04.b4s.pkg.PkgFileSystem;
 
 /**
  * The start screen, for testers without a PC, in three pages laid out like the sibling port's launcher
@@ -66,6 +68,8 @@ public final class LauncherActivity extends Activity {
     private static final int REQUEST_FRAMEGEN_DLL = 3; // B4S FRAMEGEN: the player's Lossless.dll
     private static final int REQUEST_SAVE_FILE = 4; // B4S SAVE: Impor Save, a zip or BSR4_SUMERAGI.DAT
     private static final int REQUEST_SAVE_TREE = 5; // B4S SAVE: Impor Save, a folder
+    private static final int REQUEST_TOUCH_LAYOUT = 6; // B4S, 2026-12-07: Edit layout tombol (LayoutEditorActivity)
+    private static final int REQUEST_DLC = 8; // B4S, 2026-12-08: Tambah DLC, add-on packages only
     /** The pages: the bar at the top in portrait, the rail on the left in landscape. */
     static final int TAB_HOME = 0, TAB_SETTINGS = 1, TAB_ABOUT = 2;
     private static final String[] TAB_NAMES = {"Beranda", "Pengaturan", "Tentang"};
@@ -91,10 +95,16 @@ public final class LauncherActivity extends Activity {
     private SettingsPage settingsPage;
     private SettingsMenu settingsMenu;
     private AboutPage aboutPage;
+    /** B4S, 2026-12-08: Cek Update and the quiet check (Updater, UpdateFlow). */
+    private UpdateFlow updates;
+    /** Started by the scripted tests (autostart): no quiet update check for this launcher. */
+    private boolean scripted;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        updates = new UpdateFlow(this);
+        Updater.clearCache(this); // what a download stopped by the process ending left
         setContentView(page());
         // The GPU's name, for the driver choice and the notices (a GLES context: off the main thread, once); Beranda
         // shows the driver it gives once it is known.
@@ -113,11 +123,14 @@ public final class LauncherActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        // B4S, 2026-12-08: the preferences again when the game's process wrote them (the in-game menu's touch settings).
+        AppFiles.freshPrefs(this);
         refreshBundled();
         refresh();
         if (waitingAccess && AppFiles.hasFileAccess()) waitingAccess = false;
         // tools/phone/app_test.sh: start at once when everything is in place.
         if (getIntent().getBooleanExtra("autostart", false)) {
+            scripted = true; // B4S, 2026-12-08: the bench's launcher never checks for updates (UpdateFlow.autoCheck)
             getIntent().removeExtra("autostart");
             if (state() == State.READY) {
                 launch();
@@ -126,6 +139,12 @@ public final class LauncherActivity extends Activity {
         }
         final CrashReport.Report crash = CrashReport.checkLastGameExit(this);
         if (crash != null) crashNotice(crash);
+        // B4S, 2026-12-08 (quick win 4): "Yang baru" once after an update; never over a crash notice (it waits for the next open).
+        else TextPage.showWhatsNewOnce(this);
+        // B4S, 2026-12-08 (Updater): an update that waited for "install unknown apps" carries on; the quiet check (at most
+        // once per 12 h, not with a game running) only marks Beranda.
+        updates.onResume();
+        updates.autoCheck(scripted);
     }
 
     @Override
@@ -196,6 +215,12 @@ public final class LauncherActivity extends Activity {
         primary.setAlpha(busy ? 0.4f : 1f);
         if (home != null && tab == TAB_HOME) home.refresh();
         if (settingsMenu != null && tab == TAB_SETTINGS) settingsMenu.refresh();
+        if (aboutPage != null) aboutPage.refresh(); // B4S, 2026-12-08: what the last update check found
+    }
+
+    /** B4S, 2026-12-08: Cek Update (Tentang, Pengaturan › Lanjutan, Beranda's update row). */
+    UpdateFlow updates() {
+        return updates;
     }
 
     void onPrimary() {
@@ -370,6 +395,15 @@ public final class LauncherActivity extends Activity {
 
     /** The system file picker, several files at once, opening on Download. */
     void pickPackages() {
+        pickPackages(REQUEST_PKGS);
+    }
+
+    /** B4S, 2026-12-08 (Pengaturan › Data game › Tambah DLC): the same picker; only add-on packages are taken. */
+    void pickDlc() {
+        pickPackages(REQUEST_DLC);
+    }
+
+    private void pickPackages(int request) {
         if (busy) return;
         if (!AppFiles.hasFileAccess()) {
             requireAccess();
@@ -384,10 +418,18 @@ public final class LauncherActivity extends Activity {
         i.putExtra("android.content.extra.SHOW_ADVANCED", true);
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
         try {
-            startActivityForResult(i, REQUEST_PKGS);
+            startActivityForResult(i, request);
         } catch (ActivityNotFoundException e) {
             Toast.makeText(this, "HP ini tidak punya pemilih file.", Toast.LENGTH_LONG).show();
         }
+    }
+
+    /**
+     * B4S, 2026-12-07 (Pengaturan > Kontrol > Edit layout tombol): the on-screen controls' editor (LayoutEditorActivity). A
+     * saved change while a game still runs in the background asks to close it: that one keeps its old layout.
+     */
+    void editTouchLayout() {
+        startActivityForResult(new Intent(this, LayoutEditorActivity.class), REQUEST_TOUCH_LAYOUT);
     }
 
     /** A driver package (Pengaturan > Driver GPU > Impor driver), any file: the zip itself is checked. */
@@ -480,6 +522,10 @@ public final class LauncherActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_TOUCH_LAYOUT) {
+            if (resultCode == RESULT_OK) settingChangedNeedsRestart("Layout tombol"); // a saved change
+            return;
+        }
         if ((requestCode == REQUEST_SAVE_FILE || requestCode == REQUEST_SAVE_TREE) && resultCode == RESULT_OK && data != null
                 && data.getData() != null) {
             settingsPage.saves().importUri(data.getData(), requestCode == REQUEST_SAVE_TREE);
@@ -493,18 +539,176 @@ public final class LauncherActivity extends Activity {
             settingsPage.importFramegenDll(data.getData());
             return;
         }
-        if (requestCode != REQUEST_PKGS || resultCode != RESULT_OK || data == null) return;
+        if ((requestCode != REQUEST_PKGS && requestCode != REQUEST_DLC) || resultCode != RESULT_OK || data == null) return;
         final List<Uri> uris = new ArrayList<>();
         if (data.getClipData() != null) {
             for (int k = 0; k < data.getClipData().getItemCount(); k++) uris.add(data.getClipData().getItemAt(k).getUri());
         } else if (data.getData() != null) {
             uris.add(data.getData());
         }
-        if (!uris.isEmpty()) checkPicked(uris);
+        if (uris.isEmpty()) return;
+        // B4S, 2026-12-08: Tambah DLC also takes .zip files holding add-on packages (importDlcZips); the rest as before.
+        final List<Uri> zips = new ArrayList<>(), rest = new ArrayList<>();
+        for (Uri u : uris) {
+            if (requestCode == REQUEST_DLC && displayName(u).toLowerCase(Locale.ROOT).endsWith(".zip")) zips.add(u);
+            else rest.add(u);
+        }
+        if (!zips.isEmpty()) importDlcZips(zips, rest);
+        else checkPicked(rest, requestCode == REQUEST_DLC);
     }
 
-    /** Each picked file: its grant kept, its header read (title, version, fake-signed), its place taken. */
-    private void checkPicked(List<Uri> uris) {
+    /** The name the provider shows for `u`, else the address's last part. */
+    private String displayName(Uri u) {
+        try (Cursor c = getContentResolver().query(u, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst() && !c.isNull(0)) return c.getString(0);
+        } catch (RuntimeException ignored) {
+            // the address's last part
+        }
+        final String last = u.getLastPathSegment();
+        return last != null ? last : "";
+    }
+
+    /**
+     * B4S, 2026-12-08 (Tambah DLC): .zip files holding add-on packages (e.g. one zip with dozens of DLC .pkg files). Each
+     * .pkg entry is copied to the cache (one at a time, so the space needed is the largest package, not the zip), checked
+     * like a picked package (CUSA01159, an add-on), unpacked to <dlcDir>/<content id>/ as GamePreparer does for a chosen
+     * DLC package, and deleted. The zip itself is not remembered: its add-ons stay in the DLC folder (GamePage lists
+     * them) and the content profile is written again from that folder (GamePreparer.installedDlcLabels), here and at
+     * every preparation. Then the packages picked with it (`rest`) go through checkPicked.
+     */
+    private void importDlcZips(List<Uri> zips, List<Uri> rest) {
+        busy = true;
+        refresh();
+        final ProgressBar bar = progressBar();
+        bar.setIndeterminate(true);
+        final TextView label = Ui.text(this, "Membuka .zip…", 13, Ui.SECONDARY);
+        final LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.addView(bar, Ui.matchWidth(0));
+        box.addView(label, Ui.matchWidth(dp(6)));
+        final AtomicBoolean cancel = new AtomicBoolean();
+        final Sheet wait = new Sheet(this, "Memasang DLC dari .zip", "File .pkg di dalam zip dibongkar satu per satu.").view(box)
+                .cancelable(false);
+        wait.actionStay("Batal", true, b -> {
+            cancel.set(true);
+            b.setText("Menghentikan…");
+        });
+        wait.show();
+        new Thread(() -> {
+            final List<String[]> lines = new ArrayList<>(); // {name, text, ok}
+            final File tmp = new File(getCacheDir(), "dlc-import.pkg");
+            int added = 0;
+            for (Uri zip : zips) {
+                final String zipName = displayName(zip);
+                int seen = 0;
+                try (InputStream raw = getContentResolver().openInputStream(zip);
+                     java.util.zip.ZipInputStream zin = new java.util.zip.ZipInputStream(new java.io.BufferedInputStream(raw, 1 << 20))) {
+                    if (raw == null) throw new IOException("tidak bisa dibuka");
+                    for (java.util.zip.ZipEntry e; !cancel.get() && (e = zin.getNextEntry()) != null; ) {
+                        final String entry = e.getName();
+                        if (e.isDirectory() || !entry.toLowerCase(Locale.ROOT).endsWith(".pkg")) continue;
+                        final String name = entry.substring(entry.lastIndexOf('/') + 1);
+                        seen++;
+                        final int n = seen;
+                        main.post(() -> label.setText("DLC " + n + ": " + name));
+                        try {
+                            try (OutputStream out = new FileOutputStream(tmp)) {
+                                final byte[] buf = new byte[1 << 20];
+                                for (int k; (k = zin.read(buf)) > 0; ) {
+                                    if (cancel.get()) throw new IOException("dibatalkan");
+                                    out.write(buf, 0, k);
+                                }
+                            }
+                            final GamePreparer.Checked checked;
+                            try (FileInputStream in = new FileInputStream(tmp)) {
+                                checked = GamePreparer.check(in.getChannel(), name);
+                            }
+                            if (checked == null || checked.problem != null) {
+                                lines.add(new String[] {name, checked == null ? "Bukan file .pkg yang bisa dibaca." : checked.problem, "0"});
+                                continue;
+                            }
+                            if (!GamePreparer.ROLE_DLC.equals(checked.role)) {
+                                lines.add(new String[] {name, "Bukan DLC; game dasar dan update dipilih lewat \"Pilih File .pkg\".", "0"});
+                                continue;
+                            }
+                            final PkgExtractor.Options o = new PkgExtractor.Options();
+                            o.resume = true;
+                            try (PkgFileSystem fs = PkgFileSystem.open(tmp, 64)) {
+                                PkgExtractor.extract(fs, new File(AppFiles.dlcDir(), checked.info.contentId), null, cancel, o);
+                            }
+                            added++;
+                        } catch (IOException | RuntimeException ex) {
+                            if (cancel.get()) break;
+                            lines.add(new String[] {name, "Gagal dipasang: " + ex.getMessage(), "0"});
+                        } finally {
+                            //noinspection ResultOfMethodCallIgnored
+                            tmp.delete();
+                        }
+                    }
+                    if (seen == 0) lines.add(new String[] {zipName, "Tidak ada file .pkg di dalam zip ini.", "0"});
+                } catch (IOException | RuntimeException ex) {
+                    lines.add(new String[] {zipName, "Tidak bisa dibaca: " + ex.getMessage(), "0"});
+                }
+            }
+            final GamePreparer.Paths paths = new GamePreparer.Paths();
+            paths.dlcDir = AppFiles.dlcDir();
+            paths.noDlcProfile = new File(AppFiles.bootDir(), "content-nodlc.bin");
+            paths.dlcProfile = AppFiles.dlcProfile();
+            String profile = null;
+            try {
+                GamePreparer.rewriteDlcProfile(paths, new GamePreparer.Listener() {
+                    @Override public void step(String step, int percent) {}
+                    @Override public void log(String line) {}
+                });
+            } catch (IOException e) {
+                profile = "Daftar DLC untuk game dibuat saat game disiapkan berikutnya.";
+            }
+            final int total = added;
+            final String note = profile;
+            final boolean stopped = cancel.get();
+            main.post(() -> {
+                wait.dismiss();
+                busy = false;
+                refresh();
+                final Sheet s = new Sheet(this, "DLC dari .zip", total + " DLC terpasang" + (stopped ? " (dibatalkan)." : "."));
+                for (String[] l : lines) s.warning(l[0], l[1]);
+                if (note != null) s.paragraph(note);
+                s.action("OK", null, true, false, () -> {
+                    if (!rest.isEmpty()) checkPicked(rest, true);
+                }).show();
+            });
+        }, "b4s:dlc-zip").start();
+    }
+
+    /** B4S, 2026-12-08: deletes the add-ons a .zip brought in (DLC folders no chosen package names), and writes the profile again. */
+    void removeZipDlc() {
+        if (busy) return;
+        final java.util.Set<String> fromPkgs = new java.util.HashSet<>();
+        for (GameSource.Pkg p : GameSource.load(this).dlc()) if (p.contentId != null) fromPkgs.add(p.contentId);
+        new Thread(() -> {
+            final File[] folders = AppFiles.dlcDir().listFiles(File::isDirectory);
+            if (folders != null) for (File f : folders) if (!fromPkgs.contains(f.getName())) GamePreparer.deleteTree(f);
+            final GamePreparer.Paths paths = new GamePreparer.Paths();
+            paths.dlcDir = AppFiles.dlcDir();
+            paths.noDlcProfile = new File(AppFiles.bootDir(), "content-nodlc.bin");
+            paths.dlcProfile = AppFiles.dlcProfile();
+            try {
+                GamePreparer.rewriteDlcProfile(paths, new GamePreparer.Listener() {
+                    @Override public void step(String step, int percent) {}
+                    @Override public void log(String line) {}
+                });
+            } catch (IOException ignored) {
+                // written again at the next preparation
+            }
+            main.post(this::refresh);
+        }, "b4s:dlc-zip-remove").start();
+    }
+
+    /**
+     * Each picked file: its grant kept, its header read (title, version, fake-signed), its place taken. `dlcOnly` (Tambah
+     * DLC): a base game or update among them is left out with a note, so that it does not replace the chosen one.
+     */
+    private void checkPicked(List<Uri> uris, boolean dlcOnly) {
         busy = true;
         refresh();
         final ProgressBar bar = progressBar();
@@ -537,6 +741,11 @@ public final class LauncherActivity extends Activity {
                 }
                 if (checked.problem != null) {
                     lines.add(new String[] {name, checked.problem, "0"});
+                    continue;
+                }
+                if (dlcOnly && !GamePreparer.ROLE_DLC.equals(checked.role)) {
+                    lines.add(new String[] {name, "Bukan DLC (" + (GamePreparer.ROLE_BASE.equals(checked.role) ? "game dasar" : "update")
+                            + "). Pakai \"Pilih File .pkg\" untuk game dasar dan update.", "0"});
                     continue;
                 }
                 try {
@@ -599,6 +808,32 @@ public final class LauncherActivity extends Activity {
             s.action("Tutup", null, false, false, null);
         }
         s.show();
+    }
+
+    /**
+     * B4S, 2026-12-08: forgets one add-on package (its grant too) and deletes what was unpacked from it in the DLC folder:
+     * the game gets every folder there (--dlc-dir), so a forgotten add-on must not stay behind. The game is prepared
+     * again before the next start (the chosen files are part of GameSource.signature).
+     */
+    void removeDlc(GameSource.Pkg p) {
+        if (busy) return;
+        final GameSource s = GameSource.load(this);
+        GameSource.Pkg found = null;
+        for (GameSource.Pkg k : s.pkgs) if (k.uri.equals(p.uri)) found = k;
+        if (found == null) return;
+        s.pkgs.remove(found);
+        s.save(this);
+        try {
+            getContentResolver().releasePersistableUriPermission(Uri.parse(found.uri), Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (RuntimeException ignored) {
+            // already gone
+        }
+        GameSource.clearPrepared(this);
+        final File unpacked = found.contentId != null && !found.contentId.isEmpty() ? new File(AppFiles.dlcDir(), found.contentId) : null;
+        new Thread(() -> {
+            if (unpacked != null && unpacked.exists()) GamePreparer.deleteTree(unpacked);
+            main.post(this::refresh);
+        }, "b4s:dlc-remove").start();
     }
 
     /** Forgets every chosen package (their grants too); what was prepared stays until the next preparation. */
@@ -991,6 +1226,7 @@ public final class LauncherActivity extends Activity {
      * scripted tests (autostart).
      */
     private void launchChecked() {
+        if (askNotifications(this::launchChecked)) return; // B4S, 2026-12-08: once, then here again
         if (!AppFiles.memoryWarning(this)) {
             launch();
             return;
@@ -1034,6 +1270,54 @@ public final class LauncherActivity extends Activity {
                 .show();
     }
 
+    /** B4S, 2026-12-08: set once the notification question was asked (askNotifications), whatever the answer. */
+    static final String NOTIFICATIONS_ASKED_KEY = "notifications_asked";
+    private static final int REQUEST_NOTIFICATIONS = 7;
+    /** What Main does once the system's notification question is answered. */
+    private Runnable afterNotifications;
+
+    /**
+     * B4S, 2026-12-08 (GameSessionService): on Android 13 and later, the first Main asks once whether the app may show
+     * notifications: the "Game berjalan" one that brings the game back. A sheet says why, then the system asks. Without
+     * the permission the session service still keeps the game alive, only its notification is not shown, so either answer
+     * starts the game. True when it asked: `then` runs after the answer. Never for the scripted tests (autostart: launch).
+     */
+    private boolean askNotifications(Runnable then) {
+        if (android.os.Build.VERSION.SDK_INT < 33) return false;
+        if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            return false;
+        }
+        final android.content.SharedPreferences prefs = AppFiles.prefs(this);
+        if (prefs.getBoolean(NOTIFICATIONS_ASKED_KEY, false)) return false;
+        prefs.edit().putBoolean(NOTIFICATIONS_ASKED_KEY, true).apply();
+        new Sheet(this, "Notifikasi \"Game berjalan\"", "Saat game berjalan, aplikasi menampilkan notifikasi yang menjaga game tetap "
+                + "di memori saat kamu membuka aplikasi lain. Ketuk notifikasinya untuk kembali ke game.")
+                .paragraph("Kalau tidak diizinkan, game tetap terjaga, hanya notifikasinya tidak tampil.")
+                .action("Izinkan", null, true, false, () -> {
+                    afterNotifications = then;
+                    try {
+                        requestPermissions(new String[] {android.Manifest.permission.POST_NOTIFICATIONS}, REQUEST_NOTIFICATIONS);
+                    } catch (RuntimeException e) {
+                        android.util.Log.w("B4S/app", "notification permission: " + e);
+                        afterNotifications = null;
+                        then.run();
+                    }
+                })
+                .action("Nanti", null, false, false, then)
+                .onCancel(then)
+                .show();
+        return true;
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQUEST_NOTIFICATIONS) return;
+        final Runnable then = afterNotifications;
+        afterNotifications = null;
+        if (then != null) main.post(then); // after this activity is resumed again
+    }
+
     /** Ends the game in the background (after asking) and starts a new one. */
     void confirmRestart() {
         final int pid = gameProcess();
@@ -1056,6 +1340,11 @@ public final class LauncherActivity extends Activity {
                     }, 800);
                 })
                 .action("Batal", null, false, false, null).show();
+    }
+
+    /** B4S, 2026-12-08: a game runs (in the foreground or the background): no update check or install then. */
+    boolean gameRunning() {
+        return gameProcess() != 0;
     }
 
     /** The game's process (":game") while it runs, else 0. */
@@ -1107,6 +1396,17 @@ public final class LauncherActivity extends Activity {
         s.action("Kirim Log", null, true, false, () -> LogShare.share(this));
         final boolean onSystem = AppFiles.DRIVER_SYSTEM.equals(AppFiles.effectiveDriver(this));
         final String gpu = AppFiles.prefs(this).getString("gpu_name", "");
+        // B4S, 2026-12-08: a device lost on the bundled Turnip of an Adreno 6xx/740/8xx: the driver that held there first.
+        // The bundled Turnip hung on the same shaders on a POCO F4 (650) and a realme GT Master (642L, in Ultimate),
+        // and TurnipZ v0.5.0 ran the F4 44 minutes without one (DriverManager.recommended).
+        final java.util.List<DriverManager.Remote> better = DeviceInfo.isAdreno(gpu) && r.what != null
+                && r.what.contains("device lost") && AppFiles.DRIVER_BUNDLED.equals(AppFiles.effectiveDriver(this))
+                ? DriverManager.recommended(gpu) : java.util.Collections.emptyList();
+        if (!better.isEmpty()) {
+            final DriverManager.Remote first = better.get(0);
+            s.action("Unduh " + first.file.replace(".zip", "") + " (disarankan)", first.release, true, false,
+                    () -> settingsPage.downloadRecommended(first));
+        }
         if (r.vulkanTooOld && DeviceInfo.isAdreno(gpu)) {
             // B4S (0.1.2): the driver in use had no Vulkan 1.3; Turnip has it on an Adreno.
             s.action("Pakai Turnip", "Driver Turnip bawaan aplikasi (Vulkan 1.3+). Bisa diganti lagi di Pengaturan > Driver GPU.",
@@ -1114,7 +1414,9 @@ public final class LauncherActivity extends Activity {
                         AppFiles.prefs(this).edit().putString("driver", AppFiles.DRIVER_BUNDLED).apply();
                         refresh();
                     });
-        } else if (!onSystem && DeviceInfo.systemVulkanUsable(this)) {
+        } else if (!onSystem && DeviceInfo.systemVulkanUsable(this) && !DeviceInfo.isMali(gpu)) {
+            // B4S, 2026-12-08: not on a Mali. No Mali driver of the phone has BC textures, and the POCO X7 Pro's
+            // (Mali-G720, r49p1, Vulkan 1.3) crashed in libGLES_mali.so on the first frames.
             s.action("Coba Driver bawaan HP", "Pakai driver GPU dari HP ini. Bisa diganti lagi di Pengaturan > Driver GPU.",
                     false, false, () -> {
                         AppFiles.prefs(this).edit().putString("driver", AppFiles.DRIVER_SYSTEM).apply();
@@ -1127,11 +1429,18 @@ public final class LauncherActivity extends Activity {
                         refresh();
                     });
         }
-        if (r.failed && !AppFiles.safeMode(this)) {
+        if (r.nativeCrash && !AppFiles.safeMode(this)) {
             s.action("Coba Mode Aman", "Main tanpa kode native (lebih lambat). Bisa dimatikan lagi di Pengaturan.", false, false, () -> {
                 AppFiles.prefs(this).edit().putBoolean("safe_mode", true).apply();
                 refresh();
             });
+        } else if (r.failed && !r.nativeCrash && AppFiles.safeMode(this)) {
+            // B4S, 2026-12-07: Mode aman on, and an end it cannot help with (CrashReport.Report.nativeCrash).
+            s.action("Matikan Mode Aman", "Mode aman tidak membantu error GPU dan membuat game jauh lebih lambat.", false, false,
+                    () -> {
+                        AppFiles.prefs(this).edit().putBoolean("safe_mode", false).apply();
+                        refresh();
+                    });
         }
         s.action("Tutup", null, false, false, null).show();
     }

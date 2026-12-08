@@ -28,6 +28,7 @@
 #include "video_core/cache_storage.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
+#include "video_core/renderer_vulkan/vk_pipeline_serialization.h" // B4S, 2026-12-08: BuildShaderMeta
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 #include "bbport_ndraw.h"
 #include "bbport_slot_cache.h"
@@ -107,7 +108,20 @@ void RegisterShaderMeta(const Shader::Info& info,
     if (!Storage::DataBase::Instance().IsOpened()) {
         return;
     }
+    SaveShaderMeta(perm_hash, BuildShaderMeta(info, fetch_shader_data, spec, perm_hash, perm_idx));
+}
 
+void SaveShaderMeta(size_t perm_hash, std::vector<u8>&& meta) {
+    if (meta.empty() || !Storage::DataBase::Instance().IsOpened()) {
+        return;
+    }
+    Storage::DataBase::Instance().Save(Storage::BlobType::ShaderMeta, fmt::format("{:#018x}", perm_hash),
+                                       std::move(meta));
+}
+
+std::vector<u8> BuildShaderMeta(const Shader::Info& info,
+                                const std::optional<Shader::Gcn::FetchShaderData>& fetch_shader_data,
+                                const Shader::StageSpecialization& spec, size_t perm_hash, size_t perm_idx) {
     // B4S: a permutation in the slot layout (nDraw native, B4S_NDRAW_NATIVE=m2/mesh) is not stored. Its stage
     // binds by the table of one pass's InputResourceOffsets, which the program's Info holds only while that pass
     // is drawn, and the warm-up has no slot request to rebuild its pipeline from: rebuilt in the sequential
@@ -115,7 +129,7 @@ void RegisterShaderMeta(const Shader::Info& info,
     // its permutation index it could also replace the sequential permutation another session saved there.
     // These permutations are translated again in each native session (design doc §19.1).
     if (spec.runtime_info.slot_layout.Enabled()) {
-        return;
+        return {};
     }
 
     Serialization::Archive ar;
@@ -151,9 +165,7 @@ void RegisterShaderMeta(const Shader::Info& info,
     if (slot_layout) {
         Shader::SerializeSlotState(ar, info, spec.runtime_info);
     }
-
-    Storage::DataBase::Instance().Save(Storage::BlobType::ShaderMeta,
-                                       fmt::format("{:#018x}", perm_hash), ar.TakeOff());
+    return ar.TakeOff();
 }
 
 void RegisterShaderBinary(std::vector<u32>&& spv, u64 pgm_hash, size_t perm_idx) {

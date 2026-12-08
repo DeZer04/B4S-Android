@@ -5,7 +5,7 @@
 //   - streams in file order; video sizes aligned to 16, stream aspect = width / height
 //   - video frames: NV12 in texture memory from the game's allocate_texture (0x100 aligned,
 //     pitch aligned to 64, rows past the picture repeat its last row), timestamps in ms from the
-//     first frame, in order as decoded (B4S: the game paces them; see VideoOnClock)
+//     first frame, in order as decoded (B4S: the game paces them; see VideoOnClock; late ones dropped, SyncOn)
 //   - audio: S16 interleaved in buffers from the game's allocate (32 KiB each); the runtime's movie
 //     audio (runtime_audio_play_movie_pcm16) gets every chunk on the playback clock (B4S_MOVIE_SOUND)
 //   - events StateReady (after AddSource), StatePlay (Start), StateStop (end or Stop)
@@ -164,6 +164,30 @@ bool VideoOnClock() {
     return clock;
 }
 
+// B4S, 2026-12-07: the picture kept with the sound when the game updates below the movie's 29.97 a second
+// (B4S_AVPLAYER_SYNC, default 1; 0: every picture in order, as before). uMovie (v1.02) ties the two itself: its
+// clock is the time since its sceAvPlayerResume, which also starts its movie voice (0xb3c660); per draw it moves on
+// to the first frame not older than that clock once the shown one is 33 ms late, else to its newest (0xb3c800); and
+// its sound thread takes sound only up to 165 ms past the last picture it fetched (0xb3da40; the picture's time is
+// stored by 0xb3b160). It fetches one picture per update: below 29.97 updates (or after a hitch) the pictures fall
+// behind its clock and are shown late, one by one, and the voice, held back by them, runs dry again and again
+// (the crackle) and goes on later than the clock. Now, when the game fetches, a picture the clock has passed is
+// dropped while the one behind it is due too: the game gets the newest picture not later than the clock (at most
+// kSyncLateMs late), its sound thread may take sound again, and both move on in real time. The clock (SyncTarget):
+// where the game's voice is in a movie with sound (from the game's clock on, in real time, never past the end of
+// the sound the game took), the game's clock without sound; never ahead of the game's clock, as a picture ahead of
+// it waits in uMovie's ring (dropping against our own clock, which runs ahead of the game's by its prefill, made the
+// half rate of B4S_AVPLAYER_VIDEO=clock). Before the game's clock runs (its 17-frame prefill), and with sound
+// before the game took any, pictures go out in order. BB_AVPLAYER_STATS: "sync ...".
+bool SyncOn() {
+    static const bool on = [] {
+        const char* env = std::getenv("B4S_AVPLAYER_SYNC");
+        return !(env && env[0] == '0');
+    }();
+    return on;
+}
+constexpr u64 kSyncLateMs = 34; // uMovie's 33 ms (a frame) + 1: a picture up to this late is kept
+
 // B4S: BB_AVPLAYER_STATS=1: once a second while a movie plays, the decoder's and the delivery's
 // numbers (frames, the slowest step of each kind, queue depths, late or dropped frames and how far
 // picture and sound are from the playback clock).
@@ -179,6 +203,8 @@ struct Stats {
     std::atomic<u32> sound_played{0}, sound_skipped{0}, audio_overflow{0};
     std::atomic<u32> audio_empty{0}, audio_early{0}; // B4S: GetAudioData calls that found nothing / only later sound
     std::atomic<u32> held{0}, held_max{0};          // B4S: video samples held on the host (HoldBytes)
+    std::atomic<u32> sync_dropped{0}, sync_dropped_host{0}; // B4S (SyncOn): its part of `dropped`; before the copy
+    std::atomic<s64> sync_lag_ms{0}, sync_worst_ms{0};      // B4S (SyncOn): picture handed - the clock
     std::atomic<u32> polls{0}, poll_bursts{0}, polls_early{0}, polls_empty{0};
     std::atomic<u64> last_poll_ns{0}, poll_gap_max_ns{0};
     std::atomic<s32> poll_tid{0};
@@ -288,6 +314,12 @@ public:
     };
     std::deque<HeldSample> held_video;
     size_t held_bytes = 0;
+    // B4S (SyncOn; under mutex): uMovie's clock and its movie voice, as they run here.
+    bool game_clock = false;           // the game started its clock (its first Resume)
+    u64 game_clock_base = 0;           // our clock then: the game's clock = CurrentTime() - this
+    bool sound_taken = false;          // the game took sound (GetAudioData)
+    u64 sound_head = 0, sound_end = 0; // where its voice is, the end of the sound it took (movie ms)
+    u64 sound_at = 0;                  // our clock at the last AdvanceSound
     Stats stats;
     u64 stats_window_ns = 0, last_video_out_ns = 0;
 
@@ -370,7 +402,40 @@ public:
     void ReportStats(bool force);
     bool HoldVideoSample(bool sound_running);
     bool FeedHeldVideo(AMediaCodec* vcodec);
+    bool SyncActive() const {
+        return SyncOn() && !VideoOnClock() && sync_mode == AvPlayerAvSyncMode::Default;
+    }
+    void AdvanceSound(u64 now);
+    std::optional<u64> SyncTarget(u64 now);
 };
+
+// B4S (SyncOn), mutex held: the game's movie voice up to `now` (our clock). It plays from the game's clock on, in
+// real time, and stops where the sound the game took ends (a dry streaming voice writes silence and goes on from
+// there, ngs2_run_sampler). Our clock stands while paused, as the game pauses its voice with the player.
+void Player::AdvanceSound(u64 now) {
+    if (sound_taken && game_clock && now > sound_at) {
+        sound_head = std::min(sound_head + (now - sound_at), sound_end);
+    }
+    sound_at = std::max(sound_at, now);
+}
+
+// B4S (SyncOn), mutex held: the movie time the pictures should have reached at `now` (our clock): where the game's
+// voice is, or the game's clock in a movie without sound; none before the game's clock runs or, with sound, before
+// the game took any.
+std::optional<u64> Player::SyncTarget(u64 now) {
+    if (!game_clock) {
+        return std::nullopt;
+    }
+    const u64 game = now > game_clock_base ? now - game_clock_base : 0;
+    if (audio_all.empty()) {
+        return game;
+    }
+    AdvanceSound(now);
+    if (!sound_taken) {
+        return std::nullopt;
+    }
+    return std::min(sound_head, game);
+}
 
 // B4S (HoldBytes): the extractor's current sample, a video one whose decoder has no input buffer free, into
 // held_video, while the sound runs low; false: it stays where it is (the demuxer waits, as before).
@@ -441,6 +506,18 @@ void Player::PromoteVideo() {
                 host_video_free.push_back(host_video_ready.front().index);
                 host_video_ready.pop_front();
                 stats.dropped.fetch_add(1, std::memory_order_relaxed);
+            }
+            // B4S (SyncOn): a picture the clock has passed, behind one that is due too, never reaches the game's
+            // frames (the copy saved); its host frame goes back to the decoder.
+            if (const std::optional<u64> target = SyncActive() ? SyncTarget(now) : std::nullopt) {
+                while (host_video_ready.size() >= 2 && host_video_ready[1].timestamp <= *target &&
+                       host_video_ready.front().timestamp + kSyncLateMs < *target) {
+                    host_video_free.push_back(host_video_ready.front().index);
+                    host_video_ready.pop_front();
+                    stats.dropped.fetch_add(1, std::memory_order_relaxed);
+                    stats.sync_dropped.fetch_add(1, std::memory_order_relaxed);
+                    stats.sync_dropped_host.fetch_add(1, std::memory_order_relaxed);
+                }
             }
             hf = host_video_ready.front();
             host_video_ready.pop_front();
@@ -546,12 +623,26 @@ void Player::ReportStats(bool force) {
     }
     stats_window_ns = now;
     size_t host_v, guest_v, host_a, guest_a;
+    // B4S (SyncOn): which clock the pictures follow; how far the game's voice is behind the game's clock (its dry
+    // spells) and how far the game's clock is behind ours (the prefill; "drift" above counts it in).
+    const char* sync_clock = "nothing (the game's clock not started)";
+    s64 voice_behind = 0;
+    u64 clock_base = 0;
     {
         std::scoped_lock lock{mutex};
         host_v = host_video_ready.size();
         guest_v = video_ready.size();
         host_a = host_audio.size();
         guest_a = audio_ready.size();
+        if (game_clock) {
+            const u64 at = CurrentTime();
+            AdvanceSound(at);
+            clock_base = game_clock_base;
+            sync_clock = audio_all.empty() ? "the game's clock"
+                         : sound_taken     ? "the sound"
+                                           : "nothing (no sound taken)";
+            voice_behind = sound_taken ? s64(at) - s64(game_clock_base) - s64(sound_head) : 0;
+        }
     }
     const u32 decoded = stats.decoded.exchange(0);
     const u64 copy_ns = stats.copy_ns.exchange(0);
@@ -562,7 +653,8 @@ void Player::ReportStats(bool force) {
                 "early %u, empty %u); audio chunks %u, delivered %u, queued host %zu "
                 "game %zu, lead %lld ms, overflow %u; sound played %u, skipped %u; codec input full: "
                 "video %u, audio %u; game's sound polls empty %u, early %u; video held %zu samples (%zu KB, "
-                "%u this window, max %u)\n",
+                "%u this window, max %u); sync %s, following %s: dropped %u late pictures (%u before the copy), "
+                "picture %lld ms from it (worst %lld), voice %lld ms behind the game's clock (ours - %llu ms)\n",
                 path.c_str(), static_cast<unsigned long long>(CurrentTime()), decoded,
                 stats.out_gap_max_ns.exchange(0) / 1e6, stats.read_max_ns.exchange(0) / 1e6,
                 decoded ? copy_ns / 1e6 / decoded : 0.0, stats.copy_max_ns.exchange(0) / 1e6,
@@ -576,7 +668,11 @@ void Player::ReportStats(bool force) {
                 static_cast<long long>(stats.audio_lead_ms.load()), stats.audio_overflow.exchange(0),
                 stats.sound_played.exchange(0), stats.sound_skipped.exchange(0), stats.input_full_video.exchange(0),
                 stats.input_full_audio.exchange(0), stats.audio_empty.exchange(0), stats.audio_early.exchange(0),
-                held_video.size(), held_bytes >> 10, stats.held.exchange(0), stats.held_max.exchange(0));
+                held_video.size(), held_bytes >> 10, stats.held.exchange(0), stats.held_max.exchange(0),
+                SyncActive() ? "on" : "off", sync_clock, stats.sync_dropped.exchange(0),
+                stats.sync_dropped_host.exchange(0), static_cast<long long>(stats.sync_lag_ms.load()),
+                static_cast<long long>(stats.sync_worst_ms.exchange(0)), static_cast<long long>(voice_behind),
+                static_cast<unsigned long long>(clock_base));
     PrintPollThread(stats);
     std::fflush(stdout);
 }
@@ -1247,7 +1343,25 @@ s32 PS4_SYSV_ABI AddSource(AvPlayerHandle handle, const char* filename) {
             p->picture_height = h;
         } else if (track.mime.starts_with("audio/")) {
             track.info.type = AvPlayerStreamType::Audio;
-            track.info.details.audio.channel_count = u16(FormatInt(format, AMEDIAFORMAT_KEY_CHANNEL_COUNT, 2));
+            // B4S, 2026-12-08: the stream says 2 channels, what GetAudioData hands out (S16 stereo, 5.1 and 7.1 mixed
+            // down, mono doubled), not the file's count. uMovie (v1.02) sets its movie voice up with the count from
+            // here (0xb3d630: channel_count to movie+0x1d4, then 0xdf9830 -> the voice's vtable +0x130) and feeds it
+            // the bytes of each GetAudioData chunk without reading the chunk's own count (0xb3dac1 -> 0xdf9b20 takes
+            // p_data and size only). The 5.1 movies (evp*: a character's intro at a stage start, evm*/evs*: the
+            // story cutscenes) got a 6-channel voice reading stereo: three stereo frames per voice frame, the sound
+            // at 3x speed and each 49,152-byte block (256 ms) played out in 85 ms, then silence until the next one
+            // (the testers' squeaky, choppy voices; docs/research/audio-chop-2026-12-08.md). The stereo movies (op,
+            // cs-bg, end) always had 2. B4S_AVPLAYER_STREAM_CHANNELS=source reports the file's count, as before.
+            const u32 file_channels = u32(FormatInt(format, AMEDIAFORMAT_KEY_CHANNEL_COUNT, 2));
+            static const bool report_source = [] {
+                const char* env = std::getenv("B4S_AVPLAYER_STREAM_CHANNELS");
+                return env && !std::strcmp(env, "source");
+            }();
+            track.info.details.audio.channel_count = u16(report_source ? file_channels : 2u);
+            if (file_channels != 2) {
+                std::printf("[AvPlayer] %s: audio %u ch in the file, the stream reports %u (S16 stereo out)\n", filename,
+                            file_channels, u32(track.info.details.audio.channel_count));
+            }
             track.info.details.audio.sample_rate = u32(FormatInt(format, AMEDIAFORMAT_KEY_SAMPLE_RATE, 48000));
             track.info.details.audio.size = 0;
             if (language) {
@@ -1382,6 +1496,15 @@ s32 PS4_SYSV_ABI Resume(AvPlayerHandle handle) {
         p->paused_for += Clock::now() - p->pause_start;
         p->cv.notify_all();
     }
+    // B4S (SyncOn): uMovie's first Resume ends its prefill; its clock starts from 0 right after it (0xb3c660) and
+    // stops with ours when it pauses (0xb3c720, 0xb3ac00), so it stays ours minus the time until here.
+    if (p) {
+        std::scoped_lock lock{p->mutex};
+        if (!p->game_clock) {
+            p->game_clock = true;
+            p->game_clock_base = p->sound_at = p->CurrentTime();
+        }
+    }
     return 0;
 }
 
@@ -1447,6 +1570,19 @@ bool NextVideoFrame(Player& p, VideoFrame& out) {
         p.video_ready.pop_front();
         p.stats.dropped.fetch_add(1, std::memory_order_relaxed);
     }
+    // B4S (SyncOn): the newest picture not later than the clock (one up to kSyncLateMs late is kept); the ones
+    // before it go back to the decoder unseen. The game copies the picture it gets (0xb3d830), so the frame rules
+    // are as before: the one handed stays the game's until its next call. The clock is followed for the stats with
+    // B4S_AVPLAYER_SYNC=0 too (nothing dropped).
+    const std::optional<u64> target = p.SyncTarget(now);
+    const bool catch_up = target && p.SyncActive();
+    while (catch_up && p.video_ready.size() >= 2 && p.video_ready[1].timestamp <= *target &&
+           p.video_ready.front().timestamp + kSyncLateMs < *target) {
+        p.video_free.push_back(p.video_ready.front().data);
+        p.video_ready.pop_front();
+        p.stats.dropped.fetch_add(1, std::memory_order_relaxed);
+        p.stats.sync_dropped.fetch_add(1, std::memory_order_relaxed);
+    }
     if (p.video_current) {
         p.video_free.push_back(*p.video_current);
     }
@@ -1454,6 +1590,13 @@ bool NextVideoFrame(Player& p, VideoFrame& out) {
     p.video_ready.pop_front();
     p.video_current = out.data;
     p.stats.delivered.fetch_add(1, std::memory_order_relaxed);
+    if (target) { // > 0: the picture is ahead of the clock (uMovie's ring holds it until its time)
+        const s64 lag = s64(out.timestamp) - s64(*target);
+        p.stats.sync_lag_ms.store(lag, std::memory_order_relaxed);
+        if (lag < p.stats.sync_worst_ms.load(std::memory_order_relaxed)) {
+            p.stats.sync_worst_ms.store(lag, std::memory_order_relaxed);
+        }
+    }
     const s64 drift = s64(out.timestamp) - s64(now); // < 0: the picture is behind the clock
     p.stats.video_drift_ms.store(drift, std::memory_order_relaxed);
     if (drift < -50) { // more than about one and a half frames late
@@ -1509,6 +1652,7 @@ bool PS4_SYSV_ABI GetAudioData(AvPlayerHandle handle, AvPlayerFrameInfo* info) {
     AudioChunk chunk;
     {
         std::scoped_lock lock{p->mutex};
+        p->AdvanceSound(now); // B4S (SyncOn): the voice up to now, on the sound it had
         if (p->audio_ready.empty() || p->audio_ready.front().timestamp > now + kAudioLeadMs) {
             // B4S: nothing decoded for the game's movie voice (it runs dry) / only sound for later.
             (p->audio_ready.empty() ? p->stats.audio_empty : p->stats.audio_early)
@@ -1521,6 +1665,16 @@ bool PS4_SYSV_ABI GetAudioData(AvPlayerHandle handle, AvPlayerFrameInfo* info) {
         chunk = p->audio_ready.front();
         p->audio_ready.pop_front();
         p->audio_current = chunk.data;
+        // B4S (SyncOn): the game's voice has sound up to this chunk's end (S16 stereo, rounded up to a ms). After a gap
+        // in the sound taken (a loop, chunks dropped from a full host queue) the voice plays on with this chunk.
+        if (!p->sound_taken) {
+            p->sound_taken = true;
+            p->sound_head = chunk.timestamp;
+        } else if (chunk.timestamp > p->sound_end) {
+            p->sound_head += chunk.timestamp - p->sound_end;
+        }
+        const u64 rate = std::max<u32>(p->audio_rate, 1);
+        p->sound_end = std::max(p->sound_end, chunk.timestamp + (u64(chunk.size / 4) * 1000 + rate - 1) / rate);
         p->stats.audio_delivered.fetch_add(1, std::memory_order_relaxed);
         p->stats.audio_lead_ms.store(s64(chunk.timestamp) - s64(now), std::memory_order_relaxed);
         p->cv.notify_all();

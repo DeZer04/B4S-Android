@@ -133,7 +133,27 @@ void g_5000(B4SRecompCtx *c) {
     b4s_recomp_call(c, BASE + 0x5400);
 }
 
+/* jt_fn as the lifter lifts a function whose jump table it could not resolve (B4S, 2026-12-08,
+ * docs/research/crash-decodeproc-2026-12-08.md; 0xd845f0 and 0xd846f8 in g_d84090): the in-body jmp rax is taken
+ * for a tail call through b4s_recomp_call, with the function's frame still on the stack. */
+void g_6000(B4SRecompCtx *c) {
+    push(c, c->gpr[B4S_RBP]);                                 /* push rbp */
+    c->gpr[B4S_RBP] = RSP;                                    /* mov rbp, rsp */
+    push(c, c->gpr[B4S_RBX]);                                 /* push rbx */
+    RSP -= 24;                                                /* sub rsp, 24 */
+    B4S_ST(uint64_t, RSP, 0);                                 /* mov qword ptr [rsp], 0 */
+    c->gpr[B4S_RBX] = c->gpr[B4S_RDI];                        /* mov rbx, rdi */
+    const uint64_t table = BASE + 0x60c0;                     /* lea rsi, [rip + jt_table] */
+    c->gpr[B4S_RSI] = table;
+    int32_t rel;                                              /* movsxd rax, dword ptr [rsi + rax*4] ; add rax, rsi */
+    memcpy(&rel, (const void *)(uintptr_t)(table + 4 * (c->gpr[B4S_RDI] & 3)), 4);
+    const uint64_t t = table + (uint64_t)(int64_t)rel;
+    c->gpr[B4S_RAX] = t;
+    c->rip = t;                                               /* jmp rax: taken for a tail call */
+    b4s_recomp_call(c, t);
+}
+
 const B4SRecompEntry b4s_recomp_table[] = {{0x1000, g_1000}, {0x1100, g_1100}, {0x4000, g_4000}, {0x4100, g_4100},
                                            {0x4200, g_4200}, {0x4300, g_4300}, {0x4400, g_4400}, {0x4500, g_4500},
-                                           {0x4600, g_4600}, {0x5000, g_5000}, {0, 0}};
+                                           {0x4600, g_4600}, {0x5000, g_5000}, {0x6000, g_6000}, {0, 0}};
 const unsigned b4s_recomp_abi = B4S_RECOMP_ABI;

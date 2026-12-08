@@ -1,0 +1,39 @@
+// B4S, 2026-12-08: "Panduan game" (TextPage; Tentang and the in-game menu's Umum). Written by the team in its own words: only
+// short menu terms (checked against the main menu and battle preparation screenshots in build/phone-logs and the route in
+// tools/phone/battle_bench.sh), never text copied from the game, its manual or a wiki. Marks: TextPage's class comment.
+
+# Mulai main
+> Game ini hanya berbahasa Jepang. Halaman ini menjelaskan istilah yang paling sering dipakai.
+
+## Layar judul
+- Di video pembuka dan layar judul, game menunggu TOUCHPAD, bukan ○. Tekan TOUCHPAD (tombol lebar di atas tengah layar; di gamepad: Back/Select), lalu sekali lagi untuk masuk ke menu utama.
+- Game versi Jepang: ○ untuk memilih, × untuk kembali. Pengaturan › Kontrol › Tukar ○ dan × membalik tombol di layar.
+- Tombol ≡ MENU (atau L3+R3 di gamepad) membuka menu aplikasi ini (cheat, overlay, kontrol), bukan menu game.
+
+## Menu utama
+= 戦国創世・極 | sengoku sōsei kiwami | Mode cerita.
+= 自由合戦 | jiyū kassen | Free Battle: pilih karakter dan medan perang sendiri.
+= ネットバサラ屋 | netto basara-ya | Toko lewat internet. Port ini offline, jadi lewati saja.
+= 解説書 | kaisetsusho | Buku panduan di dalam game.
+= 各種設定 | kakushu settei | Pengaturan game.
+= ギャラリー | gyararī | Galeri.
+
+## Free Battle
+> Urutannya: 自由合戦 › pilih karakter › tingkat kesulitan › pilih medan perang › layar persiapan › 進軍 › 出陣.
+= 普通 | futsū | Normal (tingkat kesulitan).
+= 難易度 | nan'ido | Tingkat kesulitan.
+= 合戦準備 | kassen junbi | Persiapan battle, sebelum berangkat.
+= 戦友選択 | sen'yū sentaku | Pilih rekan.
+= バサラ屋 | basara-ya | Toko.
+= 進軍 | shingun | Maju ke medan perang yang dipilih.
+= 出陣 | shutsujin | Berangkat: battle dimulai.
+= 決定 / 戻る | kettei / modoru | Pilih (○) / kembali (×).
+
+## Pemain 2
+- Sambungkan gamepad kedua. Di layar pilih karakter (atau layar persiapan battle), Pemain 2 menekan Back/Select di gamepadnya: itu sama dengan TOUCHPAD PS4.
+= 2P参戦 | 2P sansen | Pemain 2 ikut main.
+- Layar dibagi atas-bawah. Ini berat untuk HP: turunkan preset dan matikan Bayangan.
+
+## Gauge di battle
+= BASARA | basara | Gauge BASARA terisi selama bertarung. Saat penuh, bisa dipakai untuk jurus BASARA (serangan super). Tombolnya ada di 解説書.
+= 戦極ドライブ | sengoku doraibu | Sengoku Drive: gauge yang juga terisi selama bertarung. Saat penuh, bisa diaktifkan untuk mode kuat sementara; waktunya terus berkurang selama aktif.

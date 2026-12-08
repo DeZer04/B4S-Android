@@ -48,6 +48,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "b4s_hud.h"
 #include "cpu_cores.h"
 #include "log.h"
 
@@ -55,6 +56,12 @@
  * adb binary without a renderer. */
 extern unsigned bbgpu_frame_cap(void) __attribute__((weak));
 extern void bbgpu_set_frame_cap(unsigned fps) __attribute__((weak));
+/* B4S, 2026-12-08 (docs/research/a6xx-13min-2026-12-08.md): the a6xx watch's parts: KGSL's chip id and its census of
+ * this process's GPU allocations (b4s/vk_driver.c), the renderer's timelines (vk_semaphore.cpp). */
+extern unsigned b4s_kgsl_chip(void) __attribute__((weak));
+extern int b4s_kgsl_census(char *out, size_t size, int list_crossing) __attribute__((weak));
+extern void bbgpu_timeline_line(char *out, size_t size) __attribute__((weak));
+extern void bbgpu_pool_line(char *out, size_t size) __attribute__((weak)); /* vk_resource_pool.cpp */
 void b4s_thread_placement_tick(void); /* b4s/thread_placement.c */
 void b4s_mem_tick(unsigned tick);       /* b4s/mem_pressure.c: memory pressure stats, B4S_MEM_HEADROOM_MB */
 
@@ -590,9 +597,11 @@ static void init(void);
  * /proc/self/statm, /proc/meminfo, the GPU's and the battery's sysfs files where the app may read them). The
  * presenter's overlay (gpu/shim/bbport_overlay.cpp) copies the two lines when the sequence number moves: no
  * work per frame here, no thread of its own. */
-static int hud_on;
+static volatile int hud_on; /* B4S, 2026-12-07: also switched from the in-game menu (b4s_hud_set) */
+static int hud_gpu_searched;
 static pthread_mutex_t hud_lock = PTHREAD_MUTEX_INITIALIZER;
 static char hud_text[256];
+static struct B4sHud hud_values; /* the same numbers for the overlay's bar (b4s_hud.h) */
 static _Atomic unsigned hud_seq;
 static char hud_gpu_busy[96], hud_gpu_clock[96], hud_gpu_kind; /* 'p': a percentage file, 'b': a busy/total pair */
 
@@ -676,6 +685,8 @@ static void hud_tick(double fps, double mean_ms, double speed, long big_khz, int
     }
     last_ticks = ticks;
     last_ns = now;
+    struct B4sHud v = {(float)fps, (float)mean_ms, have_speed ? (float)speed : -1.0f, (float)cpu_pct,
+                       big_khz > 0 ? (float)((double)big_khz / 1e6) : -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f};
     char line[192] = "";
     size_t used = 0;
     if (cpu_pct >= 0.0) hud_add(line, sizeof line, &used, "CPU %.0f%%", cpu_pct);
@@ -683,29 +694,57 @@ static void hud_tick(double fps, double mean_ms, double speed, long big_khz, int
     char buf[96];
     if (hud_gpu_busy[0] && read_text(hud_gpu_busy, buf, sizeof buf) > 0) {
         if (hud_gpu_kind == 'b') {
+            /* B4S, 2026-12-07: some kgsl kernels restart the pair every devfreq window instead of counting up (a
+             * Redmi Note 13 Pro's HUD showed GPU 283%); a total that does not grow over a HUD second marks those,
+             * and their own ratio is the load. */
+            static int per_window;
             long long b = 0, t = 0;
-            if (sscanf(buf, "%lld %lld", &b, &t) == 2 && t > last_total && b >= last_busy)
-                hud_add(line, sizeof line, &used, "  GPU %.0f%%", 100.0 * (double)(b - last_busy) / (double)(t - last_total));
-            last_busy = b;
-            last_total = t;
+            if (sscanf(buf, "%lld %lld", &b, &t) == 2) {
+                if (last_total && t <= last_total) per_window = 1;
+                double pct = -1.0;
+                if (per_window) {
+                    if (t > 0 && b >= 0 && b <= t) pct = 100.0 * (double)b / (double)t;
+                } else if (t > last_total && b >= last_busy) {
+                    pct = 100.0 * (double)(b - last_busy) / (double)(t - last_total);
+                }
+                if (pct >= 0.0) {
+                    v.gpu_pct = (float)(pct > 100.0 ? 100.0 : pct);
+                    hud_add(line, sizeof line, &used, "  GPU %.0f%%", (double)v.gpu_pct);
+                }
+                last_busy = b;
+                last_total = t;
+            }
         } else {
-            hud_add(line, sizeof line, &used, "  GPU %ld%%", strtol(buf, NULL, 10));
+            long p = strtol(buf, NULL, 10);
+            v.gpu_pct = (float)(p < 0 ? 0 : p > 100 ? 100 : p);
+            hud_add(line, sizeof line, &used, "  GPU %.0f%%", (double)v.gpu_pct);
         }
     }
     if (hud_gpu_clock[0] && read_text(hud_gpu_clock, buf, sizeof buf) > 0) {
-        long v = strtol(buf, NULL, 10);
-        if (v > 100000) v /= 1000000; /* Hz -> MHz */
-        if (v > 0) hud_add(line, sizeof line, &used, " %ldMHz", v);
+        long mhz = strtol(buf, NULL, 10);
+        if (mhz > 100000) mhz /= 1000000; /* Hz -> MHz */
+        if (mhz > 0) {
+            v.gpu_mhz = (float)mhz;
+            hud_add(line, sizeof line, &used, " %ldMHz", mhz);
+        }
     }
     char statm[128];
     long size = 0, resident = 0;
-    if (read_text("/proc/self/statm", statm, sizeof statm) > 0 && sscanf(statm, "%ld %ld", &size, &resident) == 2)
-        hud_add(line, sizeof line, &used, "  RAM %.1fG", (double)resident * (double)getpagesize() / 1e9);
+    if (read_text("/proc/self/statm", statm, sizeof statm) > 0 && sscanf(statm, "%ld %ld", &size, &resident) == 2) {
+        v.ram_gb = (float)((double)resident * (double)getpagesize() / 1e9);
+        hud_add(line, sizeof line, &used, "  RAM %.1fG", (double)v.ram_gb);
+    }
     const long avail = hud_meminfo_kb("MemAvailable:");
-    if (avail > 0) hud_add(line, sizeof line, &used, " (free %.1fG)", (double)avail / 1e6);
+    if (avail > 0) {
+        v.free_gb = (float)((double)avail / 1e6);
+        hud_add(line, sizeof line, &used, " (free %.1fG)", (double)v.free_gb);
+    }
     if (read_text("/sys/class/power_supply/battery/temp", buf, sizeof buf) > 0) {
         const long t = strtol(buf, NULL, 10);
-        if (t > 0 && t < 1000) hud_add(line, sizeof line, &used, "  %ldC", t / 10);
+        if (t > 0 && t < 1000) {
+            v.temp_c = (float)t / 10.0f;
+            hud_add(line, sizeof line, &used, "  %ldC", t / 10);
+        }
     }
     char text[sizeof hud_text];
     if (have_speed) {
@@ -715,8 +754,20 @@ static void hud_tick(double fps, double mean_ms, double speed, long big_khz, int
     }
     pthread_mutex_lock(&hud_lock);
     memcpy(hud_text, text, sizeof hud_text);
+    hud_values = v;
     pthread_mutex_unlock(&hud_lock);
     atomic_fetch_add(&hud_seq, 1);
+}
+
+/* The overlay bar's numbers while B4S_HUD is on (b4s_hud.h). */
+unsigned b4s_hud_values(struct B4sHud *out) {
+    if (!hud_on || !out) return 0;
+    const unsigned seq = atomic_load(&hud_seq);
+    if (!seq) return 0;
+    pthread_mutex_lock(&hud_lock);
+    *out = hud_values;
+    pthread_mutex_unlock(&hud_lock);
+    return seq;
 }
 
 /* The overlay's two lines while B4S_HUD is on: copies them and returns their sequence number (0: off or none yet). */
@@ -735,6 +786,110 @@ int b4s_hud_enabled(void) {
     return hud_on;
 }
 
+/* B4S, 2026-12-07: the in-game menu's "Performance overlay" switch (gpu/shim/bbport_overlay.cpp); the bar shows from
+ * the monitor's next second on. Not saved: the launcher's "Overlay performa" (B4S_HUD) decides at the next start. */
+void b4s_hud_set(int on) {
+    pthread_once(&once, init);
+    hud_on = on != 0;
+}
+
+/* B4S, 2026-12-07: B4S_CHEAT_TRACE=1 with a test patches-cheats.bin (make_cheats.py --trace, or a life-write probe
+ * file): 32 dword counters on the flags' page from the flags + 0x10, printed every 5 s. */
+unsigned char *b4s_cheat_flags(void) __attribute__((weak));
+
+static void cheat_trace(void) {
+    static int on = -1;
+    if (on < 0) on = env_on("B4S_CHEAT_TRACE", 0);
+    unsigned char *flags = on && b4s_cheat_flags ? b4s_cheat_flags() : NULL;
+    if (!flags) return;
+    uint32_t c[32];
+    memcpy(c, flags + 0x10, sizeof c);
+    char line[400];
+    int n = 0;
+    for (int k = 0; k < 32 && n >= 0 && n < (int)sizeof line; ++k) n += snprintf(line + n, sizeof line - (size_t)n, " %u", c[k]);
+    LOG_INFO("cheat", "onehit trace (counters 0..31, see make_cheats.py TRACE or the profile's list):%s", line);
+}
+
+/* B4S, 2026-12-08 (docs/research/a6xx-13min-2026-12-08.md): the a6xx watch. The realme RMX3363 (Adreno 642L) lost the
+ * Vulkan device after ~13 minutes; every loss with the bundled Turnip (v4.6 and v4.8, 8 of 8) came while Android
+ * reported thermal status 3 (severe), none in ~33 minutes at status 0. On an Adreno 6xx (KGSL chip id 0x06xxxxxx;
+ * B4S_A6XX_WATCH=1 on any phone, =0 never), every B4S_A6XX_WATCH_S seconds (default 60) four lines: the wall clock,
+ * the thermal status and headroom, the GPU's load (kgsl gpubusy: the window's mean and its busiest second) and the
+ * frame cap; KGSL's census of this process's GPU allocations (the highest address, the command streams, anything
+ * across a 4 GiB line, where the firmware's IB rollover bug lives); the renderer's timelines; its pools. A change of
+ * the thermal status is logged when it is read (every 5 s). b4s_a6xx_watch_at_loss prints the same at a device loss,
+ * on any phone, with the allocations across a 4 GiB line. Costs: one sysfs read a second; the census, a few
+ * thousand ioctls a minute (a few ms on the monitor thread). */
+static int watch_on;
+static _Atomic int watch_status = -1, watch_busy_last = -1;
+static _Atomic float watch_headroom = NAN;
+static uint64_t watch_start_ns;
+
+static void watch_clock(char *out, size_t size) {
+    const time_t now = time(NULL);
+    struct tm tm;
+    localtime_r(&now, &tm);
+    strftime(out, size, "%H:%M:%S", &tm);
+}
+
+/* The GPU's load over the last second from kgsl's gpubusy pair (busy, total), in %; -1 when unreadable. Some kernels
+ * restart the pair every devfreq window instead of counting up (see hud_tick): their own ratio is the load. */
+static int watch_gpu_busy(void) {
+    static long long last_b, last_t;
+    static int per_window, unreadable;
+    char buf[64];
+    if (unreadable) return -1;
+    if (read_text("/sys/class/kgsl/kgsl-3d0/gpubusy", buf, sizeof buf) <= 0) {
+        unreadable = 1;
+        return -1;
+    }
+    long long b = 0, t = 0;
+    if (sscanf(buf, "%lld %lld", &b, &t) != 2) return -1;
+    double pct = -1.0;
+    if (last_t && t <= last_t) per_window = 1;
+    if (per_window) {
+        if (t > 0 && b >= 0 && b <= t) pct = 100.0 * (double)b / (double)t;
+    } else if (last_t && t > last_t && b >= last_b) {
+        pct = 100.0 * (double)(b - last_b) / (double)(t - last_t);
+    }
+    last_b = b;
+    last_t = t;
+    return pct < 0.0 ? -1 : (int)(pct > 100.0 ? 100.0 : pct + 0.5);
+}
+
+/* The watch's lines; `busy` the GPU load part, `list_crossing` names the allocations across a 4 GiB line. */
+static void watch_print(const char *when, const char *busy, int list_crossing) {
+    char clock[16], text[1400];
+    watch_clock(clock, sizeof clock);
+    const double up_s = watch_start_ns ? (double)(now_ns() - watch_start_ns) / 1e9 : 0.0;
+    printf("a6xx watch %s at %s (%.0f s): thermal status %d, headroom %.2f; GPU load %s; frame cap %u\n", when, clock,
+           up_s, atomic_load(&watch_status), (double)atomic_load(&watch_headroom), busy,
+           bbgpu_frame_cap ? bbgpu_frame_cap() : 0);
+    if (b4s_kgsl_census) {
+        b4s_kgsl_census(text, sizeof text, list_crossing);
+        printf("a6xx watch: %s\n", text);
+    }
+    if (bbgpu_timeline_line) {
+        bbgpu_timeline_line(text, sizeof text);
+        printf("a6xx watch: %s\n", text);
+    }
+    if (bbgpu_pool_line) {
+        bbgpu_pool_line(text, sizeof text);
+        printf("a6xx watch: %s\n", text);
+    }
+    fflush(stdout);
+}
+
+/* B4S, 2026-12-08: called from the device-lost report (vk_breadcrumbs.cpp), once, on any phone. */
+void b4s_a6xx_watch_at_loss(const char *where) {
+    char busy[48] = "n/a";
+    const int last = atomic_load(&watch_busy_last);
+    if (last >= 0) snprintf(busy, sizeof busy, "%d %% in the last second", last);
+    char when[160];
+    snprintf(when, sizeof when, "at the device loss (%s)", where ? where : "?");
+    watch_print(when, busy, 1);
+}
+
 static void *monitor_main(void *arg) {
     (void)arg;
     pthread_setname_np(pthread_self(), "b4s:perf");
@@ -745,7 +900,21 @@ static void *monitor_main(void *arg) {
         snprintf(cur_path, sizeof cur_path, "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_cur_freq", cpu);
     }
     AThermalManager *thermal = api.thermal_acquire ? api.thermal_acquire() : NULL;
-    const int governor = env_on("B4S_THERMAL_GOV", 0) && bbgpu_set_frame_cap && bbgpu_frame_cap;
+    /* B4S, 2026-12-08 (docs/research/a6xx-13min-2026-12-08.md): on an Adreno 6xx the governor is on unless
+     * B4S_THERMAL_GOV=0 (the 642L's device losses all came at thermal status 3), and status 3 counts as hot too. */
+    const int a6xx = b4s_kgsl_chip && (b4s_kgsl_chip() >> 24) == 6;
+    const int governor = env_on("B4S_THERMAL_GOV", a6xx) && bbgpu_set_frame_cap && bbgpu_frame_cap;
+    watch_on = env_on("B4S_A6XX_WATCH", a6xx);
+    unsigned watch_s = (unsigned)env_double("B4S_A6XX_WATCH_S", 60);
+    if (!watch_s) watch_s = 60;
+    watch_start_ns = now_ns();
+    int status_now = -1;
+    double watch_busy_sum = 0.0;
+    int watch_busy_max = -1;
+    unsigned watch_busy_n = 0;
+    if (watch_on)
+        LOG_INFO("a6xx", "watch every %u s (B4S_A6XX_WATCH=0 turns it off, B4S_A6XX_WATCH_S sets the period); thermal "
+                 "governor %s (B4S_THERMAL_GOV; on by default on an Adreno 6xx)", watch_s, governor ? "on" : "off");
     /* B4S, 2026-12-07 (docs/research/adpf.md §5): the headroom is linear in skin temperature, 0 at a fixed
      * distance under the severe threshold (AOSP: 30 C), 1.0 at it: 0.85 is ~4.5 C under severe, 0.70 ~9 C. Android
      * 15 gives the phone's own thresholds (light, moderate, ...); a moderate one under 0.85 becomes the hot mark
@@ -792,7 +961,6 @@ static void *monitor_main(void *arg) {
     const long cap_hot = (long)env_double("B4S_GOV_CAP_HOT_MHZ", 1600) * 1000;
     const long cap_cool = (long)env_double("B4S_GOV_CAP_COOL_MHZ", 2000) * 1000;
     long window_min_khz = 0;
-    if (hud_on) hud_find_gpu();
     uint64_t last_frames = 0, last_total = 0, last_game = 0, last_mframes = 0, last_timed = 0, last_waiting = 0,
              last_factor = 0, last_sampled = 0, last_dropped = 0;
     for (unsigned tick = 1;; ++tick) {
@@ -826,35 +994,74 @@ static void *monitor_main(void *arg) {
         last_total = total;
         const long limit_khz = max_path[0] ? read_long(max_path) : -1;
         if (limit_khz > 0 && (!window_min_khz || limit_khz < window_min_khz)) window_min_khz = limit_khz;
-        if (hud_on) hud_tick((double)n, mean_ms, speed, cur_path[0] ? read_long(cur_path) : -1, game_timer_object() != 0);
+        if (hud_on) {
+            if (!hud_gpu_searched) { hud_gpu_searched = 1; hud_find_gpu(); } /* once, when the overlay first shows */
+            hud_tick((double)n, mean_ms, speed, cur_path[0] ? read_long(cur_path) : -1, game_timer_object() != 0);
+        }
+        if (tick % 5 == 0) cheat_trace();
         /* Every 5 s: under the service's 10 s inactivity limit, so its skin samples (one a second, 30 kept) carry
          * over and the 10 s forecast is a forecast. */
         int fresh = 0;
         if (tick % 5 == 0 && thermal && api.thermal_headroom) {
             headroom = api.thermal_headroom(thermal, 10);
             fresh = 1;
+            /* B4S, 2026-12-08: the status every 5 s for the a6xx watch and governor, a change logged at once. */
+            if ((watch_on || (governor && a6xx)) && api.thermal_status) {
+                const int status = api.thermal_status(thermal);
+                if (status != status_now && watch_on) {
+                    char clock[16];
+                    watch_clock(clock, sizeof clock);
+                    LOG_INFO("a6xx", "thermal status %d -> %d at %s (%.0f s), headroom %.2f", status_now, status, clock,
+                             (double)(now_ns() - watch_start_ns) / 1e9, headroom);
+                }
+                status_now = status;
+                atomic_store(&watch_status, status);
+            }
+            atomic_store(&watch_headroom, headroom);
             if (log_enabled && tick % 10 == 0) {
                 const int status = api.thermal_status ? api.thermal_status(thermal) : -1;
                 LOG_INFO("perf", "thermal headroom %.2f (10 s forecast; 1.0 = severe, governor hot %.2f / cool %.2f), status %d",
                          headroom, hot, cool, status);
             }
         }
+        if (watch_on) {
+            const int busy = watch_gpu_busy();
+            atomic_store(&watch_busy_last, busy);
+            if (busy >= 0) {
+                watch_busy_sum += busy;
+                ++watch_busy_n;
+                if (busy > watch_busy_max) watch_busy_max = busy;
+            }
+            if (tick % watch_s == 0) {
+                char busy_text[64] = "n/a";
+                if (watch_busy_n)
+                    snprintf(busy_text, sizeof busy_text, "%.0f %% mean, %d %% busiest second",
+                             watch_busy_sum / watch_busy_n, watch_busy_max);
+                watch_print("(periodic)", busy_text, 1);
+                watch_busy_sum = 0.0;
+                watch_busy_n = 0;
+                watch_busy_max = -1;
+            }
+        }
         if (governor) {
             const unsigned cap = bbgpu_frame_cap();
             const unsigned down = cap == 0 || cap > 30 ? 30 : cap > min_fps ? min_fps : cap;
             const unsigned up = cap < 30 && (start_cap == 0 || start_cap > 30) ? 30 : start_cap;
+            /* B4S, 2026-12-08: on an Adreno 6xx, thermal status 3 (severe) or above is hot whatever the forecast,
+             * and a status of 2 or above is never cool. */
+            const int severe = a6xx && status_now >= 3, warm = a6xx && status_now >= 2;
             if (!isnan(headroom) && fresh) {
                 /* The forecast: down when hot (at most once in 10 s, so a step shows before the next), up after
                  * cool_s seconds of cool readings. */
-                if (headroom >= hot) {
+                if (headroom >= hot || severe) {
                     cool_since = 0;
                     if (down != cap && (!last_change || tick - last_change >= 10)) {
                         bbgpu_set_frame_cap(down);
                         last_change = tick;
-                        LOG_INFO("perf", "governor: headroom forecast %.2f >= %.2f, frame cap %u -> %u fps", headroom, hot,
-                                 cap, down);
+                        LOG_INFO("perf", "governor: headroom forecast %.2f (hot from %.2f), thermal status %d, frame cap "
+                                 "%u -> %u fps", headroom, hot, status_now, cap, down);
                     }
-                } else if (headroom <= cool) {
+                } else if (headroom <= cool && !warm) {
                     if (!cool_since) cool_since = tick;
                     if (cap != start_cap && tick - cool_since >= cool_s && tick - last_change >= cool_s) {
                         bbgpu_set_frame_cap(up);

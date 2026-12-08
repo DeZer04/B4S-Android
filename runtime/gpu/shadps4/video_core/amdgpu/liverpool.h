@@ -25,6 +25,9 @@
 #include "bbport_clobber.h"
 #include "video_core/amdgpu/cb_db_extent.h"
 #include "video_core/amdgpu/regs.h"
+#ifdef B4S_ANDROID
+#include "../../../../b4s/gpu_stall.h" // B4S, 2026-12-08: SendCommand's wait in the stall snapshot (runtime/b4s)
+#endif
 
 namespace Vulkan {
 class Rasterizer;
@@ -159,6 +162,11 @@ public:
                 ++num_commands;
                 submit_cv.notify_one();
             }
+#ifdef B4S_ANDROID
+            // B4S, 2026-12-08: a guest thread (a fault on GPU-written memory: its readback) waits for the GPU
+            // command thread, which runs commands only between packets (the stall snapshot).
+            B4sWaitScope wait_scope{"a command for the GPU command thread (run between its packets)"};
+#endif
             sem.acquire();
         } else {
             std::scoped_lock lk{submit_mutex};
@@ -200,6 +208,10 @@ public:
         return gpu_tid;
     }
 #endif
+
+    /// B4S, 2026-12-08: this thread's state for the stall snapshot (b4s/gpu_stall.h; read from another thread
+    /// without taking a lock the GPU command thread may hold).
+    void B4sStallReport();
 
 private:
     struct Task {

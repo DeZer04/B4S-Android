@@ -39,6 +39,9 @@ public:
     /// B4S: blocks while the app is in the background (no surface), so the game's flips and with
     /// them the game wait; B4S_BACKGROUND_PAUSE=0 keeps the game running unseen instead.
     static void WaitWhileBackground();
+    /// B4S, 2026-12-07: blocks while GameActivity's in-game menu is open (bbgpu_android_set_menu_pause), so the
+    /// presenter and with it the game's flips wait as in the background.
+    static void WaitWhileMenuPaused();
 #else
     s32 GetWidth() const { return width.load(std::memory_order_relaxed); }
     s32 GetHeight() const { return height.load(std::memory_order_relaxed); }

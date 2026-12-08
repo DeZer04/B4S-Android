@@ -194,6 +194,17 @@ static void init(void) {
     if (!strcmp(list, "none")) return;
     const B4sCores *cores = b4s_cores();
     if (cores->uniform) return; /* one class (or unknown): nothing to choose */
+    /* B4S, 2026-12-08: when even the slowest cluster is fast (above B4S_BUDGET_SLOW_MHZ, default 2200), every core
+     * is a good one and keeping the frame threads on the "fast" few only starves them. A tester's Xiaomi 15
+     * (Snapdragon 8 Elite: 2x 4.32 + 6x 3.53 GHz) had GpuComm, VkRecorder, main and rendering, and the game threads
+     * that inherit main's mask, on cpus 6-7 while those two sat capped at 1017 MHz. It had 5.6 threads waiting for a
+     * CPU, game jobs 77-94 ms a frame waiting for one, and 22-26 fps at a 60 fps cap (tester log 20261208-144250).
+     * An explicit B4S_BIG_THREADS list still applies. */
+    if (!env && cores->slow_khz > (long)env_int("B4S_BUDGET_SLOW_MHZ", 2200) * 1000) {
+        LOG_INFO("threads", "every cluster is fast (the slowest at %ld MHz): no thread kept on the fastest cores "
+                 "(B4S_BIG_THREADS=<names> to keep some)", cores->slow_khz / 1000);
+        return;
+    }
     /* The fast cores: within 85 % of the largest (b4s/cpu_cores.c), so a prime core and the big ones together
      * (Poco X7 Pro: 3.25 + 3x 3.0 GHz; Poco X6: 4x 2.4 GHz, not the 1.96 GHz ones; Helio G99: the 2 A76s). */
     mask_set(cores->fast, &big);

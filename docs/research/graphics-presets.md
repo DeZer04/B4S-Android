@@ -28,6 +28,11 @@ the 540p/480p files do. Shadows stay 512² in every preset (section 4).
   listed first.
 - A **Bayangan** switch that lays `patches-noshadow.bin` over any preset: no shadow maps drawn, surfaces lit.
 - Both are in [shadows-60fps-720p.md](shadows-60fps-720p.md).
+
+**Update 2026-12-07 (dev41):** Ringan and Super Ringan carry the model LOD switches of
+[model-lod-patch.md](model-lod-patch.md): Ringan models and actors x0.7 (LOD switches at 7 m / 21 m), Super Ringan
+models x0.5 (5 m / 15 m) and actors x0.7. 40 writes each; they save vertices, not draws. Shipped at the owner's
+request before the phone A/B of model-lod-patch.md §8; the cheat module (`ee3ee720`) has the variants.
 - **Menus at the render size** (`--menu-res`, [menu-resolution.md](menu-resolution.md)). Since `0.1.3-dev26` the
   four presets carry it: Kualitas 17 writes (505 B), Seimbang 20 (565 B), Ringan 28 (712 B), Tinggi 15 (463 B).
   Kustom's 540p-shadow512 and 720p entries are the same files. These presets need the module **all6c-menu**, which
@@ -392,3 +397,44 @@ Osaka, 1,208 draws): 33.4 ms a frame with 11.1 ms idle, so 22.3 ms of GPU busy.
 - **Menu movie:** the character-select background movie fills its area.
 - **Text:** names, dialogue and menus are readable, though softer than Ringan. Try Penajam gambar (GSR) on.
 - **Story stages:** no black or frozen frames, and the 512² ground known from Ringan.
+
+## 11. Water: a quarter-screen reflection instead of none (2026-12-08, 1.0)
+
+**Problem.** Testers saw black water in water stages on Seimbang and lighter ("mode hemat malah tampil hitam"), and
+on Kualitas once dev48 gave it `--no-water-reflection` too. The code says why: with uWater+0x2b5 false, the
+water draws (`0xb7d40b`, `0xb7e370`, ...) take the texture at uWater+0x58 instead of the reflection map
+(`0xb7d4a0`), and `0xb7aef7` skips the reflection pass only when +0x58 and +0x3a8 are empty too. Stages that turn
+the live reflection on leave +0x58 empty, so their water has no static map to fall back to.
+
+**Change.** `make_patches.py --water-reflection-quarter`: the reflection stays on, at a quarter of the screen.
+uWater's mode (+0x2c4) picks the target size where the targets are made: 1 half (the constructor's default),
+0 quarter (uBasaraWater's default), else full. The three readers get their `cmp mode,1; jne` replaced by a
+jump to the quarter branch:
+
+| Site | Function | Bytes |
+|---|---|---|
+| `0xb7898b` | mDynamicReflection setter (0xb78940) | `e9 a0 00 00 00 0f 1f 40 00` |
+| `0xb78c8f` | target re-creation (0xb78c20) | `e9 a6 00 00 00 0f 1f 40 00` |
+| `0xb794a8` | mResolution setter (0xb79470) | `eb 12 0f 1f 00` |
+
+The stored mode stays, so the getter (0xb79460) still answers what the stage set.
+
+**Files.** Seimbang, Ringan, Super Ringan and Ultra Ringan: the setter write (`0xb78952`) is swapped for these three,
+every other write byte for byte as before (Seimbang is also exactly the command below). Kualitas is back to
+`patches-540p-shadow512.bin` (half-screen reflection, as before dev48); `patches-540p-shadow512-staticwater.bin` is gone.
+
+```sh
+python -I tools/bbprobe/make_patches.py $G build/out/patches-540p-shadow512-mobile.bin --resolution 540p --shadow-size 512 \
+    --water-reflection-quarter --motion-blur simple --menu-res
+```
+
+**Module.** check_patches: 0xb78940 runs under FEX, as before (no variant matches). 0xb78c20 and 0xb79470 have no
+variant, but the module has no direct B/BL to their lifts, so every call runs the patch under FEX (the
+menu-resolution.md case; the check fails by rule until a module is lifted with these files). All three run when
+a stage loads, not per frame.
+
+**Cost (inferred, not measured).** The reflection target has a quarter of the half-screen pixels (240x135 at 540p).
+The second scene pass's draws stay on the CPU: water stages cost more than with the black water, and less than
+Kualitas.
+
+**Not verified.** How the quarter-screen reflection looks, and the fps in a water stage on a phone.

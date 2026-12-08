@@ -417,6 +417,7 @@ public:
 
 private:
     const bool pm4_stream_reuse = BbPm4::StreamReuse(); ///< B4S: fixed at construction
+    const bool tbr_prepass = Tbr::PrePass(); ///< B4S, 2026-12-08: BB_TBR_PREPASS, fixed at construction
     /// B4S (docs/research/gpu-thread-cost.md): the PM4 path's own counters, printed every 5 s with BB_FRAME_STATS
     /// (the "PM4 draws" line, GPU command thread): why a draw's prepared state was not used, and the stream
     /// copies B4S_PM4_STREAM_REUSE reused.
@@ -889,6 +890,9 @@ private:
     std::unique_ptr<ConstantRing> constant_ring;
     /// Submissions (prepared draws) kept alive until stage B reaches the position.
     std::deque<std::pair<u64, std::shared_ptr<const void>>> pipe_keepalive;
+    /// B4S, 2026-12-07: NoteCommandWriteInOrder's packet (only ever filled on stage A, the GPU command processor
+    /// thread: it was a thread_local, a TLSDESC call per write).
+    std::vector<u8> in_order_payload;
     std::unique_ptr<DrawPipe> draw_pipe;
 
     /// BB_HONEST_LABELS (SignalAfterGpu). Last: its thread stops before the scheduler goes.

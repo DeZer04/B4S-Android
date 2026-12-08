@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <bit>
+#include <cmath>
 #include <span>
 #include <type_traits>
 #include <utility>
@@ -11,6 +13,7 @@
 #include "common/func_traits.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/backend/spirv/emit_spirv_instructions.h"
+#include "shader_recompiler/b4s_shader_flags.h"
 #include "shader_recompiler/backend/spirv/spirv_emit_context.h"
 #include "shader_recompiler/frontend/translate/translate.h"
 #include "shader_recompiler/ir/basic_block.h"
@@ -151,6 +154,284 @@ Id TypeId(const EmitContext& ctx, IR::Type type) {
     }
 }
 
+// B4S pixel shader precision switches (b4s_shader_flags.h B4sPrecisionFlags, docs/research/shader-precision.md).
+
+bool B4sColourTarget(IR::Attribute attribute) {
+    return attribute >= IR::Attribute::RenderTarget0 && attribute <= IR::Attribute::RenderTarget7;
+}
+
+/// B4S_FS_CONTRACT=1: the instructions that keep NoContraction. (1) Everything a depth, stencil or coverage export,
+/// a discard, a branch or a memory write depends on, transitively: a depth pre-pass and the colour pass of one
+/// surface must compute the same depth and the same coverage. (2) The sums directly under a sqrt, rsq, rcp, log,
+/// pow or a divisor, and the products added in them: GCN's separate multiply and add give an exact 0 for
+/// 1 - x*x - y*y at |(x, y)| = 1, where a fused one can go below 0 and the sqrt give NaN.
+void B4sMarkExact(EmitContext& ctx, const IR::Program& program) {
+    std::unordered_set<const IR::Inst*> closure;
+    std::vector<const IR::Inst*> work;
+    const auto depends = [&](const IR::Value& value) {
+        if (const IR::Inst* inst = value.TryInst(); inst && closure.insert(inst).second) {
+            work.push_back(inst);
+        }
+    };
+    const auto sum = [&](const IR::Value& value, const auto& self, u32 depth) -> void {
+        const IR::Inst* const inst = value.TryInst();
+        if (!inst || depth > 16) {
+            return;
+        }
+        switch (inst->GetOpcode()) {
+        case IR::Opcode::FPAdd32:
+        case IR::Opcode::FPSub32:
+        case IR::Opcode::FPFma32:
+            if (!ctx.b4s_exact.insert(inst).second) {
+                return;
+            }
+            for (size_t arg = 0; arg < inst->NumArgs(); ++arg) {
+                self(inst->Arg(arg), self, depth + 1);
+            }
+            return;
+        case IR::Opcode::FPMul32:
+            ctx.b4s_exact.insert(inst);
+            return;
+        case IR::Opcode::FPNeg32:
+        case IR::Opcode::FPAbs32:
+            self(inst->Arg(0), self, depth + 1);
+            return;
+        default:
+            return;
+        }
+    };
+    for (IR::Block* const block : program.blocks) {
+        for (const IR::Inst& inst : block->Instructions()) {
+            switch (inst.GetOpcode()) {
+            case IR::Opcode::SetAttribute:
+                if (!B4sColourTarget(inst.Arg(0).Attribute())) {
+                    depends(inst.Arg(1));
+                }
+                break;
+            case IR::Opcode::ConditionRef:
+            case IR::Opcode::DiscardCond:
+                depends(inst.Arg(0));
+                break;
+            case IR::Opcode::FPSqrt:
+            case IR::Opcode::FPRecipSqrt32:
+            case IR::Opcode::FPRecip32:
+            case IR::Opcode::FPLog2:
+            case IR::Opcode::FPPow:
+                sum(inst.Arg(0), sum, 0);
+                break;
+            case IR::Opcode::FPDiv32:
+                sum(inst.Arg(1), sum, 0);
+                break;
+            default:
+                if (inst.MayHaveSideEffects()) {
+                    for (size_t arg = 0; arg < inst.NumArgs(); ++arg) {
+                        depends(inst.Arg(arg));
+                    }
+                }
+                break;
+            }
+        }
+    }
+    for (const IR::AbstractSyntaxNode& node : program.syntax_list) {
+        if (node.type == IR::AbstractSyntaxNode::Type::If) {
+            depends(node.data.if_node.cond);
+        } else if (node.type == IR::AbstractSyntaxNode::Type::Repeat) {
+            depends(node.data.repeat.cond);
+        } else if (node.type == IR::AbstractSyntaxNode::Type::Break) {
+            depends(node.data.break_node.cond);
+        }
+    }
+    while (!work.empty()) {
+        const IR::Inst* const inst = work.back();
+        work.pop_back();
+        for (size_t arg = 0; arg < inst->NumArgs(); ++arg) {
+            depends(inst->Arg(arg));
+        }
+    }
+    ctx.b4s_exact.insert(closure.begin(), closure.end());
+}
+
+/// B4S_FS_RELAXED: a colour target whose channels hold no more than half precision: unorm, snorm or srgb with at
+/// most 10 bits, or a 16-bit or 11/10-bit float.
+bool B4sLowPrecisionTarget(const EmitContext& ctx, IR::Attribute attribute) {
+    u32 index = static_cast<u32>(attribute) - static_cast<u32>(IR::Attribute::RenderTarget0);
+    if (ctx.runtime_info.hw.fs.dual_source_blending && index == 1) {
+        index = 0;
+    }
+    const auto& buffer = ctx.runtime_info.hw.fs.color_buffers[index];
+    using AmdGpu::DataFormat;
+    switch (buffer.num_format) {
+    case AmdGpu::NumberFormat::Unorm:
+    case AmdGpu::NumberFormat::Snorm:
+    case AmdGpu::NumberFormat::Srgb:
+        switch (buffer.data_format) {
+        case DataFormat::Format8:
+        case DataFormat::Format8_8:
+        case DataFormat::Format8_8_8_8:
+        case DataFormat::Format5_6_5:
+        case DataFormat::Format1_5_5_5:
+        case DataFormat::Format5_5_5_1:
+        case DataFormat::Format4_4_4_4:
+        case DataFormat::Format2_10_10_10:
+        case DataFormat::Format10_10_10_2:
+            return true;
+        default:
+            return false;
+        }
+    case AmdGpu::NumberFormat::Float:
+        return buffer.data_format == DataFormat::Format16 || buffer.data_format == DataFormat::Format16_16 ||
+               buffer.data_format == DataFormat::Format16_16_16_16 ||
+               buffer.data_format == DataFormat::Format10_11_11 ||
+               buffer.data_format == DataFormat::Format11_11_10;
+    default:
+        return false;
+    }
+}
+
+bool B4sRelaxCandidate(IR::Opcode op) {
+    switch (op) {
+    case IR::Opcode::FPAdd32:
+    case IR::Opcode::FPSub32:
+    case IR::Opcode::FPMul32:
+    case IR::Opcode::FPFma32:
+    case IR::Opcode::FPMin32:
+    case IR::Opcode::FPMax32:
+    case IR::Opcode::FPClamp32:
+    case IR::Opcode::FPSaturate32:
+    case IR::Opcode::FPNeg32:
+    case IR::Opcode::FPAbs32:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/// B4S_FS_RELAXED: a value that half precision cannot hold: a constant beyond 65504, or the result of a reciprocal,
+/// rsq, division, exp2, pow, log2 or ldexp, also through a select (the NaN rules' rsq_clamp gives max_float, which
+/// would turn into Inf, and 0 * Inf into NaN, where GCN gives 0).
+bool B4sUnboundedForHalf(const IR::Value& value, u32 depth) {
+    if (value.IsImmediate()) {
+        return value.Type() == IR::Type::F32 && !(std::abs(value.F32()) <= 65504.0f);
+    }
+    const IR::Inst* const inst = value.TryInst();
+    if (!inst || depth > 4) {
+        return false;
+    }
+    switch (inst->GetOpcode()) {
+    case IR::Opcode::FPRecip32:
+    case IR::Opcode::FPRecipSqrt32:
+    case IR::Opcode::FPDiv32:
+    case IR::Opcode::FPExp2:
+    case IR::Opcode::FPPow:
+    case IR::Opcode::FPLog2:
+    case IR::Opcode::FPLdexp:
+        return true;
+    case IR::Opcode::SelectF32:
+        return B4sUnboundedForHalf(inst->Arg(1), depth + 1) || B4sUnboundedForHalf(inst->Arg(2), depth + 1);
+    case IR::Opcode::BitCastF32U32:
+        return inst->Arg(0).IsImmediate() && !(std::abs(std::bit_cast<f32>(inst->Arg(0).U32())) <= 65504.0f);
+    default:
+        return false;
+    }
+}
+
+/// B4S_FS_RELAXED: the largest set of candidate instructions (add, sub, mul, fma, min, max, clamp, saturate, neg,
+/// abs) whose every use is a member, the colour export of a half-precision target (B4sLowPrecisionTarget), or a
+/// vector that only goes into a pack to at most 16 bits. So nothing that reaches depth, a texture coordinate, an
+/// address, a comparison, a conversion to integer or a transcendental is relaxed. A candidate with an operand half
+/// precision cannot hold (B4sUnboundedForHalf) stays out.
+void B4sMarkRelaxed(EmitContext& ctx, const IR::Program& program) {
+    auto& set = ctx.b4s_relaxed;
+    for (IR::Block* const block : program.blocks) {
+        for (const IR::Inst& inst : block->Instructions()) {
+            if (!B4sRelaxCandidate(inst.GetOpcode())) {
+                continue;
+            }
+            bool bounded = true;
+            for (size_t arg = 0; arg < inst.NumArgs() && bounded; ++arg) {
+                bounded = !B4sUnboundedForHalf(inst.Arg(arg), 0);
+            }
+            if (bounded) {
+                set.insert(&inst);
+            }
+        }
+    }
+    const auto packed = [](const IR::Inst& vector) {
+        for (const IR::Use& use : vector.Uses()) {
+            switch (use.user->GetOpcode()) {
+            case IR::Opcode::PackHalf2x16:
+            case IR::Opcode::PackUnorm4x8:
+            case IR::Opcode::PackSnorm4x8:
+            case IR::Opcode::PackUfloat10_11_11:
+            case IR::Opcode::PackUnorm2_10_10_10:
+            case IR::Opcode::PackSnorm2_10_10_10:
+                break;
+            default:
+                return false;
+            }
+        }
+        return true;
+    };
+    const auto keeps = [&](const IR::Inst& inst) {
+        for (const IR::Use& use : inst.Uses()) {
+            const IR::Inst& user = *use.user;
+            switch (user.GetOpcode()) {
+            case IR::Opcode::SetAttribute:
+                if (use.operand != 1 || !B4sColourTarget(user.Arg(0).Attribute()) ||
+                    !B4sLowPrecisionTarget(ctx, user.Arg(0).Attribute())) {
+                    return false;
+                }
+                break;
+            case IR::Opcode::CompositeConstructF32x2:
+            case IR::Opcode::CompositeConstructF32x3:
+            case IR::Opcode::CompositeConstructF32x4:
+                if (!packed(user)) {
+                    return false;
+                }
+                break;
+            default:
+                if (!set.contains(&user)) {
+                    return false;
+                }
+                break;
+            }
+        }
+        return true;
+    };
+    std::vector<const IR::Inst*> work(set.begin(), set.end());
+    while (!work.empty()) {
+        const IR::Inst* const inst = work.back();
+        work.pop_back();
+        if (!set.contains(inst) || keeps(*inst)) {
+            continue;
+        }
+        set.erase(inst);
+        for (size_t arg = 0; arg < inst->NumArgs(); ++arg) {
+            const IR::Inst* const operand = inst->Arg(arg).TryInst();
+            if (operand && set.contains(operand)) {
+                work.push_back(operand);
+            }
+        }
+    }
+}
+
+/// The precision switches for this program: pixel shaders only.
+void B4sPrecision(EmitContext& ctx, const IR::Program& program) {
+    const u8 flags = B4sPrecisionFlags();
+    if (flags == 0 || ctx.hw_stage != HwStage::Fragment) {
+        return;
+    }
+    if (flags & (B4sFsContract | B4sFsContractAll)) {
+        ctx.b4s_contract = true;
+        if (!(flags & B4sFsContractAll)) {
+            B4sMarkExact(ctx, program);
+        }
+    }
+    if (flags & B4sFsRelaxed) {
+        B4sMarkRelaxed(ctx, program);
+    }
+}
+
 void Traverse(EmitContext& ctx, const IR::Program& program) {
     IR::Block* current_block{};
     for (const IR::AbstractSyntaxNode& node : program.syntax_list) {
@@ -163,8 +444,11 @@ void Traverse(EmitContext& ctx, const IR::Program& program) {
             current_block = node.data.block;
             ctx.AddLabel(label);
             for (IR::Inst& inst : node.data.block->Instructions()) {
+                // B4S_FS_RELAXED: the floating point emitters decorate this instruction's ops
+                ctx.b4s_relax_inst = !ctx.b4s_relaxed.empty() && ctx.b4s_relaxed.contains(&inst);
                 EmitInst(ctx, &inst);
             }
+            ctx.b4s_relax_inst = false;
             ctx.first_to_last_label_map[label.value] = ctx.last_label;
             break;
         }
@@ -657,6 +941,7 @@ void PatchPhiNodes(const IR::Program& program, EmitContext& ctx) {
 std::vector<u32> EmitSPIRV(const Profile& profile, const RuntimeInfo& runtime_info,
                            const IR::Program& program, Bindings& binding) {
     EmitContext ctx{profile, runtime_info, program.info, binding};
+    B4sPrecision(ctx, program);
     const Id main{DefineMain(ctx, program)};
     DefineEntryPoint(program.info, ctx, main);
     SetupCapabilities(program.info, profile, runtime_info, ctx);

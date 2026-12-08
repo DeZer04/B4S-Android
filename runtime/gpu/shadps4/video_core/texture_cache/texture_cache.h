@@ -456,12 +456,14 @@ private:
     /// retry once before returning the 1x1 fallback. Eviction must stay off while FindImage is
     /// iterating its overlap list.
     /// B4S B4S_TEX_MEM: `mip_skip` top levels left out of the Vulkan image (TexMem::SkipFor).
+    /// B4S, 2026-12-08 (B4S_BC_TRANSCODE): `transcode`, the EAC/ETC2 format it is made in (TexMem::TranscodeFor).
     [[nodiscard]] ImageId InsertImage(const ImageInfo& info, bool allow_eviction = true,
-                                      u32 mip_skip = 0);
+                                      u32 mip_skip = 0, vk::Format transcode = vk::Format::eUndefined);
 
     /// B4S B4S_TEX_MEM (tex_mem.h): a full image in place of the reduced `image_id`, which is freed: the
     /// same guest description, uploaded again from guest memory (a reduced image is never GPU-written,
     /// so guest memory has all its data). `why` is logged. Eviction stays off (FindImage may hold ids).
+    /// B4S, 2026-12-08: the same for an EAC/ETC2 image (B4S_BC_TRANSCODE): the new one is in the BC format.
     [[nodiscard]] ImageId PromoteImage(ImageId image_id, const char* why);
 
     /// engine: free clean, idle cached images after an allocation failure. The caller holds

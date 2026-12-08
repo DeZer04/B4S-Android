@@ -323,6 +323,15 @@ typedef struct B4SRecompVariant {
   the text parser `0xc328e0`, in every patch file) stopped story mode at the 2048-level limit. Log lines:
   `recomp: 1 patched functions jump into patch code outside them (a code cave), so they run under FEX:
   0xc328e0 (jump at 0xc32cf2 to 0x1063e20)`, and `... 1 jump into a code cave` in the patch summary.
+- **Jumps into a function's own body (2026-12-08, [crash-decodeproc-2026-12-08.md](crash-decodeproc-2026-12-08.md)):**
+  a jump table the lifter could not resolve is lowered as a tail call (`b4s_recomp_call(c, t); return;`) while
+  the function's frame is still live. In all6c that is 9 jumps in 5 functions; the GUI file parser 0xd84090
+  stranded one native activation per GUI file. `b4s_recomp_call` now classifies a target inside a native
+  function's bytes (not its entry) as `kInBody`, and `JumpIntoBody` lets FEX run the rest of that function as an
+  escape that ends at its return (`rbp + 8`). This needs a frame-pointer prologue and `rbp - rsp` equal to the
+  prologue's frame, both read at load time; otherwise `CallGuest` as before. Log line: `recomp: image offset
+  0xd84090 jumps into its own body (to 0xd84592: ...): FEX runs the rest of the function, up to its return, as an
+  escape`. `B4S_RECOMP_INBODY=0` turns it off.
 
 Tests: unit test (an offset whose image has variant B's bytes: B via the FEX entry and via
 `b4s_recomp_call`; one matching nothing: FEX; one with the original bytes: the original).
@@ -463,8 +472,11 @@ estimates from the R2 smoke run's ratio).
   host longjmp out of the whole guest call, which also unwinds native frames (fine: the thread ends).
   Since 2026-12-06 such a leak is visible: an entry from FEX at or above the entry rsp of the innermost
   live native activation means that activation never returned (`recomp: native code entered at image
-  offset 0x... never returned to the bridge`, the first 8; the 10 s line adds `N native activations FEX
-  never returned from`). Code caves were the first case found ([crash-evm014.md](crash-evm014.md)).
+  offset 0x... never returned to the bridge`; since 2026-12-08 the first 4 of every thread, 32 in all, each
+  naming what that activation handed to FEX: `it handed FEX image offset 0x... with return address ...`; the
+  10 s line adds `N native activations FEX never returned from`). Code caves were the first case found
+  ([crash-evm014.md](crash-evm014.md)), unresolved jump tables the second
+  ([crash-decodeproc-2026-12-08.md](crash-decodeproc-2026-12-08.md)).
 - **Host stack**: native<->FEX alternation costs host stack per level (guest threads' host stacks are
   the runtime's pthread stacks); an escape's FEX run is one more level.
 - **Loader-patched functions** stay under FEX (label waits) or need variants (0x56060, 0xdabe40); patch

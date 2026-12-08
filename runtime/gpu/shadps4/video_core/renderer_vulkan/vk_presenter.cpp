@@ -59,7 +59,11 @@ using SystemError = std::system_error;
 #ifdef B4S_ANDROID
 #include "b4s_pacing.h" // B4S_PACE_VSYNC: refresh reads and present intervals
 #include "video_core/renderer_vulkan/host_passes/gsr_pass.h" // B4S_UPSCALE=gsr
+#include "../../../../b4s/gpu_stall.h" // B4S, 2026-12-08: the stall snapshot's waits (runtime/b4s)
 extern "C" void b4s_perf_frame(void); // B4S: b4s/perf_android.c
+#define B4S_WAIT_SCOPE(...) B4sWaitScope b4s_wait_scope{__VA_ARGS__}
+#else
+#define B4S_WAIT_SCOPE(...) (void)0
 #endif
 
 namespace Vulkan {
@@ -280,6 +284,21 @@ static void ReadDisplayRefresh(vk::Device device, vk::SwapchainKHR handle) {
     }
 }
 #endif
+
+/// B4S, 2026-12-07: the overlay drawn into the game's frame before the blit instead of into the swapchain image after
+/// it. Malis with PanVK went wrong when a pass loaded the swapchain image the blit had just written: rows of black
+/// lines under the performance overlay (G57, faux123) and the device lost at each new scene (G615, JimVulkan r10).
+/// The frame is our own image; the swapchain image then gets the blit alone, as without an overlay. On Arm's GPUs
+/// by default; B4S_OVERLAY_IN_FRAME=1 or 0 forces it either way.
+static bool OverlayInFrame(const Vulkan::Instance& instance) {
+    static const bool in_frame = [&] {
+        if (const char* env = std::getenv("B4S_OVERLAY_IN_FRAME"); env && env[0]) {
+            return env[0] == '1';
+        }
+        return instance.GetVendorID() == 0x13B5; // Arm
+    }();
+    return in_frame;
+}
 
 bool CanBlitToSwapchain(const vk::PhysicalDevice physical_device, vk::Format format) {
     const vk::FormatProperties props{physical_device.getFormatProperties(format)};
@@ -1118,6 +1137,11 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         free_frame();
     };
 
+#ifdef B4S_ANDROID
+    // B4S, 2026-12-07: GameActivity's in-game menu is open: the flip waits here until it closes (the frame is shown
+    // after it), as in the background, so the game behind the menu stands still (window.cpp WaitWhileMenuPaused).
+    Frontend::WindowSDL::WaitWhileMenuPaused();
+#endif
     // engine: nothing to present to while the window is minimised (a 0x0 surface, issue #31).
     if (window.GetWidth() == 0 || window.GetHeight() == 0) {
         skip_frame();
@@ -1196,7 +1220,14 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
 
     // B4S (BB_FRAME_STATS): vkAcquireNextImageKHR's time ("Present:" line).
     const auto acquire_start = std::chrono::steady_clock::now();
+#ifdef B4S_ANDROID
+    B4sWaitState acquire_wait; // B4S, 2026-12-08: the stall snapshot
+    b4s_wait_begin("present: vkAcquireNextImageKHR (no timeout)", 0, 0, &acquire_wait);
+#endif
     const bool acquired_image = swapchain.AcquireNextImage();
+#ifdef B4S_ANDROID
+    b4s_wait_end(&acquire_wait);
+#endif
 #ifdef B4S_ANDROID
     if (B4sPacing::LatencyStats()) { // B4S PRESENT: the "Latency:" line's acquire (a full swapchain waits here)
         B4sPacing::NoteAcquire((std::chrono::steady_clock::now() - acquire_start).count());
@@ -1278,6 +1309,8 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
 #else
         constexpr bool gsr = false;
 #endif
+        // B4S: on Mali the overlay goes into the frame before the blit (OverlayInFrame).
+        const bool overlay_in_frame = overlay && !gsr && OverlayInFrame(instance);
         if (gsr) {
 #ifdef B4S_ANDROID
             const std::array gsr_pre{
@@ -1367,6 +1400,26 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
                                    vk::DependencyFlagBits::eByRegion, {}, {}, gsr_post);
 #endif
         } else {
+            if (overlay_in_frame) {
+                // B4S (OverlayInFrame): the overlay into the frame, at the frame's size; the blit scales it with
+                // the picture. A game-only screenshot taken below then has the overlay in it.
+                const vk::ImageMemoryBarrier to_attachment{
+                    .srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite | vk::AccessFlagBits::eShaderWrite |
+                                     vk::AccessFlagBits::eTransferWrite,
+                    .dstAccessMask =
+                        vk::AccessFlagBits::eColorAttachmentRead | vk::AccessFlagBits::eColorAttachmentWrite,
+                    .oldLayout = vk::ImageLayout::eGeneral,
+                    .newLayout = vk::ImageLayout::eColorAttachmentOptimal,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .image = frame->image,
+                    .subresourceRange = color_range,
+                };
+                cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands,
+                                       vk::PipelineStageFlagBits::eColorAttachmentOutput, {}, {}, {},
+                                       to_attachment);
+                BbOverlay::Render(cmdbuf, frame->image_view, {frame->width, frame->height});
+            }
             const std::array pre_barriers{
                 vk::ImageMemoryBarrier{
                     .srcAccessMask = vk::AccessFlagBits::eNone,
@@ -1381,7 +1434,8 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
                 vk::ImageMemoryBarrier{
                     .srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
                     .dstAccessMask = vk::AccessFlagBits::eTransferRead,
-                    .oldLayout = vk::ImageLayout::eGeneral,
+                    .oldLayout = overlay_in_frame ? vk::ImageLayout::eColorAttachmentOptimal
+                                                  : vk::ImageLayout::eGeneral,
                     .newLayout = vk::ImageLayout::eTransferSrcOptimal,
                     .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                     .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
@@ -1421,14 +1475,18 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
             if (VideoCore::ConsumeGameOnlyScreenshotRequests() != 0) {
                 CaptureScreenshot(instance, scheduler, cmdbuf, *frame);
             }
+            const bool overlay_sc = overlay && !overlay_in_frame; // B4S: the overlay over the swapchain image
             const std::array post_barriers{
                 vk::ImageMemoryBarrier{
-                    .srcAccessMask = vk::AccessFlagBits::eTransferWrite,
-                    .dstAccessMask = overlay ? vk::AccessFlagBits::eColorAttachmentRead |
+                    .srcAccessMask = overlay_sc ? vk::AccessFlagBits::eTransferWrite |
+                                                   vk::AccessFlagBits::eColorAttachmentWrite |
+                                                   vk::AccessFlagBits::eShaderWrite
+                                             : vk::AccessFlagBits::eTransferWrite,
+                    .dstAccessMask = overlay_sc ? vk::AccessFlagBits::eColorAttachmentRead |
                                                    vk::AccessFlagBits::eColorAttachmentWrite
                                              : vk::AccessFlagBits::eNone,
                     .oldLayout = vk::ImageLayout::eTransferDstOptimal,
-                    .newLayout = overlay ? vk::ImageLayout::eColorAttachmentOptimal
+                    .newLayout = overlay_sc ? vk::ImageLayout::eColorAttachmentOptimal
                                          : vk::ImageLayout::ePresentSrcKHR,
                     .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                     .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
@@ -1446,11 +1504,15 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
                     .subresourceRange = color_range,
                 },
             };
-            cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
+            // B4S, 2026-12-07: with the overlay drawn over the blit, a full dependency (every stage, not by region).
+            // Mesa's blit runs as its own draw; Malis draw the overlay into the frame instead (OverlayInFrame).
+            cmdbuf.pipelineBarrier(overlay_sc ? vk::PipelineStageFlagBits::eAllCommands
+                                           : vk::PipelineStageFlagBits::eTransfer,
                                    vk::PipelineStageFlagBits::eAllCommands,
-                                   vk::DependencyFlagBits::eByRegion, {}, {}, post_barriers);
+                                   overlay_sc ? vk::DependencyFlags{} : vk::DependencyFlagBits::eByRegion, {}, {},
+                                   post_barriers);
         }
-        if (overlay) {
+        if (overlay && !overlay_in_frame) {
             BbOverlay::Render(cmdbuf, swapchain.ImageView(), extent);
             const vk::ImageMemoryBarrier to_present{
                 .srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
@@ -1476,6 +1538,9 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     // engine: the frame's submission goes out from a recording thread (BB_ASYNC_SUBMIT); this
     // one, waiting for it on the same queue, must not get there first.
     if (frame->ready_semaphore == draw_scheduler.GetWorkSemaphore()->Handle()) {
+        // B4S, 2026-12-08: the stall snapshot (the recording thread has not handed the frame's work to the queue).
+        B4S_WAIT_SCOPE("present: the frame's work handed to the queue (tick, handed so far)", frame->ready_tick,
+                       draw_scheduler.SubmittedTick());
         draw_scheduler.WaitSubmitted(frame->ready_tick);
     }
     SubmitInfo info{};
@@ -1544,11 +1609,18 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         static std::mutex present_queue_mutex; // the present queue of its own
         std::unique_lock submit_lock{Scheduler::submit_mutex, std::defer_lock};
         std::unique_lock queue_lock{present_queue_mutex, std::defer_lock};
+#ifdef B4S_ANDROID
+        B4sWaitState lock_wait; // B4S, 2026-12-08: the stall snapshot
+        b4s_wait_begin("present: the queue lock (Scheduler::submit_mutex)", 0, 0, &lock_wait);
+#endif
         if (own_queue) {
             queue_lock.lock();
         } else {
             submit_lock.lock();
         }
+#ifdef B4S_ANDROID
+        b4s_wait_end(&lock_wait);
+#endif
         if (unlocked_mode == 2 && !own_queue) {
             // B4S PRESENT: read under the lock, so nothing is submitted between these and the
             // release submission inside vkQueuePresentKHR (the next present's throttle point).
@@ -1571,7 +1643,15 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
         // B4S (BB_FRAME_STATS): time in vkQueuePresentKHR, under the lock the game's submissions
         // need too ("Submit:" line).
         const auto present_start = std::chrono::steady_clock::now();
+#ifdef B4S_ANDROID
+        B4sWaitState present_wait; // B4S, 2026-12-08: the stall snapshot
+        b4s_wait_begin("present: vkQueuePresentKHR (holding the queue lock)", 0, 0, &present_wait);
+        const bool presented = swapchain.Present(latency_id);
+        b4s_wait_end(&present_wait);
+        if (!presented && window.GetWidth() != 0 && window.GetHeight() != 0) {
+#else
         if (!swapchain.Present(latency_id) && window.GetWidth() != 0 && window.GetHeight() != 0) {
+#endif
             // Recreate waits for the device to go idle: every queue, the graphics one included.
             if (!submit_lock.owns_lock()) {
                 submit_lock.lock();
@@ -1619,6 +1699,7 @@ Frame* Presenter::GetRenderFrame() {
     Frame* frame;
     {
         std::unique_lock lock{free_mutex};
+        B4S_WAIT_SCOPE("presenter: a free frame (all are queued for the present thread)", present_frames.size());
         free_cv.wait(lock, [this] { return !free_queue.empty(); });
         LOG_DEBUG(Render_Vulkan, "Got render frame, remaining {}", free_queue.size() - 1);
 
@@ -1630,12 +1711,24 @@ Frame* Presenter::GetRenderFrame() {
     const vk::Device device = instance.GetDevice();
     vk::Result result{};
 
+#ifdef B4S_ANDROID
+    // B4S, 2026-12-08 (docs/research/gpu-stall-transition-2026-12-08.md): waited in 1 s steps under a stall watch.
+    // Without a timeout this was the one wait for the GPU on the GPU command thread no watch saw: a present that
+    // never finishes on the GPU stopped the command stream here, and only the game's label wait said "GPU macet".
+    // A Mali-G615 lost the device in this wait right after a briefing load (2026-12-07).
+    const u64 fence_timeout = 1'000'000'000ull;
+    B4sStallWatch watch;
+    b4s_stall_watch_begin(&watch);
+#else
+    const u64 fence_timeout = std::numeric_limits<u64>::max();
+#endif
     const auto wait = [&]() {
-        result = device.waitForFences(frame->present_done, false, std::numeric_limits<u64>::max());
+        result = device.waitForFences(frame->present_done, false, fence_timeout);
         return result;
     };
 
     // Wait for the presentation to be finished so all frame resources are free
+    B4S_WAIT_SCOPE("presenter: the frame's last present on the GPU (present_done fence)");
     while (wait() != vk::Result::eSuccess) {
         if (result == vk::Result::eErrorDeviceLost) {
             Breadcrumbs::ReportDeviceLost("waiting for a frame");
@@ -1644,9 +1737,15 @@ Frame* Presenter::GetRenderFrame() {
                    "Device lost during waiting for a frame");
         // Retry if the waiting times out
         if (result == vk::Result::eTimeout) {
+#ifdef B4S_ANDROID
+            b4s_stall_watch_check(&watch, "a frame's last present on the GPU (present_done)");
+#endif
             continue;
         }
     }
+#ifdef B4S_ANDROID
+    b4s_stall_watch_end(&watch, "a frame's last present on the GPU (present_done)");
+#endif
 
     if (frame->width != expected_frame_width || frame->height != expected_frame_height ||
         frame->is_hdr != swapchain.GetHDR()) {
@@ -1879,7 +1978,8 @@ bool Presenter::PresentGenerated(Frame* frame) {
                      vk::ImageLayout::eTransferDstOptimal,
                      MakeImageBlitFit(frame->width, frame->height, extent.width, extent.height),
                      vk::Filter::eLinear);
-    const bool overlay = BbOverlay::Visible();
+    // B4S: not over a generated frame's swapchain image on Mali (OverlayInFrame: the game's frames carry it).
+    const bool overlay = BbOverlay::Visible() && !OverlayInFrame(instance);
     const std::array post_barriers{
         vk::ImageMemoryBarrier{
             .srcAccessMask = vk::AccessFlagBits::eTransferWrite,
@@ -1905,9 +2005,11 @@ bool Presenter::PresentGenerated(Frame* frame) {
             .subresourceRange = color_range,
         },
     };
-    cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
+    // B4S, 2026-12-07: a full dependency under the overlay, as for the game's frames (Present).
+    cmdbuf.pipelineBarrier(overlay ? vk::PipelineStageFlagBits::eAllCommands : vk::PipelineStageFlagBits::eTransfer,
                            vk::PipelineStageFlagBits::eAllCommands,
-                           vk::DependencyFlagBits::eByRegion, {}, {}, post_barriers);
+                           overlay ? vk::DependencyFlags{} : vk::DependencyFlagBits::eByRegion, {}, {},
+                           post_barriers);
     if (overlay) {
         // The FPS counter and the menu over the generated frame too, so they do not flicker.
         BbOverlay::Render(cmdbuf, swapchain.ImageView(), extent);
@@ -1965,5 +2067,44 @@ void Presenter::SetExpectedGameSize(s32 width, s32 height) {
     }
 #endif
 }
+
+#ifdef B4S_ANDROID
+// B4S, 2026-12-08 (docs/research/gpu-stall-transition-2026-12-08.md): for the stall snapshot. Each Vulkan timeline:
+// the last tick flushed (recorded), the last handed to vkQueueSubmit, the last the GPU finished (read now). Work
+// handed to the queue and not finished over seconds, and the same in the next snapshot, is a GPU (or driver)
+// that hung; all finished means the GPU owes nothing and the stall is on the CPU side.
+void Presenter::B4sStallReport() {
+    const auto timeline = [this](const char* name, Scheduler& scheduler) {
+        Semaphore* semaphore = scheduler.GetWorkSemaphore();
+        const u64 flushed = semaphore->CurrentTick() - 1, submitted = scheduler.SubmittedTick();
+        const u64 known = semaphore->KnownGpuTick();
+        const auto [result, counter] = instance.GetDevice().getSemaphoreCounterValue(semaphore->Handle());
+        const bool read = result == vk::Result::eSuccess;
+        const char* verdict = !read                ? "could not read the GPU's progress"
+                              : counter < submitted ? "SUBMITTED WORK NOT FINISHED"
+                              : submitted < flushed ? "recorded work not handed to the queue yet"
+                                                    : "all finished";
+        b4s_stall_printf("timeline %s: recorded up to tick %llu, handed to the queue %llu, the GPU finished %llu "
+                         "(%s; known before %llu): %s",
+                         name, (unsigned long long)flushed, (unsigned long long)submitted,
+                         (unsigned long long)(read ? counter : 0), vk::to_string(result).c_str(),
+                         (unsigned long long)known, verdict);
+    };
+    timeline("draw (the game's work)", draw_scheduler);
+    timeline("present", present_scheduler);
+    timeline("flip", flip_scheduler);
+    std::unique_lock lock{free_mutex, std::try_to_lock};
+    if (lock.owns_lock()) {
+        b4s_stall_printf("presenter: %zu of %zu frames free (the GPU command thread waits for one at each flip)",
+                         free_queue.size(), present_frames.size());
+    } else {
+        b4s_stall_printf("presenter: the frame pool is locked");
+    }
+    std::unique_lock submit_lock{Scheduler::submit_mutex, std::try_to_lock};
+    b4s_stall_printf("queue lock (Scheduler::submit_mutex): %s; swapchain %ux%u, %s",
+                     submit_lock.owns_lock() ? "free" : "held", swapchain.GetWidth(), swapchain.GetHeight(),
+                     vk::to_string(swapchain.GetPresentMode()).c_str());
+}
+#endif
 
 } // namespace Vulkan

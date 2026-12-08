@@ -113,6 +113,9 @@ public:
     void Present(Frame* frame, bool is_reusing_frame = false, bool is_game_frame = true);
     Frame* PrepareLastFrame();
 
+    /// B4S, 2026-12-08: the Vulkan timelines and the frame pool for the stall snapshot (b4s/gpu_stall.h).
+    void B4sStallReport();
+
 private:
     Frame* GetRenderFrame();
 

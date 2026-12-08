@@ -169,6 +169,7 @@ final class HomePage {
         ((ImageView) primary.getChildAt(0)).setImageResource(st == LauncherActivity.State.READY ? R.drawable.ic_play
                 : st == LauncherActivity.State.NEEDS_PREPARE ? R.drawable.ic_tool : R.drawable.ic_folder);
         infoRows.removeAllViews();
+        updateRow();
         gameRow(st);
         driverRow();
         recommendedRow();
@@ -178,6 +179,18 @@ final class HomePage {
     }
 
     // --- the status block ------------------------------------------------------------------------------
+
+    /**
+     * B4S, 2026-12-08 (Updater): a newer release the last check found (the quiet one when the launcher opens, or Cek
+     * Update), first in the block until it is installed; a tap checks again and shows what is new.
+     */
+    private void updateRow() {
+        final String found = Updater.foundVersion(a);
+        if (found == null) return;
+        infoRow(R.drawable.ic_download, "Update aplikasi", "Tersedia " + found,
+                "Ketuk untuk melihat yang baru dan memasang. Setelan dan save tetap ada.", Ui.ACCENT_PRESSED,
+                () -> a.updates().checkNow());
+    }
 
     private void gameRow(LauncherActivity.State st) {
         final GameSource s = GameSource.load(a);

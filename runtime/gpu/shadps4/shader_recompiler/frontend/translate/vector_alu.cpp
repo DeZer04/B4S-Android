@@ -634,6 +634,12 @@ void Translator::V_MAD_LEGACY_F32(const GcnInst& inst, bool mac) {
     const IR::F32 addend{mac ? GetSrc<IR::F32>(inst.dst[0]) : GetSrc<IR::F32>(inst.src[2])};
     const IR::F32 zero{ir.Imm32(0.0f)};
     const IR::U1 either_zero{ir.LogicalOr(ir.FPEqual(src0, zero), ir.FPEqual(src1, zero))};
+    // B4S_FS_CONTRACT (b4s_shader_flags.h): in a pixel shader the select goes after the add, so the driver can fuse
+    // the multiply and the add: zero ? addend : src0 * src1 + addend. The same value but for the sign of a zero.
+    if (info.hw_stage == HwStage::Fragment && (B4sPrecisionFlags() & (B4sFsContract | B4sFsContractAll))) {
+        SetDst(inst.dst[0], IR::F32{ir.Select(either_zero, addend, ir.FPAdd(ir.FPMul(src0, src1), addend))});
+        return;
+    }
     const IR::F32 product{ir.Select(either_zero, zero, ir.FPMul(src0, src1))};
     SetDst(inst.dst[0], ir.FPAdd(product, addend));
 }

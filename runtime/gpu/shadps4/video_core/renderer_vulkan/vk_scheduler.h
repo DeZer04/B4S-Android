@@ -839,6 +839,21 @@ public:
         return tbr_discard != nullptr;
     }
 
+    /// B4S, 2026-12-08 (BB_TBR_PREPASS): the next BeginRendering that begins a new pass (not one
+    /// resumed after a cut) records a front for it just before its begin: a slot where uploads that
+    /// later draws of the pass need can still go. `window` and `epoch` are the buffer cache's decoder
+    /// window and CPU write epoch at that begin (BufferCache::UploadWindow).
+    void ArmPrePass(u64 window, u64 epoch) noexcept {
+        pre_pass_armed = true;
+        arm_window = window;
+        arm_epoch = epoch;
+    }
+    /// B4S (BB_TBR_PREPASS): records the copy `src` -> `dst` of `regions` in the open pass's front,
+    /// before its begin, and returns true; false (nothing recorded) when the pass has no front, the
+    /// recording thread already recorded the front, or the pass began in another window or epoch.
+    bool PrePassCopy(u64 window, u64 epoch, vk::Buffer src, vk::Buffer dst,
+                     std::span<const vk::BufferCopy> regions);
+
     /// Sets a function to be called on every scheduler submission.
     void SetSubmitCallback(SubmitFunc&& on_submit) {
         this->on_submit = std::move(on_submit);
@@ -889,12 +904,13 @@ public:
         }
         /// BB_PRODUCER_CHECK=1 (the launcher's crash diagnostics); off otherwise, the check
         /// costs an atomic exchange per recorded command.
+        /// B4S, 2026-12-07: a plain byte once read (twice per recorded command), no function-local static's guard.
         static bool ProducerCheck() noexcept {
-            static const bool enabled = [] {
+            static constinit std::atomic<signed char> enabled{-1};
+            return BbPm4::Detail::KnownFlag(enabled, [] {
                 const char* env = std::getenv("BB_PRODUCER_CHECK");
                 return env && env[0] == '1';
-            }();
-            return enabled;
+            });
         }
         ProducerScope(const ProducerScope&) = delete;
         ProducerScope& operator=(const ProducerScope&) = delete;
@@ -1382,6 +1398,15 @@ private:
     std::unique_ptr<TbrStats> tbr_stats;
     /// B4S (BB_TBR_DISCARD): the game's scheduler only.
     std::unique_ptr<Tbr::DiscardPredictor> tbr_discard;
+    /// B4S, 2026-12-08 (BB_TBR_PREPASS): the open pass's front (null: none), the window and epoch it
+    /// began in, and ArmPrePass's request for the next begin. SealPrePass closes the front when the
+    /// pass ends (the recording thread closes it too once it records it).
+    struct PrePass;
+    std::shared_ptr<PrePass> pre_pass;
+    u64 pre_pass_window = 0, pre_pass_epoch = 0;
+    bool pre_pass_armed = false;
+    u64 arm_window = 0, arm_epoch = 0;
+    void SealPrePass();
     void TbrNoteBegin(Tbr::PassEnd after, bool resume, u32 clears, u32 stores_skipped);
     void TbrNoteEnd(Tbr::PassEnd reason, void* caller) {
         last_end_reason = reason;

@@ -143,11 +143,25 @@ struct ThreadCpu {
   void* tls {};
   int depth {};
   ProfThread* prof {};    // B4S_JIT_PROFILE: this thread as the sampler sees it
+  struct GuestThreadRef* ref {}; // B4S, 2026-12-08: this thread in the stall snapshot's list
 };
 thread_local ThreadCpu tl;
 // The HLE function this thread is in, and the guest rip of the stub that called it (crash reports).
 thread_local const char* tl_current_hle;
 thread_local uint64_t tl_current_hle_rip;
+
+// B4S, 2026-12-08: every guest thread, for the stall snapshot (b4s_cpu_stall_report, b4s/gpu_stall.h): the import it is
+// in and the guest address that called it, read from its thread_locals. A thread joins at its first guest call
+// (CurrentThread) and leaves before it exits (b4s_cpu_thread_exit); nothing per call.
+struct GuestThreadRef {
+  int tid {};
+  const char* const* hle {};
+  const uint64_t* hle_rip {};
+  const uint64_t* native {};
+};
+constexpr size_t kGuestThreadRefs = 256;
+GuestThreadRef g_guest_threads[kGuestThreadRefs];
+std::mutex g_guest_threads_mutex;
 
 // B4S, 2026-12-02: B4S_JIT_PROFILE=<Hz> (e.g. 1000; off when unset): which guest functions the guest
 // threads spend their CPU in. simpleperf sees FEX's translated code only as unknown[+addr], and FEX's
@@ -363,6 +377,20 @@ ThreadCpu& CurrentThread() {
   c.T->CurrentFrame->Pointers.ThunkCallbackRet = g_cbret;
   if (g_prof_hz) {
     StartThreadProfile(c);
+  }
+  {
+    // B4S, 2026-12-08: the stall snapshot's list of guest threads.
+    std::lock_guard lock(g_guest_threads_mutex);
+    for (auto& ref : g_guest_threads) {
+      if (ref.tid == 0) {
+        ref.hle = &tl_current_hle;
+        ref.hle_rip = &tl_current_hle_rip;
+        ref.native = &b4s_recomp_native_fn;
+        ref.tid = gettid();
+        c.ref = &ref;
+        break;
+      }
+    }
   }
   return c;
 }
@@ -883,6 +911,10 @@ extern "C" void b4s_cpu_thread_exit(void) {
     return;
   }
   StopThreadProfile(c);
+  if (c.ref) {
+    std::lock_guard lock(g_guest_threads_mutex); // B4S, 2026-12-08: out of the stall snapshot's list
+    c.ref->tid = 0;
+  }
   CTX->DestroyThread(c.T);
   munmap(c.callret_alloc, InternalThreadState::CALLRET_STACK_SIZE + 2 * kPage);
   if (c.stack_alloc) {
@@ -900,6 +932,72 @@ extern "C" uint64_t b4s_cpu_hle_calls(void) {
     }
   }
   return total;
+}
+
+// B4S, 2026-12-08: the stall snapshot's guest threads (b4s/gpu_stall.c): the import each is in now (a host wait: a
+// kernel object, a GPU label, a flip) and the guest address that called it, else the recompiled function it runs.
+extern "C" void b4s_stall_printf(const char* format, ...) __attribute__((format(printf, 1, 2)));
+extern "C" int b4s_stall_peek(const void* address, void* out, uint64_t size);
+extern "C" void b4s_cpu_stall_report(void) {
+  std::unique_lock lock(g_guest_threads_mutex, std::defer_lock);
+  for (int i = 0; i < 50 && !lock.try_lock(); ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1)); // a thread starting or exiting
+  }
+  if (!lock.owns_lock()) {
+    b4s_stall_printf("guest threads: the list is locked");
+    return;
+  }
+  const uint64_t image = runtime_probe_image ? uint64_t(runtime_probe_image(nullptr)) : 0;
+  std::string line;
+  unsigned in_hle = 0, total = 0;
+  for (const auto& ref : g_guest_threads) {
+    if (ref.tid == 0) {
+      continue;
+    }
+    ++total;
+    // The thread's own variables, read while it runs, without faulting: a host thread that ran guest code may have
+    // ended without b4s_cpu_thread_exit, its thread_locals gone.
+    const char* hle_ptr = nullptr;
+    uint64_t site = 0, native = 0;
+    if (!b4s_stall_peek(ref.hle, &hle_ptr, sizeof(hle_ptr)) || !b4s_stall_peek(ref.hle_rip, &site, sizeof(site)) ||
+        !b4s_stall_peek(ref.native, &native, sizeof(native))) {
+      continue;
+    }
+    char hle_name[48] = "";
+    const char* hle = nullptr;
+    for (size_t size = sizeof(hle_name) - 1; hle_ptr && !hle && size >= 8; size /= 2) {
+      if (b4s_stall_peek(hle_ptr, hle_name, size)) {
+        hle_name[size] = 0;
+        hle = hle_name;
+      }
+    }
+    char name[32] = "?";
+    char path[64];
+    snprintf(path, sizeof(path), "/proc/self/task/%d/comm", ref.tid);
+    if (FILE* f = fopen(path, "re")) {
+      if (fgets(name, sizeof(name), f)) {
+        name[strcspn(name, "\n")] = 0;
+      }
+      fclose(f);
+    }
+    char item[200];
+    if (hle) {
+      ++in_hle;
+      snprintf(item, sizeof(item), " %d %s: %s from +0x%llx;", ref.tid, name, hle,
+               (unsigned long long)(site >= image && image ? site - image : site));
+    } else {
+      snprintf(item, sizeof(item), " %d %s: guest code (native +0x%llx);", ref.tid, name, (unsigned long long)native);
+    }
+    line += item;
+    if (line.size() > 700) {
+      b4s_stall_printf("guest threads:%s", line.c_str());
+      line.clear();
+    }
+  }
+  if (!line.empty()) {
+    b4s_stall_printf("guest threads:%s", line.c_str());
+  }
+  b4s_stall_printf("guest threads: %u, %u of them in an import (a host function; image offsets)", total, in_hle);
 }
 
 extern "C" const char* b4s_cpu_current_hle(uint64_t* guest_call_site) {

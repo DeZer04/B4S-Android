@@ -5,6 +5,7 @@
 
 #include <array>
 #include <unordered_map>
+#include <unordered_set>
 #include <sirit/sirit.h>
 
 #include "shader_recompiler/backend/bindings.h"
@@ -195,6 +196,17 @@ public:
     const Profile& profile;
     HwStage hw_stage;
     SwStage sw_stage{};
+
+    // B4S pixel shader precision switches (b4s_shader_flags.h B4sPrecisionFlags, docs/research/shader-precision.md),
+    // decided per program by EmitSPIRV before the body is emitted; all empty or false for any other stage.
+    /// B4S_FS_CONTRACT: arithmetic emitted without NoContraction unless in b4s_exact.
+    bool b4s_contract{};
+    /// B4S_FS_CONTRACT=1: the instructions that keep NoContraction (depth, coverage, branch and sum-under-sqrt math).
+    std::unordered_set<const IR::Inst*> b4s_exact;
+    /// B4S_FS_RELAXED: the colour instructions decorated RelaxedPrecision.
+    std::unordered_set<const IR::Inst*> b4s_relaxed;
+    /// The instruction being emitted is in b4s_relaxed (Traverse sets it around EmitInst).
+    bool b4s_relax_inst{};
 
     Id last_label{};
 

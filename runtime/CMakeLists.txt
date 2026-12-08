@@ -21,6 +21,35 @@ else()
   add_compile_options(-march=armv8.2-a)
 endif()
 
+# B4S, 2026-12-07 (build-flag review, A/B builds of libmain.so; each option at its default gives the build as before,
+# and each one needs its own build tree like B4S_RCPC):
+# B4S_FRAME_POINTER (on): frame records (x29) in every non-leaf function. The NDK's clang (r28c) keeps them on
+# Android arm64 without any flag (-mframe-pointer=non-leaf), so bbgpu's -fno-omit-frame-pointer (gpu/android.cmake)
+# changes nothing. Off: -fomit-frame-pointer on everything built here (FEXCore is prebuilt with its own flags), which
+# frees x29 and drops the frame record where nothing else needs it. Crash reports and C++ exceptions unwind with
+# .eh_frame either way; frame-chain walkers (simpleperf --call-graph fp, heapprofd) lose the chain.
+option(B4S_FRAME_POINTER "Frame pointers (off: -fomit-frame-pointer)" ON)
+if(NOT B4S_FRAME_POINTER)
+  add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-fomit-frame-pointer>)
+endif()
+# B4S_HIDDEN_VISIBILITY (off): libmain.so exports only what is looked up in it by name, from the version script
+# written below (B4S_APP): JNI_OnLoad (SDL's), the Java_* natives (SDL's, b4s/app_android.c, b4s/shader_prepare.c)
+# and SDL_main (SDLActivity's nativeRunMain dlsym's it). Nothing else imports from it: librecomp.so needs only libc
+# (the bridge dlsym's the module's exports), the adrenotools hooks import from libhook_impl.so and libbloodframe.so
+# from the system. Our targets compile with -fvisibility=hidden -fvisibility-inlines-hidden (global data addressed
+# directly instead of through the GOT) and the script hides the rest (SDL's API, FEXCore, sirit, libc++), so
+# --gc-sections (the NDK's default) can drop what only the export list kept. Off: ~12,400 exported symbols, as
+# before. With it on, tombstones name only those few functions: symbolize with the unstripped libmain.so.
+option(B4S_HIDDEN_VISIBILITY "Export only JNI_OnLoad, Java_* and SDL_main from libmain.so" OFF)
+# B4S_THINLTO (off): ThinLTO (-flto=thin) for everything built here: inlining across files in the renderer and the
+# HLE runtime, and with B4S_HIDDEN_VISIBILITY the removal of functions nothing calls. Objects and archives then
+# hold LLVM bitcode; the link does the code generation (longer, all cores).
+option(B4S_THINLTO "ThinLTO (-flto=thin)" OFF)
+if(B4S_THINLTO)
+  add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-flto=thin>)
+  add_link_options(-flto=thin)
+endif()
+
 set(B4S_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/..)
 set(PCPORT_REPO "F:/basara_work/Basara-4-Sumeragi-Native-PC" CACHE PATH "Read-only clone of the PC port")
 set(SDL3_INCLUDE "F:/basara_work/U3Wii-Android/third_party/deps/SDL/include" CACHE PATH "SDL3 headers")
@@ -140,4 +169,20 @@ if(B4S_APP)
   # Nothing interposes them (the adrenotools hooks live in the driver's namespace).
   target_link_options(b4s_main PRIVATE -Wl,-z,max-page-size=16384 -Wl,--error-limit=0 -Wl,-Bsymbolic-functions)
   add_dependencies(b4s_main main_hook file_redirect_hook gsl_alloc_hook hook_impl)
+endif()
+
+# B4S_HIDDEN_VISIBILITY (above): our code hidden, and libmain.so's export list. --no-undefined-version (the NDK's)
+# fails the link when a name listed here is gone.
+if(B4S_HIDDEN_VISIBILITY)
+  set_target_properties(bbgpu b4s_core pcport atrac9 PROPERTIES
+    C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+  if(B4S_APP)
+    set_target_properties(b4s_main PROPERTIES
+      C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+    set(B4S_EXPORTS_MAP ${CMAKE_BINARY_DIR}/libmain_exports.map)
+    file(CONFIGURE OUTPUT ${B4S_EXPORTS_MAP} @ONLY
+      CONTENT "{\n  global:\n    JNI_OnLoad;\n    SDL_main;\n    Java_*;\n  local:\n    *;\n};\n")
+    target_link_options(b4s_main PRIVATE -Wl,--version-script=${B4S_EXPORTS_MAP})
+    set_property(TARGET b4s_main APPEND PROPERTY LINK_DEPENDS ${B4S_EXPORTS_MAP})
+  endif()
 endif()

@@ -17,6 +17,13 @@ void RegisterShaderMeta(const Shader::Info& info,
                         const std::optional<Shader::Gcn::FetchShaderData>& fetch_shader_data,
                         const Shader::StageSpecialization& spec, size_t perm_hash, size_t perm_idx);
 void RegisterShaderBinary(std::vector<u32>&& spv, u64 pgm_hash, size_t perm_idx);
+/// B4S, 2026-12-08: RegisterShaderMeta in two steps, for a permutation translated on a compile worker: the meta's
+/// bytes made there (they read the fetch shader's V#s through the job's user data; empty for the slot layout), stored
+/// by the GPU thread when it adopts the permutation.
+std::vector<u8> BuildShaderMeta(const Shader::Info& info,
+                                const std::optional<Shader::Gcn::FetchShaderData>& fetch_shader_data,
+                                const Shader::StageSpecialization& spec, size_t perm_hash, size_t perm_idx);
+void SaveShaderMeta(size_t perm_hash, std::vector<u8>&& meta);
 
 /// B4S B4S_NDRAW_NATIVE=mesh (docs/research/ndraw-native-design.md §21.1, gpu/shim/bbport_slot_cache.h): a slot-layout
 /// permutation stored under its content (meta and SPIR-V), never under its permutation index. Returns the content.

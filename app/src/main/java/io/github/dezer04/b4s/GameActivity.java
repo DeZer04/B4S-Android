@@ -1,6 +1,5 @@
 package io.github.dezer04.b4s;
 
-import android.app.AlertDialog;
 import android.content.pm.ActivityInfo;
 import android.os.Bundle;
 import android.os.Process;
@@ -30,16 +29,41 @@ import java.util.Map;
  * files in /sdcard/B4S (AppFiles). A game read straight from the player's .pkg files gets the
  * reader's index and the packages' file descriptors (B4S_PKG_INDEX, B4S_PKG_FDS: b4s/pkgfs.c). It runs
  * in its own process (":game"), which ends with the game.
+ *
+ * B4S, 2026-12-07: the in-game menu (PauseMenu) opens over the held game from "≡ MENU", L3+R3 or Insert.
+ * B4S, 2026-12-08 (docs/research/fitur-tambahan-2026-12-08.md): the save is backed up before the runtime starts
+ * (SaveData.startBackup), GameSessionService keeps the process in memory while the game runs, and the touch controls take
+ * the player's opacity, size and buzz (TouchLayout), changed live from the menu's Kontrol.
  */
 public final class GameActivity extends SDLActivity implements TouchControlsView.Listener {
     private static final String TAG = "B4S";
 
     /** The on-screen controls (b4s/app_android.c -> pcport/runtime_pad.c): PS4 bits, sticks 0..255 or -1. */
     static native void nativeSetTouchState(int buttons, int lx, int ly, int rx, int ry);
+    // B4S, 2026-12-07: the in-game menu (PauseMenu, b4s/app_android.c): whether L3+R3 or Insert asked for it, the game held
+    // at its flip while it is open, the cheats' flag bytes (bits 1 onehit, 2 basara, 4 drive; -1 without the cheat file),
+    // the performance overlay, a controller rescan.
+    static native boolean nativeTakeMenuRequest();
+    static native void nativeSetMenuPause(boolean paused);
+    static native int nativeCheats();
+    static native void nativeSetCheat(int which, boolean on);
+    static native boolean nativeHudOn();
+    static native void nativeSetHud(boolean on);
+    static native void nativeRescanPads();
 
     private TouchControlsView touch;
     private boolean nativeReady;
     private boolean leaving;
+    // B4S, 2026-12-07: the in-game menu open now (or null), the game held for it (nativeSetMenuPause), and the layout
+    // editor started from it (LayoutEditorActivity, in the launcher's process) over the held game.
+    private PauseMenu pauseMenu;
+    private boolean menuPaused, editingLayout;
+    /** The GPU driver this game started with (AppFiles.effectiveDriver), for the menu's Umum. */
+    private String driverInUse;
+    private static final int REQUEST_TOUCH_LAYOUT = 1;
+    /** B4S, 2026-12-08: GameSessionService asked for (on the first resume, while the game is on screen). */
+    private boolean sessionService;
+    private final android.os.Handler menuPoll = new android.os.Handler(android.os.Looper.getMainLooper());
 
     @Override
     protected String[] getLibraries() {
@@ -98,6 +122,7 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         if (!AppFiles.userDir().isDirectory() && !AppFiles.userDir().mkdirs()) Log.w(TAG, "cannot create the user folder");
         if (!AppFiles.logDir().isDirectory() && !AppFiles.logDir().mkdirs()) Log.w(TAG, "cannot create the log folder");
         AppFiles.rotateLog();
+        backUpSave();
         setenv("B4S_LOG_FILE", AppFiles.gameLog().getPath());
         setenv("B4S_WORKDIR", data.getPath());
         // The app's own files, for logs that must not stall on /sdcard (B4S_NGS2_LOG=1: ngs2.log); the
@@ -109,7 +134,8 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         // it create "/user" and abort on the read-only root. App-private storage is fast and always writable.
         // B4S, 2026-12-02: the phone's own driver gets caches of its own (gpu-system): a pipeline cache made by
         // Turnip is no use to it, and a tester's Qualcomm driver was the first to see one. Turnip keeps "gpu".
-        final boolean systemDriver = AppFiles.DRIVER_SYSTEM.equals(AppFiles.effectiveDriver(this));
+        driverInUse = AppFiles.effectiveDriver(this);
+        final boolean systemDriver = AppFiles.DRIVER_SYSTEM.equals(driverInUse);
         final File gpuDir = new File(getFilesDir(), systemDriver ? "gpu-system" : "gpu");
         if (!gpuDir.isDirectory() && !gpuDir.mkdirs()) Log.w(TAG, "cannot create the GPU cache folder");
         setenv("BB_GPU_USER_DIR", gpuDir.getPath());
@@ -163,6 +189,9 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         }
         // The graphics preset's patch file (AppFiles.patchName), before anything asks for the game's render size.
         AppFiles.installPatchFile(this);
+        // B4S, 2026-12-07 (agent CHEAT, docs/research/cheats.md): the cheats switched on at the start, written by the loader
+        // into the caves' flag bytes; only with AppFiles.CHEAT_PATCH in the patch file (the in-game menu switches them later).
+        if (AppFiles.cheatsInForce(this)) setenv("B4S_CHEATS", AppFiles.cheatsAtStart(this));
         // The menus' background movie target at the game's resolution (AppFiles.prepareMenuTargetMod).
         if (AppFiles.menuTarget(this)) {
             final File mods = AppFiles.prepareMenuTargetMod(this);
@@ -199,10 +228,20 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         // B4S, 2026-12-07: Ringan and Super Ringan cap the game's own 16x anisotropic filtering at 4x (Poco X6, Super
         // Ringan at a 60 fps limit: ~1 ms of GPU a frame less, ~+1 fps; texture_cache/sampler.cpp). env.txt's line wins.
         if (AppFiles.anisoCap4(this)) setenv("B4S_MAX_ANISO", "4");
+        // B4S, 2026-12-08 (docs/research/opt-plan-final-2026-12-08.md step 2): Ringan and Super Ringan without the draw-prep
+        // workers. Poco X6: process CPU -11 %, Super Ringan at a 60 fps limit +3..+7.5 % fps, fewer uneven frames. Kualitas
+        // keeps them until an A/B on a hot phone (its GPU command thread nears 33 ms at a 1.9 GHz cap). env.txt wins.
+        if (AppFiles.anisoCap4(this)) setenv("BB_PREP_WORKERS", "0");
+        // Step 5: frames released on the display's vsync on Adreno (a 121 Hz panel held 1 frame in 22 for 5 refreshes;
+        // neutral at a 60 fps limit on the Poco). Malis (PanVK FIFO with its present thread) not tried yet. env.txt wins.
+        if (!mali()) setenv("B4S_PACE_VSYNC", "1");
         // "Penajam gambar": Snapdragon GSR 1 into the swapchain image instead of the blit (vk_presenter.cpp).
         if (AppFiles.imageSharpener(this)) setenv("B4S_UPSCALE", "gsr");
         // "Mode latensi rendah": at most one frame between the game's flip and the display (shim/b4s_pacing.h).
-        setenv("B4S_LOW_LATENCY", AppFiles.lowLatency(this) && !mali() ? "1" : "0");
+        // B4S, 2026-12-08: also on a 5th-generation Mali with 6+ cores (DeviceInfo.bigNewMali), with FIFO kept. POCO X7 Pro
+        // (Mali-G720 MC7, JimVulkan r10), Seimbang + shadows in battle: flips queued 0.55 -> 0.00, flip to screen 73 -> 48 ms
+        // (246 ms in menus), 30 fps either way, no hang entering two battles (20261208-x7-lat-*).
+        setenv("B4S_LOW_LATENCY", lowLatencyInForce() ? "1" : "0");
         // B4S, 2026-12-07: Malis with PanVK hung entering battles with MAILBOX and the low-latency image count (a G52 with
         // faux123, a G615 with JimVulkan r10). FIFO without it, pixel shaders without subgroup operations and the driver's
         // own present thread played: the G615 23 minutes, 22-29 fps. env.txt wins.
@@ -222,10 +261,31 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         // "Kualitas tekstur": the low-memory texture mode (video_core/texture_cache/tex_mem.h; env.txt's line wins).
         setenv("B4S_TEX_MEM", AppFiles.TEX_MEM_KEYS[AppFiles.texMemChoice(this)]);
         if (AppFiles.hud(this)) setenv("B4S_HUD", "1");
+        // B4S, 2026-12-08 (quick win 3, GamepadButtons): the gamepad's buttons are pad.* lines in basara.ini, which the
+        // runtime only reads through BB_CONFIG (runtime_pad.c load_bindings). The renderer's settings read the same file
+        // either way (bbport_settings.cpp: the working folder's basara.ini). env.txt's line wins.
+        if (AppFiles.configFile().isFile()) setenv("BB_CONFIG", AppFiles.configFile().getPath());
         setenv("B4S_DEVICE_INFO", deviceInfo());
         for (Map.Entry<String, String> e : AppFiles.readEnvFile().entrySet()) {
             Log.i(TAG, "env.txt: " + e.getKey() + "=" + e.getValue());
             setenv(e.getKey(), e.getValue());
+        }
+    }
+
+    /**
+     * B4S, 2026-12-08 (quick win 5, SaveData.startBackup): the save backed up before the runtime starts, so the game is not
+     * writing it; skipped when it did not change since the last such backup. It never stops the game from starting.
+     */
+    private void backUpSave() {
+        if (!AppFiles.hasFileAccess()) return;
+        final long start = android.os.SystemClock.uptimeMillis();
+        try {
+            final SaveData.Backup b = SaveData.startBackup();
+            Log.i(TAG, b != null ? "save backed up to " + b.zip + " in " + (android.os.SystemClock.uptimeMillis() - start) + " ms"
+                    : "save backup: none or unchanged");
+        } catch (Exception e) {
+            Log.w(TAG, "save backup before the start failed", e);
+            SaveData.log("START-BACKUP FAILED " + e);
         }
     }
 
@@ -280,6 +340,11 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         return DeviceInfo.isMali(AppFiles.prefs(this).getString("gpu_name", null));
     }
 
+    /** "Mode latensi rendah" as the game gets it: off on Malis that hung with it, on for the newer ones (bigNewMali). */
+    private boolean lowLatencyInForce() {
+        return AppFiles.lowLatency(this) && (!mali() || DeviceInfo.bigNewMali(AppFiles.prefs(this).getString("gpu_name", "")));
+    }
+
     private String deviceInfo() {
         final StringBuilder s = new StringBuilder();
         s.append(android.os.Build.MANUFACTURER).append(' ').append(android.os.Build.MODEL)
@@ -288,10 +353,11 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
                 .append("; GPU driver: ").append(AppFiles.driverDescription(this))
                 .append("; frame rate: ").append(AppFiles.frameRateDescription(this))
                 .append("; graphics preset: ").append(AppFiles.presetDescription(this))
+                .append("; cheats: ").append(AppFiles.cheatDescription(this))
                 .append("; texture quality: ").append(AppFiles.texMemDescription(this))
                 .append("; anisotropy: ").append(AppFiles.anisoCap4(this) ? "4x cap (Ringan / Super Ringan)" : "the game's own")
                 .append("; image sharpener (Snapdragon GSR): ").append(AppFiles.imageSharpener(this) ? "on" : "off")
-                .append("; low latency mode: ").append(AppFiles.lowLatency(this) && !mali() ? "on" : "off")
+                .append("; low latency mode: ").append(lowLatencyInForce() ? "on" : "off")
                 .append(mali() ? " (Mali: FIFO, pixel shaders without subgroups, PanVK present thread)" : "")
                 .append("; frame generation: ").append(FrameGenSetting.description(this))
                 .append("; surface: ").append(AppFiles.DISPLAY_NAMES[AppFiles.display(this)]);
@@ -351,9 +417,45 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         if (mLayout != null && AppFiles.touchControls(this)) {
             touch = new TouchControlsView(this, this);
             touch.setSwapConfirm(AppFiles.swapConfirm(this));
+            // B4S, 2026-12-07: the player's layout (Pengaturan › Kontrol › Edit layout tombol); none: every control as before.
+            touch.setLayout(TouchLayout.load(this));
+            applyTouchComfort();
             mLayout.addView(touch, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT));
         }
+    }
+
+    // --- B4S, 2026-12-08 (quick win 1): the touch controls' opacity, size and buzz ---------------------------------------
+
+    /** The saved ones (TouchLayout.OPACITY_KEY, SCALE_KEY, HAPTICS_KEY) onto the controls. */
+    private void applyTouchComfort() {
+        if (touch == null) return;
+        touch.setOpacity(TouchLayout.opacity(this) / 100f);
+        touch.setScale(TouchLayout.scale(this) / 100f);
+        touch.setHaptics(TouchLayout.haptics(this));
+        touch.setCameraSwipe(TouchLayout.cameraSwipe(this));
+    }
+
+    /** The in-game menu's Kontrol, while a slider moves: the controls follow; `save`: written for the next start too. */
+    void setTouchOpacity(int percent, boolean save) {
+        if (touch != null) touch.setOpacity(percent / 100f);
+        if (save) AppFiles.freshPrefs(this).edit().putInt(TouchLayout.OPACITY_KEY, percent).commit();
+    }
+
+    void setTouchScale(int percent, boolean save) {
+        if (touch != null) touch.setScale(percent / 100f);
+        if (save) AppFiles.freshPrefs(this).edit().putInt(TouchLayout.SCALE_KEY, percent).commit();
+    }
+
+    void setTouchHaptics(boolean on) {
+        if (touch != null) touch.setHaptics(on);
+        AppFiles.freshPrefs(this).edit().putBoolean(TouchLayout.HAPTICS_KEY, on).commit();
+    }
+
+    /** B4S, 2026-12-08: "Geser layar untuk kamera" from the in-game menu's Kontrol. */
+    void setTouchCamera(boolean on) {
+        if (touch != null) touch.setCameraSwipe(on);
+        AppFiles.freshPrefs(this).edit().putBoolean(TouchLayout.CAMERA_KEY, on).commit();
     }
 
     /**
@@ -399,6 +501,173 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         }
     }
 
+    @Override
+    public void onMenuButton() {
+        openMenu(false);
+    }
+
+    // --- B4S, 2026-12-07: the in-game menu (PauseMenu) -----------------------------------------------------------------
+
+    /**
+     * Opens the menu over the game, which stands still until it closes: from "≡ MENU" (`fromKeys` false), or L3+R3 on a
+     * gamepad or Insert on a keyboard (pollMenuRequest; the focus then starts in the menu, ready for the D-pad).
+     */
+    private void openMenu(boolean fromKeys) {
+        if (leaving || isFinishing() || editingLayout || (pauseMenu != null && pauseMenu.isShowing())) return;
+        if (touch != null) touch.releaseAll(); // nothing the thumbs held stays pressed in the game
+        setMenuPause(true);
+        pauseMenu = new PauseMenu(this);
+        pauseMenu.show(fromKeys);
+    }
+
+    /** The menu closed by Lanjutkan, Back, B or a tap beside it: the game carries on. */
+    void menuClosed() {
+        pauseMenu = null;
+        setMenuPause(false);
+        hideSystemBars();
+    }
+
+    private void setMenuPause(boolean paused) {
+        if (!nativeReady || paused == menuPaused) return;
+        try {
+            nativeSetMenuPause(paused);
+            menuPaused = paused;
+        } catch (UnsatisfiedLinkError e) {
+            Log.e(TAG, "menu pause missing from libmain.so", e);
+        }
+    }
+
+    /** L3+R3 or Insert ask through the native side (gpu/shim/bbport_overlay.cpp), polled while the game is on screen. */
+    private final Runnable pollMenuRequest = new Runnable() {
+        @Override
+        public void run() {
+            if (!nativeReady) return;
+            try {
+                if (nativeTakeMenuRequest()) openMenu(true);
+            } catch (UnsatisfiedLinkError e) {
+                Log.e(TAG, "menu request missing from libmain.so", e);
+                return; // an older libmain.so: no more polling
+            }
+            menuPoll.postDelayed(this, 100);
+        }
+    };
+
+    /** The cheats switched on (bits in AppFiles.CHEAT_KEYS' order), or -1 when their file is not in force. */
+    int cheats() {
+        if (!nativeReady) return -1;
+        try {
+            return nativeCheats();
+        } catch (UnsatisfiedLinkError e) {
+            return -1;
+        }
+    }
+
+    void setCheat(int which, boolean on) {
+        if (!nativeReady) return;
+        try {
+            nativeSetCheat(which, on);
+        } catch (UnsatisfiedLinkError e) {
+            Log.e(TAG, "cheat switch missing from libmain.so", e);
+        }
+    }
+
+    boolean hudOn() {
+        if (!nativeReady) return false;
+        try {
+            return nativeHudOn();
+        } catch (UnsatisfiedLinkError e) {
+            return false;
+        }
+    }
+
+    void setHud(boolean on) {
+        if (!nativeReady) return;
+        try {
+            nativeSetHud(on);
+        } catch (UnsatisfiedLinkError e) {
+            Log.e(TAG, "overlay switch missing from libmain.so", e);
+        }
+    }
+
+    void rescanPads() {
+        if (!nativeReady) return;
+        try {
+            nativeRescanPads();
+        } catch (UnsatisfiedLinkError e) {
+            Log.e(TAG, "controller rescan missing from libmain.so", e);
+        }
+    }
+
+    /** The on-screen controls' layout in use, or null when they are off. */
+    TouchLayout touchLayout() {
+        return touch != null ? touch.layout() : null;
+    }
+
+    /** The menu's "Driver GPU": the driver this game started with, as the launcher names it. */
+    String driverName() {
+        if (AppFiles.DRIVER_SYSTEM.equals(driverInUse)) return "Driver bawaan HP";
+        if (AppFiles.DRIVER_BUNDLED.equals(driverInUse) || driverInUse == null) return "Turnip bawaan aplikasi";
+        final DriverManager.Installed d = DriverManager.find(driverInUse);
+        return d != null ? d.label() : driverInUse;
+    }
+
+    /**
+     * The menu's "Edit layout tombol": the launcher's layout editor over the game, which stays held until it is back
+     * (onActivityResult); a saved layout is then taken at once.
+     */
+    void editTouchLayout() {
+        editingLayout = true;
+        try {
+            startActivityForResult(new android.content.Intent(this, LayoutEditorActivity.class)
+                    .putExtra(LayoutEditorActivity.EXTRA_IN_GAME, true), REQUEST_TOUCH_LAYOUT);
+        } catch (RuntimeException e) {
+            Log.e(TAG, "cannot open the layout editor", e);
+            editingLayout = false;
+            menuClosed();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, android.content.Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQUEST_TOUCH_LAYOUT) return;
+        editingLayout = false;
+        if (resultCode == RESULT_OK && touch != null) {
+            // The editor wrote the preference from the launcher's process; this one's copy is read again (later writes
+            // from here would put the old layout back), and the layout comes with the result as well.
+            //noinspection deprecation
+            getSharedPreferences(AppFiles.PREFS, MODE_MULTI_PROCESS);
+            final String saved = data != null ? data.getStringExtra(LayoutEditorActivity.EXTRA_LAYOUT) : null;
+            touch.setLayout(saved != null ? TouchLayout.parse(saved) : TouchLayout.load(this));
+            applyTouchComfort(); // B4S, 2026-12-08: the editor's opacity, size and buzz (the file was read again above)
+            org.libsdl.app.SDLSurface.b4sLog("touch layout changed from the in-game menu");
+        }
+        menuClosed();
+    }
+
+    /**
+     * B4S, 2026-12-07: a key let go over the menu still reaches the game's controller state (SDL), as it would without
+     * the menu: a button or key held as the menu opened (L3 and R3 that opened it) is not left pressed in the game.
+     */
+    void keyToGame(KeyEvent e) {
+        if (!nativeReady || e.getAction() != KeyEvent.ACTION_UP || e.getKeyCode() == KeyEvent.KEYCODE_BACK) return;
+        try {
+            SDLActivity.handleKeyEvent(null, e.getKeyCode(), e, null);
+        } catch (UnsatisfiedLinkError ignored) {
+            // no SDL: nothing to release
+        }
+    }
+
+    /** The same for the sticks and the d-pad's hat: centred over the menu, centred in the game. */
+    void motionToGame(MotionEvent e) {
+        if (!nativeReady || !fromGamepad(e.getSource())) return;
+        try {
+            org.libsdl.app.SDLControllerManager.handleJoystickMotionEvent(e);
+        } catch (UnsatisfiedLinkError ignored) {
+            // no SDL
+        }
+    }
+
     private static boolean fromGamepad(int source) {
         return (source & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
                 || (source & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK;
@@ -416,7 +685,7 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
     public boolean dispatchKeyEvent(KeyEvent event) {
         if (fromGamepad(event.getSource()) && event.getKeyCode() != KeyEvent.KEYCODE_BACK) gamepadUsed();
         if (event.getKeyCode() == KeyEvent.KEYCODE_BACK && !fromGamepad(event.getSource())) {
-            if (event.getAction() == KeyEvent.ACTION_UP) confirmLeave();
+            if (event.getAction() == KeyEvent.ACTION_UP) confirmLeave(false);
             return true;
         }
         return super.dispatchKeyEvent(event);
@@ -438,19 +707,23 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
 
     @Override
     public void onBackPressed() {
-        confirmLeave();
+        confirmLeave(false);
     }
 
-    private void confirmLeave() {
+    /**
+     * Leaving the game asks first (Back, or the in-game menu's "Keluar game", `fromMenu`: Batal goes back to the menu).
+     * B4S, 2026-12-07: a sheet in the launcher's look (it was the system's dialog); Keluar ends the game as before.
+     */
+    void confirmLeave(boolean fromMenu) {
         if (leaving) return;
-        new AlertDialog.Builder(this)
-                .setTitle("Keluar dari game?")
-                .setMessage("Progres sejak save terakhir akan hilang.")
-                .setPositiveButton("Keluar", (d, w) -> {
+        new Sheet(this, "Keluar dari game?", "Progres sejak save terakhir akan hilang.")
+                .action("Keluar", null, true, false, () -> {
                     leaving = true;
+                    if (pauseMenu != null) pauseMenu.hide(); // the game stays held until the process ends
                     finish();
                 })
-                .setNegativeButton("Lanjut main", null)
+                .action(fromMenu ? "Batal" : "Lanjut main", null, false, false, null)
+                .inGame()
                 .show();
     }
 
@@ -464,6 +737,7 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         // quit ends it), so say why for the launcher's notice (CrashReport) instead of vanishing.
         if (!finishing) CrashReport.destroyedByAndroid(this, Process.myPid(), isChangingConfigurations());
         watchdogStop = true;
+        GameSessionService.stop(this); // B4S, 2026-12-08: the game ends, and its notification with it
         super.onDestroy();
         // The runtime starts once per process; the next game start gets a fresh one. Noted first, so the
         // launcher does not take this kill for a crash (CrashReport).
@@ -478,6 +752,7 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
     @Override
     protected void onPause() {
         org.libsdl.app.SDLSurface.b4sLog("onPause");
+        menuPoll.removeCallbacks(pollMenuRequest); // B4S, 2026-12-07: the menu's requests, while on screen only
         super.onPause();
     }
 
@@ -485,6 +760,22 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
     protected void onResume() {
         org.libsdl.app.SDLSurface.b4sLog("onResume");
         super.onResume();
+        // B4S, 2026-12-08 (quick win 2): the session service from the first resume (a start from the background is refused),
+        // so a game left for another app stays in memory.
+        if (!sessionService) {
+            sessionService = true;
+            GameSessionService.start(this);
+        }
+        // B4S, 2026-12-08 (quick win 1): the touch settings again, as Pengaturan may have changed them meanwhile (the
+        // launcher's process writes the file; this one's copy is read again).
+        if (touch != null) {
+            AppFiles.freshPrefs(this);
+            applyTouchComfort();
+        }
+        // B4S, 2026-12-07: L3+R3 / Insert polled for the menu; a hold the menu left behind (none open, no editor) let go.
+        if (!editingLayout && (pauseMenu == null || !pauseMenu.isShowing()) && menuPaused) setMenuPause(false);
+        menuPoll.removeCallbacks(pollMenuRequest);
+        menuPoll.postDelayed(pollMenuRequest, 100);
     }
 
     @Override

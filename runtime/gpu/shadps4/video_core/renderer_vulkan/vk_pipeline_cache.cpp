@@ -327,10 +327,15 @@ public:
             worker.join();
         }
     }
-    void Submit(std::function<void()> job) {
+    /// B4S, 2026-12-08: `front`: ahead of the jobs queued (a translation, which the draw's pipeline waits for).
+    void Submit(std::function<void()> job, bool front = false) {
         {
             std::scoped_lock lk{mutex};
-            jobs.push_back(std::move(job));
+            if (front) {
+                jobs.push_front(std::move(job));
+            } else {
+                jobs.push_back(std::move(job));
+            }
         }
         cv.notify_one();
     }
@@ -455,6 +460,36 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
                     without ? ": s_wqm_b64 as the identity, cache folder suffix -nfsg" : "");
         std::fflush(stdout);
     }
+    // B4S, 2026-12-08 (docs/research/opt-plan-A-stutter.md L2 d): what the driver reports for
+    // VK_EXT_graphics_pipeline_library (fast-linked pipelines from precompiled stages). Not used yet; the line says
+    // whether it could be.
+    {
+        const auto physical = instance.GetPhysicalDevice();
+        bool has_gpl = false;
+        if (auto [ext_result, extensions] = physical.enumerateDeviceExtensionProperties();
+            ext_result == vk::Result::eSuccess) {
+            for (const auto& extension : extensions) {
+                has_gpl |= std::strcmp(extension.extensionName.data(),
+                                       VK_EXT_GRAPHICS_PIPELINE_LIBRARY_EXTENSION_NAME) == 0;
+            }
+        }
+        bool feature = false, fast_linking = false, independent_interpolation = false;
+        if (has_gpl) {
+            const auto features = physical.getFeatures2<vk::PhysicalDeviceFeatures2,
+                                                        vk::PhysicalDeviceGraphicsPipelineLibraryFeaturesEXT>();
+            feature = features.get<vk::PhysicalDeviceGraphicsPipelineLibraryFeaturesEXT>().graphicsPipelineLibrary;
+            const auto properties = physical.getProperties2<vk::PhysicalDeviceProperties2,
+                                                            vk::PhysicalDeviceGraphicsPipelineLibraryPropertiesEXT>();
+            const auto& gpl = properties.get<vk::PhysicalDeviceGraphicsPipelineLibraryPropertiesEXT>();
+            fast_linking = gpl.graphicsPipelineLibraryFastLinking;
+            independent_interpolation = gpl.graphicsPipelineLibraryIndependentInterpolationDecoration;
+        }
+        std::printf("GPU: VK_EXT_graphics_pipeline_library %s (feature %s, fast linking %s, independent "
+                    "interpolation decoration %s); not used by the renderer\n",
+                    has_gpl ? "offered" : "not offered", feature ? "yes" : "no", fast_linking ? "yes" : "no",
+                    independent_interpolation ? "yes" : "no");
+        std::fflush(stdout);
+    }
     if (profile.b4s_shader_flags != Shader::B4sDefaultShaderFlags) {
         LOG_INFO(Render_Vulkan, "Shader translation set {:#x} (B4S_SHADER_*; default {:#x}): cache folder {}",
                  profile.b4s_shader_flags, Shader::B4sDefaultShaderFlags,
@@ -550,7 +585,75 @@ struct PipelineCache::PendingPipeline {
     std::array<vk::ShaderModule, MaxShaderStages> modules{};
     bool slot_layout = false; ///< B4S: not stored in the shader cache (AnySlotStage)
     std::array<std::pair<u64, u64>, MaxShaderStages> slot_stages{}; ///< B4S §21.1: for its record
+    // B4S, 2026-12-08: the job's inputs (run by a worker, or by the GPU thread when it takes the job while still
+    // queued: a pass that cannot go without its pipeline no longer waits for the jobs queued ahead of it).
+    GraphicsPipelineKey key{};
+    std::array<const Shader::Info*, MaxShaderStages> infos{};
+    std::array<Shader::RuntimeInfo, MaxShaderStages> runtime_infos{};
+    std::optional<Shader::Gcn::FetchShaderData> fetch{};
+    std::atomic<bool> claimed{false}; ///< whoever sets it runs the job
+    std::chrono::steady_clock::time_point submitted{};
+    u64 ns = 0;                       ///< the creation's time
+    bool on_gpu_thread = false;       ///< taken over by the GPU thread
+
+    bool Claim() {
+        return !claimed.exchange(true, std::memory_order_acq_rel);
+    }
 };
+
+/// B4S, 2026-12-08 B4S_ASYNC_TRANSLATE (docs/research/opt-plan-A-stutter.md L2 a): a new program translated on a compile
+/// worker. The worker reads the draw's guest memory as the GPU thread would (resource tables through the user data, the
+/// fetch shader); a fault returns to it (runtime_fault_recover) and the result is not used. Its specialization is made
+/// twice, from the walk the translation did and from a second walk after it: if the two differ, the guest rewrote the
+/// tables meanwhile and the result is not used either (the GPU thread translates the program itself).
+struct PipelineCache::PendingTranslation {
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool done = false;
+    std::atomic<bool> claimed{false};
+    Shader::HwStage hw_stage{};
+    Shader::SwStage sw_stage{};
+    u64 pgm_hash = 0;
+    std::array<u32, Shader::ShaderParams::NumShaderUserData> user_data{};
+    std::span<const u32> code; ///< the program in guest memory (the shader package's)
+    Shader::RuntimeInfo runtime_info{};
+    Shader::Backend::Bindings start{};
+    std::chrono::steady_clock::time_point submitted{};
+    // The result
+    std::optional<Shader::Info> info;
+    std::optional<Shader::StageSpecialization> spec;
+    std::vector<u32> spv;
+    std::vector<u8> meta; ///< the shader cache's meta of permutation 0 (BuildShaderMeta, read with the job's user data)
+    vk::ShaderModule module{};
+    const char* unused = nullptr; ///< why the result is not used (null: it is)
+    u64 ns = 0;
+
+    bool Claim() {
+        return !claimed.exchange(true, std::memory_order_acq_rel);
+    }
+};
+
+/// B4S, 2026-12-08: B4S_ASYNC_TRANSLATE=1 (default 0): see PendingTranslation.
+static bool AsyncTranslate() {
+    static const bool on = [] {
+        const char* env = std::getenv("B4S_ASYNC_TRANSLATE");
+        const bool value = env && env[0] == '1';
+        std::printf("GPU: new shader programs of draws that may go without them for a frame are translated %s "
+                    "(B4S_ASYNC_TRANSLATE=%d)\n",
+                    value ? "on the compile workers" : "on the GPU thread", value ? 1 : 0);
+        return value;
+    }();
+    return on;
+}
+
+/// B4S, 2026-12-08: B4S_ASYNC_TAKEOVER=0 turns off the GPU thread taking a still-queued pipeline job it must wait for.
+static bool AsyncTakeover() {
+    static const bool on = [] {
+        const char* env = std::getenv("B4S_ASYNC_TAKEOVER");
+        return !(env && env[0] == '0');
+    }();
+    return on;
+}
 
 bool PipelineCache::PipelineCompilersIdle() {
     return !compiler || compiler->IsIdle();
@@ -611,6 +714,17 @@ void PipelineCache::MaybeSavePipelineCache() {
     const auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - last_cache_save).count();
     // At least 10 new pipelines and 20 s since the previous store: getPipelineCacheData() can
     // copy tens of MB, so never do it right after a previous save or every few pipelines.
+    // B4S, 2026-12-08 (docs/research/opt-plan-final-2026-12-08.md step 3): a store takes 40-87 ms of the GPU thread
+    // (7-12 MB copied and written), a visible hitch in a battle. It waits for a light frame (under 300 draws: loading,
+    // menus, results; a battle draws 1,200-1,600), so a battle's new pipelines are stored when it ends.
+    // B4S_CACHE_SAVE=flip stores as before, wherever the frame is.
+    static const bool any_frame = [] {
+        const char* env = std::getenv("B4S_CACHE_SAVE");
+        return env && std::strcmp(env, "flip") == 0;
+    }();
+    if (!any_frame && last_frame_draws >= 300) {
+        return;
+    }
     if (num_new_pipelines >= 10 && elapsed >= 20 && PipelineCompilersIdle()) {
         SavePipelineCache();
     }
@@ -623,14 +737,27 @@ PipelineCache::~PipelineCache() {
 // engine: shader/pipeline compile time on the GPU thread, reported by BB_FRAME_STATS.
 std::atomic<u64> g_bb_compile_ns;
 std::atomic<u32> g_bb_compiles;
+// B4S, 2026-12-08: the GPU thread's compile time by kind, never reset (driver.cpp's Stall lines print the
+// differences): GCN to SPIR-V translations with their shader modules, pipeline creations, waits for background jobs.
+std::atomic<u64> g_b4s_translate_ns, g_b4s_pipeline_ns, g_b4s_wait_ns;
 namespace {
+u64 NsSince(std::chrono::steady_clock::time_point start) {
+    return u64(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count());
+}
 struct CompileTimer {
+    std::atomic<u64>* kind = nullptr; ///< B4S, 2026-12-08: g_b4s_*_ns
+    u64* window = nullptr;            ///< B4S, 2026-12-08: the 5 s statistics (ReportPipelineStats)
     std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
     ~CompileTimer() {
-        g_bb_compile_ns += u64(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                   std::chrono::steady_clock::now() - start)
-                                   .count());
+        const u64 ns = NsSince(start);
+        g_bb_compile_ns += ns;
         ++g_bb_compiles;
+        if (kind) {
+            kind->fetch_add(ns, std::memory_order_relaxed);
+        }
+        if (window) {
+            *window += ns;
+        }
     }
 };
 } // namespace
@@ -689,7 +816,9 @@ const GraphicsPipeline* PipelineCache::TryPreparedPipeline(const PreparedDraw& p
     }
     // B4S §19.3: a pipeline asked for in the slot layout whose stages do not fit it has no Handle; the regular path
     // returns null for it (SelectSlotPipeline then refuses the pass), so this does too.
-    if (prepared.slot_tag && (!it->second || !it->second->Handle())) {
+    // B4S, 2026-12-08: so for any pipeline without a Handle (one the driver did not create): returned here it was
+    // drawn with, binding VK_NULL_HANDLE. The regular path drops the draw and counts it.
+    if (!it->second || !it->second->Handle()) {
         return nullptr;
     }
     return it->second.get();
@@ -735,12 +864,42 @@ void NoteDrawTarget(const AmdGpu::Regs& regs) {
 }
 } // namespace
 
+namespace {
+/// B4S, 2026-12-08: AsyncSkippable's reasons, as counted in PipelineStats::sync_why.
+constexpr const char* SyncReasons[5] = {"async off", "loading", "indirect", "12 indices or fewer",
+                                        "target not drawn every frame"};
+u32 SyncReasonIndex(const char* why) {
+    for (u32 i = 0; i < 5; ++i) {
+        if (why == SyncReasons[i]) {
+            return i;
+        }
+    }
+    return 0;
+}
+
+/// B4S, 2026-12-08: B4S_ASYNC_SPRITES=1 (default 0): an instanced draw of 12 indices or fewer (sprites, particles) may
+/// go without its pipeline like other geometry; without it every such draw counts as a full-screen pass.
+bool AsyncSprites() {
+    static const bool on = [] {
+        const char* env = std::getenv("B4S_ASYNC_SPRITES");
+        return env && env[0] == '1';
+    }();
+    return on;
+}
+} // namespace
+
 const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectParams params,
                                                            const PreparedDraw* prepared,
                                                            bool indirect, bool trust_prepared_flat) {
     // The process exits through std::_Exit() when the window closes, so the destructor never
     // runs; persist the driver cache here, while no compiler worker is using it.
+    ++frame_draws;
     MaybeSavePipelineCache();
+    // B4S, 2026-12-08: the "GPU: draws dropped" and compile lines, every 5 s (a frame number compared per draw).
+    if (const u32 frame = BbStats::frame_number.load(std::memory_order_relaxed); frame != report_frame) [[unlikely]] {
+        report_frame = frame;
+        ReportPipelineStats();
+    }
     used_prepared = nullptr;
     used_trusted_flat = false;
     NoteDrawTarget(liverpool->regs);
@@ -752,32 +911,66 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
         }
     }
     sel.draw_indirect_params = params;
-    if (!RefreshGraphicsKey(sel)) {
+    // B4S, 2026-12-08: GetProgram may translate a new program of this draw in the background (B4S_ASYNC_TRANSLATE)
+    defer_ctx = {.active = true, .indirect = indirect};
+    translation_deferred = false;
+    refused_why = nullptr;
+    const bool keyed = RefreshGraphicsKey(sel);
+    defer_ctx.active = false;
+    if (!keyed) {
+        if (translation_deferred) {
+            ++stats.drop_translating;
+        } else {
+            ++stats.drop_refused;
+            if (!stats.refused_first) {
+                stats.refused_first = refused_why ? refused_why : "a stage without its program";
+            }
+        }
         return nullptr;
     }
     if (const auto found = graphics_pipelines.find(sel.graphics_key); found != graphics_pipelines.end()) {
         if (!found->second || !found->second->Handle()) {
+            // B4S, 2026-12-08: a pipeline the driver did not create (NoteFailedPipeline), or one asked for in the
+            // slot layout whose stages do not fit it
+            if (found->second && found->second->CreateResult() != vk::Result::eSuccess) {
+                ++stats.drop_failed;
+            } else {
+                ++stats.drop_slot;
+            }
             return nullptr;
         }
         return found->second.get();
     }
     // engine BB_ASYNC_PIPELINES: being compiled on a worker, or to be.
-    const bool skippable = AsyncSkippable(sel, indirect);
+    const char* sync_why = nullptr; // B4S, 2026-12-08: why not (the compile line)
+    const bool skippable = AsyncSkippable(sel, indirect, &sync_why);
     if (const auto pending = pending_graphics.find(sel.graphics_key); pending != pending_graphics.end()) {
         const std::shared_ptr<PendingPipeline> job = pending->second;
+        bool done;
         {
-            std::unique_lock lk{job->mutex};
-            if (!job->done) {
-                if (skippable) {
-                    ++async_skipped;
-                    return nullptr; // drawn from the frame its pipeline is ready
-                }
-                // A pass that is not drawn every frame needs it now: the wait is compile time.
+            std::scoped_lock lk{job->mutex};
+            done = job->done;
+        }
+        if (!done) {
+            if (skippable) {
+                ++async_skipped;
+                return nullptr; // drawn from the frame its pipeline is ready
+            }
+            // A pass that is not drawn every frame needs it now: the wait is compile time.
+            // B4S, 2026-12-08: a job still queued (behind others) is taken over and run here at once.
+            if (AsyncTakeover() && job->Claim()) {
+                job->on_gpu_thread = true;
+                RunPipelineJob(*job);
+                ++stats.taken_over;
+            } else {
                 const auto start = std::chrono::steady_clock::now();
+                std::unique_lock lk{job->mutex};
                 job->cv.wait(lk, [&] { return job->done; });
-                g_bb_compile_ns += u64(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                           std::chrono::steady_clock::now() - start)
-                                           .count());
+                const u64 ns = NsSince(start);
+                g_bb_compile_ns += ns;
+                g_b4s_wait_ns.fetch_add(ns, std::memory_order_relaxed);
+                stats.wait_ns += ns;
+                ++stats.waits;
                 ++async_waited;
             }
         }
@@ -785,36 +978,25 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
         return FinishPipeline(sel.graphics_key, *job);
     }
     if (skippable) {
-        if (!compiler) {
-            const char* env = std::getenv("BB_ASYNC_PIPELINE_THREADS");
-            const u32 threads = env && *env ? u32(std::strtoul(env, nullptr, 10))
-                                            : std::clamp(std::thread::hardware_concurrency() / 4, 1u, 4u);
-            compiler = std::make_unique<PipelineCompiler>(std::max(threads, 1u));
-            std::printf("GPU: new pipelines of passes drawn every frame compile on %u threads "
-                        "(BB_ASYNC_PIPELINES=1; unset: on the GPU thread, the game waits)\n",
-                        std::max(threads, 1u));
-        }
+        EnsureCompiler();
         auto job = std::make_shared<PendingPipeline>();
         job->modules = sel.modules;
         job->slot_layout = AnySlotStage(sel);
         if (job->slot_layout) {
             job->slot_stages = SlotStages(sel); // B4S §21.1
         }
+        job->key = sel.graphics_key;
+        job->infos = sel.infos;
+        job->runtime_infos = sel.runtime_infos;
+        job->fetch = sel.fetch_shader;
+        job->submitted = std::chrono::steady_clock::now();
         pending_graphics.emplace(sel.graphics_key, job);
         ++async_started;
         ++g_bb_compiles;
-        compiler->Submit([this, job, key = sel.graphics_key, infos = sel.infos,
-                          runtime_infos = sel.runtime_infos, fetch = sel.fetch_shader,
-                          modules = sel.modules]() mutable {
-            GraphicsPipeline::SerializationSupport sdata{};
-            auto pipeline = std::make_unique<GraphicsPipeline>(
-                instance, scheduler, desc_heap, profile, key, *pipeline_cache, infos,
-                runtime_infos, fetch, modules, sdata, false);
-            std::scoped_lock lk{job->mutex};
-            job->pipeline = std::move(pipeline);
-            job->sdata = std::move(sdata);
-            job->done = true;
-            job->cv.notify_all();
+        compiler->Submit([this, job] {
+            if (job->Claim()) {
+                RunPipelineJob(*job);
+            }
         });
         sel.fetch_shader.reset();
         return nullptr;
@@ -823,19 +1005,52 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
     if (is_new) {
         const auto pipeline_hash = std::hash<GraphicsPipelineKey>{}(sel.graphics_key);
         LOG_INFO(Render_Vulkan, "Compiling graphics pipeline {:#x}", pipeline_hash);
-        CompileTimer timer;
+        const auto created_at = std::chrono::steady_clock::now();
+        {
+            CompileTimer timer{&g_b4s_pipeline_ns, &stats.sync_pipeline_ns};
+            ++stats.sync_pipelines;
+            ++stats.sync_why[SyncReasonIndex(sync_why)];
 
-        GraphicsPipeline::SerializationSupport sdata{};
-        it.value() = std::make_unique<GraphicsPipeline>(
-            instance, scheduler, desc_heap, profile, sel.graphics_key, *pipeline_cache, sel.infos,
-            sel.runtime_infos, sel.fetch_shader, sel.modules, sdata, false);
+            GraphicsPipeline::SerializationSupport sdata{};
+            it.value() = std::make_unique<GraphicsPipeline>(
+                instance, scheduler, desc_heap, profile, sel.graphics_key, *pipeline_cache, sel.infos,
+                sel.runtime_infos, sel.fetch_shader, sel.modules, sdata, false);
 
-        if (!AnySlotStage(sel)) { // B4S: slot-layout pipelines go into records of their own (§21.1)
-            RegisterPipelineData(sel.graphics_key, pipeline_hash, sdata);
-        } else if (it.value() && it.value()->Handle() && it.value()->SlotLayout()) {
-            RegisterSlotPipeline(sel.graphics_key, sdata, SlotStages(sel));
+            const bool created = it.value() && it.value()->Handle();
+            if (!created) {
+                // B4S, 2026-12-08: not stored (a stored key the driver refuses wiped the whole shader cache at the
+                // next start), not counted as new; it stays here without a Handle, so it is not created again.
+                if (it.value()) {
+                    NoteFailedPipeline(sel.graphics_key, *it.value(), false);
+                }
+            } else if (!AnySlotStage(sel)) { // B4S: slot-layout pipelines go into records of their own (§21.1)
+                RegisterPipelineData(sel.graphics_key, pipeline_hash, sdata);
+            } else if (it.value()->SlotLayout()) {
+                RegisterSlotPipeline(sel.graphics_key, sdata, SlotStages(sel));
+            }
+            if (created) {
+                ++num_new_pipelines;
+            }
         }
-        ++num_new_pipelines;
+        // B4S, 2026-12-08: the first pipelines the GPU thread created in a busy frame (a battle's), with the draw
+        // they were for: which kinds of draw make the game wait for the driver (BB_FRAME_STATS).
+        if (BbStats::enabled && sync_why != SyncReasons[1] && sync_why != SyncReasons[0]) {
+            static u32 told = 0;
+            if (told < 60) {
+                ++told;
+                const auto& regs = *sel.regs;
+                const auto* vs = sel.infos[static_cast<u32>(Shader::SwStage::Vertex)];
+                const auto* fs = sel.infos[static_cast<u32>(Shader::SwStage::Fragment)];
+                std::printf("GPU: pipeline created on the GPU thread in %.1f ms (%s): %u indices x %u instances, "
+                            "depth test %u write %u, blend %u, %u color targets, vs %016llx ps %016llx\n",
+                            double(NsSince(created_at)) / 1e6, sync_why ? sync_why : "?", regs.num_indices,
+                            regs.num_instances.NumInstances(), u32(regs.depth_control.depth_enable),
+                            u32(regs.depth_control.depth_write_enable), u32(regs.blend_control[0].enable),
+                            u32(std::popcount(sel.graphics_key.mrt_mask)),
+                            static_cast<unsigned long long>(vs ? vs->pgm_hash : 0),
+                            static_cast<unsigned long long>(fs ? fs->pgm_hash : 0));
+            }
+        }
 
         if (EmulatorSettings.IsShaderCollect()) {
             for (auto stage = 0; stage < MaxShaderStages; ++stage) {
@@ -853,15 +1068,65 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
     return it->second.get();
 }
 
+void PipelineCache::EnsureCompiler() {
+    if (compiler) {
+        return;
+    }
+    const char* env = std::getenv("BB_ASYNC_PIPELINE_THREADS");
+    const u32 threads = env && *env ? u32(std::strtoul(env, nullptr, 10))
+                                    : std::clamp(std::thread::hardware_concurrency() / 4, 1u, 4u);
+    compiler = std::make_unique<PipelineCompiler>(std::max(threads, 1u));
+    std::printf("GPU: new pipelines of passes drawn every frame compile on %u threads "
+                "(BB_ASYNC_PIPELINES=1; unset: on the GPU thread, the game waits)\n",
+                std::max(threads, 1u));
+}
+
+void PipelineCache::RunPipelineJob(PendingPipeline& job) {
+    const auto start = std::chrono::steady_clock::now();
+    GraphicsPipeline::SerializationSupport sdata{};
+    auto pipeline = std::make_unique<GraphicsPipeline>(instance, scheduler, desc_heap, profile, job.key,
+                                                       *pipeline_cache, job.infos, job.runtime_infos, job.fetch,
+                                                       job.modules, sdata, false);
+    const u64 ns = NsSince(start);
+    if (job.on_gpu_thread) { // B4S, 2026-12-08: a job taken over: compile time of the GPU thread
+        g_bb_compile_ns += ns;
+        g_b4s_pipeline_ns.fetch_add(ns, std::memory_order_relaxed);
+        stats.sync_pipeline_ns += ns;
+        ++stats.sync_pipelines;
+    }
+    {
+        std::scoped_lock lk{job.mutex};
+        job.pipeline = std::move(pipeline);
+        job.sdata = std::move(sdata);
+        job.ns = ns;
+        job.done = true;
+    }
+    job.cv.notify_all();
+}
+
 const GraphicsPipeline* PipelineCache::FinishPipeline(const GraphicsPipelineKey& key,
                                                       PendingPipeline& job) {
+    if (!job.on_gpu_thread) {
+        ++stats.bg_pipelines;
+        stats.bg_pipeline_ns += job.ns;
+        stats.bg_pipeline_max_ns = std::max(stats.bg_pipeline_max_ns, job.ns);
+    }
     const auto pipeline_hash = std::hash<GraphicsPipelineKey>{}(key);
-    if (!job.slot_layout) { // B4S: slot-layout pipelines go into records of their own (§21.1)
+    const bool created = job.pipeline && job.pipeline->Handle();
+    if (!created) {
+        // B4S, 2026-12-08: kept without a Handle (below), not stored and not counted. It was erased here before, so
+        // the next frame's draw started the same creation again, failed again, and so on, all session.
+        if (job.pipeline) {
+            NoteFailedPipeline(key, *job.pipeline, true);
+        }
+    } else if (!job.slot_layout) { // B4S: slot-layout pipelines go into records of their own (§21.1)
         RegisterPipelineData(key, pipeline_hash, job.sdata);
-    } else if (job.pipeline && job.pipeline->Handle() && job.pipeline->SlotLayout()) {
+    } else if (job.pipeline->SlotLayout()) {
         RegisterSlotPipeline(key, job.sdata, job.slot_stages);
     }
-    ++num_new_pipelines;
+    if (created) {
+        ++num_new_pipelines;
+    }
     if (EmulatorSettings.IsShaderCollect()) {
         for (const vk::ShaderModule module : job.modules) {
             if (module) {
@@ -872,13 +1137,97 @@ const GraphicsPipeline* PipelineCache::FinishPipeline(const GraphicsPipelineKey&
     auto& slot = graphics_pipelines[key];
     slot = std::move(job.pipeline);
     if (!slot || !slot->Handle()) {
-        graphics_pipelines.erase(key);
         return nullptr;
     }
     return slot.get();
 }
 
-bool PipelineCache::AsyncSkippable(const PipelineSelection& selection, bool indirect) {
+void PipelineCache::NoteFailedPipeline(const GraphicsPipelineKey& key, const GraphicsPipeline& pipeline,
+                                       bool background) {
+    if (pipeline.CreateResult() == vk::Result::eSuccess) {
+        return; // B4S M2: asked for in the slot layout, its stages do not fit it (not a failure of the driver)
+    }
+    ++stats.failed_pipelines;
+    std::string perms;
+    for (u32 i = 0; i < MaxShaderStages; ++i) {
+        if (key.stage_hashes[i]) {
+            perms += fmt::format("{}{:016x}", perms.empty() ? "" : " ", key.stage_hashes[i]);
+        }
+    }
+    std::printf("GPU: pipeline %016llx (%s; permutations %s) was not created by the driver (%s, %s); its draws are "
+                "skipped from now on, it is not created again this session nor stored in the shader cache\n",
+                static_cast<unsigned long long>(std::hash<GraphicsPipelineKey>{}(key)), pipeline.DebugName().c_str(),
+                perms.c_str(), vk::to_string(pipeline.CreateResult()).c_str(),
+                background ? "on a compile worker" : "on the GPU thread");
+    std::fflush(stdout);
+}
+
+void PipelineCache::ReportPipelineStats() {
+    const u32 second = BbStats::coarse_second.load(std::memory_order_relaxed);
+    if (second - report_second < 5) {
+        return;
+    }
+    report_second = second;
+    auto& s = stats;
+    const auto ms = [](u64 ns) { return double(ns) / 1e6; };
+    // Background jobs still running or queued, and the oldest of them (a job that never ends drops its draws
+    // for good: this shows it).
+    u32 pending = 0;
+    double oldest_ms = 0.0;
+    const auto now = std::chrono::steady_clock::now();
+    const auto look = [&](auto& job) {
+        std::scoped_lock lk{job->mutex};
+        if (!job->done) {
+            ++pending;
+            oldest_ms = std::max(oldest_ms,
+                                 std::chrono::duration<double, std::milli>(now - job->submitted).count());
+        }
+    };
+    for (const auto& [_, job] : pending_graphics) {
+        look(job);
+    }
+    for (const auto& [_, job] : pending_translations) {
+        look(job);
+    }
+    if (async_started != 0 || async_skipped != 0 || async_waited != 0 || s.bg_pipelines != 0 || pending != 0) {
+        // The first part as before (log readers look for "went without")
+        std::printf("GPU: %llu pipelines compiled in the background, %llu draws went without theirs meanwhile, "
+                    "%llu waited for one; %llu done (avg %.1f ms, max %.1f ms), %llu taken over by the GPU "
+                    "thread; %u jobs pending (oldest %.0f ms)\n",
+                    (unsigned long long)async_started, (unsigned long long)async_skipped,
+                    (unsigned long long)async_waited, (unsigned long long)s.bg_pipelines,
+                    s.bg_pipelines ? ms(s.bg_pipeline_ns) / double(s.bg_pipelines) : 0.0, ms(s.bg_pipeline_max_ns),
+                    (unsigned long long)s.taken_over, pending, oldest_ms);
+    }
+    if (s.drop_failed || s.drop_slot || s.drop_refused || s.drop_translating || s.failed_pipelines) {
+        std::printf("GPU: draws dropped: %llu with a pipeline the driver did not create (%llu new failures), %llu "
+                    "with a slot-layout pipeline that does not fit, %llu without a pipeline key (%s), %llu while "
+                    "a shader translates in the background\n",
+                    (unsigned long long)s.drop_failed, (unsigned long long)s.failed_pipelines,
+                    (unsigned long long)s.drop_slot, (unsigned long long)s.drop_refused,
+                    s.refused_first ? s.refused_first : "-", (unsigned long long)s.drop_translating);
+    }
+    if (s.translate_new || s.translate_perm || s.sync_pipelines || s.waits || s.bg_translations) {
+        std::printf("GPU: compiles on the GPU thread: %llu new programs + %llu new permutations translated in %.1f ms, "
+                    "%llu pipelines created in %.1f ms (%llu loading, %llu with 12 indices or fewer, %llu indirect, "
+                    "%llu for a target not drawn every frame), %llu waits for background jobs %.1f ms; in the "
+                    "background: %llu programs translated (avg %.1f ms, max %.1f ms, %llu not used)\n",
+                    (unsigned long long)s.translate_new, (unsigned long long)s.translate_perm, ms(s.translate_ns),
+                    (unsigned long long)s.sync_pipelines, ms(s.sync_pipeline_ns), (unsigned long long)s.sync_why[1],
+                    (unsigned long long)s.sync_why[3], (unsigned long long)s.sync_why[2],
+                    (unsigned long long)s.sync_why[4], (unsigned long long)s.waits,
+                    ms(s.wait_ns), (unsigned long long)s.bg_translations,
+                    s.bg_translations ? ms(s.bg_translation_ns) / double(s.bg_translations) : 0.0,
+                    ms(s.bg_translation_max_ns), (unsigned long long)s.bg_translation_unused);
+    }
+    async_started = async_skipped = async_waited = 0;
+    s = PipelineStats{};
+}
+
+bool PipelineCache::AsyncSkippable(const PipelineSelection& selection, bool indirect, const char** why) {
+    const char* dummy;
+    const char*& reason = why ? *why : dummy;
+    reason = nullptr;
     // Only a pass drawn every frame may go without a draw for a frame or two (its render target
     // drawn to in each of the last frames, below). A one-time render compiles at once, as during
     // loading screens (a frame of fewer than 300 draws before this one). The pipeline must not
@@ -892,6 +1241,7 @@ bool PipelineCache::AsyncSkippable(const PipelineSelection& selection, bool indi
     static const char* const env = std::getenv("BB_ASYNC_PIPELINES");
     const bool enabled = env && *env ? env[0] != '0' : BbSettings::Get().async_pipelines.load();
     if (!enabled || !instance.IsVertexInputDynamicState() || !selection.regs) {
+        reason = SyncReasons[0];
         return false;
     }
     static u32 frame_seen = ~0u;
@@ -902,25 +1252,23 @@ bool PipelineCache::AsyncSkippable(const PipelineSelection& selection, bool indi
         last_frame_draws = draws - draws_at_start;
         draws_at_start = draws;
         frame_seen = frame;
-        static u32 printed = 0;
-        const u32 second = BbStats::coarse_second.load(std::memory_order_relaxed);
-        if (async_started != 0 && second - printed >= 5) {
-            printed = second;
-            std::printf("GPU: %llu pipelines compiled in the background, %llu draws went without "
-                        "theirs meanwhile, %llu waited for one\n",
-                        (unsigned long long)async_started, (unsigned long long)async_skipped,
-                        (unsigned long long)async_waited);
-            async_started = async_skipped = async_waited = 0;
-        }
+        // B4S, 2026-12-08: the statistics line moved to ReportPipelineStats (printed also when nothing is skippable)
     }
     if (last_frame_draws < 300) {
+        reason = SyncReasons[1];
         return false;
     }
     // A full-screen pass (one triangle or quad: lighting, fog, post-processing) waits for its
     // pipeline: going without one for a frame left whole frames grey. So does an indirect draw
     // (its size unknown here). What may go without is geometry, which shows a frame later.
     constexpr u32 FullScreenIndices = 12;
-    if (indirect || selection.regs->num_indices <= FullScreenIndices) {
+    if (indirect) {
+        reason = SyncReasons[2];
+        return false;
+    }
+    if (selection.regs->num_indices <= FullScreenIndices &&
+        !(AsyncSprites() && selection.regs->num_instances.NumInstances() > 1)) {
+        reason = SyncReasons[3];
         return false;
     }
     // A pass drawn every frame: its render target drawn to in each of the last 8 frames (the
@@ -930,7 +1278,11 @@ bool PipelineCache::AsyncSkippable(const PipelineSelection& selection, bool indi
     constexpr u32 PerFrameStreak = 8;
     const u64 target = DrawTarget(*selection.regs);
     const auto streak = target_streaks.find(target);
-    return target != 0 && streak != target_streaks.end() && streak->second.frames >= PerFrameStreak;
+    const bool every_frame = target != 0 && streak != target_streaks.end() && streak->second.frames >= PerFrameStreak;
+    if (!every_frame) {
+        reason = SyncReasons[4];
+    }
+    return every_frame;
 }
 
 std::array<std::pair<u64, u64>, MaxShaderStages> PipelineCache::SlotStages(const PipelineSelection& selection) const {
@@ -1210,6 +1562,13 @@ bool PipelineCache::RefreshGraphicsStages(PipelineSelection& sel) {
 
     sel.infos.fill(nullptr);
     sel.modules.fill(nullptr);
+    // B4S, 2026-12-08: why a draw goes without a pipeline key (the "GPU: draws dropped" line; GPU thread only)
+    const auto refuse = [&](const char* why) {
+        if (!sel.worker) {
+            refused_why = why;
+        }
+        return false;
+    };
 
     bind_stage(HwStage::Fragment, SwStage::Fragment);
 
@@ -1221,11 +1580,11 @@ bool PipelineCache::RefreshGraphicsStages(PipelineSelection& sel) {
     case AmdGpu::ShaderStageEnable::VgtStages::EsGs:
         if (!instance.IsGeometryStageSupported()) {
             LOG_WARNING(Render_Vulkan, "Geometry shader stage unsupported, skipping");
-            return false;
+            return refuse("no geometry shaders on this GPU");
         }
         if (regs.vgt_gs_mode.onchip || regs.vgt_strmout_config.raw) {
             LOG_WARNING(Render_Vulkan, "Geometry shader features unsupported, skipping");
-            return false;
+            return refuse("on-chip geometry or stream-out");
         }
         if (!bind_stage(HwStage::Export, SwStage::Vertex)) {
             return false;
@@ -1236,7 +1595,7 @@ bool PipelineCache::RefreshGraphicsStages(PipelineSelection& sel) {
         break;
     case AmdGpu::ShaderStageEnable::VgtStages::LsHs:
         if (!instance.IsTessellationSupported()) {
-            return false;
+            return refuse("no tessellation on this GPU");
         }
         if (!bind_stage(HwStage::Hull, SwStage::TessellationControl)) {
             return false;
@@ -1250,15 +1609,15 @@ bool PipelineCache::RefreshGraphicsStages(PipelineSelection& sel) {
         break;
     case AmdGpu::ShaderStageEnable::VgtStages::LsHsEsGs:
         if (!instance.IsTessellationSupported()) {
-            return false;
+            return refuse("no tessellation on this GPU");
         }
         if (!instance.IsGeometryStageSupported()) {
             LOG_WARNING(Render_Vulkan, "Geometry shader stage unsupported, skipping");
-            return false;
+            return refuse("no geometry shaders on this GPU");
         }
         if (regs.vgt_gs_mode.onchip || regs.vgt_strmout_config.raw) {
             LOG_WARNING(Render_Vulkan, "Geometry shader features unsupported, skipping");
-            return false;
+            return refuse("on-chip geometry or stream-out");
         }
         if (!bind_stage(HwStage::Hull, SwStage::TessellationControl)) {
             return false;
@@ -1278,6 +1637,11 @@ bool PipelineCache::RefreshGraphicsStages(PipelineSelection& sel) {
         break;
     default:
         LOG_WARNING(Render_Vulkan, "unimplemented shader stage {}", (u32)regs.stage_enable.raw);
+        return refuse("an unimplemented stage combination");
+    }
+
+    // B4S, 2026-12-08 (B4S_ASYNC_TRANSLATE): a stage translating in the background: no key this time
+    if (!sel.worker && translation_deferred) {
         return false;
     }
 
@@ -1314,7 +1678,7 @@ vk::ShaderModule PipelineCache::CompileModule(Shader::Info& info, Shader::Runtim
     LOG_INFO(Render_Vulkan, "Compiling {} shader {:#x} {}", info.hw_stage, info.pgm_hash,
              perm_idx != 0 ? "(permutation)" : "");
     DumpShader(code, info.pgm_hash, info.hw_stage, perm_idx, "bin");
-    CompileTimer timer;
+    CompileTimer timer{&g_b4s_translate_ns, &stats.translate_ns}; // B4S, 2026-12-08: by kind
 
     const auto ir_program = Shader::TranslateProgram(code, pools, info, runtime_info, profile);
     auto spv = Shader::Backend::SPIRV::EmitSPIRV(profile, runtime_info, ir_program, binding);
@@ -1352,6 +1716,11 @@ PipelineCache::Result PipelineCache::GetProgram(PipelineSelection& sel, HwStage 
                                                 SwStage sw_stage,
                                                 const Shader::ShaderParams& params,
                                                 Shader::Backend::Bindings& binding) {
+    // B4S, 2026-12-08 (B4S_ASYNC_TRANSLATE): a stage before this one translates in the background, so this draw is
+    // dropped (GetGraphicsPipeline counts it); this stage's bindings would start after that stage's anyway.
+    if (!sel.worker && translation_deferred) {
+        return {};
+    }
     auto runtime_info = BuildRuntimeInfo(sel, hw_stage, sw_stage);
     if (sel.worker) {
         // engine: draw-preparation worker: look up only, with the worker's own Info copy.
@@ -1407,7 +1776,82 @@ PipelineCache::Result PipelineCache::GetProgram(PipelineSelection& sel, HwStage 
     }
 
     auto it_pgm = program_cache.find(params.hash); // this thread is the only writer
+    bool background_unused = false; // B4S, 2026-12-08: translated here now, not deferred again
+    if (it_pgm == program_cache.end() && !pending_translations.empty()) {
+        // B4S, 2026-12-08: this program's translation in the background (DeferTranslation): a draw that may go
+        // without it waits no more than one that started it; any other takes the job over if still queued, or waits.
+        if (const auto pend = pending_translations.find(params.hash); pend != pending_translations.end()) {
+            const std::shared_ptr<PendingTranslation> job = pend->second;
+            bool done;
+            {
+                std::scoped_lock lk{job->mutex};
+                done = job->done;
+            }
+            if (!done && defer_ctx.active && AsyncSkippable(sel, defer_ctx.indirect)) {
+                translation_deferred = true;
+                return {};
+            }
+            const bool here = !done && job->Claim();
+            if (here) {
+                CompileTimer timer{&g_b4s_translate_ns, &stats.translate_ns};
+                ++stats.translate_new;
+                RunTranslation(*job);
+            } else if (!done) {
+                const auto start = std::chrono::steady_clock::now();
+                std::unique_lock lk{job->mutex};
+                job->cv.wait(lk, [&] { return job->done; });
+                const u64 ns = NsSince(start);
+                g_bb_compile_ns += ns;
+                g_b4s_wait_ns.fetch_add(ns, std::memory_order_relaxed);
+                stats.wait_ns += ns;
+                ++stats.waits;
+            }
+            pending_translations.erase(params.hash);
+            if (!here) {
+                ++stats.bg_translations;
+                stats.bg_translation_ns += job->ns;
+                stats.bg_translation_max_ns = std::max(stats.bg_translation_max_ns, job->ns);
+            }
+            if (job->unused) {
+                // The GPU thread translates it below, as without the switch.
+                background_unused = true;
+                ++stats.bg_translation_unused;
+                if (job->module) {
+                    instance.GetDevice().destroyShaderModule(job->module);
+                }
+                static u32 told = 0;
+                if (told++ < 8) {
+                    std::printf("GPU: background translation of %s shader %016llx not used: %s\n",
+                                job->hw_stage == HwStage::Vertex ? "vertex" : "pixel",
+                                static_cast<unsigned long long>(params.hash), job->unused);
+                }
+            } else {
+                // Adopted as the program's permutation 0, as the translation below would have made it.
+                auto new_program = std::make_unique<Program>(hw_stage, sw_stage, params);
+                new_program->info = std::move(*job->info);
+                new_program->info.pgm_base = params.Base();
+                new_program->info.user_data = params.user_data;
+                auto spec = std::move(*job->spec);
+                spec.info = &new_program->info;
+                RegisterShaderBinary(std::move(job->spv), params.hash, 0);
+                SaveShaderMeta(HashCombine(params.hash, 0), std::move(job->meta));
+                new_program->AddPermut(job->module, std::move(spec));
+                new_program->info_template = std::make_unique<Shader::Info>(new_program->info);
+                {
+                    std::unique_lock lk{programs_mutex};
+                    program_cache.emplace(params.hash, std::move(new_program));
+                }
+                it_pgm = program_cache.find(params.hash);
+            }
+        }
+    }
+    if (it_pgm == program_cache.end() && defer_ctx.active && !background_unused &&
+        DeferTranslation(sel, hw_stage, sw_stage, params, runtime_info, binding)) {
+        translation_deferred = true; // B4S, 2026-12-08: B4S_ASYNC_TRANSLATE
+        return {};
+    }
     if (it_pgm == program_cache.end()) {
+        ++stats.translate_new; // B4S, 2026-12-08
         auto new_program = std::make_unique<Program>(hw_stage, sw_stage, params);
         auto start = binding;
         const auto module =
@@ -1459,6 +1903,7 @@ PipelineCache::Result PipelineCache::GetProgram(PipelineSelection& sel, HwStage 
         program->last_used = std::distance(program->modules.begin(), it);
     }
     if (it == program->modules.end()) {
+        ++stats.translate_perm; // B4S, 2026-12-08
         auto new_info = Shader::Info(hw_stage, sw_stage, params);
         module = CompileModule(new_info, runtime_info, params.code, perm_idx, binding);
         // B4S slot layout: the program's Info carries the binding table of the slot layout last
@@ -1488,6 +1933,93 @@ PipelineCache::Result PipelineCache::GetProgram(PipelineSelection& sel, HwStage 
     }
     return std::make_tuple(&program->info, module,
                            program->modules[perm_idx].spec.fetch_shader_data, perm_hash);
+}
+
+bool PipelineCache::DeferTranslation(const PipelineSelection& selection, HwStage hw_stage, SwStage sw_stage,
+                                     const Shader::ShaderParams& params, const Shader::RuntimeInfo& runtime_info,
+                                     const Shader::Backend::Bindings& start) {
+    // Vertex and pixel shaders of geometry that may go without its pipeline for a frame (AsyncSkippable: a pass drawn
+    // every frame, not a full-screen pass, not indirect, not while loading); not the slot layout (its permutations
+    // are registered by content), not with shader dumps, patches or collection (CompileModule's debug paths).
+    if (!AsyncTranslate() || selection.worker || (hw_stage != HwStage::Vertex && hw_stage != HwStage::Fragment) ||
+        !selection.regs || selection.regs->stage_enable.raw != AmdGpu::ShaderStageEnable::VgtStages::Vs ||
+        runtime_info.slot_layout.Enabled() || EmulatorSettings.IsDumpShaders() || EmulatorSettings.IsPatchShaders() ||
+        EmulatorSettings.IsShaderCollect() || !AsyncSkippable(selection, defer_ctx.indirect)) {
+        return false;
+    }
+    EnsureCompiler();
+    auto job = std::make_shared<PendingTranslation>();
+    job->hw_stage = hw_stage;
+    job->sw_stage = sw_stage;
+    job->pgm_hash = params.hash;
+    std::copy_n(params.user_data.begin(), job->user_data.size(), job->user_data.begin());
+    job->code = params.code;
+    job->runtime_info = runtime_info;
+    job->start = start;
+    job->submitted = std::chrono::steady_clock::now();
+    pending_translations.emplace(params.hash, job);
+    // Ahead of queued pipeline jobs: the draw's pipeline can only be asked for once its programs exist.
+    compiler->Submit(
+        [this, job] {
+            if (job->Claim()) {
+                RunTranslation(*job);
+            }
+        },
+        true);
+    return true;
+}
+
+void PipelineCache::RunTranslation(PendingTranslation& job) {
+    static thread_local Shader::Pools worker_pools;
+    const auto started = std::chrono::steady_clock::now();
+    const Shader::ShaderParams params{
+        .user_data = std::span<const u32, Shader::ShaderParams::NumShaderUserData>{job.user_data},
+        .code = job.code,
+        .hash = job.pgm_hash};
+    job.info.emplace(job.hw_stage, job.sw_stage, params);
+    sigjmp_buf recover;
+    if (sigsetjmp(recover, 0) == 0) {
+        runtime_fault_recover = &recover;
+        try {
+            auto binding = job.start;
+            const auto ir_program =
+                Shader::TranslateProgram(job.code, worker_pools, *job.info, job.runtime_info, profile);
+            job.spv = Shader::Backend::SPIRV::EmitSPIRV(profile, job.runtime_info, ir_program, binding);
+            if (job.info->translation_failed || job.spv.empty()) {
+                job.unused = "the translation failed";
+            } else {
+                // The specialization from the translation's own walk of the resource tables, and from a second walk
+                // now: equal unless the guest rewrote them meanwhile (then the GPU thread translates it itself).
+                auto spec = Shader::StageSpecialization(*job.info, job.runtime_info, profile, job.start);
+                Shader::Info again = *job.info;
+                again.RefreshFlatBuf();
+                const Shader::StageSpecialization check(again, job.runtime_info, profile, job.start);
+                if (!(spec == check)) {
+                    job.unused = "the draw's resource tables changed while it translated";
+                } else {
+                    job.meta = BuildShaderMeta(*job.info, spec.fetch_shader_data, spec, HashCombine(job.pgm_hash, 0), 0);
+                    job.spec.emplace(std::move(spec));
+                }
+            }
+        } catch (const std::exception&) {
+            job.unused = "the translation threw";
+        }
+        runtime_fault_recover = nullptr;
+    } else {
+        runtime_fault_recover = nullptr;
+        job.unused = "a fault reading the draw's guest memory";
+    }
+    worker_pools.ReleaseContents();
+    if (!job.unused) {
+        job.module = CompileSPV(job.spv, instance.GetDevice());
+    }
+    const u64 ns = NsSince(started);
+    {
+        std::scoped_lock lk{job.mutex};
+        job.ns = ns;
+        job.done = true;
+    }
+    job.cv.notify_all();
 }
 
 std::optional<vk::ShaderModule> PipelineCache::ReplaceShader(vk::ShaderModule module,

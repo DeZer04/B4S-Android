@@ -104,6 +104,12 @@ foreach(BPP IN ITEMS 8 16 32 64 96 128)
   add_host_shader(tiling.comp tiling_micro_${BPP}_comp BITS_PER_PIXEL=${BPP} IS_MACRO_TILED=0)
   add_host_shader(tiling.comp tiling_macro_${BPP}_comp BITS_PER_PIXEL=${BPP} IS_MACRO_TILED=1)
 endforeach()
+# B4S, 2026-12-08: BC -> EAC/ETC2 transcode (B4S_BC_TRANSCODE, texture_cache/tex_mem.h).
+add_host_shader(bc45_to_eac.comp bc45_to_eac_comp)
+foreach(BC IN ITEMS BC1 BC2 BC3 BC7)
+  string(TOLOWER ${BC} BC_NAME)
+  add_host_shader(bc_to_etc2.comp bc_to_etc2_${BC_NAME}_comp SRC_${BC}=1)
+endforeach()
 # B4S, 2026-12-06: Snapdragon GSR 1 (B4S_UPSCALE=gsr, host_passes/gsr_pass.cpp), made from the upstream shader
 # that tools/deps/fetch_deps.sh deps fetches (compat/sgsr_vulkan.cmake). Without it the pass is left out and
 # B4S_UPSCALE=gsr says so in the log.
@@ -177,7 +183,8 @@ target_compile_options(bbgpu PRIVATE
   "$<$<COMPILE_LANGUAGE:CXX>:-include${BBGPU_DIR}/compat/b4s_gpu_compat.h>"
   "$<$<COMPILE_LANGUAGE:CXX>:-include${B4S_ROOT}/patches/fex/compat/atomic_ref_compat.h>"
   $<$<COMPILE_LANGUAGE:CXX>:-fexperimental-library>
-  -fno-omit-frame-pointer -Wno-deprecated-declarations -Wno-missing-field-initializers
+  $<$<BOOL:${B4S_FRAME_POINTER}>:-fno-omit-frame-pointer> # B4S_FRAME_POINTER (runtime/CMakeLists.txt)
+  -Wno-deprecated-declarations -Wno-missing-field-initializers
   -Wno-unknown-attributes -Wno-ignored-attributes)
 set_source_files_properties(
   ${BBGPU_DIR}/third_party/imgui/imgui.cpp ${BBGPU_DIR}/third_party/imgui/imgui_draw.cpp

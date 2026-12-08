@@ -33,9 +33,74 @@
 #ifdef B4S_ANDROID
 // B4S: b4s/vk_driver.c; null when B4S_VK_DRIVER is unset (libvulkan.so is used).
 extern "C" PFN_vkGetInstanceProcAddr b4s_vulkan_get_instance_proc_addr(void);
+// B4S, 2026-12-08: KGSL's chip id, 0 without KGSL (b4s/vk_driver.c).
+extern "C" unsigned b4s_kgsl_chip(void);
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #endif
 
 namespace Vulkan {
+
+#ifdef B4S_ANDROID
+namespace {
+/// B4S, 2026-12-08 (docs/research/a6xx-13min-2026-12-08.md): the driver's own messages. Mesa reports why it gave the
+/// device up (Turnip on KGSL: "KGSL timestamp wait failed: ... EDEADLK" once the kernel invalidated the context after
+/// a fault or a hang, "submit failed: ...", "GPU faulted or hung") through vk_log, which reaches only
+/// VK_EXT_debug_utils messengers; the tester logs never had it. B4S_DRIVER_MESSAGES=1 puts the driver's errors and
+/// warnings (general and validation, not performance) into game.log; the default does so on an Adreno 6xx (KGSL chip
+/// id 0x06xxxxxx), =0 never. The first 20, then only those about a loss, a fault, a hang, a failed submit or KGSL
+/// (200 at most). Called on whichever thread the driver is on; costs nothing until the driver reports something.
+std::atomic<unsigned> g_driver_messages{0}, g_driver_shown{0};
+
+VKAPI_ATTR VkBool32 VKAPI_CALL DriverMessage(VkDebugUtilsMessageSeverityFlagBitsEXT severity,
+                                             VkDebugUtilsMessageTypeFlagsEXT,
+                                             const VkDebugUtilsMessengerCallbackDataEXT* data, void*) {
+    const char* text = data && data->pMessage ? data->pMessage : "(no text)";
+    const unsigned n = g_driver_messages.fetch_add(1, std::memory_order_relaxed) + 1;
+    const bool key = std::strstr(text, "lost") || std::strstr(text, "LOST") || std::strstr(text, "KGSL") ||
+                     std::strstr(text, "fault") || std::strstr(text, "hung") || std::strstr(text, "hang") ||
+                     std::strstr(text, "submit") || std::strstr(text, "timestamp");
+    if (n <= 20 || (key && g_driver_shown.load(std::memory_order_relaxed) < 200)) {
+        g_driver_shown.fetch_add(1, std::memory_order_relaxed);
+        std::printf("GPU driver %s (message %u): %s\n",
+                    severity >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT ? "error" : "warning", n, text);
+        std::fflush(stdout);
+    }
+    return VK_FALSE;
+}
+
+void InstallDriverMessages(vk::Instance instance, const std::vector<const char*>& extensions) {
+    const char* env = std::getenv("B4S_DRIVER_MESSAGES");
+    const bool on = env && *env ? env[0] == '1' : (b4s_kgsl_chip() >> 24) == 6;
+    if (!on) {
+        return;
+    }
+    const bool has_utils = std::any_of(extensions.begin(), extensions.end(), [](const char* e) {
+        return std::strcmp(e, VK_EXT_DEBUG_UTILS_EXTENSION_NAME) == 0;
+    });
+    auto create = VULKAN_HPP_DEFAULT_DISPATCHER.vkCreateDebugUtilsMessengerEXT;
+    if (!has_utils || !create) {
+        std::printf("GPU: the driver's messages stay out of the log (no VK_EXT_debug_utils)\n");
+        return;
+    }
+    const VkDebugUtilsMessengerCreateInfoEXT info = {
+        .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT,
+        .messageSeverity =
+            VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT,
+        .messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT,
+        .pfnUserCallback = DriverMessage,
+    };
+    // Kept for the instance's life: the driver frees what is left at vkDestroyInstance (the app ends with the
+    // process anyway).
+    static VkDebugUtilsMessengerEXT messenger = VK_NULL_HANDLE;
+    const VkResult result = create(static_cast<VkInstance>(instance), &info, nullptr, &messenger);
+    std::printf("GPU: the driver's errors and warnings go to this log (B4S_DRIVER_MESSAGES; %s)\n",
+                result == VK_SUCCESS ? "on" : "the messenger failed");
+}
+} // namespace
+#endif
 
 static const char* const VALIDATION_LAYER_NAME = "VK_LAYER_KHRONOS_validation";
 static const char* const CRASH_DIAGNOSTIC_LAYER_NAME = "VK_LAYER_LUNARG_crash_diagnostic";
@@ -477,6 +542,9 @@ vk::UniqueInstance CreateInstance(Frontend::WindowSystemType window_type, bool e
                vk::to_string(instance_result));
 
     VULKAN_HPP_DEFAULT_DISPATCHER.init(*instance);
+#ifdef B4S_ANDROID
+    InstallDriverMessages(*instance, extensions); // B4S, 2026-12-08: the driver's own errors into game.log
+#endif
 
     return std::move(instance);
 }

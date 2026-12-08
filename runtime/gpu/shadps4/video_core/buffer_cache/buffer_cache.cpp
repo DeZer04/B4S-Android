@@ -276,11 +276,12 @@ std::mutex fast_readback_mutex;
 // guest wrote them since). Only pages with at most BB_GPU_WRITE_TWINS_MAX (1024) GPU-written
 // bytes: larger outputs (vertices the CPU reads back, FaceGen) keep waiting for the GPU.
 bool TwinsEnabled() {
-    static const bool enabled = [] {
+    // B4S, 2026-12-07: a plain byte once read (every SynchronizeMemory past its memo), no function-local static's guard.
+    static constinit std::atomic<signed char> enabled{-1};
+    return BbPm4::Detail::KnownFlag(enabled, [] {
         const char* env = std::getenv("BB_GPU_WRITE_TWINS");
         return env ? env[0] != '0' : true;
-    }();
-    return enabled;
+    });
 }
 u64 TwinsMaxBytes() {
     static const u64 max_bytes = [] {
@@ -381,11 +382,12 @@ bool integrated_gpu = false;
 /// guest chunks (BB_CHUNK_UPLOADS=0: CPU staging), texture data bound in place whatever its type
 /// (BB_INPLACE_TEXTURES=1; off: by type).
 bool ChunkUploads() {
-    static const bool on = [] {
+    // B4S, 2026-12-07: a plain byte once read, no function-local static's guard.
+    static constinit std::atomic<signed char> on{-1};
+    return BbPm4::Detail::KnownFlag(on, [] {
         const char* env = std::getenv("BB_CHUNK_UPLOADS");
         return !(env && env[0] == '0');
-    }();
-    return on;
+    });
 }
 bool ChunkTextures() {
     static const bool on = [] {
@@ -474,6 +476,17 @@ static u64 ResidencyChunkSize() {
     return size;
 }
 
+/// B4S B4S_FREE_REPLACED_ARENAS=1 (off by default; docs/research/memory-adaptive.md): the dense arenas a merge
+/// replaced (GetDenseArena) give their memory back once the GPU has finished every command that may name them. Off:
+/// they stay allocated, as before.
+static bool FreeReplacedArenas() {
+    static const bool on = [] {
+        const char* env = std::getenv("B4S_FREE_REPLACED_ARENAS");
+        return env && env[0] == '1';
+    }();
+    return on;
+}
+
 static constexpr auto ARENA_USAGE =
     vk::BufferUsageFlagBits::eTransferSrc | vk::BufferUsageFlagBits::eTransferDst |
     vk::BufferUsageFlagBits::eUniformBuffer | vk::BufferUsageFlagBits::eStorageBuffer |
@@ -507,6 +520,14 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
     integrated_gpu = instance.IsIntegrated();
     stream_buffer.count_stats = true;
     MemStats::stream_buffer_bytes.store(stream_buffer.SizeBytes(), std::memory_order_relaxed);
+    // B4S, 2026-12-08: both act only inside a direct draw's binding with B4S_PM4_STREAM_REUSE on (the
+    // launcher's default), whose decoder window they rely on; each says so when it is on without it.
+    upload_once = Vulkan::Tbr::UploadOnce();
+    upload_prepass = Vulkan::Tbr::PrePass();
+    if ((upload_once || upload_prepass) && !BbPm4::StreamReuse()) {
+        std::printf("GPU: BB_TBR_UPLOAD_ONCE/BB_TBR_PREPASS need B4S_PM4_STREAM_REUSE=1 (its decoder window): "
+                    "they only act in native nDraw runs without it\n");
+    }
     if (const char* env = std::getenv("BB_COPY_INLINE"); env && env[0]) {
         copy_inline_max = std::strtoull(env, nullptr, 10);
         if (copy_inline_max) {
@@ -612,6 +633,10 @@ BufferCache::BufferCache(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
                 .value_or(0);
         std::printf("GPU: no sparse buffers: dense arenas of %llu MiB, blocks of %u KiB\n",
                     static_cast<unsigned long long>(arena_page_size >> 20), block_size >> 10);
+        if (FreeReplacedArenas()) {
+            std::printf("GPU: arenas a merge replaces are freed once the GPU has finished with them "
+                        "(B4S_FREE_REPLACED_ARENAS=1)\n");
+        }
     } else {
         const vk::BufferCreateInfo probe_ci = {
             .flags =
@@ -1053,11 +1078,12 @@ u64 RegionKey(VAddr address) {
     return (address >> 28) == 0x104 ? (address >> 20) | (1ull << 40) : address >> 28;
 }
 bool BufferStatsEnabled() {
-    static const bool enabled = [] {
+    // B4S, 2026-12-07: a plain byte once read (asked for every binding), no function-local static's guard.
+    static constinit std::atomic<signed char> enabled{-1};
+    return BbPm4::Detail::KnownFlag(enabled, [] {
         const char* value = std::getenv("BB_BUFFER_STATS");
         return value && value[0] == '1';
-    }();
-    return enabled;
+    });
 }
 BufferStats& Stats() {
     static BufferStats stats;
@@ -1438,7 +1464,10 @@ bool BufferCache::IsRegionGpuModified(VAddr addr, size_t size) {
         // constant bindings a frame: at most every ~250 us per thread (until then the write
         // counts as not done, which only takes the slower, always correct path; the GPU signal
         // thread refreshes the known tick on every fence anyway).
-        thread_local u64 last_refresh = 0;
+        // B4S, 2026-12-07 (B4S_TLS_SLOTS): per thread as before, without the TLSDESC call of a thread_local.
+        struct RefreshTag;
+        static constinit BbPm4::ThreadSlots<u64, 8> last_refreshes;
+        u64& last_refresh = last_refreshes.Get<RefreshTag>();
         if (const u64 now = __rdtsc(); now - last_refresh > 800000) {
             last_refresh = now;
             scheduler.GetWorkSemaphore()->Refresh();
@@ -1522,7 +1551,8 @@ const Buffer* BufferCache::GetArena(u64 first_block, u64 last_block) {
 
 // B4S: one arena over the requested pages and every arena overlapping them. The old arenas'
 // contents are copied into it on the GPU, in stream order; they stay alive (recorded commands may
-// still name them), so their memory is not given back.
+// still name them), so their memory is not given back. With B4S_FREE_REPLACED_ARENAS=1 it is,
+// once the GPU has finished those commands (ReapRetiredDenseArenas).
 const Buffer* BufferCache::GetDenseArena(u64 first_block, u64 last_block) {
     const u64 first_page = first_block >> blocks_per_arena_page_shift;
     const u64 last_page = last_block >> blocks_per_arena_page_shift;
@@ -1548,6 +1578,9 @@ const Buffer* BufferCache::GetDenseArena(u64 first_block, u64 last_block) {
             }
         }
     }
+    // B4S, 2026-12-07 (B4S_FREE_REPLACED_ARENAS=1): arenas replaced before, the GPU done with them, give their
+    // memory back before this one takes some (a load merges several in a row).
+    ReapRetiredDenseArenas(true);
     auto* new_arena = &arenas.emplace_back(instance, start, end - start, MemoryType::DeviceLocal);
     // B4S (docs/research/memory-adaptive.md): counted for the "Memory split" line.
     MemStats::dense_arena_bytes.fetch_add(end - start, std::memory_order_relaxed);
@@ -1578,7 +1611,56 @@ const Buffer* BufferCache::GetDenseArena(u64 first_block, u64 last_block) {
         }
     }
     scheduler.GetDynamicState().InvalidateBindCache();
+    if (!old.empty() && FreeReplacedArenas()) {
+        // B4S, 2026-12-07 (B4S_FREE_REPLACED_ARENAS=1): no page names the old arenas any more, but this packet may
+        // still record commands that do. A draw that bound one of them before this merge records its descriptors and
+        // the draw at its end, possibly a submission or more later (a stream ring wait, an image read back while its
+        // textures are bound). Their tick is known once a later packet begins (ReapRetiredDenseArenas).
+        for (const Buffer* other : old) {
+            retired_dense_arenas.push_back({other, packet_epoch, 0});
+        }
+    }
     return new_arena;
+}
+
+// B4S, 2026-12-07 (B4S_FREE_REPLACED_ARENAS=1, docs/research/memory-adaptive.md): when a later packet than the one that
+// replaced an arena runs, every command that may name the arena is recorded, into the current tick or an earlier one:
+// the arena gets the current tick, and its VkBuffer and memory go once the GPU has finished it. The Buffer stays in
+// `arenas` as an empty shell. Its address is never handed out again (address_space names the new arena since the
+// merge), so the memos keyed by arena pointers (SynchronizeMemory, the barrier tracker) never take it for another.
+void BufferCache::ReapRetiredDenseArenas(bool refresh) {
+    if (retired_dense_arenas.empty()) {
+        return; // always, without B4S_FREE_REPLACED_ARENAS=1
+    }
+    const u64 tick = scheduler.CurrentTick();
+    for (auto& retired : retired_dense_arenas) {
+        if (retired.tick == 0 && retired.packet != packet_epoch) {
+            retired.tick = tick;
+        }
+    }
+    auto* semaphore = scheduler.GetWorkSemaphore();
+    const auto done = [semaphore](const RetiredDenseArena& retired) {
+        return retired.tick != 0 && semaphore->IsFree(retired.tick);
+    };
+    if (refresh && retired_dense_arenas.front().tick != 0 && !done(retired_dense_arenas.front())) {
+        semaphore->Refresh();
+    }
+    while (!retired_dense_arenas.empty() && done(retired_dense_arenas.front())) {
+        // Every arena is an element of `arenas`, which holds them as non-const Buffers.
+        auto& arena = const_cast<Buffer&>(*retired_dense_arenas.front().arena);
+        retired_dense_arenas.pop_front();
+        const u64 bytes = arena.size_bytes;
+        arena.buffer.Destroy();
+        // Without pages from here on: the loops over `arenas` (sparse binds) pass over it.
+        arena.size_bytes = 0;
+        arena.mapped_data = {};
+        MemStats::dense_arena_bytes.fetch_sub(bytes, std::memory_order_relaxed);
+        MemStats::dense_arenas.fetch_sub(1, std::memory_order_relaxed);
+        MemStats::replaced_arena_bytes.fetch_sub(bytes, std::memory_order_relaxed);
+        MemStats::replaced_arenas.fetch_sub(1, std::memory_order_relaxed);
+        MemStats::freed_replaced_arena_bytes.fetch_add(bytes, std::memory_order_relaxed);
+        MemStats::freed_replaced_arenas.fetch_add(1, std::memory_order_relaxed);
+    }
 }
 
 void BufferCache::WriteBdaEntries(const Buffer* arena, const IntervalList<>& ranges) {
@@ -1618,7 +1700,11 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
     }
     // engine: the blocks were all resident the last time and nothing changed since: no interval
     // lookup (it ran for every buffer binding).
-    thread_local std::array<ResidencyMemo, 256> resident_memo{};
+    // B4S, 2026-12-07 (B4S_TLS_SLOTS): per thread as before, without the TLSDESC call of a thread_local.
+    using ResidencyMemos = std::array<ResidencyMemo, 256>;
+    struct ResidentTag;
+    static constinit BbPm4::ThreadSlots<ResidencyMemos, 4> resident_memos;
+    auto& resident_memo = resident_memos.Get<ResidentTag>();
     auto& memo = resident_memo[first_block & (resident_memo.size() - 1)];
     if (memo.first == first_block && memo.last == last_block &&
         memo.generation == ResidencyGeneration()) {
@@ -1711,6 +1797,15 @@ void BufferCache::EnsureResident(const Buffer* arena, u64 first_block, u64 last_
         backing.memory = bind.memory;
         backing.offset = bind.offset >> block_shift;
         resident_ranges.Add(backing);
+        // B4S, 2026-12-08: this bind replaces the mapping an eviction left in this arena (EvictVramBlock).
+        if (!stale_bindings.empty()) {
+            for (u64 block = bind.start; block < bind.end; ++block) {
+                if (const auto stale = stale_bindings.find(block);
+                    stale != stale_bindings.end() && stale->second.arena == arena) {
+                    stale_bindings.erase(stale);
+                }
+            }
+        }
 
         const auto& sparse = arena_binds->binds.emplace_back(vk::SparseMemoryBind{
             .resourceOffset = (bind.start << block_shift) - arena->cpu_addr,
@@ -1848,6 +1943,20 @@ void BufferCache::ReleaseResidencySlot(vk::DeviceMemory memory, u64 offset) {
     NoteResidencyUnused();
 }
 
+/// B4S, 2026-12-08: B4S_EVICT_UNBIND=1 makes EvictVramBlock unbind the block in its arena as before (off: the
+/// mapping stays until the block's next bind; docs/research/flicker-stale-frame-2026-12-08.md).
+static bool EvictUnbinds() {
+    static const bool on = [] {
+        const char* env = std::getenv("B4S_EVICT_UNBIND");
+        const bool value = env && env[0] == '1';
+        if (value) {
+            std::printf("GPU: an evicted VRAM block is unbound from its arena (B4S_EVICT_UNBIND=1)\n");
+        }
+        return value;
+    }();
+    return on;
+}
+
 void BufferCache::EvictVramBlock(u64 block) {
     if (dense_arenas) {
         // B4S: the block keeps its arena memory; what the game maps there next is uploaded again.
@@ -1865,8 +1974,22 @@ void BufferCache::EvictVramBlock(u64 block) {
     const vk::DeviceMemory memory = old->memory;
     const u64 offset = (old->offset + (block - old->start)) << block_shift;
     const VAddr address = block << block_shift;
+    // B4S, 2026-12-08 (docs/research/flicker-stale-frame-2026-12-08.md): the arena the block is bound through (the
+    // current one for its page) keeps the mapping: no unbind is queued. On KGSL (Turnip; the Poco X6) an unbind, a
+    // bind to no memory, takes out every bound range it touches whole (kgsl_memdesc_remove_range), so unbinding
+    // this 16 KiB block also unbound the resident blocks EnsureResident had bound in one range with it: they read
+    // zeros while resident_ranges said bound, and nothing bound them again. Every block is idle after a trip to the
+    // background or the in-game menu, and the game's per-frame data went that way: its draws drew nothing into one
+    // display buffer of three, an old picture in every third frame, for good. A bind splits the ranges exactly, so
+    // the block's next bind (EnsureResident; every use binds first, as the block is no longer resident) replaces
+    // this mapping, and until then nothing reads the block through the arena. Its slot may be handed to another
+    // block meanwhile (the old mapping then aliases it, unread); bind_wait_tick below keeps the work submitted so
+    // far ahead of that. A chunk that goes back to the driver unbinds the mappings still on it first
+    // (ProcessIdleBlocks): its ranges then cover evicted blocks only. Arenas a wider one replaced (GetArena) are
+    // unbound as before, as nothing binds the block there again. B4S_EVICT_UNBIND=1: the unbind as before.
+    const Buffer* const current = EvictUnbinds() ? nullptr : address_space[block >> blocks_per_arena_page_shift];
     for (const auto& arena : arenas) {
-        if (arena.cpu_addr <= address && address - arena.cpu_addr < arena.size_bytes) {
+        if (&arena != current && arena.cpu_addr <= address && address - arena.cpu_addr < arena.size_bytes) {
             BindsForArena(&arena)->binds.emplace_back(vk::SparseMemoryBind{
                 .resourceOffset = address - arena.cpu_addr,
                 .size = block_size,
@@ -1874,6 +1997,9 @@ void BufferCache::EvictVramBlock(u64 block) {
                 .memoryOffset = 0,
             });
         }
+    }
+    if (current) {
+        stale_bindings.insert_or_assign(block, StaleBinding{current, static_cast<VkDeviceMemory>(memory)});
     }
     resident_ranges.Subtract(block, block + 1);
     memory_tracker->UnmarkRegionAsGpuModified(address, block_size);
@@ -1941,11 +2067,46 @@ void BufferCache::ProcessIdleBlocks() {
     }
     // Chunks without blocks for 5 s, the rebinds away from them long done: back to the driver.
     for (auto it = residency_chunks.begin(); it != residency_chunks.end();) {
-        const ResidencyChunk& chunk = it->second;
+        ResidencyChunk& chunk = it->second;
         const VkDeviceMemory memory = it->first;
         if (chunk.used != 0 || memory == static_cast<VkDeviceMemory>(residency_memory) ||
             now - chunk.empty_second < 5 || !pending_binds.empty() ||
             !scheduler.GetWorkSemaphore()->IsFree(chunk.empty_tick + 1)) {
+            ++it;
+            continue;
+        }
+        // B4S, 2026-12-08: evicted blocks still mapping this memory (EvictVramBlock keeps their mapping) are unbound
+        // first: a range the driver still maps holds the memory (KGSL keeps it until the range goes). The memory
+        // goes in a later pass, once the submission carrying the unbinds is done. Safe on KGSL, whose unbind takes
+        // out each range it touches whole: every block still mapping this chunk is evicted (a resident one would
+        // hold a slot here, and a bind since split it off).
+        u64 unbound = 0;
+        for (auto stale = stale_bindings.begin(); stale != stale_bindings.end();) {
+            if (stale->second.memory != memory) {
+                ++stale;
+                continue;
+            }
+            const Buffer* arena = stale->second.arena;
+            BindsForArena(arena)->binds.emplace_back(vk::SparseMemoryBind{
+                .resourceOffset = (stale->first << block_shift) - arena->cpu_addr,
+                .size = block_size,
+                .memory = {},
+                .memoryOffset = 0,
+            });
+            ++unbound;
+            stale = stale_bindings.erase(stale);
+        }
+        if (unbound != 0) {
+            static std::atomic<u32> reports{0};
+            if (const u32 n = reports.fetch_add(1, std::memory_order_relaxed); n < 8 || n % 100 == 0) {
+                std::printf("GPU: %llu evicted blocks still mapping a %llu MiB residency chunk unbound before it goes "
+                            "back to the driver (%llu left mapping others; %u times)\n",
+                            static_cast<unsigned long long>(unbound),
+                            static_cast<unsigned long long>(chunk.size >> 20),
+                            static_cast<unsigned long long>(stale_bindings.size()), n + 1);
+            }
+            chunk.empty_second = now;
+            chunk.empty_tick = scheduler.CurrentTick();
             ++it;
             continue;
         }
@@ -2296,10 +2457,12 @@ void BufferCache::NoteLateCommandWrite(VAddr addr, const void* data, u64 size) {
 }
 
 void BufferCache::TraceBinding(VAddr addr, u64 size, bool is_written, int kind) {
-    static const u64 trace_size = [] {
+    // B4S, 2026-12-07: kept in a plain word once read (every binding comes here), no function-local static's guard.
+    static constinit std::atomic<u64> trace_size_known{~0ull};
+    const u64 trace_size = BbPm4::Detail::Known(trace_size_known, ~0ull, [] {
         const char* env = std::getenv("BB_TRACE_SIZE");
         return env ? std::strtoull(env, nullptr, 0) : u64(0);
-    }();
+    });
     if (trace_size == 0) {
         return;
     }
@@ -2675,6 +2838,9 @@ void BufferCache::Maintain() {
         MemGovern::spare_dropped_bytes.fetch_add(size, std::memory_order_relaxed);
         NoteResidencyUnused();
     }
+    // B4S, 2026-12-07 (B4S_FREE_REPLACED_ARENAS=1): once a packet, the replaced dense arenas get their tick, and those
+    // the GPU is done with go (by the tick last known: no system call here).
+    ReapRetiredDenseArenas(false);
     ProcessPendingUnmaps();
     ProcessIdleBlocks();
     ProcessDemotions();
@@ -2740,7 +2906,11 @@ bool BufferCache::IsInPlace(VAddr addr, u64 size) const {
     }
     const u64 first = addr >> block_shift, last = (addr + size - 1) >> block_shift;
     // engine: asked for every binding; the answer holds while the residency is unchanged.
-    thread_local std::array<ResidencyMemo, 256> in_place_memo{};
+    // B4S, 2026-12-07 (B4S_TLS_SLOTS): per thread as before, without the TLSDESC call of a thread_local.
+    using ResidencyMemos = std::array<ResidencyMemo, 256>;
+    struct InPlaceTag;
+    static constinit BbPm4::ThreadSlots<ResidencyMemos, 4> in_place_memos;
+    auto& in_place_memo = in_place_memos.Get<InPlaceTag>();
     auto& memo = in_place_memo[first & (in_place_memo.size() - 1)];
     const u64 generation = ResidencyGeneration();
     if (memo.first != first || memo.last != last || memo.generation != generation) {
@@ -2787,11 +2957,15 @@ bool BufferCache::SynchronizeMemory(const Buffer* arena, VAddr device_addr, u32 
         u64 epoch;
         bool valid;
     };
-    static thread_local std::array<SyncMemo, 1024> sync_memos{};
+    // B4S, 2026-12-07 (B4S_TLS_SLOTS): per thread as before, without the TLSDESC call of a thread_local.
+    using SyncMemos = std::array<SyncMemo, 1024>;
+    struct SyncTag;
+    static constinit BbPm4::ThreadSlots<SyncMemos, 4> sync_memo_slots;
     SyncMemo* sync_memo = nullptr;
     u64 sync_epoch = 0;
     u64 sync_tick = 0;
     if (!is_written && !is_texel_buffer) {
+        auto& sync_memos = sync_memo_slots.Get<SyncTag>();
         sync_epoch = memory_tracker->WriteEpoch();
         sync_tick = scheduler.CurrentTick();
         auto& memo = sync_memos[((device_addr >> 4) ^ (device_addr >> 20) ^ (u64(size) >> 4)) &
@@ -2805,6 +2979,39 @@ bool BufferCache::SynchronizeMemory(const Buffer* arena, VAddr device_addr, u32 
     boost::container::small_vector<vk::BufferCopy, 4> copies;
     size_t total_size_bytes{};
     const Buffer* src_buffer{};
+    // B4S, 2026-12-08 (BB_TBR_UPLOAD_ONCE): inside a direct draw's binding (stream_reuse: the GPU
+    // command thread, in the decoder's window), pages already uploaded in this window are left out.
+    // The memo starts again with a new window, submission or CPU write epoch (sampled before the walk,
+    // as sync_epoch above: a write racing with this walk empties it at the next binding).
+    UploadOnceMemo* once = nullptr;
+    if (upload_once && stream_reuse && !is_written && !is_texel_buffer) {
+        const u64 tick = scheduler.CurrentTick();
+        const u64 epoch = sync_memo ? sync_epoch : memory_tracker->WriteEpoch();
+        // One memo per arena (a few): with dense arenas (no sparse binding, the Malis) the vertex and index data of
+        // one draw sit in different buffers, and a replaced arena gives the same pages another buffer.
+        auto& memos = upload_once_memos;
+        if (memos[0].tick != tick || memos[0].window != stream_reuse_epoch || memos[0].epoch != epoch) {
+            for (auto& memo : memos) {
+                memo.tick = tick;
+                memo.window = stream_reuse_epoch;
+                memo.epoch = epoch;
+                memo.arena = nullptr;
+                memo.runs.clear();
+            }
+        }
+        auto it = std::find_if(memos.begin(), memos.end(), [&](const auto& m) { return m.arena == arena; });
+        if (it == memos.end()) {
+            // A free one, else the one with the fewest runs starts again for this arena.
+            it = std::min_element(memos.begin(), memos.end(), [](const auto& a, const auto& b) {
+                return (a.arena != nullptr) < (b.arena != nullptr) ||
+                       ((a.arena != nullptr) == (b.arena != nullptr) && a.runs.size() < b.runs.size());
+            });
+            it->arena = arena;
+            it->runs.clear();
+        }
+        once = &*it;
+    }
+    u64 once_covered = 0;
     memory_tracker->ForEachUploadRange(
         device_addr, size, is_written,
         [&](u64 addr, u64 size) {
@@ -2812,6 +3019,29 @@ bool BufferCache::SynchronizeMemory(const Buffer* arena, VAddr device_addr, u32 
             total_size_bytes += size;
         },
         [&] {
+            // B4S BB_TBR_UPLOAD_ONCE: the runs the memo holds are left out, only when no CPU write fault came
+            // since the epoch was sampled. The walk has cleared the dirty bits of the pages that are not hot: a
+            // fault between the sample and the walk would otherwise leave a page clean that was never uploaded.
+            // With no fault, a page the memo holds is in these runs only because it is hot (it stays dirty).
+            if (once && !copies.empty()) {
+                if (memory_tracker->WriteEpoch() == once->epoch) {
+                    boost::container::small_vector<vk::BufferCopy, 4> kept;
+                    u64 kept_bytes = 0;
+                    for (const auto& copy : copies) {
+                        const VAddr lo = copy.dstOffset;
+                        const VAddr hi = lo + copy.size;
+                        once_covered += once->ForEachGap(lo, hi, [&](VAddr from, VAddr to) {
+                            kept.emplace_back(kept_bytes, from, to - from);
+                            kept_bytes += to - from;
+                        });
+                        once->Add(lo, hi);
+                    }
+                    copies.assign(kept.begin(), kept.end());
+                    total_size_bytes = kept_bytes;
+                } else {
+                    once->runs.clear(); // the next binding finds the new epoch and starts again anyway
+                }
+            }
             // engine (BB_GPU_WRITE_TWINS): bytes whose guest copy still matches its twin keep the
             // GPU's data in the arena; twin bytes the guest wrote since are uploaded and no
             // longer GPU-modified.
@@ -2873,7 +3103,15 @@ bool BufferCache::SynchronizeMemory(const Buffer* arena, VAddr device_addr, u32 
             src_buffer = UploadCopies(arena, copies, total_size_bytes);
         });
 
-    if (src_buffer) {
+    if (once && once_covered) {
+        Vulkan::Tbr::Count(Vulkan::Tbr::once_skipped, copies.empty() ? 1 : 0);
+        Vulkan::Tbr::Count(Vulkan::Tbr::once_skipped_bytes, once_covered);
+    }
+    // B4S, 2026-12-08 (BB_TBR_PREPASS): inside a direct draw's binding, an upload while its render
+    // pass is open goes in front of that pass when it can (PrePassUpload), and the pass goes on.
+    if (src_buffer && !(upload_prepass && stream_reuse && !is_written && !is_texel_buffer &&
+                        scheduler.IsRendering() &&
+                        PrePassUpload(src_buffer, arena, copies, device_addr, size))) {
         runtime.CopyBuffer(src_buffer, arena, copies);
     }
     for (const auto& [chunk_buffer, copy] : chunk_copies) {
@@ -2889,6 +3127,43 @@ bool BufferCache::SynchronizeMemory(const Buffer* arena, VAddr device_addr, u32 
         return SynchronizeMemoryFromImage(arena, device_addr, size);
     }
     return false;
+}
+
+std::pair<u64, u64> BufferCache::UploadWindow() const noexcept {
+    return {stream_reuse_epoch, memory_tracker->WriteEpoch()};
+}
+
+bool BufferCache::PrePassUpload(const Buffer* src, const Buffer* arena,
+                                std::span<const vk::BufferCopy> copies, VAddr device_addr, u32 size) {
+    // B4S, 2026-12-08 (BB_TBR_PREPASS): moving the copy in front of the pass is only right when nothing
+    // between the pass's begin and here can see the difference. The draws before it in the pass read
+    // nothing of these pages that differs: in one decoder window and CPU write epoch a page is either
+    // clean (nothing to upload) or hot and uploaded at its first binding (BB_TBR_UPLOAD_ONCE), and
+    // Scheduler::PrePassCopy refuses another window or epoch. GPU-written bytes, and bytes the barrier
+    // tracker saw accessed since the last barrier (a copy into them, a shader read or write), keep the
+    // copy where it is: their order against it matters.
+    bool hazard = IsRegionGpuModified(device_addr, size);
+    for (std::size_t i = 0; i < copies.size() && !hazard; ++i) {
+        hazard = runtime.IsBufferAccessed(arena, copies[i].dstOffset, copies[i].size, true);
+    }
+    if (hazard) {
+        Vulkan::Tbr::Count(Vulkan::Tbr::prepass_hazard);
+        return false;
+    }
+    const auto [window, epoch] = UploadWindow();
+    if (!scheduler.PrePassCopy(window, epoch, src->Handle(), arena->Handle(), copies)) {
+        Vulkan::Tbr::Count(Vulkan::Tbr::prepass_sealed);
+        return false;
+    }
+    if (Vulkan::Tbr::stats_on) {
+        u64 bytes = 0;
+        for (const auto& copy : copies) {
+            bytes += copy.size;
+        }
+        Vulkan::Tbr::Count(Vulkan::Tbr::prepass_moved);
+        Vulkan::Tbr::Count(Vulkan::Tbr::prepass_moved_bytes, bytes);
+    }
+    return true;
 }
 
 const Buffer* BufferCache::UploadCopies(const Buffer* arena, std::span<vk::BufferCopy> copies,
@@ -3187,6 +3462,8 @@ void BufferCache::Preupload(u64 budget) {
 }
 
 void BufferCache::SubmitPendingArenaBinds(Vulkan::SubmitInfo& info) {
+    // B4S, 2026-12-07 (B4S_FREE_REPLACED_ARENAS=1): the replaced dense arenas the GPU is done with, once a submission.
+    ReapRetiredDenseArenas(true);
     // The submission going out has the tick before the current one.
     const u64 submitted = scheduler.CurrentTick() - 1;
     if (pending_binds.empty()) {
@@ -3279,10 +3556,23 @@ extern "C" size_t b4s_gpu_memory_split(char* out, size_t size) {
     // and the free space inside VMA's blocks within "other".
     char dense[128] = "";
     if (const u64 count = MemStats::dense_arenas.load(std::memory_order_relaxed)) {
-        std::snprintf(dense, sizeof dense, "; dense arenas %.0f MiB in %llu, of it %.0f in %llu replaced and kept",
-                      mib(MemStats::dense_arena_bytes.load()), static_cast<unsigned long long>(count),
-                      mib(MemStats::replaced_arena_bytes.load()),
-                      static_cast<unsigned long long>(MemStats::replaced_arenas.load()));
+        if (FreeReplacedArenas()) {
+            // B4S, 2026-12-07 (B4S_FREE_REPLACED_ARENAS=1): the replaced ones still allocated (waiting for the GPU),
+            // and those freed since the start (no longer in the arenas' count). Off: the text as before.
+            std::snprintf(dense, sizeof dense,
+                          "; dense arenas %.0f MiB in %llu (%.0f in %llu pending free, %.0f in %llu freed)",
+                          mib(MemStats::dense_arena_bytes.load()), static_cast<unsigned long long>(count),
+                          mib(MemStats::replaced_arena_bytes.load()),
+                          static_cast<unsigned long long>(MemStats::replaced_arenas.load()),
+                          mib(MemStats::freed_replaced_arena_bytes.load()),
+                          static_cast<unsigned long long>(MemStats::freed_replaced_arenas.load()));
+        } else {
+            std::snprintf(dense, sizeof dense,
+                          "; dense arenas %.0f MiB in %llu, of it %.0f in %llu replaced and kept",
+                          mib(MemStats::dense_arena_bytes.load()), static_cast<unsigned long long>(count),
+                          mib(MemStats::replaced_arena_bytes.load()),
+                          static_cast<unsigned long long>(MemStats::replaced_arenas.load()));
+        }
     }
     const int n = std::snprintf(
         out, size,
@@ -3322,7 +3612,7 @@ struct B4sGpuMem {
     u64 driver_budget_bytes; ///< the driver's budget it derives its marks from (0: none)
     u64 staging_bytes;       ///< upload staging (the HostUncached rings and large buffers)
     u64 stream_bytes;        ///< the stream ring
-    u64 dense_arena_bytes;   ///< dense arenas (no sparse buffers), the replaced ones included
+    u64 dense_arena_bytes;   ///< dense arenas (no sparse buffers), the replaced ones included (until freed)
     u64 residency_bytes;     ///< residency chunks (sparse arenas)
     u64 images_evicted;      ///< images the collector freed, since the start
     u64 images_registered;   ///< images made, since the start

@@ -276,6 +276,11 @@ void UniqueImage::Release() {
         TexMem::NoteFreed(full_bytes, size_bytes); // B4S B4S_TEX_MEM
         full_bytes = 0;
     }
+    if (transcoded) {
+        TexMem::NoteTranscodeFreed(bc_bytes, size_bytes); // B4S, 2026-12-08: B4S_BC_TRANSCODE
+        bc_bytes = 0;
+        transcoded = false;
+    }
     if (reusable) {
         device.destroyImage(image);
         ImageMemoryReuse::Get().Park(allocator, allocation, size_bytes, memory_type);
@@ -461,7 +466,7 @@ bool UniqueImage::Create(const vk::ImageCreateInfo& image_ci, bool allow_failure
 
 Image::Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime_,
              Common::SlotVector<ImageView>& slot_image_views_, const ImageInfo& info_,
-             u32 mip_skip_)
+             u32 mip_skip_, vk::Format transcode_)
     : guest_begin{info_.guest_address}, guest_end{info_.guest_address + info_.guest_size},
       info{info_}, runtime{&runtime_}, slot_image_views{&slot_image_views_} {
     BbStats::SysTimer timer{BbStats::t_image_create, BbStats::k_image_create_us};
@@ -551,10 +556,37 @@ Image::Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime_,
         mip_skip_ = 0;
     }
     mip_skip = static_cast<u8>(mip_skip_);
+    // B4S, 2026-12-08 (B4S_BC_TRANSCODE, tex_mem.h): an EAC/ETC2 image in place of the BC one: only sampled and
+    // filled by copies in that format, so no mutable format, no block texel views, no storage. The BC image's
+    // flags, usage and format stay for the size the saving is counted against.
+    const vk::ImageCreateFlags bc_flags = flags;
+    const vk::ImageUsageFlags bc_usage = usage_flags;
+    if (transcode_ != vk::Format::eUndefined) {
+        constexpr vk::ImageUsageFlags transcode_usage = vk::ImageUsageFlagBits::eTransferSrc |
+                                                        vk::ImageUsageFlagBits::eTransferDst |
+                                                        vk::ImageUsageFlagBits::eSampled;
+        const vk::PhysicalDeviceImageFormatInfo2 transcode_info{
+            .format = transcode_,
+            .type = ConvertImageType(info.type),
+            .tiling = tiling,
+            .usage = transcode_usage,
+        };
+        const auto transcode_props = instance.GetPhysicalDevice().getImageFormatProperties2(transcode_info);
+        if (transcode_props.result == vk::Result::eSuccess &&
+            info.resources.layers <= transcode_props.value.imageFormatProperties.maxArrayLayers &&
+            info.size.width <= transcode_props.value.imageFormatProperties.maxExtent.width &&
+            info.size.height <= transcode_props.value.imageFormatProperties.maxExtent.height) {
+            transcode = transcode_;
+            flags = {};
+            usage_flags = transcode_usage;
+            format_features = FormatFeatureFlags(usage_flags);
+            supported_samples = vk::SampleCountFlagBits::e1;
+        }
+    }
     const vk::ImageCreateInfo image_ci = {
         .flags = flags,
         .imageType = ConvertImageType(info.type),
-        .format = supported_format,
+        .format = transcode != vk::Format::eUndefined ? transcode : supported_format,
         .extent{
             .width = std::max(info.size.width >> mip_skip, 1u),
             .height = std::max(info.size.height >> mip_skip, 1u),
@@ -593,13 +625,30 @@ Image::Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime_,
         backing->image.full_bytes = std::max(full_size, backing->image.size_bytes);
         TexMem::NoteMade(backing->image.full_bytes, backing->image.size_bytes);
     }
+    if (transcode != vk::Format::eUndefined) {
+        // B4S, 2026-12-08 (B4S_BC_TRANSCODE): the driver's size of the same image in its BC format (as made
+        // without the transcode), for the saving TexMem reports.
+        vk::DeviceSize bc_size = 0;
+        if (instance.IsFormatSupported(supported_format, vk::FormatFeatureFlagBits2::eSampledImage)) {
+            vk::ImageCreateInfo bc_ci = image_ci;
+            bc_ci.flags = bc_flags;
+            bc_ci.usage = bc_usage;
+            bc_ci.format = supported_format;
+            const vk::DeviceImageMemoryRequirements query{.pCreateInfo = &bc_ci};
+            bc_size = instance.GetDevice().getImageMemoryRequirements(query).memoryRequirements.size;
+        }
+        backing->image.bc_bytes = bc_size;
+        backing->image.transcoded = true;
+        TexMem::NoteTranscodeMade(bc_size, backing->image.size_bytes);
+    }
 
     Vulkan::SetObjectName(instance.GetDevice(), GetImage(),
-                          "Image {}x{}x{} {} {} {:#x}:{:#x} L:{} M:{} S:{} skip:{}", info.size.width,
+                          "Image {}x{}x{} {} {} {:#x}:{:#x} L:{} M:{} S:{} skip:{}{}{}", info.size.width,
                           info.size.height, info.size.depth, AmdGpu::NameOf(info.tile_mode),
                           vk::to_string(info.pixel_format), info.guest_address, info.guest_size,
                           info.resources.layers, info.resources.levels, info.num_samples,
-                          mip_skip);
+                          mip_skip, transcode != vk::Format::eUndefined ? " as " : "",
+                          transcode != vk::Format::eUndefined ? vk::to_string(transcode) : "");
 }
 
 Image::~Image() = default;
@@ -607,6 +656,7 @@ Image::~Image() = default;
 void Image::CreateFallback(const Vulkan::Instance& instance) {
     is_fallback = true;
     mip_skip = 0; // B4S B4S_TEX_MEM: the 1x1 has its one level
+    transcode = vk::Format::eUndefined; // B4S, 2026-12-08: B4S_BC_TRANSCODE: the 1x1 is RGBA8
 
     // Keep the guest range so cache lookups still see the image where the guest asked
     // for it, but make every Vulkan-facing field describe a valid 1x1 RGBA8 texture.
@@ -849,23 +899,41 @@ void Image::GetBarriers(Barriers& barriers, vk::ImageLayout dst_layout, vk::Acce
         // In case of partial transition, we need to change the specified subresources only.
         // Otherwise all subresources need to be set to the same state so we can use a full
         // resource transition for the next time.
-        const auto mips =
-            needs_partial_transition
-                ? std::ranges::views::iota(subres_range->base.level,
-                                           subres_range->base.level + subres_range->extent.levels)
-                : std::views::iota(0u, resources.levels);
-        const auto layers =
-            needs_partial_transition
-                ? std::ranges::views::iota(subres_range->base.layer,
-                                           subres_range->base.layer + subres_range->extent.layers)
-                : std::views::iota(0u, resources.layers);
+        // B4S, 2026-12-08: a range past the image is clamped to it, not left to the assert below. A POCO F4
+        // (Adreno 650, bundled Turnip, 720p) stopped on "barrier for mip 1" of a one-mip D32S8 image 30 minutes
+        // into play (tester log 20261208-095245), as on dev38 after 6.8 minutes.
+        u32 mip_begin = 0, mip_end = resources.levels, layer_begin = 0, layer_end = resources.layers;
+        if (needs_partial_transition) {
+            mip_begin = std::min(subres_range->base.level, resources.levels);
+            mip_end = std::min(subres_range->base.level + subres_range->extent.levels, resources.levels);
+            layer_begin = std::min(subres_range->base.layer, resources.layers);
+            layer_end = std::min(subres_range->base.layer + subres_range->extent.layers, resources.layers);
+            if (mip_end - mip_begin != subres_range->extent.levels ||
+                layer_end - layer_begin != subres_range->extent.layers) {
+                static std::atomic<u32> clamped{0};
+                if (clamped.fetch_add(1, std::memory_order_relaxed) < 8) {
+                    LOG_WARNING(Render_Vulkan,
+                                "Image {:#x} ({}, {} mips, {} layers): barrier for mips {}+{}, layers {}+{} "
+                                "clamped to the image",
+                                info.guest_address, vk::to_string(info.pixel_format), resources.levels,
+                                resources.layers, subres_range->base.level, subres_range->extent.levels,
+                                subres_range->base.layer, subres_range->extent.layers);
+                }
+            }
+        }
+        const auto mips = std::views::iota(mip_begin, mip_end);
+        const auto layers = std::views::iota(layer_begin, layer_end);
 
         for (u32 mip : mips) {
             for (u32 layer : layers) {
                 // NOTE: these loops may produce a lot of small barriers.
                 // If this becomes a problem, we can optimize it by merging adjacent barriers.
                 const auto subres_idx = mip * resources.layers + layer;
-                ASSERT(subres_idx < subresource_states.size());
+                // B4S, 2026-12-07: names the image (an SD 870 stopped here at 720p, ~6.7 minutes into a battle).
+                ASSERT_MSG(subres_idx < subresource_states.size(),
+                           "Image {:#x} ({}, {} mips, {} layers): barrier for mip {} layer {}",
+                           info.guest_address, vk::to_string(info.pixel_format), resources.levels,
+                           resources.layers, mip, layer);
                 auto& state = subresource_states[subres_idx];
 
                 constexpr auto write_flags = vk::AccessFlagBits2::eTransferWrite |

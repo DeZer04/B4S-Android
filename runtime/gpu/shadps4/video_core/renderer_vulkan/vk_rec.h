@@ -23,6 +23,7 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "bbport_pm4_fast.h"
 #include "common/types.h"
 
 namespace Vulkan::Rec {
@@ -38,16 +39,25 @@ inline bool Flag(const char* name, const char* what) {
 }
 } // namespace Detail
 
+// B4S, 2026-12-07: BatchNotify (every guest copy) and Dedup (every draw) answer from a plain byte once known
+// (BbPm4::Detail::KnownFlag): a function-local static's guard is a load-acquire on every call. The statics inside
+// still decide once, and print their line once.
 inline bool BatchNotify() {
-    static const bool on = Detail::Flag(
-        "BB_REC_NOTIFY", "guest copies announce their completion once per ordered chunk");
-    return on;
+    static constinit std::atomic<signed char> known{-1};
+    return BbPm4::Detail::KnownFlag(known, [] {
+        static const bool on = Detail::Flag(
+            "BB_REC_NOTIFY", "guest copies announce their completion once per ordered chunk");
+        return on;
+    });
 }
 
 inline bool Dedup() {
-    static const bool on = Detail::Flag(
-        "BB_REC_DEDUP", "unchanged vertex input is not recorded again in a command buffer");
-    return on;
+    static constinit std::atomic<signed char> known{-1};
+    return BbPm4::Detail::KnownFlag(known, [] {
+        static const bool on = Detail::Flag(
+            "BB_REC_DEDUP", "unchanged vertex input is not recorded again in a command buffer");
+        return on;
+    });
 }
 
 inline bool CopyFence() {

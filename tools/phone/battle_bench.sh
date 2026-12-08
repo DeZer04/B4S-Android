@@ -209,6 +209,14 @@ if [ "${SYSSTAT:-0}" = 1 ]; then
 fi
 sleep 15
 first=$($A shell "wc -l < $LOG" | tr -d '\r')
+# B4S, 2026-12-08 (docs/research/opt-plan-final-2026-12-08.md step 1): MASH=1, the combat variant: square through the
+# pad file every 0.4 s for the whole measurement, so the player fights (new effects, shader compiles, damage) instead
+# of standing at the battle start.
+MASH_PID=
+if [ "${MASH:-0}" = 1 ]; then
+  ( while :; do $A shell "echo square > $D/pad.txt; sleep 0.15; : > $D/pad.txt"; sleep 0.25; done ) > /dev/null 2>&1 &
+  MASH_PID=$!
+fi
 ( while :; do # big-core cap (MHz), board temperature, GPU clock (Hz) every 5 s
     echo "$($A shell cat /sys/devices/system/cpu/cpu4/cpufreq/scaling_max_freq | tr -d '\r') $(board_temp)"
     sleep 5
@@ -244,6 +252,7 @@ rest=$((MEASURE - 20 - (${PROFILE:-0} == 1 ? 20 : 0)))
 [ $rest -gt 0 ] && sleep $rest
 kill $SAMPLER 2>/dev/null
 [ -n "$SFLAT_PID" ] && kill $SFLAT_PID 2>/dev/null
+[ -n "$MASH_PID" ] && { kill $MASH_PID 2>/dev/null; $A shell ": > $D/pad.txt"; }
 focused && $A exec-out screencap -p > "$OUT/battle.png"
 $A pull $LOG "$OUT/game.log" > /dev/null
 if [ -n "$SYSSTAT_PID" ]; then
@@ -302,4 +311,7 @@ grep -E "^Pad input|^Runtime: pad:" "$OUT/game.log" | tail -n 4 | cut -c1-420
 # buckets and the display pass (GSR or blit) cost; SFLAT=1: the frames SurfaceFlinger showed, by refreshes.
 tail -n +"$first" "$OUT/game.log" | grep -E "^Pacing:|^GPU profile, display pass" | tail -n 3
 [ -s "$OUT/sflat.txt" ] && python -I "$B/tools/phone/sf_latency.py" "$OUT/sflat.txt" | tee "$OUT/sflat-summary.txt"
+# B4S, 2026-12-08: the run without the phone's background (reclaim, kills, starts; needs SYSSTAT=1), hitches per battle
+# minute, uneven frames and compiles (tools/phone/bench_clean.py).
+python -I "$B/tools/phone/bench_clean.py" "$OUT" --from-line "$first" | tee "$OUT/clean-summary.txt"
 echo "log: $OUT/game.log"

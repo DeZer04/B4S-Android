@@ -1,0 +1,949 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// B4S, 2026-12-08 (B4S_BC_TRANSCODE, docs/research/mali-bc-transcode-2026-12-08.md): BC1/BC2/BC3/BC7 blocks to ETC2
+// blocks, one thread per 4x4 block, buffer to buffer. TileManager::TranscodeImage runs it on the detiled blocks of
+// a sampled-only texture (TextureCache::RefreshImage); the ETC2 image is filled from its output with the BC image's
+// copy regions (same block size, same 4x4 footprint). Mali samples ETC2 in hardware; PanVK keeps BC textures
+// decompressed (BC1 9x, BC3 5x, BC7 4.5-5x of the blocks' size).
+//   SRC_BC1: BC1 (8 bytes) -> ETC2 RGB8A1 (8 bytes). Opaque blocks use the differential, planar, T and H modes
+//            (RGB8A1 has no individual mode); a block with BC1's transparent texels clears the opaque bit and uses
+//            the differential mode with the punch-through tables, or T/H, index 2 being transparent black.
+//   SRC_BC2, SRC_BC3, SRC_BC7 (16 bytes) -> ETC2 RGBA8 (16 bytes): EAC alpha (8 bytes), then ETC2 RGB (8 bytes).
+// The source block is decoded (BC1 colours interpolated in float, BC7 exactly), then encoded:
+//   - planar: a least-squares plane per channel, quantized to RGB676;
+//   - individual (RGB444 x 2, RGBA8 only) and differential (RGB555 + a 3-bit delta) for both flips: each half's
+//     mean as its base, each of the 8 intensity tables, each texel's nearest modifier; the best one is refined once
+//     (each base moved to its texels' mean less their modifiers);
+//   - T and H, only for blocks the modes above leave poor: the texels split in two by their farthest pair.
+// The alpha (RGBA8): EAC's 16 tables, the multiplier that spans the block's range, the centred base.
+// Block layouts: Khronos Data Format Specification 1.3, ETC2/EAC; Mesa's texcompress_etc.c decodes the same way.
+// tools/bench/bc_transcode_vk_test.cpp runs this shader on lavapipe and checks its output with lavapipe's decoder
+// and tools/bench/etc2_check.py (an independent ETC2/EAC decoder). CHECK_OUTPUT (the test only): binding 3 gets
+// the RGBA8 value the encoder meant for each texel; with CHECK_SOURCE it gets the decoded source block instead.
+
+#version 450
+
+layout(local_size_x = 64) in;
+
+layout(std430, binding = 0) readonly buffer Src {
+    uint src_words[];
+};
+layout(std430, binding = 1) writeonly buffer Dst {
+    uint dst_words[];
+};
+layout(std140, binding = 2) uniform Params {
+    uint num_blocks; ///< 4x4 blocks to convert
+    uint src_offset; ///< in 4-byte words
+    uint dst_offset; ///< in 4-byte words
+    uint variant;    ///< unused
+} params;
+
+#ifdef CHECK_OUTPUT
+layout(std430, binding = 3) writeonly buffer Check {
+    uint check_rgba[]; ///< per block 16 RGBA8 values, texel 4y + x
+};
+#endif
+
+#if defined(SRC_BC1)
+#define BLOCK_WORDS 2u
+#define PUNCH_THROUGH true
+#else
+#define BLOCK_WORDS 4u
+#define PUNCH_THROUGH false
+#endif
+
+// Blocks whose summed squared RGB error (16 texels) is above this after planar and the ETC1 modes also try T and H.
+#ifndef TRY_TH_ERROR
+#define TRY_TH_ERROR (16.0 * 6.0)
+#endif
+const float kTryThError = TRY_TH_ERROR;
+
+// The decoded source block, texel 4y + x: RGB in 0..255, alpha in 0..255.
+vec3 g_rgb[16];
+float g_alpha[16];
+uint g_transparent; ///< BC1: texels decoded as transparent black (index 3 of a 3-colour block)
+
+uint ByteSwap(uint v) {
+    return (v >> 24) | ((v >> 8) & 0xff00u) | ((v << 8) & 0xff0000u) | (v << 24);
+}
+
+bool IsTransparent(uint i) {
+    return ((g_transparent >> i) & 1u) != 0u;
+}
+
+// ---- Source decoders ----
+
+vec3 Rgb565(uint c) {
+    const uint r = (c >> 11) & 31u, g = (c >> 5) & 63u, b = c & 31u;
+    return vec3(float((r << 3) | (r >> 2)), float((g << 2) | (g >> 4)), float((b << 3) | (b >> 2)));
+}
+
+// A BC1 colour block (BC2/BC3 always use the 4-colour mode): sets g_rgb; returns the transparent texels.
+uint DecodeBc1Color(uint w0, uint w1, bool force_four) {
+    const uint c0 = w0 & 0xffffu, c1 = w0 >> 16;
+    const vec3 p0 = Rgb565(c0), p1 = Rgb565(c1);
+    const bool four = force_four || c0 > c1;
+    vec3 palette[4];
+    palette[0] = p0;
+    palette[1] = p1;
+    palette[2] = four ? (2.0 * p0 + p1) / 3.0 : (p0 + p1) * 0.5;
+    palette[3] = four ? (p0 + 2.0 * p1) / 3.0 : vec3(0.0);
+    uint transparent = 0u;
+    for (uint i = 0u; i < 16u; ++i) {
+        const uint index = (w1 >> (2u * i)) & 3u;
+        g_rgb[i] = palette[index];
+        if (!four && index == 3u) {
+            transparent |= 1u << i;
+        }
+    }
+    return transparent;
+}
+
+// A BC3 alpha block (BC4's layout, 8-bit): sets g_alpha.
+void DecodeBc3Alpha(uint w0, uint w1) {
+    const float a0 = float(w0 & 0xffu), a1 = float((w0 >> 8) & 0xffu);
+    float palette[8];
+    palette[0] = a0;
+    palette[1] = a1;
+    if (a0 > a1) {
+        for (int i = 2; i < 8; ++i) {
+            palette[i] = (float(8 - i) * a0 + float(i - 1) * a1) / 7.0;
+        }
+    } else {
+        for (int i = 2; i < 6; ++i) {
+            palette[i] = (float(6 - i) * a0 + float(i - 1) * a1) / 5.0;
+        }
+        palette[6] = 0.0;
+        palette[7] = 255.0;
+    }
+    for (uint i = 0u; i < 16u; ++i) {
+        const uint bit = 16u + 3u * i;
+        uint index;
+        if (bit + 3u <= 32u) {
+            index = (w0 >> bit) & 7u;
+        } else if (bit >= 32u) {
+            index = (w1 >> (bit - 32u)) & 7u;
+        } else {
+            index = ((w0 >> bit) | (w1 << (32u - bit))) & 7u;
+        }
+        g_alpha[i] = palette[index];
+    }
+}
+
+// A BC2 alpha block: 4 bits per texel, texel i at bit 4i.
+void DecodeBc2Alpha(uint w0, uint w1) {
+    for (uint i = 0u; i < 16u; ++i) {
+        const uint nibble = ((i < 8u ? w0 : w1) >> (4u * (i & 7u))) & 15u;
+        g_alpha[i] = float(nibble * 17u);
+    }
+}
+
+#if defined(SRC_BC7)
+// BC7 (BPTC UNORM), as the D3D11/Khronos specification decodes it. Per mode: subsets, partition bits, rotation
+// bits, index selection bit, colour bits, alpha bits, endpoint p-bits, shared p-bits, index bits, second index bits.
+const uint kBc7Modes[8][10] = uint[8][10](
+    uint[10](3u, 4u, 0u, 0u, 4u, 0u, 1u, 0u, 3u, 0u), uint[10](2u, 6u, 0u, 0u, 6u, 0u, 0u, 1u, 3u, 0u),
+    uint[10](3u, 6u, 0u, 0u, 5u, 0u, 0u, 0u, 2u, 0u), uint[10](2u, 6u, 0u, 0u, 7u, 0u, 1u, 0u, 2u, 0u),
+    uint[10](1u, 0u, 2u, 1u, 5u, 6u, 0u, 0u, 2u, 3u), uint[10](1u, 0u, 2u, 0u, 7u, 8u, 0u, 0u, 2u, 2u),
+    uint[10](1u, 0u, 0u, 0u, 7u, 7u, 1u, 0u, 4u, 0u), uint[10](2u, 6u, 0u, 0u, 5u, 5u, 1u, 0u, 2u, 0u));
+
+// Subset of each texel (2 bits, texel i at bit 2i), two and three subsets.
+const uint kPartitions2[64] = uint[64](
+    0x50505050u, 0x40404040u, 0x54545454u, 0x54505040u, 0x50404000u, 0x55545450u, 0x55545040u, 0x54504000u,
+    0x50400000u, 0x55555450u, 0x55544000u, 0x54400000u, 0x55555440u, 0x55550000u, 0x55555500u, 0x55000000u,
+    0x55150100u, 0x00004054u, 0x15010000u, 0x00405054u, 0x00004050u, 0x15050100u, 0x05010000u, 0x40505054u,
+    0x00404050u, 0x05010100u, 0x14141414u, 0x05141450u, 0x01155440u, 0x00555500u, 0x15014054u, 0x05414150u,
+    0x44444444u, 0x55005500u, 0x11441144u, 0x05055050u, 0x05500550u, 0x11114444u, 0x41144114u, 0x44111144u,
+    0x15055054u, 0x01055040u, 0x05041050u, 0x05455150u, 0x14414114u, 0x50050550u, 0x41411414u, 0x00141400u,
+    0x00041504u, 0x00105410u, 0x10541000u, 0x04150400u, 0x50410514u, 0x41051450u, 0x05415014u, 0x14054150u,
+    0x41050514u, 0x41505014u, 0x40011554u, 0x54150140u, 0x50505500u, 0x00555050u, 0x15151010u, 0x54540404u);
+const uint kPartitions3[64] = uint[64](
+    0xaa685050u, 0x6a5a5040u, 0x5a5a4200u, 0x5450a0a8u, 0xa5a50000u, 0xa0a05050u, 0x5555a0a0u, 0x5a5a5050u,
+    0xaa550000u, 0xaa555500u, 0xaaaa5500u, 0x90909090u, 0x94949494u, 0xa4a4a4a4u, 0xa9a59450u, 0x2a0a4250u,
+    0xa5945040u, 0x0a425054u, 0xa5a5a500u, 0x55a0a0a0u, 0xa8a85454u, 0x6a6a4040u, 0xa4a45000u, 0x1a1a0500u,
+    0x0050a4a4u, 0xaaa59090u, 0x14696914u, 0x69691400u, 0xa08585a0u, 0xaa821414u, 0x50a4a450u, 0x6a5a0200u,
+    0xa9a58000u, 0x5090a0a8u, 0xa8a09050u, 0x24242424u, 0x00aa5500u, 0x24924924u, 0x24499224u, 0x50a50a50u,
+    0x500aa550u, 0xaaaa4444u, 0x66660000u, 0xa5a0a5a0u, 0x50a050a0u, 0x69286928u, 0x44aaaa44u, 0x66666600u,
+    0xaa444444u, 0x54a854a8u, 0x95809580u, 0x96969600u, 0xa85454a8u, 0x80959580u, 0xaa141414u, 0x96960000u,
+    0xaaaa1414u, 0xa05050a0u, 0xa0a5a5a0u, 0x96000000u, 0x40804080u, 0xa9a8a9a8u, 0xaaaaaa44u, 0x2a4a5254u);
+// Anchor texels: the second subset of two, the second and third subsets of three (the first subset's is texel 0).
+const uint kAnchor2[64] = uint[64](
+    15u, 15u, 15u, 15u, 15u, 15u, 15u, 15u, 15u, 15u, 15u, 15u, 15u, 15u, 15u, 15u,
+    15u, 2u, 8u, 2u, 2u, 8u, 8u, 15u, 2u, 8u, 2u, 2u, 8u, 8u, 2u, 2u,
+    15u, 15u, 6u, 8u, 2u, 8u, 15u, 15u, 2u, 8u, 2u, 2u, 2u, 15u, 15u, 6u,
+    6u, 2u, 6u, 8u, 15u, 15u, 2u, 2u, 15u, 15u, 15u, 15u, 15u, 2u, 2u, 15u);
+const uint kAnchor3a[64] = uint[64](
+    3u, 3u, 15u, 15u, 8u, 3u, 15u, 15u, 8u, 8u, 6u, 6u, 6u, 5u, 3u, 3u,
+    3u, 3u, 8u, 15u, 3u, 3u, 6u, 10u, 5u, 8u, 8u, 6u, 8u, 5u, 15u, 15u,
+    8u, 15u, 3u, 5u, 6u, 10u, 8u, 15u, 15u, 3u, 15u, 5u, 15u, 15u, 15u, 15u,
+    3u, 15u, 5u, 5u, 5u, 8u, 5u, 10u, 5u, 10u, 8u, 13u, 15u, 12u, 3u, 3u);
+const uint kAnchor3b[64] = uint[64](
+    15u, 8u, 8u, 3u, 15u, 15u, 3u, 8u, 15u, 15u, 15u, 15u, 15u, 15u, 15u, 8u,
+    15u, 8u, 15u, 3u, 15u, 8u, 15u, 8u, 3u, 15u, 6u, 10u, 15u, 15u, 10u, 8u,
+    15u, 3u, 15u, 10u, 10u, 8u, 9u, 10u, 6u, 15u, 8u, 15u, 3u, 6u, 6u, 8u,
+    15u, 3u, 15u, 15u, 15u, 15u, 15u, 15u, 15u, 15u, 15u, 15u, 3u, 15u, 15u, 8u);
+const uint kWeights2[4] = uint[4](0u, 21u, 43u, 64u);
+const uint kWeights3[8] = uint[8](0u, 9u, 18u, 27u, 37u, 46u, 55u, 64u);
+const uint kWeights4[16] = uint[16](0u, 4u, 9u, 13u, 17u, 21u, 26u, 30u, 34u, 38u, 43u, 47u, 51u, 55u, 60u, 64u);
+
+uint g_bc7[4];
+
+// `count` (1..8) bits of the 128-bit block from bit `offset` (little-endian).
+uint Bc7Bits(uint offset, uint count) {
+    const uint word = offset >> 5, bit = offset & 31u;
+    uint v = g_bc7[word] >> bit;
+    if (bit + count > 32u && word < 3u) {
+        v |= g_bc7[word + 1u] << (32u - bit);
+    }
+    return v & ((1u << count) - 1u);
+}
+
+uint Bc7Interpolate(uint e0, uint e1, uint index, uint bits) {
+    const uint w = bits == 2u ? kWeights2[index] : bits == 3u ? kWeights3[index] : kWeights4[index];
+    return ((64u - w) * e0 + w * e1 + 32u) >> 6;
+}
+
+uint Bc7Expand(uint v, uint bits) {
+    return (v << (8u - bits)) | (v >> (2u * bits - 8u));
+}
+
+void DecodeBc7(uint w0, uint w1, uint w2, uint w3) {
+    g_bc7[0] = w0;
+    g_bc7[1] = w1;
+    g_bc7[2] = w2;
+    g_bc7[3] = w3;
+    if ((w0 & 0xffu) == 0u) {
+        // Reserved mode: transparent black.
+        for (uint i = 0u; i < 16u; ++i) {
+            g_rgb[i] = vec3(0.0);
+            g_alpha[i] = 0.0;
+        }
+        return;
+    }
+    const uint mode = uint(findLSB(w0 & 0xffu));
+    const uint subsets = kBc7Modes[mode][0], partition_bits = kBc7Modes[mode][1];
+    const uint rotation_bits = kBc7Modes[mode][2], selection_bits = kBc7Modes[mode][3];
+    const uint color_bits = kBc7Modes[mode][4], alpha_bits = kBc7Modes[mode][5];
+    const uint endpoint_pbits = kBc7Modes[mode][6], shared_pbits = kBc7Modes[mode][7];
+    const uint index_bits = kBc7Modes[mode][8], index2_bits = kBc7Modes[mode][9];
+
+    uint offset = mode + 1u;
+    const uint part = Bc7Bits(offset, max(partition_bits, 1u)) & ((1u << partition_bits) - 1u);
+    offset += partition_bits;
+    const uint rotation = rotation_bits != 0u ? Bc7Bits(offset, 2u) : 0u;
+    offset += rotation_bits;
+    const uint selection = selection_bits != 0u ? Bc7Bits(offset, 1u) : 0u;
+    offset += selection_bits;
+
+    uvec4 ep[6];
+    const uint num_ep = subsets * 2u;
+    for (uint c = 0u; c < 3u; ++c) {
+        for (uint e = 0u; e < num_ep; ++e) {
+            ep[e][c] = Bc7Bits(offset, color_bits);
+            offset += color_bits;
+        }
+    }
+    for (uint e = 0u; e < num_ep; ++e) {
+        ep[e].a = 255u;
+        if (alpha_bits != 0u) {
+            ep[e].a = Bc7Bits(offset, alpha_bits);
+            offset += alpha_bits;
+        }
+    }
+    if (endpoint_pbits != 0u) {
+        for (uint e = 0u; e < num_ep; ++e) {
+            const uint p = Bc7Bits(offset, 1u);
+            offset += 1u;
+            ep[e].rgb = (ep[e].rgb << 1) | p;
+            if (alpha_bits != 0u) {
+                ep[e].a = (ep[e].a << 1) | p;
+            }
+        }
+    } else if (shared_pbits != 0u) {
+        for (uint s = 0u; s < subsets; ++s) {
+            const uint p = Bc7Bits(offset, 1u);
+            offset += 1u;
+            for (uint e = s * 2u; e < s * 2u + 2u; ++e) {
+                ep[e].rgb = (ep[e].rgb << 1) | p;
+                if (alpha_bits != 0u) {
+                    ep[e].a = (ep[e].a << 1) | p;
+                }
+            }
+        }
+    }
+    const uint pbit = endpoint_pbits + shared_pbits;
+    for (uint e = 0u; e < num_ep; ++e) {
+        for (uint c = 0u; c < 3u; ++c) {
+            ep[e][c] = Bc7Expand(ep[e][c], color_bits + pbit);
+        }
+        if (alpha_bits != 0u) {
+            ep[e].a = Bc7Expand(ep[e].a, alpha_bits + pbit);
+        }
+    }
+
+    const uint partition_word = subsets == 2u ? kPartitions2[part] : subsets == 3u ? kPartitions3[part] : 0u;
+    const uint anchor_a = subsets == 2u ? kAnchor2[part] : subsets == 3u ? kAnchor3a[part] : 0u;
+    const uint anchor_b = subsets == 3u ? kAnchor3b[part] : 0u;
+    uint index_offset = offset;
+    uint index2_offset = offset + 16u * index_bits - subsets;
+    for (uint i = 0u; i < 16u; ++i) {
+        const bool anchor = i == 0u || (subsets >= 2u && i == anchor_a) || (subsets == 3u && i == anchor_b);
+        const uint bits = index_bits - (anchor ? 1u : 0u);
+        const uint index = Bc7Bits(index_offset, bits);
+        index_offset += bits;
+        uint index2 = 0u;
+        if (index2_bits != 0u) {
+            const uint bits2 = index2_bits - (i == 0u ? 1u : 0u);
+            index2 = Bc7Bits(index2_offset, bits2);
+            index2_offset += bits2;
+        }
+        const uint s = (partition_word >> (2u * i)) & 3u;
+        uint color_index = index, color_index_bits = index_bits;
+        uint alpha_index = index, alpha_index_bits = index_bits;
+        if (index2_bits != 0u) {
+            if (selection == 0u) {
+                alpha_index = index2;
+                alpha_index_bits = index2_bits;
+            } else {
+                color_index = index2;
+                color_index_bits = index2_bits;
+            }
+        }
+        uvec4 texel;
+        for (uint c = 0u; c < 3u; ++c) {
+            texel[c] = Bc7Interpolate(ep[2u * s][c], ep[2u * s + 1u][c], color_index, color_index_bits);
+        }
+        texel.a = Bc7Interpolate(ep[2u * s].a, ep[2u * s + 1u].a, alpha_index, alpha_index_bits);
+        if (rotation == 1u) {
+            texel = texel.agbr;
+        } else if (rotation == 2u) {
+            texel = texel.rabg;
+        } else if (rotation == 3u) {
+            texel = texel.rgab;
+        }
+        g_rgb[i] = vec3(texel.rgb);
+        g_alpha[i] = float(texel.a);
+    }
+}
+#endif
+
+// ---- ETC2 RGB encoder ----
+
+// ETC1/ETC2 intensity tables (a, b): modifiers +a, +b, -a, -b for indices 0..3 (msb, lsb); with the punch-through
+// alpha and the opaque bit clear: 0, +b, transparent, -b.
+const int kEtcTables[8][2] = int[8][2](int[2](2, 8), int[2](5, 17), int[2](9, 29), int[2](13, 42),
+                                      int[2](18, 60), int[2](24, 80), int[2](33, 106), int[2](47, 183));
+const int kDistances[8] = int[8](3, 6, 11, 16, 23, 32, 41, 64);
+const int kDeltaLookup[8] = int[8](0, 1, 2, 3, -4, -3, -2, -1);
+
+// A candidate block: mode 0 individual, 1 differential, 2 T, 3 H, 4 planar.
+struct Etc2Code {
+    uint mode;
+    uint flip;
+    ivec3 c0; ///< individual/differential: the first base (4/5 bits); T/H: colour 1 (4 bits); planar: O (6/7/6)
+    ivec3 c1; ///< the second base (individual: 4 bits, differential: 5 bits); T/H: colour 2; planar: H
+    ivec3 c2; ///< planar: V
+    uint t0;  ///< the first half's table; T/H: the distance index
+    uint t1;  ///< the second half's table
+    uint idx; ///< 2 bits per texel, texel 4y + x at bit 2(4y + x)
+    float err;
+};
+
+Etc2Code NoCode() {
+    return Etc2Code(0u, 0u, ivec3(0), ivec3(0), ivec3(0), 0u, 0u, 0u, 1e30);
+}
+
+int Modifier(uint table, uint index, bool non_opaque) {
+    const int a = kEtcTables[table][0], b = kEtcTables[table][1];
+    if (non_opaque) {
+        return index == 1u ? b : index == 3u ? -b : 0;
+    }
+    return index == 0u ? a : index == 1u ? b : index == 2u ? -a : -b;
+}
+
+// Texel k (0..7) of half h: flip 0 = columns 0-1 / 2-3, flip 1 = rows 0-1 / 2-3.
+uint HalfTexel(uint flip, uint h, uint k) {
+    return flip == 0u ? 4u * (k >> 1) + 2u * h + (k & 1u) : 4u * (2u * h + (k >> 2)) + (k & 3u);
+}
+
+ivec3 Expand4(ivec3 q) {
+    return q * 17;
+}
+
+ivec3 Expand5(ivec3 q) {
+    return (q << 3) | (q >> 2);
+}
+
+ivec3 ExpandPlanar(ivec3 q) {
+    return ivec3((q.x << 2) | (q.x >> 4), (q.y << 1) | (q.y >> 6), (q.z << 2) | (q.z >> 4));
+}
+
+ivec3 Quantize(vec3 c, float levels) {
+    return ivec3(clamp(round(c * (levels / 255.0)), vec3(0.0), vec3(levels)));
+}
+
+// The mean of half h's texels (the opaque ones with the punch-through alpha); `count` gets how many.
+vec3 HalfMean(uint flip, uint h, bool non_opaque, out float count) {
+    vec3 sum = vec3(0.0);
+    count = 0.0;
+    for (uint k = 0u; k < 8u; ++k) {
+        const uint i = HalfTexel(flip, h, k);
+        if (!(non_opaque && IsTransparent(i))) {
+            sum += g_rgb[i];
+            count += 1.0;
+        }
+    }
+    return count > 0.0 ? sum / count : vec3(0.0);
+}
+
+// The best intensity table for half h around `base` (expanded): the summed error, the table and the half's
+// indices (each texel takes the modifier nearest its mean difference from the base, clamped as decoded).
+// Per texel, d = texel - base and delta = mean(d): unclamped, a modifier m costs 3 (m - delta)^2 + rest with
+// rest = |d - delta|^2, worked out once for all tables; only a modifier that takes a channel past 0 or 255 is
+// costed channel by channel.
+float BestTable(uint flip, uint h, ivec3 base, bool non_opaque, out uint best_table, out uint best_idx) {
+    float delta[8], rest[8];
+    uint texel[8];
+    for (uint k = 0u; k < 8u; ++k) {
+        const uint i = HalfTexel(flip, h, k);
+        const vec3 d = g_rgb[i] - vec3(base);
+        const float mean = (d.x + d.y + d.z) * (1.0 / 3.0);
+        const vec3 r = d - vec3(mean);
+        texel[k] = i;
+        delta[k] = mean;
+        rest[k] = dot(r, r);
+    }
+    const int base_lo = min(base.x, min(base.y, base.z)), base_hi = max(base.x, max(base.y, base.z));
+    float best = 1e30;
+    best_table = 0u;
+    best_idx = 0u;
+    for (uint t = 0u; t < 8u; ++t) {
+        const int a = kEtcTables[t][0], b = kEtcTables[t][1];
+        const float split = 0.5 * float(a + b);
+        float err = 0.0;
+        uint idx_bits = 0u;
+        for (uint k = 0u; k < 8u; ++k) {
+            const uint i = texel[k];
+            uint index;
+            if (non_opaque && IsTransparent(i)) {
+                idx_bits |= 2u << (2u * i);
+                continue;
+            }
+            if (non_opaque) {
+                index = abs(delta[k]) < 0.5 * float(b) ? 0u : (delta[k] > 0.0 ? 1u : 3u);
+            } else if (delta[k] >= 0.0) {
+                index = delta[k] < split ? 0u : 1u;
+            } else {
+                index = -delta[k] < split ? 2u : 3u;
+            }
+            const int m = Modifier(t, index, non_opaque);
+            if (base_lo + m >= 0 && base_hi + m <= 255) {
+                err += rest[k] + 3.0 * (float(m) - delta[k]) * (float(m) - delta[k]);
+            } else {
+                const vec3 e = vec3(clamp(base + ivec3(m), ivec3(0), ivec3(255))) - g_rgb[i];
+                err += dot(e, e);
+            }
+            idx_bits |= index << (2u * i);
+        }
+        if (err < best) {
+            best = err;
+            best_table = t;
+            best_idx = idx_bits;
+        }
+    }
+    return best;
+}
+
+// Individual (diff false) or differential bases for the two halves' wanted colours; a differential delta that
+// does not fit 3 bits is split between the two bases.
+void EtcBases(bool diff, vec3 want0, vec3 want1, out ivec3 q0, out ivec3 q1, out ivec3 e0, out ivec3 e1) {
+    if (diff) {
+        q0 = Quantize(want0, 31.0);
+        q1 = Quantize(want1, 31.0);
+        const ivec3 delta = q1 - q0;
+        const ivec3 excess = delta - clamp(delta, ivec3(-4), ivec3(3));
+        q0 = clamp(q0 + excess / 2, ivec3(0), ivec3(31));
+        q1 = q0 + clamp(q1 - q0, ivec3(-4), ivec3(3));
+        e0 = Expand5(q0);
+        e1 = Expand5(q1);
+    } else {
+        q0 = Quantize(want0, 15.0);
+        q1 = Quantize(want1, 15.0);
+        e0 = Expand4(q0);
+        e1 = Expand4(q1);
+    }
+}
+
+void TryEtc1(uint flip, bool diff, bool non_opaque, vec3 want0, vec3 want1, inout Etc2Code best) {
+    ivec3 q0, q1, e0, e1;
+    EtcBases(diff, want0, want1, q0, q1, e0, e1);
+    uint t0, t1, i0, i1;
+    const float err = BestTable(flip, 0u, e0, non_opaque, t0, i0) + BestTable(flip, 1u, e1, non_opaque, t1, i1);
+    if (err < best.err) {
+        best = Etc2Code(diff ? 1u : 0u, flip, q0, q1, ivec3(0), t0, t1, i0 | i1, err);
+    }
+}
+
+// Moves each half's base to the mean of its texels less their modifiers, and searches the tables again.
+void RefineEtc1(bool non_opaque, inout Etc2Code code) {
+    if (code.err >= 1e29) {
+        return;
+    }
+    vec3 want[2];
+    for (uint h = 0u; h < 2u; ++h) {
+        vec3 sum = vec3(0.0);
+        float count = 0.0;
+        const uint table = h == 0u ? code.t0 : code.t1;
+        for (uint k = 0u; k < 8u; ++k) {
+            const uint i = HalfTexel(code.flip, h, k);
+            if (non_opaque && IsTransparent(i)) {
+                continue;
+            }
+            sum += g_rgb[i] - vec3(float(Modifier(table, (code.idx >> (2u * i)) & 3u, non_opaque)));
+            count += 1.0;
+        }
+        want[h] = count > 0.0 ? sum / count : vec3(0.0);
+    }
+    TryEtc1(code.flip, code.mode == 1u, non_opaque, want[0], want[1], code);
+}
+
+void TryPlanar(inout Etc2Code best) {
+    vec3 s = vec3(0.0), sx = vec3(0.0), sy = vec3(0.0);
+    for (uint i = 0u; i < 16u; ++i) {
+        s += g_rgb[i];
+        sx += float(i & 3u) * g_rgb[i];
+        sy += float(i >> 2) * g_rgb[i];
+    }
+    // c(x, y) = o + gx x + gy y fitted to the 16 texels (x, y in 0..3: sum((x - 1.5)^2) = 20).
+    const vec3 gx = (sx - 1.5 * s) / 20.0;
+    const vec3 gy = (sy - 1.5 * s) / 20.0;
+    const vec3 o = s / 16.0 - 1.5 * (gx + gy);
+    const vec3 levels = vec3(63.0, 127.0, 63.0);
+#ifdef PLANAR_SEARCH
+    // Each channel on its own: O, H and V rounded down or up, the best of the 8.
+    ivec3 qo, qh, qv;
+    float err = 0.0;
+    for (int c = 0; c < 3; ++c) {
+        const float lv = levels[c];
+        const float fo = floor(o[c] * lv / 255.0), fh = floor((o[c] + 4.0 * gx[c]) * lv / 255.0),
+                    fv = floor((o[c] + 4.0 * gy[c]) * lv / 255.0);
+        float best_c = 1e30;
+        for (int k = 0; k < 8; ++k) {
+            const int a = int(clamp(fo + float(k & 1), 0.0, lv));
+            const int h = int(clamp(fh + float((k >> 1) & 1), 0.0, lv));
+            const int v = int(clamp(fv + float(k >> 2), 0.0, lv));
+            const int ea = c == 1 ? (a << 1) | (a >> 6) : (a << 2) | (a >> 4);
+            const int eh = c == 1 ? (h << 1) | (h >> 6) : (h << 2) | (h >> 4);
+            const int ev = c == 1 ? (v << 1) | (v >> 6) : (v << 2) | (v >> 4);
+            float e = 0.0;
+            for (uint i = 0u; i < 16u; ++i) {
+                const int x = int(i & 3u), y = int(i >> 2);
+                const float d = float(clamp((x * (eh - ea) + y * (ev - ea) + 4 * ea + 2) >> 2, 0, 255)) - g_rgb[i][c];
+                e += d * d;
+            }
+            if (e < best_c) {
+                best_c = e;
+                qo[c] = a;
+                qh[c] = h;
+                qv[c] = v;
+            }
+        }
+        err += best_c;
+    }
+#else
+    const ivec3 qo = ivec3(clamp(round(o * levels / 255.0), vec3(0.0), levels));
+    const ivec3 qh = ivec3(clamp(round((o + 4.0 * gx) * levels / 255.0), vec3(0.0), levels));
+    const ivec3 qv = ivec3(clamp(round((o + 4.0 * gy) * levels / 255.0), vec3(0.0), levels));
+    const ivec3 eo = ExpandPlanar(qo), eh = ExpandPlanar(qh), ev = ExpandPlanar(qv);
+    float err = 0.0;
+    for (uint i = 0u; i < 16u; ++i) {
+        const int x = int(i & 3u), y = int(i >> 2);
+        const ivec3 v = clamp((x * (eh - eo) + y * (ev - eo) + 4 * eo + 2) >> 2, ivec3(0), ivec3(255));
+        const vec3 e = vec3(v) - g_rgb[i];
+        err += dot(e, e);
+    }
+#endif
+    if (err < best.err) {
+        best = Etc2Code(4u, 0u, qo, qh, qv, 0u, 0u, 0u, err);
+    }
+}
+
+// Each texel's nearest of four paint colours (index 2 is transparent with the punch-through alpha): the summed
+// error, stopping early above `limit`.
+float EvalPaints(ivec3 p0, ivec3 p1, ivec3 p2, ivec3 p3, bool non_opaque, float limit, out uint idx_bits) {
+    const vec3 paint[4] = vec3[4](vec3(p0), vec3(p1), vec3(p2), vec3(p3));
+    float err = 0.0;
+    idx_bits = 0u;
+    for (uint i = 0u; i < 16u; ++i) {
+        if (non_opaque && IsTransparent(i)) {
+            idx_bits |= 2u << (2u * i);
+            continue;
+        }
+        float best = 1e30;
+        uint best_k = 0u;
+        for (uint k = 0u; k < 4u; ++k) {
+            if (non_opaque && k == 2u) {
+                continue;
+            }
+            const vec3 d = paint[k] - g_rgb[i];
+            const float e = dot(d, d);
+            if (e < best) {
+                best = e;
+                best_k = k;
+            }
+        }
+        err += best;
+        idx_bits |= best_k << (2u * i);
+        if (err >= limit) {
+            break;
+        }
+    }
+    return err;
+}
+
+int ColorValue(ivec3 q4) {
+    const ivec3 e = Expand4(q4);
+    return (e.x << 16) + (e.y << 8) + e.z;
+}
+
+void TryTH(bool non_opaque, inout Etc2Code best) {
+    // Split the texels in two: the one farthest from the mean, then the one farthest from it.
+    vec3 mean = vec3(0.0);
+    float count = 0.0;
+    for (uint i = 0u; i < 16u; ++i) {
+        if (!(non_opaque && IsTransparent(i))) {
+            mean += g_rgb[i];
+            count += 1.0;
+        }
+    }
+    if (count < 2.0) {
+        return;
+    }
+    mean /= count;
+    uint p = 0u, q = 0u;
+    float farthest = -1.0;
+    for (uint i = 0u; i < 16u; ++i) {
+        const vec3 d = g_rgb[i] - mean;
+        if (!(non_opaque && IsTransparent(i)) && dot(d, d) > farthest) {
+            farthest = dot(d, d);
+            p = i;
+        }
+    }
+    farthest = -1.0;
+    for (uint i = 0u; i < 16u; ++i) {
+        const vec3 d = g_rgb[i] - g_rgb[p];
+        if (!(non_opaque && IsTransparent(i)) && dot(d, d) > farthest) {
+            farthest = dot(d, d);
+            q = i;
+        }
+    }
+    vec3 sum_a = vec3(0.0), sum_b = vec3(0.0);
+    float count_a = 0.0, count_b = 0.0;
+    for (uint i = 0u; i < 16u; ++i) {
+        if (non_opaque && IsTransparent(i)) {
+            continue;
+        }
+        const vec3 da = g_rgb[i] - g_rgb[p], db = g_rgb[i] - g_rgb[q];
+        if (dot(da, da) <= dot(db, db)) {
+            sum_a += g_rgb[i];
+            count_a += 1.0;
+        } else {
+            sum_b += g_rgb[i];
+            count_b += 1.0;
+        }
+    }
+    if (count_a == 0.0 || count_b == 0.0) {
+        return;
+    }
+    const ivec3 qa = Quantize(sum_a / count_a, 15.0), qb = Quantize(sum_b / count_b, 15.0);
+    const ivec3 ea = Expand4(qa), eb = Expand4(qb);
+    const int va = ColorValue(qa), vb = ColorValue(qb);
+    for (uint d = 0u; d < 8u; ++d) {
+        const ivec3 dist = ivec3(kDistances[d]);
+        uint idx_bits;
+        // T: one colour alone, the other with +-distance (both ways round).
+        for (uint way = 0u; way < 2u; ++way) {
+            const ivec3 single = way == 0u ? ea : eb, other = way == 0u ? eb : ea;
+            const float err = EvalPaints(single, clamp(other + dist, ivec3(0), ivec3(255)), other,
+                                         clamp(other - dist, ivec3(0), ivec3(255)), non_opaque, best.err,
+                                         idx_bits);
+            if (err < best.err) {
+                best = Etc2Code(2u, 0u, way == 0u ? qa : qb, way == 0u ? qb : qa, ivec3(0), d, 0u, idx_bits, err);
+            }
+        }
+        // H: both colours with +-distance. The distance's lowest bit is (colour 1 >= colour 2): the order follows.
+        const bool odd = (d & 1u) != 0u;
+        bool a_first = (va >= vb) == odd;
+        if (!a_first && (vb >= va) != odd) {
+            continue; // equal colours: only odd distances
+        }
+        const ivec3 e1 = a_first ? ea : eb, e2 = a_first ? eb : ea;
+        const float err = EvalPaints(clamp(e1 + dist, ivec3(0), ivec3(255)), clamp(e1 - dist, ivec3(0), ivec3(255)),
+                                     clamp(e2 + dist, ivec3(0), ivec3(255)), clamp(e2 - dist, ivec3(0), ivec3(255)),
+                                     non_opaque, best.err, idx_bits);
+        if (err < best.err) {
+            best = Etc2Code(3u, 0u, a_first ? qa : qb, a_first ? qb : qa, ivec3(0), d, 0u, idx_bits, err);
+        }
+    }
+}
+
+// The 64-bit ETC2 RGB block of `c` as two little-endian words (bytes in the block's big-endian order).
+// `bit1`: the differential bit (RGB8) or the opaque bit (RGB8A1).
+uvec2 PackEtc2(Etc2Code c, uint bit1) {
+    uint hi = 0u, lo = 0u;
+    if (c.mode == 4u) {
+        const uint ro = uint(c.c0.x), go = uint(c.c0.y), bo = uint(c.c0.z);
+        const uint rh = uint(c.c1.x), gh = uint(c.c1.y), bh = uint(c.c1.z);
+        const uint rv = uint(c.c2.x), gv = uint(c.c2.y), bv = uint(c.c2.z);
+        // The spare bits keep the red and green sums of the differential layout in range and push blue's out.
+        const uint r_top = (int(ro >> 2) + kDeltaLookup[((ro & 3u) << 1) | (go >> 6)] < 0) ? 1u : 0u;
+        const uint g_top = (int((go >> 2) & 15u) + kDeltaLookup[((go & 3u) << 1) | (bo >> 5)] < 0) ? 1u : 0u;
+        const uint bu = (bo >> 3) & 3u, bv2 = (bo >> 1) & 3u;
+        const uint b2 = bu + bv2 < 4u ? (bu << 3) | (1u << 2) | bv2 : (7u << 5) | (bu << 3) | bv2;
+        const uint b0 = (r_top << 7) | (ro << 1) | (go >> 6);
+        const uint b1 = (g_top << 7) | ((go & 63u) << 1) | (bo >> 5);
+        const uint b3 = ((bo & 1u) << 7) | ((rh >> 1) << 2) | (1u << 1) | (rh & 1u);
+        const uint b4 = (gh << 1) | (bh >> 5);
+        const uint b5 = ((bh & 31u) << 3) | (rv >> 3);
+        const uint b6 = ((rv & 7u) << 5) | (gv >> 2);
+        const uint b7 = ((gv & 3u) << 6) | bv;
+        hi = (b0 << 24) | (b1 << 16) | (b2 << 8) | b3;
+        lo = (b4 << 24) | (b5 << 16) | (b6 << 8) | b7;
+        return uvec2(ByteSwap(hi), ByteSwap(lo));
+    }
+    const uvec3 a = uvec3(c.c0), b = uvec3(c.c1);
+    if (c.mode == 0u) {
+        hi = (a.x << 28) | (b.x << 24) | (a.y << 20) | (b.y << 16) | (a.z << 12) | (b.z << 8) | (c.t0 << 5) |
+             (c.t1 << 2) | (bit1 << 1) | c.flip;
+    } else if (c.mode == 1u) {
+        const uvec3 d = uvec3(c.c1 - c.c0) & 7u;
+        hi = (a.x << 27) | (d.x << 24) | (a.y << 19) | (d.y << 16) | (a.z << 11) | (d.z << 8) | (c.t0 << 5) |
+             (c.t1 << 2) | (bit1 << 1) | c.flip;
+    } else if (c.mode == 2u) {
+        // T: red's sum overflows (spare bits 7-5 and 2).
+        const uint ru = a.x >> 2, rv = a.x & 3u;
+        const uint b0 = ru + rv < 4u ? (ru << 3) | (1u << 2) | rv : (7u << 5) | (ru << 3) | rv;
+        hi = (b0 << 24) | (((a.y << 4) | a.z) << 16) | (((b.x << 4) | b.y) << 8) |
+             ((b.z << 4) | ((c.t0 >> 1) << 2) | (bit1 << 1) | (c.t0 & 1u));
+    } else {
+        // H: red's sum stays in range (spare bit 7), green's overflows (spare bits 7-5 and 2).
+        const uint r_top = (int(a.x) + kDeltaLookup[a.y >> 1] < 0) ? 1u : 0u;
+        const uint b0 = (r_top << 7) | (a.x << 3) | (a.y >> 1);
+        const uint gu = ((a.y & 1u) << 1) | (a.z >> 3), gv = (a.z >> 1) & 3u;
+        const uint b1 = gu + gv < 4u ? (gu << 3) | (1u << 2) | gv : (7u << 5) | (gu << 3) | gv;
+        const uint b2 = ((a.z & 1u) << 7) | (b.x << 3) | (b.y >> 1);
+        const uint b3 = ((b.y & 1u) << 7) | (b.z << 3) | (((c.t0 >> 2) & 1u) << 2) | (bit1 << 1) |
+                        ((c.t0 >> 1) & 1u);
+        hi = (b0 << 24) | (b1 << 16) | (b2 << 8) | b3;
+    }
+    // Pixel indices: texel (x, y) has its index's msb at bit 16 + 4x + y and its lsb at bit 4x + y.
+    for (uint i = 0u; i < 16u; ++i) {
+        const uint index = (c.idx >> (2u * i)) & 3u;
+        const uint p = 4u * (i & 3u) + (i >> 2);
+        lo |= ((index >> 1) << (16u + p)) | ((index & 1u) << p);
+    }
+    return uvec2(ByteSwap(hi), ByteSwap(lo));
+}
+
+#ifdef CHECK_OUTPUT
+// What `c` decodes to (from its parameters, not its bits), RGB8 with alpha 255 (0 for transparent texels).
+void ReconEtc2(Etc2Code c, bool non_opaque, out uvec4 texels[16]) {
+    for (uint i = 0u; i < 16u; ++i) {
+        const int x = int(i & 3u), y = int(i >> 2);
+        const uint index = (c.idx >> (2u * i)) & 3u;
+        ivec3 v;
+        if (c.mode == 4u) {
+            const ivec3 eo = ExpandPlanar(c.c0), eh = ExpandPlanar(c.c1), ev = ExpandPlanar(c.c2);
+            v = clamp((x * (eh - eo) + y * (ev - eo) + 4 * eo + 2) >> 2, ivec3(0), ivec3(255));
+        } else if (non_opaque && index == 2u) {
+            texels[i] = uvec4(0u);
+            continue;
+        } else if (c.mode <= 1u) {
+            const uint h = c.flip == 0u ? uint(x >> 1) : uint(y >> 1);
+            const ivec3 base = c.mode == 0u ? Expand4(h == 0u ? c.c0 : c.c1) : Expand5(h == 0u ? c.c0 : c.c1);
+            v = clamp(base + ivec3(Modifier(h == 0u ? c.t0 : c.t1, index, non_opaque)), ivec3(0), ivec3(255));
+        } else {
+            const ivec3 dist = ivec3(kDistances[c.t0]);
+            const ivec3 e1 = Expand4(c.c0), e2 = Expand4(c.c1);
+            ivec3 paint[4];
+            if (c.mode == 2u) {
+                paint = ivec3[4](e1, e2 + dist, e2, e2 - dist);
+            } else {
+                paint = ivec3[4](e1 + dist, e1 - dist, e2 + dist, e2 - dist);
+            }
+            v = clamp(paint[index], ivec3(0), ivec3(255));
+        }
+        texels[i] = uvec4(uvec3(v), 255u);
+    }
+}
+#endif
+
+Etc2Code EncodeEtc2Rgb(bool non_opaque) {
+    Etc2Code best = NoCode();
+    if (!non_opaque) {
+        TryPlanar(best);
+    }
+    Etc2Code etc1 = NoCode();
+    for (uint flip = 0u; flip < 2u; ++flip) {
+        float n0, n1;
+        const vec3 m0 = HalfMean(flip, 0u, non_opaque, n0), m1 = HalfMean(flip, 1u, non_opaque, n1);
+        TryEtc1(flip, true, non_opaque, m0, m1, etc1);
+        // The individual mode (RGB444 bases) only where the halves differ more than the differential delta holds.
+        const ivec3 delta = Quantize(m1, 31.0) - Quantize(m0, 31.0);
+        if (!PUNCH_THROUGH && (any(lessThan(delta, ivec3(-4))) || any(greaterThan(delta, ivec3(3))))) {
+            TryEtc1(flip, false, false, m0, m1, etc1);
+        }
+    }
+    RefineEtc1(non_opaque, etc1);
+    if (etc1.err < best.err) {
+        best = etc1;
+    }
+    if (best.err > kTryThError) {
+        TryTH(non_opaque, best);
+    }
+    return best;
+}
+
+// ---- EAC alpha (RGBA8) ----
+
+const int kEacTables[16][8] = int[16][8](
+    int[8](-3, -6, -9, -15, 2, 5, 8, 14), int[8](-3, -7, -10, -13, 2, 6, 9, 12),
+    int[8](-2, -5, -8, -13, 1, 4, 7, 12), int[8](-2, -4, -6, -13, 1, 3, 5, 12),
+    int[8](-3, -6, -8, -12, 2, 5, 7, 11), int[8](-3, -7, -9, -11, 2, 6, 8, 10),
+    int[8](-4, -7, -8, -11, 3, 6, 7, 10), int[8](-3, -5, -8, -11, 2, 4, 7, 10),
+    int[8](-2, -6, -8, -10, 1, 5, 7, 9), int[8](-2, -5, -8, -10, 1, 4, 7, 9),
+    int[8](-2, -4, -8, -10, 1, 3, 7, 9), int[8](-2, -5, -7, -10, 1, 4, 6, 9),
+    int[8](-3, -4, -7, -10, 2, 3, 6, 9), int[8](-1, -2, -3, -10, 0, 1, 2, 9),
+    int[8](-4, -6, -8, -9, 3, 5, 7, 8), int[8](-3, -5, -7, -9, 2, 4, 6, 8));
+// Every table's modifiers in increasing order (its indices 3, 2, 1, 0 are negative and falling, 4-7 rising).
+const int kEacSorted[8] = int[8](3, 2, 1, 0, 4, 5, 6, 7);
+
+// The EAC alpha block (multiplier 1-15, never 0) and, for the check, the alpha each texel decodes to.
+uvec2 EncodeAlpha8(out uint alpha_out[16]) {
+    float lo = g_alpha[0], hi = g_alpha[0];
+    for (uint i = 1u; i < 16u; ++i) {
+        lo = min(lo, g_alpha[i]);
+        hi = max(hi, g_alpha[i]);
+    }
+    int best_base = clamp(int(round(lo)), 0, 255), best_mult = 1, best_table = 13;
+    if (hi - lo >= 0.5) {
+        float best_err = 1e30;
+        for (int table = 0; table < 16; ++table) {
+            const float mod_lo = float(kEacTables[table][3]);
+            const float mod_hi = float(kEacTables[table][7]);
+            const int mult = clamp(int(round((hi - lo) / (mod_hi - mod_lo))), 1, 15);
+            const int base = clamp(int(round((hi + lo) * 0.5 - float(mult) * (mod_hi + mod_lo) * 0.5)), 0, 255);
+            // The 8 values in increasing order; each texel's nearest is found by the midpoints between them.
+            float v[8], mid[7];
+            for (int s = 0; s < 8; ++s) {
+                v[s] = float(clamp(base + mult * kEacTables[table][kEacSorted[s]], 0, 255));
+            }
+            for (int s = 0; s < 7; ++s) {
+                mid[s] = 0.5 * (v[s] + v[s + 1]);
+            }
+            float err = 0.0;
+            for (uint i = 0u; i < 16u; ++i) {
+                int s = 0;
+                for (int k = 0; k < 7; ++k) {
+                    s += g_alpha[i] > mid[k] ? 1 : 0;
+                }
+                err += (v[s] - g_alpha[i]) * (v[s] - g_alpha[i]);
+            }
+            if (err < best_err) {
+                best_err = err;
+                best_base = base;
+                best_mult = mult;
+                best_table = table;
+            }
+        }
+    }
+    // Flat blocks: table 13 has the modifier 0 (index 4).
+    uint hi_bits = uint(best_base) << 24 | uint(best_mult) << 20 | uint(best_table) << 16;
+    uint lo_bits = 0u;
+    for (uint i = 0u; i < 16u; ++i) {
+        float best = 1e30;
+        uint index = 0u;
+        int value = 0;
+        for (int m = 0; m < 8; ++m) {
+            const int v = clamp(best_base + best_mult * kEacTables[best_table][m], 0, 255);
+            const float d = (float(v) - g_alpha[i]) * (float(v) - g_alpha[i]);
+            if (d < best) {
+                best = d;
+                index = uint(m);
+                value = v;
+            }
+        }
+        alpha_out[i] = uint(value);
+        const uint bit = 45u - 3u * (4u * (i & 3u) + (i >> 2)); // texel (x, y): bits 47 - 3(4x + y) down
+        if (bit >= 32u) {
+            hi_bits |= index << (bit - 32u);
+        } else if (bit + 3u <= 32u) {
+            lo_bits |= index << bit;
+        } else {
+            lo_bits |= index << bit;
+            hi_bits |= index >> (32u - bit);
+        }
+    }
+    return uvec2(ByteSwap(hi_bits), ByteSwap(lo_bits));
+}
+
+void main() {
+    const uint block = gl_GlobalInvocationID.x;
+    if (block >= params.num_blocks) {
+        return;
+    }
+    const uint src = params.src_offset + block * BLOCK_WORDS;
+    const uint dst = params.dst_offset + block * BLOCK_WORDS;
+    g_transparent = 0u;
+#if defined(SRC_BC1)
+    g_transparent = DecodeBc1Color(src_words[src], src_words[src + 1u], false);
+    for (uint i = 0u; i < 16u; ++i) {
+        g_alpha[i] = IsTransparent(i) ? 0.0 : 255.0;
+    }
+#elif defined(SRC_BC2)
+    DecodeBc2Alpha(src_words[src], src_words[src + 1u]);
+    DecodeBc1Color(src_words[src + 2u], src_words[src + 3u], true);
+#elif defined(SRC_BC3)
+    DecodeBc3Alpha(src_words[src], src_words[src + 1u]);
+    DecodeBc1Color(src_words[src + 2u], src_words[src + 3u], true);
+#elif defined(SRC_BC7)
+    DecodeBc7(src_words[src], src_words[src + 1u], src_words[src + 2u], src_words[src + 3u]);
+#else
+#error "bc_to_etc2.comp needs SRC_BC1, SRC_BC2, SRC_BC3 or SRC_BC7"
+#endif
+
+    const bool non_opaque = PUNCH_THROUGH && g_transparent != 0u;
+    const Etc2Code code = EncodeEtc2Rgb(non_opaque);
+    const uint bit1 = PUNCH_THROUGH ? (non_opaque ? 0u : 1u) : (code.mode == 0u ? 0u : 1u);
+    const uvec2 rgb = PackEtc2(code, bit1);
+    uint alpha_out[16];
+#if defined(SRC_BC1)
+    dst_words[dst] = rgb.x;
+    dst_words[dst + 1u] = rgb.y;
+    for (uint i = 0u; i < 16u; ++i) {
+        alpha_out[i] = IsTransparent(i) ? 0u : 255u;
+    }
+#else
+    const uvec2 alpha = EncodeAlpha8(alpha_out);
+    dst_words[dst] = alpha.x;
+    dst_words[dst + 1u] = alpha.y;
+    dst_words[dst + 2u] = rgb.x;
+    dst_words[dst + 3u] = rgb.y;
+#endif
+
+#ifdef CHECK_OUTPUT
+#ifdef CHECK_SOURCE
+    for (uint i = 0u; i < 16u; ++i) {
+        const uvec3 c = uvec3(clamp(round(g_rgb[i]), vec3(0.0), vec3(255.0)));
+        const uint a = uint(clamp(round(g_alpha[i]), 0.0, 255.0));
+        check_rgba[block * 16u + i] = c.r | (c.g << 8) | (c.b << 16) | (a << 24);
+    }
+#else
+    uvec4 texels[16];
+    ReconEtc2(code, non_opaque, texels);
+    for (uint i = 0u; i < 16u; ++i) {
+        const uint a = PUNCH_THROUGH ? texels[i].a : alpha_out[i];
+        check_rgba[block * 16u + i] = texels[i].r | (texels[i].g << 8) | (texels[i].b << 16) | (a << 24);
+    }
+#endif
+#endif
+}

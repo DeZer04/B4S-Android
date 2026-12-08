@@ -236,3 +236,101 @@ and a second session with `B4S_THREAD_BUDGET=1` and `B4S_RECORDER_SPIN_US=0` add
 - `runtime/pcport/runtime_thread.c`, `runtime_kernel.c`: the guest yield counter.
 - `tools/bench/stream_reuse_slots_test.cpp` (new): the host model of §3.1 and the crumb rule.
 - This file.
+
+## 8. TLS and static guards on the per-draw path (2026-12-07, agent TLSCLEAN)
+
+libmain is dlopen'ed, so each `thread_local` access is a TLSDESC resolver call, and each function-local static's
+guard is a load-acquire (`ldarb`) per call. Both are gone from the per-draw and per-copy paths:
+
+- The per-thread caches (guest mapping regions in `CachedMapped`, the residency, in-place and sync memos, the
+  pipeline and descriptor set bound last per recording thread) live in `BbPm4::ThreadSlots`, found by the thread
+  pointer (`tpidr_el0`); a thread's slots are reset and given up when it exits. `B4S_TLS_SLOTS=0` puts them back in
+  their `thread_local`s (an A/B switch: the old storage, reached through three out-of-line calls).
+  **Since dev40 the slots are off by default (`B4S_TLS_SLOTS=1` turns them on).** dev39 shipped them on, untested
+  on a phone, and a Galaxy S10+ (Mali-G76, PanVK faux123) showed a white screen after character select. The
+  arena-freeing switch it also ran with was audited and cleared; the slots are not proven at fault either.
+- The switches asked per draw (`BbSections::Enabled`, `BbPm4::*`, `Rec::Dedup`/`BatchNotify`, `ProducerCheck`,
+  `Checkpoints::Stats::Enabled`, a few buffer-cache and binding diagnostics) are plain bytes once read, with the same
+  environment variables and defaults. Not switchable: the same value, read the same way.
+- `NoteCommandWriteInOrder`'s packet buffer is a `Rasterizer` member (stage A only).
+
+Object code (-O3, NDK r28c): TLSDESC calls 1 -> 0 in `CachedMapped`, `EnsureResident`, `IsInPlace`,
+`SynchronizeMemory`; 8 -> 0 in each draw closure; 33 -> 0 in `Pipeline::BindResources`. `ldarb` sites: `CachedMapped`
+1 -> 0, `DrawRecord` 17 -> 4, `Pipeline::BindResources` 8 -> 0; those left are off the default per-draw path.
+Phone arm: `B4S_CPU_STATS=1` with `B4S_TLS_SLOTS=1` against the default (off), through a battle.
+
+## 9. SRT walkers as one assembly loop: `B4S_SRT_FAST=pure` (2026-12-07, offline)
+
+Every PM4 draw runs each stage's SRT walker (`RefreshFlatBuf`) on a draw-preparation worker and again on the GPU
+thread (`TryPreparedPipeline`). Since 2026-12-01 a walker runs as its op list (`RunSrtProgram`): 32-byte ops, a
+2,112-byte `Vm` per call, one call into `srt_vm_loads.S` per table entry, copy or run of copies. Design and rationale:
+agy-review-followup-2026-12-07.md, Tugas 2 (its patch, `build/agy/02-srt-vm-fastpath.patch`, does not apply; it was
+implemented by hand, with the changes below).
+
+- **What:** walkers that only enter tables at immediate offsets with the 48-bit mask and copy dwords from them (what
+  VisitPointer records without computed offsets; no other push/pop, at most 16 tables deep, dword offsets below
+  0x10000) become 8-byte ops for `b4s_srt_run_pure` (`srt_vm_loads.S`, 46 instructions): no calls, caller-saved
+  registers only, the current table in x4, two dwords per 64-bit load where the source is 8-byte aligned. A root's
+  first table is read straight from user data (no push, no pop); pops right before the ret are dropped. Other walkers
+  keep the op list. `RunSrtProgram` is two byte tests and a tail call to the pure loop, the op list or the check.
+- **Switches** (read once when a walker is translated, kept in the program; nothing is read per run):
+  - `B4S_SRT_FAST` unset (or `1`, `legacy`, anything but the two below): the op list, **the default, unchanged**.
+    `B4S_SRT_FAST=0`: the interpreter, as before. `B4S_SRT_FAST=pure`: the pure loop where it applies.
+  - `B4S_SRT_VERIFY=1`: every run of a translated walker (pure or op list) also runs the interpreter from a copy of the
+    same flat buffer and compares. A difference that a second run of both repeats prints
+    `STOP: B4S_SRT_VERIFY: SRT walker <addr> (pure, N ops) wrote 0x… to flat dword K, the interpreter 0x…` plus the
+    pure ops, and aborts; one that goes away was the guest writing a table meanwhile (at most 8 lines: `… read a guest
+    table while it changed`).
+  - With either switch set, `B4S: SRT walkers (B4S_SRT_FAST=pure…): N translated, M pure` at 1, 64, 128, 256, …
+    walkers: how many the pure loop takes in the game.
+- **Why exact:** at depth 0 rdi is user data, so only the table pointer at each depth matters and the pure loop keeps
+  it; copies never read the flat buffer. Faults are per page: an 8-byte aligned load lies in one page, so it faults
+  exactly when both 32-bit loads would; unaligned sources and odd remainders go one dword at a time. The fault handler
+  zeroes x4 (`b4s_srt_pure_load64_insn`) or x3 (`b4s_srt_pure_copy64_insn`, `b4s_srt_pure_copy32_insn`) and resumes at
+  the next instruction, as for the existing loads (no write-back on those loads). The only order change is 64-bit
+  reads of two dwords: it could show only if a guest table pointed into the host's flat buffer.
+- **Proof without a phone (rn4qsla, `WS=~/ag/srtfast ARM64=1 bash tools/bench/srt_vm_test.sh 5000 200`):** the test
+  builds for the PC (clang 18; the pure form as srt_vm.cpp's C++ version, emulated faults) and as a static NDK r28c
+  arm64 binary run under qemu-aarch64 8.2.2: the real `srt_vm_loads.S`, real faults (a page mapped `PROT_NONE`) and
+  srt_vm.cpp's `SrtWalkerFaultHandler` called from a plain SIGSEGV handler. Every walker runs in the interpreter, the
+  op list, the pure form and the checked pure form from the same flat buffer; all must match the interpreter, 8 dwords
+  past the end included.
+  - 1,782 directed walkers: runs of 1, 2, 3, 4, 8, 12 and 16 dwords from dwords 0-3 of a table 0-20 dwords before the
+    `PROT_NONE` page (the boundary at every dword of the run, sources 8-byte aligned and 4 off), 1-3 tables deep;
+    empty tables; copies after a nested table and a second root; no pops; table and root pointers read across the
+    boundary; a table inside the `PROT_NONE` page; 16 tables deep (pure) and 17 (op list); one run of 65,536 dwords
+    (two pure ops); eight walkers the pure form must refuse (another mask, offsets of 0x10000 dwords for a table, a
+    source and the flat buffer, copies from user data, offsets that are not whole dwords, a push of r10, a copy into
+    rdi).
+  - 4 x 5,000 random walkers: without computed offsets (all 5,000 pure) and with (349-393 pure), each with and without
+    faulting table pointers.
+  - Result: **identical in every form on both builds**. arm64 faults taken by the handler (one 5,000 run): interpreter
+    27,759 load64 / 185,511 load32, op list 124,503, pure 6,656 load64 / 30,382 copy64 / 20,432 copy32.
+  - The test catches bugs: six broken builds (64-bit pairs on unaligned sources, the handler zeroing the wrong register
+    or not knowing the copy64 load, no inner pops, no mask, copies at depth 0 allowed) all fail or crash under qemu.
+- **Time per walker (ns, 5,000 walkers x 200, best of two runs per form, two rounds; qemu is TCG: only the order of
+  magnitude between forms means anything):**
+
+  | | interpreter | op list (default) | pure |
+  |---|---|---|---|
+  | PC, no computed offsets (all pure; pure form = C++) | 613 | 349-352 | 273-276 |
+  | PC, computed offsets (7-8 % pure) | 1,114-1,121 | 1,149-1,155 | 1,153-1,163 |
+  | arm64 under qemu, no computed offsets | 5,365-5,438 | 1,196-1,208 | **522-539** |
+  | arm64 under qemu, computed offsets | 11,058-11,143 | 8,659-8,785 | 8,565-8,794 |
+
+  Walkers with a computed offset run as before (the op list). The game's share of pure walkers is the log line above.
+- **Phone check (Poco X6; not run yet):**
+  1. `B4S_SRT_FAST=pure B4S_SRT_VERIFY=1`: menu -> preparation -> battle, ~1 min of fighting. Pass: no
+     `STOP: B4S_SRT_VERIFY` line and no crash; note the last `B4S: SRT walkers ... translated, ... pure` line (if few
+     are pure, the switch cannot help) and any `read a guest table while it changed` lines. Optionally
+     `B4S_SRT_VERIFY=1` alone (checks the default op list the same way).
+  2. A/B, cool start, same route, 120 s each, alternating: default vs `B4S_SRT_FAST=pure`, both with
+     `B4S_CPU_STATS=1` (`b() { ... battle_bench.sh "$@"; }` as in §5: `b srt-base 120 $K B4S_CPU_STATS=1`,
+     `b srt-pure 120 $K B4S_CPU_STATS=1 B4S_SRT_FAST=pure`, then -pure2, -base2). Compare in `CPU per frame` the GPU
+     command thread and draw prep µs/draw; `BB_SECTIONS=1` "select" (TryPreparedPipeline) if one more arm fits.
+  3. Make it the default when step 1 is clean and step 2 lowers the GPU command thread's µs/draw; pictures unchanged.
+- **Files:** `runtime/gpu/compat/srt_vm.cpp` (`SrtPureOp`, `BuildPureOps`, the C++ pure loop for non-arm64 builds,
+  `RunVerified`, switches, fault sites), `srt_vm_loads.S` (`b4s_srt_run_pure`, CFI for its 128-byte frame),
+  `srt_walker_ref.h` (`SrtFastMode`, `CompileSrtWalker` with explicit switches, `IsPureSrtProgram`,
+  `SrtWalkerFaultHandler` for the test), `tools/bench/srt_vm_test.{cpp,sh}`. No CMake change (`srt_vm_loads.S` was
+  already in gpu/android.cmake).

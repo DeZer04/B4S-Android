@@ -51,12 +51,19 @@ inline constexpr const char* Names[Count] = {
 };
 inline std::array<std::atomic<std::uint64_t>, Count> cycles{};
 
-inline bool Enabled() {
-    static const bool on = [] {
-        const char* env = std::getenv("BB_SECTIONS");
-        return env && env[0] == '1';
-    }();
+// B4S, 2026-12-07: BB_SECTIONS kept in a plain byte once read (-1: not yet), asked in every BB_SECTION scope (~20-40 a
+// draw, on or off): a function-local static cost a load-acquire of its guard each time. Relaxed: every thread reads
+// the same value from the environment.
+inline std::atomic<signed char> enabled_state{-1};
+[[gnu::noinline, gnu::cold]] inline bool ReadEnabled() {
+    const char* env = std::getenv("BB_SECTIONS");
+    const bool on = env && env[0] == '1';
+    enabled_state.store(on ? 1 : 0, std::memory_order_relaxed);
     return on;
+}
+inline bool Enabled() {
+    const signed char state = enabled_state.load(std::memory_order_relaxed);
+    return state >= 0 ? state != 0 : ReadEnabled();
 }
 /// Set on the draw recording thread (DrawPipe::Run): only its time is counted. B4S: without the
 /// draw pipe, on the GPU command thread (Rasterizer::DrawRecord), printed with the "Submit:" line.

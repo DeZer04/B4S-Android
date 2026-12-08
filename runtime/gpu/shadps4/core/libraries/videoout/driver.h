@@ -95,6 +95,9 @@ public:
 
     bool SubmitFlip(VideoOutPort* port, s32 index, s64 flip_arg, bool is_eop = false);
 
+    /// B4S, 2026-12-08: the flips for the stall snapshot (b4s/gpu_stall.h; try_lock only).
+    void B4sStallReport();
+
 private:
     struct Request {
         Vulkan::Frame* frame;

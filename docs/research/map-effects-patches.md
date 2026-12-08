@@ -324,6 +324,14 @@ The bundled presets for reference: Ringan 28 writes, 240 bytes, `5c5d54b6…`; S
 
 ### 5.1 Model LOD scale (the largest map lever left; needs a module rebuild)
 
+**Update (2026-12-07, agent LODMOD):** implemented as `--model-lod-scale` / `--actor-lod-scale`, in
+[model-lod-patch.md](model-lod-patch.md):
+
+- There are seven LOD choice sites, not two.
+- 1/K lives in a data slot, so one module variant serves every K.
+- The game's LOD meshes mostly replace each other one for one, so the patch saves vertices, not draws.
+- The module with the variants is still to be built.
+
 **The cost:** the main geometry segment is 5.0-5.3 ms over 536 draws at every resolution, and the preparation
 screen's 451-draw foliage segment ~14 ms (map-effects-cost.md §2, §5).
 

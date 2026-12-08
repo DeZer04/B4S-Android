@@ -67,6 +67,31 @@ grep "nested native activations" "$OUT/cave-old.stderr" || {
   exit 1
 }
 
+# B4S, 2026-12-08 (docs/research/crash-decodeproc-2026-12-08.md): a recompiled function whose lift takes an in-body
+# jump-table dispatch for a tail call (the GUI parser 0xd84090 that decodeProc runs), called 3000 times from FEX.
+echo "== jump into the function's own body: FEX runs the rest as an escape"
+qemu-aarch64 -cpu max -s 67108864 "$OUT/fex_harness" "$OUT/guest.bin" inbody 3000 2>"$OUT/inbody.stderr" || {
+  tail -20 "$OUT/inbody.stderr"
+  exit 1
+}
+grep -E "own body" "$OUT/inbody.stderr"
+if grep -q "never returned" "$OUT/inbody.stderr"; then
+  echo "FAIL: inbody stranded native activations"
+  grep -m 2 "never returned" "$OUT/inbody.stderr"
+  exit 1
+fi
+echo "== the same with B4S_RECOMP_INBODY=0 (the handoff before the fix): it must stop at the nesting limit"
+if qemu-aarch64 -cpu max -s 67108864 "$OUT/fex_harness" "$OUT/guest.bin" inbody-old 3000 2>"$OUT/inbody-old.stderr"; then
+  echo "FAIL: inbody-old ran to the end"
+  exit 1
+fi
+grep -m 2 "never returned" "$OUT/inbody-old.stderr" | cut -c1-400
+grep "nested native activations" "$OUT/inbody-old.stderr" || {
+  echo "FAIL: inbody-old stopped without the nesting limit"
+  tail -20 "$OUT/inbody-old.stderr"
+  exit 1
+}
+
 if [ "${1:-}" = count ]; then
   echo "== arm64 instructions per crossing (qemu -one-insn-per-tb -d exec; n1=${N1:=200}, n2=${N2:=1200})"
   count() { # <scenario> <n>: instructions the whole run executes

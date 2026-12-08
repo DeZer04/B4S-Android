@@ -15,9 +15,12 @@ Sengoku Basara 4 Sumeragi (PS4, Japan, CUSA01159, update 01.02) on Android arm64
 `.pkg` files or as an unpacked folder. The launcher prepares everything else on the phone. Never commit or upload
 game files.
 
-## Status (2026-12-07, build 0.1.3-dev35)
+## Status (2026-12-07, release 0.1.4)
 
-Measured on testers' phones and on the Poco X6. All figures are for the Osaka free battle unless noted.
+Measured on testers' phones and on the Poco X6 with the test builds up to 0.1.3-dev35. 0.1.4 has the same
+renderer and presets. It adds save data management, the reworked ADPF hint session, the fix for Ringan's and Super
+Ringan's battle-start effect patch, and new opt-in switches ([CHANGELOG.md](CHANGELOG.md)). All figures are for
+the Osaka free battle unless noted.
 
 | GPU (phone) | Driver | Preset | Result |
 |---|---|---|---|
@@ -79,12 +82,40 @@ Beranda's **Setelan disarankan** applies the preset suggested for the phone's GP
 Adreno phones use the bundled Turnip. Mali phones need a custom Vulkan 1.3 driver, imported in Pengaturan ›
 Driver GPU.
 
+## Save data
+
+The save is in `/sdcard/B4S/user/savedata/1/CUSA01159/CUSA011590000` (`BSR4_SUMERAGI.DAT`, with `param.bin` and
+the icon in `CUSA011590000.sce_sys`), the same layout as the PC port. Uninstalling the app does not remove it.
+
+Pengaturan › Data game › Save data has three actions:
+
+- **Backup Save:** a zip in Download with a manifest (every file's size and SHA-256), ready to share.
+- **Impor Save:** from a zip, a file or a folder. It accepts:
+  - a Backup Save zip of this app (a full restore);
+  - a **decrypted** PS4 save: Apollo Save Tool's "copy to USB" folder `PS4/APOLLO/…` or its zip, or a Save
+    Wizard decrypted folder or zip;
+  - the PC port's `user` folder at any level, or a zip of it;
+  - `BSR4_SUMERAGI.DAT` alone.
+
+  Encrypted PS4 saves (`PS4/SAVEDATA/…`) are refused: decrypt them on a PS4 first, for example with Apollo Save
+  Tool.
+- **Reset Save:** deletes the save.
+
+Import and reset make an automatic backup first (`/sdcard/B4S/backup`, the newest 10 kept), and nothing changes
+while the game runs. Each action writes a line to `/sdcard/B4S/logs/savedata.log`, which Kirim Log includes.
+Details: [docs/research/savedata-backup-import.md](docs/research/savedata-backup-import.md).
+
 ## Documentation
 
+- [CHANGELOG.md](CHANGELOG.md): what changed in each release.
 - [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md): architecture, building (Windows and Linux), preparing the game
   files, testing on a phone, environment flags, contribution rules.
 - [PLAN.md](PLAN.md) is the port plan, and [docs/research/](docs/research/) has the design notes and
   measurements. The recent ones:
+  - [savedata-backup-import.md](docs/research/savedata-backup-import.md)
+  - [memory-adaptive.md](docs/research/memory-adaptive.md)
+  - [cpu-per-draw-plan.md](docs/research/cpu-per-draw-plan.md)
+  - [adpf.md](docs/research/adpf.md)
   - [graphics-presets.md](docs/research/graphics-presets.md)
   - [map-effects-cost.md](docs/research/map-effects-cost.md), [map-effects-patches.md](docs/research/map-effects-patches.md)
   - [menu-resolution.md](docs/research/menu-resolution.md)
@@ -103,7 +134,7 @@ git clone https://github.com/PotatoRecomp/B4S-Android.git && cd B4S-Android
 bash tools/deps/fetch_deps.sh            # FEX + patches, Vulkan headers, Boost, SDL, libadrenotools, Turnip
 bash tools/deps/fetch_deps.sh recomp     # librecomp.so from the release recomp-all6c (needs gh)
 bash tools/fex/build_fexcore.sh          # Windows, Git Bash
-powershell -File tools\app\build_apk.ps1 -Mode all -Version 0.1.3-dev35 -Code 57 -Online
+powershell -File tools\app\build_apk.ps1 -Mode all -Version 0.1.4 -Code 62 -Online
 ```
 
 **Module note:** the release asset `recomp-all6c` predates the variants for `--menu-res`, Super Ringan's 360p

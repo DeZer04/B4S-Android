@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// B4S, 2026-12-08: the texel fetch of tools/bench/bc_transcode_vk_test.cpp: every texel of level 0 as the driver
+// decodes it (lavapipe: Mesa's BC, ETC2 and EAC decoders), as vec4 floats.
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 0) uniform sampler2D tex;
+layout(std430, binding = 1) writeonly buffer Out {
+    vec4 texels[];
+};
+layout(push_constant) uniform Size {
+    ivec2 size;
+} p;
+
+void main() {
+    const ivec2 c = ivec2(gl_GlobalInvocationID.xy);
+    if (c.x >= p.size.x || c.y >= p.size.y) {
+        return;
+    }
+    texels[c.y * p.size.x + c.x] = texelFetch(tex, c, 0);
+}

@@ -19,6 +19,8 @@
 #endif
 #include <functional>
 
+#include <boost/container/small_vector.hpp>
+
 #include "bbport_copy.h"
 #include "bbport_sections.h"
 #include "bbport_frame_memory.h"
@@ -53,6 +55,74 @@ struct Scheduler::TbrStats {
     std::chrono::steady_clock::time_point since = std::chrono::steady_clock::now();
     std::array<u64, 6> outside{}; ///< the Tbr:: counters at the last report
 };
+
+/// B4S, 2026-12-08 (BB_TBR_PREPASS): a pass's front. The closure recorded just before the pass's
+/// beginRendering runs Record() on the recording thread: it closes the front and records the copies
+/// added so far, then one barrier (copy writes before any later read, as FlushBarriers' memory
+/// barrier after an upload). The GPU command thread adds copies while the pass is open and the front
+/// is not closed; whoever closes it first wins, so neither thread waits for the other. A copy the
+/// front no longer takes goes the old way (the pass ends, the copy, a barrier, the pass begins again).
+struct Scheduler::PrePass {
+    struct Copy {
+        vk::Buffer src;
+        vk::Buffer dst;
+        boost::container::small_vector<vk::BufferCopy, 4> regions;
+    };
+    std::mutex mutex;
+    bool sealed = false;
+    boost::container::small_vector<Copy, 4> copies;
+
+    bool Add(vk::Buffer src, vk::Buffer dst, std::span<const vk::BufferCopy> regions) {
+        std::scoped_lock lk{mutex};
+        if (sealed) {
+            return false;
+        }
+        copies.push_back(Copy{.src = src, .dst = dst});
+        copies.back().regions.assign(regions.begin(), regions.end());
+        return true;
+    }
+    void Seal() {
+        std::scoped_lock lk{mutex};
+        sealed = true;
+    }
+    void Run(vk::CommandBuffer cmdbuf) {
+        boost::container::small_vector<Copy, 4> taken;
+        {
+            std::scoped_lock lk{mutex};
+            sealed = true;
+            taken.swap(copies);
+        }
+        if (taken.empty()) {
+            return;
+        }
+        for (const auto& copy : taken) {
+            cmdbuf.copyBuffer(copy.src, copy.dst, u32(copy.regions.size()), copy.regions.data());
+        }
+        const vk::MemoryBarrier2 barrier = {
+            .srcStageMask = vk::PipelineStageFlagBits2::eCopy,
+            .srcAccessMask = vk::AccessFlagBits2::eTransferWrite,
+            .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+            .dstAccessMask = vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite,
+        };
+        cmdbuf.pipelineBarrier2(vk::DependencyInfo{.memoryBarrierCount = 1, .pMemoryBarriers = &barrier});
+    }
+};
+
+void Scheduler::SealPrePass() {
+    if (pre_pass) {
+        pre_pass->Seal();
+        pre_pass.reset();
+    }
+}
+
+bool Scheduler::PrePassCopy(u64 window, u64 epoch, vk::Buffer src, vk::Buffer dst,
+                            std::span<const vk::BufferCopy> regions) {
+    if (!pre_pass || !is_rendering || window != pre_pass_window || epoch != pre_pass_epoch ||
+        !pre_pass->Add(src, dst, regions)) {
+        return false;
+    }
+    return true;
+}
 
 namespace {
 // engine: ProducerScope state of this thread: the producer function it is in (any scheduler).
@@ -222,6 +292,8 @@ Scheduler::~Scheduler() {
 }
 
 void Scheduler::BeginRendering(const RenderState& new_state) {
+    // B4S BB_TBR_PREPASS: ArmPrePass asks for this call only; one that begins no pass drops it.
+    const bool armed = std::exchange(pre_pass_armed, false);
     if (is_rendering && render_state == new_state) {
         return;
     }
@@ -357,6 +429,16 @@ void Scheduler::BeginRendering(const RenderState& new_state) {
         .pStencilAttachment = db.has_stencil ? &stencil_attachment : nullptr,
     };
 
+    // B4S, 2026-12-08 (BB_TBR_PREPASS): the pass's front, just before its begin. Only for a new pass
+    // the rasterizer asked for (ArmPrePass) and while Record() defers to the recording thread (else it
+    // would run now, before any copy could be added to it).
+    if (armed && !resume && IsRecordingDeferred()) {
+        pre_pass = std::make_shared<PrePass>();
+        pre_pass_window = arm_window;
+        pre_pass_epoch = arm_epoch;
+        Record([front = pre_pass](vk::CommandBuffer cmdbuf) { front->Run(cmdbuf); });
+    }
+
     if (workers.empty()) {
         current_cmdbuf.beginRendering(rendering_info);
         CarryResume(true);
@@ -393,6 +475,7 @@ void Scheduler::EndRendering() {
     }
     pass_end_reason = Tbr::PassEnd::Other;
     cleared_inside = false;
+    SealPrePass(); // B4S BB_TBR_PREPASS: a copy after the pass's end cannot go before its begin
     CarrySuspend(true);
     is_rendering = false;
     Record([](vk::CommandBuffer cmdbuf) { cmdbuf.endRendering(); });
@@ -547,6 +630,19 @@ void Scheduler::TbrNoteBegin(Tbr::PassEnd after, bool resume, u32 clears, u32 st
                     per_frame(Tbr::streams_skipped_bytes.exchange(0)) / 1e6,
                     per_frame(Tbr::image_flips.exchange(0)),
                     per_frame(Tbr::clears_in_pass.exchange(0)));
+    }
+    // B4S, 2026-12-08: what BB_TBR_UPLOAD_ONCE left out and where BB_TBR_PREPASS put the uploads.
+    if (Tbr::UploadOnce() || Tbr::PrePass()) {
+        std::printf("TBR: uploads: %.1f bindings/frame found every page uploaded in the window, %.2f "
+                    "MB/frame not uploaded again (BB_TBR_UPLOAD_ONCE); %.1f uploads/frame moved before "
+                    "their pass (%.2f MB), %.1f not (front recorded, pass cut or another window), %.1f "
+                    "left in place (an earlier access or GPU-written data) (BB_TBR_PREPASS)\n",
+                    per_frame(Tbr::once_skipped.exchange(0)),
+                    per_frame(Tbr::once_skipped_bytes.exchange(0)) / 1e6,
+                    per_frame(Tbr::prepass_moved.exchange(0)),
+                    per_frame(Tbr::prepass_moved_bytes.exchange(0)) / 1e6,
+                    per_frame(Tbr::prepass_sealed.exchange(0)),
+                    per_frame(Tbr::prepass_hazard.exchange(0)));
     }
     // The guest memory copies (the recording thread's host copies): where they go, and for which
     // binding. Their count and size set the recording thread's "ordered tasks" time.
@@ -968,6 +1064,7 @@ void Scheduler::MaybeSplit() {
         if (tbr_stats) {
             TbrNoteEnd(Tbr::PassEnd::Cut, nullptr);
         }
+        SealPrePass(); // B4S BB_TBR_PREPASS: the pass is cut (resumed later without a front)
         CarrySuspend(true);
         Record([](vk::CommandBuffer cmdbuf) { cmdbuf.endRendering(); });
         is_rendering = false;
@@ -1126,6 +1223,7 @@ void Scheduler::EnterDirectMode() {
             if (tbr_stats) {
                 TbrNoteEnd(Tbr::PassEnd::Cut, __builtin_return_address(0));
             }
+            SealPrePass(); // B4S BB_TBR_PREPASS: as in MaybeSplit
             CarrySuspend(true);
             Record([](vk::CommandBuffer cmdbuf) { cmdbuf.endRendering(); });
             is_rendering = false;
@@ -1169,6 +1267,7 @@ void Scheduler::LeaveDirectSegment() {
         if (tbr_stats) {
             TbrNoteEnd(Tbr::PassEnd::Cut, nullptr);
         }
+        SealPrePass(); // B4S BB_TBR_PREPASS: as in MaybeSplit
         CarrySuspend(true);
         current_cmdbuf.endRendering();
         is_rendering = false;
@@ -1218,10 +1317,12 @@ void Scheduler::RecorderThread(std::stop_token stoken, u32 index) {
         if (active_worker.load(std::memory_order_relaxed) == index) {
             // B4S_RECORDER_SPIN_US (A/B): the 2026-11-25 battle profile had ~20 % of this
             // thread's samples in the spin; 0 sleeps at once (less heat, one wake-up a kick).
+            // B4S, 2026-12-08: 0 by default below 12 hardware threads (phones). Poco X6, Super Ringan at a
+            // 60 cap: recorder 10.2 -> 9.2 us/draw, about 1 ms of CPU a frame (20261208-cpu-*).
             static const auto spin_time = [] {
                 const char* env = std::getenv("B4S_RECORDER_SPIN_US");
                 return std::chrono::microseconds(env ? std::max(0, std::atoi(env))
-                                                     : BbThreads::Available() >= 12 ? 200 : 20);
+                                                     : BbThreads::Available() >= 12 ? 200 : 0);
             }();
             const auto spin_until = std::chrono::steady_clock::now() + spin_time;
             for (u32 spins = 1; worker.queued.load(std::memory_order_acquire) == 0 &&

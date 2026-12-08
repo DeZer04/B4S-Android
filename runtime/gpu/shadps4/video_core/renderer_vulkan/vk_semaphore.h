@@ -46,6 +46,11 @@ public:
     /// Waits for a tick to be hit on the GPU
     void Wait(u64 tick);
 
+#ifdef B4S_ANDROID
+    /// B4S, 2026-12-08: the timelines the a6xx watch line names (vk_semaphore.cpp bbgpu_timeline_line).
+    static void Watch(const Semaphore* semaphore, bool add);
+#endif
+
 protected:
     const Instance& instance;
     vk::UniqueSemaphore semaphore;    ///< Timeline semaphore.

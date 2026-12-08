@@ -45,6 +45,17 @@ static _Atomic uint64_t st_wakes, st_woken;
 static _Atomic uint64_t next_report_ns, last_report_ns;
 static _Atomic int futex_broken;
 
+/* B4S, 2026-12-08: the waits past the spin now, for the stall snapshot (b4s_label_stall_report, gpu_stall.h). */
+typedef struct {
+    _Atomic int tid;
+    const volatile uint32_t *_Atomic label;
+    _Atomic uint32_t expected;
+    _Atomic uint64_t since_ns, site;
+} ActiveWait;
+static ActiveWait active_waits[8];
+/* cpu_fex.cpp: the import this thread is in and the guest address that called it (weak: test binaries). */
+extern const char *b4s_cpu_current_hle(uint64_t *guest_call_site) __attribute__((weak));
+
 static uint64_t now_ns(void) {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
@@ -103,6 +114,21 @@ uint64_t b4s_label_wait(const volatile uint32_t *label, uint32_t expected) {
         atomic_fetch_add_explicit(&waiters, 1, memory_order_seq_cst);
         atomic_thread_fence(memory_order_seq_cst);
         int timed_out = 0;
+        /* B4S, 2026-12-08: this wait in the stall snapshot's list. */
+        ActiveWait *mine = NULL;
+        for (unsigned i = 0; i < sizeof active_waits / sizeof active_waits[0] && !mine; ++i) {
+            int none = 0;
+            if (atomic_compare_exchange_strong(&active_waits[i].tid, &none, -1)) mine = &active_waits[i];
+        }
+        if (mine) {
+            uint64_t site = 0;
+            if (b4s_cpu_current_hle) b4s_cpu_current_hle(&site);
+            atomic_store(&mine->label, label);
+            atomic_store(&mine->expected, expected);
+            atomic_store(&mine->since_ns, start);
+            atomic_store(&mine->site, site);
+            atomic_store(&mine->tid, (int)gettid());
+        }
         /* B4S: 3 s without any GPU progress, the app in front, is a GPU stall ("GPU macet", gpu_stall.c). */
         B4sStallWatch watch;
         b4s_stall_watch_begin(&watch);
@@ -129,6 +155,7 @@ uint64_t b4s_label_wait(const volatile uint32_t *label, uint32_t expected) {
         }
         atomic_fetch_sub_explicit(&waiters, 1, memory_order_release);
         if (timed_out) atomic_fetch_add_explicit(&st_late, 1, memory_order_relaxed);
+        if (mine) atomic_store(&mine->tid, 0);
         b4s_stall_watch_end(&watch, "a GPU label the game waits for");
     }
     const uint64_t now = now_ns(), waited = now - start;
@@ -138,6 +165,36 @@ uint64_t b4s_label_wait(const volatile uint32_t *label, uint32_t expected) {
     }
     report(now);
     return expected;
+}
+
+/* B4S, 2026-12-08: for the stall snapshot (gpu_stall.c): each label wait in progress, the value it waits for and
+ * the value there now. A label that never comes and the renderer's EOP labels (the "GPU:" part of the snapshot:
+ * written, pending) together tell a label never queued from one queued and not reached. */
+void b4s_label_stall_report(void) {
+    const uint64_t now = now_ns();
+    unsigned shown = 0;
+    for (unsigned i = 0; i < sizeof active_waits / sizeof active_waits[0]; ++i) {
+        const int tid = atomic_load(&active_waits[i].tid);
+        if (tid <= 0) continue;
+        const volatile uint32_t *label = atomic_load(&active_waits[i].label);
+        const uint32_t expected = atomic_load(&active_waits[i].expected);
+        uint32_t value = 0;
+        const int readable = b4s_stall_peek((const void *)label, &value, sizeof value);
+        const uint64_t since = atomic_load(&active_waits[i].since_ns);
+        b4s_stall_printf("label wait: thread %d (guest call site 0x%llx) waits for the frame label at %p to read %u "
+                         "(0x%x); it reads %s%u (0x%x), %s, for %.1f s",
+                         tid, (unsigned long long)atomic_load(&active_waits[i].site), (const void *)label, expected, expected,
+                         readable ? "" : "(unreadable) ", value, value,
+                         value == expected ? "met (the wake was lost)"
+                         : (int32_t)(expected - value) > 0 ? "behind: the frame before is not written yet"
+                                                            : "past it (a later frame's)",
+                         now > since ? (double)(now - since) / 1e9 : 0.0);
+        ++shown;
+    }
+    b4s_stall_printf("label waits: %u in progress; %u waiters on the futex, futex %s; label writes woke threads %llu times "
+                     "since the last 5 s report",
+                     shown, (unsigned)atomic_load(&waiters), atomic_load(&futex_broken) ? "broken (polling)" : "fine",
+                     (unsigned long long)atomic_load(&st_woken));
 }
 
 /* The renderer, after writing a label of num_bytes (4 or 8) at address. */
@@ -172,6 +229,7 @@ uint64_t b4s_label_wait_stub(void) {
     spin_ns = env_us("B4S_LABEL_SPIN_US", 20, 0, 1000) * 1000;
     timeout_ns = env_us("B4S_LABEL_TIMEOUT_US", 1000, 100, 20000) * 1000;
     stub = b4s_host_stub((const void *)b4s_label_wait, "b4s_label_wait");
+    b4s_stall_snapshot_selftest(); /* B4S, 2026-12-08: B4S_STALL_SNAPSHOT_AT (gpu_stall.h) */
     if (stub) {
         atomic_store(&enabled, 1);
         printf("B4S: GPU label wait: spin %llu us, then futex sleeps of %llu us (B4S_LABEL_SPIN_US, B4S_LABEL_TIMEOUT_US)\n",

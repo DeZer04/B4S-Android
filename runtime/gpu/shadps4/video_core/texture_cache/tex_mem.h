@@ -12,10 +12,19 @@
 // image, its views, its barriers and the uploads into it use host levels (Image::mip_skip). An image
 // that is wanted otherwise (written by the GPU, a render or storage target, texel loads or size queries,
 // a copy) is replaced by a full one first (TextureCache::PromoteImage).
+//
+// B4S, 2026-12-08: B4S_BC_TRANSCODE=auto|off|eac|etc2|all|<list> (docs/research/mali-bc-transcode-2026-12-08.md):
+// the same drivers keep BC decompressed but sample EAC and ETC2 in hardware. A BC texture only ever sampled with
+// normalized coordinates, in its own format, gets an image in EAC/ETC2 instead (BC4/BC5 -> EAC R11/RG11, BC1 ->
+// ETC2 RGB8A1, BC2/BC3/BC7 -> ETC2 RGBA8): the same bytes per 4x4 block, so the upload's copy regions stay the
+// guest's, and TileManager::TranscodeImage converts the detiled blocks on the GPU before each upload. Such an image
+// is, like a reduced one, never GPU-written, copied, read back or bound as a target or in another format
+// (Image::SampledOnly, TextureCache::PromoteImage).
 #pragma once
 
 #include <algorithm>
 #include "common/types.h"
+#include "video_core/renderer_vulkan/vk_common.h"
 
 namespace Vulkan {
 class Instance;
@@ -82,7 +91,23 @@ void NoteMade(u64 full_bytes, u64 bytes);
 void NoteFreed(u64 full_bytes, u64 bytes);
 void NotePromoted(const ImageInfo& info, const char* why);
 
-/// Once a second from the texture collector: a line every 10 s while the low mode is on.
+/// B4S, 2026-12-08 (B4S_BC_TRANSCODE): the Vulkan format a new image made for a plain sampled binding gets in place
+/// of its guest BC format, or eUndefined (no transcode: the mode is off for that format, the driver lacks the EAC/
+/// ETC2 format, or the image is not a single-sample 2D (array) BC texture).
+vk::Format TranscodeFor(const ImageInfo& info);
+
+/// The transcode is on for at least one BC format.
+bool TranscodeOn();
+
+/// Accounting, driver sizes: a transcoded image was made or freed (`bc_bytes`: the same image's size in its BC
+/// format, 0 when the driver has no BC; `bytes`: its size), replaced by a BC image (`why`: what needed it), or
+/// uploaded (`blocks` 4x4 blocks transcoded).
+void NoteTranscodeMade(u64 bc_bytes, u64 bytes);
+void NoteTranscodeFreed(u64 bc_bytes, u64 bytes);
+void NoteTranscodePromoted(const ImageInfo& info, const char* why);
+void NoteTranscodeUpload(u64 blocks);
+
+/// Once a second from the texture collector: a line every 10 s while the low mode or the transcode is on.
 void Report(u64 second);
 
 } // namespace VideoCore::TexMem

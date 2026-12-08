@@ -172,9 +172,10 @@ void TextureCache::DownloadImageMemory(ImageId image_id, bool sync) {
     if (!image.backing || image.is_fallback || False(image.flags & ImageFlagBits::GpuModified)) {
         return;
     }
-    if (image.mip_skip != 0) {
-        // B4S B4S_TEX_MEM: never GPU-written (PromoteImage first), so nothing to write back.
-        LOG_ERROR(Render_Vulkan, "DownloadImageMemory: {:#x} has no top mip levels; not read back",
+    if (image.SampledOnly()) {
+        // B4S B4S_TEX_MEM, B4S_BC_TRANSCODE (2026-12-08): never GPU-written (PromoteImage first), so nothing to
+        // write back.
+        LOG_ERROR(Render_Vulkan, "DownloadImageMemory: {:#x} has no top mip levels or is transcoded; not read back",
                   image.info.guest_address);
         return;
     }
@@ -402,8 +403,8 @@ ImageId TextureCache::ResolveDepthOverlap(const ImageInfo& requested_info, Bindi
         new_info.resources = std::max(requested_info.resources, cache_image.info.resources);
         new_info.UpdateSize();
         // B4S B4S_TEX_MEM: a reduced texture holds only what guest memory has (and not all of it):
-        // the new image uploads that instead of a copy.
-        const bool reduced = cache_image.mip_skip != 0;
+        // the new image uploads that instead of a copy. B4S, 2026-12-08: a transcoded one too (B4S_BC_TRANSCODE).
+        const bool reduced = cache_image.SampledOnly();
         const auto new_image_id = InsertImage(new_info, false);
         RegisterImage(new_image_id);
 
@@ -658,12 +659,13 @@ std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& imag
                     // B4S B4S_TEX_MEM: a reduced image holds only what guest memory has, which the
                     // other one has or uploads too: no copy from one, nor into one unless the GPU
                     // wrote the data (then the merged image gets all its levels first).
-                    const bool src_reduced = cache_image.mip_skip != 0;
+                    // B4S, 2026-12-08: the same for a transcoded image (B4S_BC_TRANSCODE).
+                    const bool src_reduced = cache_image.SampledOnly();
                     const bool src_gpu = True(cache_image.flags & ImageFlagBits::GpuModified);
-                    if (slot_images[merged_image_id].mip_skip != 0 && src_gpu && !src_reduced) {
+                    if (slot_images[merged_image_id].SampledOnly() && src_gpu && !src_reduced) {
                         merged_image_id = PromoteImage(merged_image_id, "a GPU-written mip into it");
                     }
-                    if (!src_reduced && slot_images[merged_image_id].mip_skip == 0) {
+                    if (!src_reduced && !slot_images[merged_image_id].SampledOnly()) {
                         runtime.CopyMip(&slot_images[cache_image_id], &slot_images[merged_image_id],
                                         mip, slice);
                     }
@@ -676,8 +678,9 @@ std::tuple<ImageId, int, int> TextureCache::ResolveOverlap(const ImageInfo& imag
     return {merged_image_id, -1, -1};
 }
 
-ImageId TextureCache::InsertImage(const ImageInfo& info, bool allow_eviction, u32 mip_skip) {
-    ImageId image_id = slot_images.insert(instance, runtime, slot_image_views, info, mip_skip);
+ImageId TextureCache::InsertImage(const ImageInfo& info, bool allow_eviction, u32 mip_skip,
+                                  vk::Format transcode) {
+    ImageId image_id = slot_images.insert(instance, runtime, slot_image_views, info, mip_skip, transcode);
     if (!slot_images[image_id].allocation_failed || !allow_eviction) {
         return image_id;
     }
@@ -691,7 +694,7 @@ ImageId TextureCache::InsertImage(const ImageInfo& info, bool allow_eviction, u3
     // so it can be destroyed directly instead of going through the deferred FreeImage path.
     slot_images.erase(image_id);
     EvictImagesForAllocation();
-    image_id = slot_images.insert(instance, runtime, slot_image_views, info, mip_skip);
+    image_id = slot_images.insert(instance, runtime, slot_image_views, info, mip_skip, transcode);
     if (slot_images[image_id].allocation_failed) {
         LOG_ERROR(Render_Vulkan,
                   "Image allocation still failed for {:#x}:{:#x} after eviction; using the 1x1 "
@@ -737,7 +740,8 @@ ImageId TextureCache::ExpandImage(const ImageInfo& info, ImageId image_id) {
 
     RefreshImage(new_image);
     // B4S B4S_TEX_MEM: a reduced image holds only guest memory's data, uploaded just above.
-    if (src_image.mip_skip == 0) {
+    // B4S, 2026-12-08: so does a transcoded one (B4S_BC_TRANSCODE), whose blocks are not the guest's format.
+    if (!src_image.SampledOnly()) {
         runtime.CopyImage(&src_image, &new_image);
     }
 
@@ -753,7 +757,12 @@ ImageId TextureCache::ExpandImage(const ImageInfo& info, ImageId image_id) {
 ImageId TextureCache::PromoteImage(ImageId image_id, const char* why) {
     // A copy: the insert may move the slots, and it describes the new image.
     const ImageInfo info = slot_images[image_id].info;
-    TexMem::NotePromoted(info, why);
+    if (slot_images[image_id].mip_skip != 0) {
+        TexMem::NotePromoted(info, why);
+    }
+    if (slot_images[image_id].transcode != vk::Format::eUndefined) {
+        TexMem::NoteTranscodePromoted(info, why); // B4S, 2026-12-08: B4S_BC_TRANSCODE
+    }
     const ImageId new_image_id = InsertImage(info, false);
     RegisterImage(new_image_id);
 
@@ -778,6 +787,13 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
     // B4S B4S_TEX_MEM (tex_mem.h): only a plain sampled binding may use an image without its top mip
     // levels; anything else gets a full one (PromoteImage).
     const bool sample_reduced = desc.type == BindingType::Texture && desc.reducible;
+    // B4S, 2026-12-08 (B4S_BC_TRANSCODE, tex_mem.h): an EAC/ETC2 image serves such a binding only in the guest
+    // format it was made for (its views take the EAC/ETC2 format in place of that one).
+    const auto serves = [&](const Image& image) {
+        return !image.SampledOnly() ||
+               (sample_reduced && (image.transcode == vk::Format::eUndefined ||
+                                   desc.view_info.format == image.info.pixel_format));
+    };
 
     u64 key_hash = info.guest_address ^ info.guest_size << 17 ^ u64(info.pixel_format) << 40 ^
                    u64(info.size.width) << 24 ^ info.size.height ^ u64(desc.type) << 58 ^
@@ -804,8 +820,7 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
         cached.format == info.pixel_format && cached.type == info.type &&
         cached.exact_fmt == exact_fmt && cached.binding == desc.type &&
         cached.levels == info.resources.levels && cached.layers == info.resources.layers &&
-        !BbToggle::Disabled(BbToggle::FindImageCache) &&
-        (sample_reduced || slot_images[cached.image_id].mip_skip == 0)) {
+        !BbToggle::Disabled(BbToggle::FindImageCache) && serves(slot_images[cached.image_id])) {
         Image& image = slot_images[cached.image_id];
         image.tick_accessed_last = scheduler.CurrentTick();
         TouchImage(image);
@@ -885,17 +900,22 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
             FreeImage(image_id);
             image_id = {};
             LOG_WARNING(Render_Vulkan, "Image overlap resolve failed");
-        } else if (image_resolved.mip_skip != 0 && !sample_reduced) {
+        } else if (!serves(image_resolved)) {
             // B4S B4S_TEX_MEM: written, a target, read by texel or size, ...: every level, from guest
             // memory (the same description, so the view found above still holds).
-            image_id = PromoteImage(image_id, desc.type == BindingType::Texture
-                                                  ? "texel loads, size queries or offsets"
-                                                  : "bound other than as a texture");
+            // B4S, 2026-12-08 (B4S_BC_TRANSCODE): also a transcoded image sampled in another format.
+            image_id = PromoteImage(image_id, desc.type != BindingType::Texture ? "bound other than as a texture"
+                                              : !sample_reduced ? "texel loads, size queries or offsets"
+                                                                : "sampled in another format");
         }
     }
     // Create and register a new image
     if (!image_id) {
-        image_id = InsertImage(info, true, sample_reduced ? TexMem::SkipFor(info) : 0);
+        // B4S, 2026-12-08 (B4S_BC_TRANSCODE): in EAC/ETC2 when sampled in its own BC format.
+        const vk::Format transcode = sample_reduced && desc.view_info.format == info.pixel_format
+                                         ? TexMem::TranscodeFor(info)
+                                         : vk::Format::eUndefined;
+        image_id = InsertImage(info, true, sample_reduced ? TexMem::SkipFor(info) : 0, transcode);
         RegisterImage(image_id);
         // B4S: the new image is the request itself: no location from an overlap dropped above.
         view_mip = -1;
@@ -943,7 +963,8 @@ ImageId TextureCache::FindImageFromRange(VAddr address, size_t size, bool ensure
         }
         // B4S B4S_TEX_MEM: never the source or target of the buffer-aliasing copies and clears (its
         // data is guest memory's, and it lacks levels): those take their usual path instead.
-        if (image.mip_skip != 0) {
+        // B4S, 2026-12-08: nor a transcoded one (B4S_BC_TRANSCODE: its blocks are not the guest's format).
+        if (image.SampledOnly()) {
             return;
         }
         image_ids.push_back(image_id);
@@ -1268,7 +1289,16 @@ void TextureCache::RefreshImage(Image& image) {
 
     const auto [in_buffer, in_offset] =
         buffer_cache.ObtainBufferForImage(image.info.guest_address, image.info.guest_size);
-    const auto [buffer, offset] = tile_manager.DetileImage(in_buffer, in_offset, image.info);
+    auto detiled = tile_manager.DetileImage(in_buffer, in_offset, image.info);
+    if (image.transcode != vk::Format::eUndefined) {
+        // B4S, 2026-12-08 (B4S_BC_TRANSCODE, tex_mem.h): the detiled BC blocks become EAC/ETC2 blocks in a buffer of
+        // the same size and layout, so the copies stay as they are; the top mips a reduced image leaves out are
+        // not converted.
+        detiled = tile_manager.TranscodeImage(
+            detiled.first, detiled.second, image.info,
+            image.mip_skip != 0 ? image.info.mips_layout[image.mip_skip].offset : 0);
+    }
+    const auto [buffer, offset] = detiled;
     for (auto& copy : image_copies) {
         copy.bufferOffset += offset;
     }

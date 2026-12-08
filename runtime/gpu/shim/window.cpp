@@ -17,6 +17,7 @@
 #include <mutex>
 #include <dlfcn.h>
 #include <android/native_window.h>
+#include "../../b4s/gpu_stall.h" // B4S, 2026-12-08: the stall snapshot's waits (runtime/b4s)
 #endif
 
 #ifdef B4S_ANDROID
@@ -33,13 +34,34 @@ std::atomic<int> g_surface_state{-1};      ///< -1 SDL's own, 0 none (background
 std::atomic<u32> g_surface_generation{0};
 std::atomic<s32> g_surface_width{0}, g_surface_height{0};
 std::atomic<u32> g_background_trips{0}; ///< B4S: surfaces gone so far (b4s/gpu_stall.c)
+std::atomic<bool> g_menu_pause{false};  ///< B4S, 2026-12-07: GameActivity's in-game menu is open
 } // namespace
 
 /// B4S, 2026-12-02: the background trips * 2, plus 1 while in the background: a wait for the GPU that
 /// spans one is not a GPU stall (the game holds its frames there on purpose).
+/// B4S, 2026-12-07: the in-game menu's pause counts as a trip as well (bbgpu_android_set_menu_pause).
 extern "C" uint32_t bbgpu_android_background_epoch(void) {
     return (g_background_trips.load(std::memory_order_acquire) << 1) |
-           (g_surface_state.load(std::memory_order_acquire) == 0 ? 1u : 0u);
+           (g_surface_state.load(std::memory_order_acquire) == 0 || g_menu_pause.load(std::memory_order_acquire) ? 1u
+                                                                                                                : 0u);
+}
+
+/// B4S, 2026-12-07: GameActivity's in-game menu (PauseMenu.java, through b4s/app_android.c nativeSetMenuPause) opens
+/// or closes. While it is open the presenter holds the game's next flip (WindowSDL::WaitWhileMenuPaused), the same
+/// wait as in the background, so the game behind the menu stands still; the surface stays (the menu is a dialog).
+extern "C" void bbgpu_android_set_menu_pause(int paused) {
+    const bool on = paused != 0;
+    {
+        std::scoped_lock lock{g_surface_mutex};
+        if (g_menu_pause.load(std::memory_order_relaxed) == on) {
+            return;
+        }
+        if (on) {
+            g_background_trips.fetch_add(1, std::memory_order_acq_rel);
+        }
+        g_menu_pause.store(on, std::memory_order_release);
+    }
+    g_surface_cv.notify_all();
 }
 
 /// `native_window`: an ANativeWindow the caller acquired (this takes the reference over), or null
@@ -146,10 +168,26 @@ void WindowSDL::WaitWhileBackground() {
     b4s_audio_background(1); // B4S: its sound threads go on; the device is paused (pcport/runtime_audio.c)
     {
         std::unique_lock lock{g_surface_mutex};
+        B4sWaitScope wait_scope{"present: the app in the background, the flip held"}; // B4S, 2026-12-08
         g_surface_cv.wait(lock, [] { return g_surface_state.load() != 0; });
     }
     b4s_audio_background(0);
     std::printf("B4S: back in the foreground\n");
+}
+
+void WindowSDL::WaitWhileMenuPaused() {
+    if (!g_menu_pause.load(std::memory_order_acquire)) {
+        return;
+    }
+    std::printf("B4S: the in-game menu is open, the game waits at its flip\n");
+    b4s_audio_background(2); // B4S, 2026-12-07: the sound devices paused too, as in the background
+    {
+        std::unique_lock lock{g_surface_mutex};
+        B4sWaitScope wait_scope{"present: the in-game menu open, the flip held"}; // B4S, 2026-12-08
+        g_surface_cv.wait(lock, [] { return !g_menu_pause.load(); });
+    }
+    b4s_audio_background(0);
+    std::printf("B4S: the in-game menu closed, the game goes on\n");
 }
 #endif
 

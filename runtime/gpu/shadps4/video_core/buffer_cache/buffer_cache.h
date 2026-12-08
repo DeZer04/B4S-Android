@@ -6,8 +6,10 @@
 #include "bbport_copy.h"
 #include "bbport_pm4_fast.h" // B4S: B4S_STREAM_REUSE_SLOTS (docs/research/cpu-per-draw-plan.md)
 
+#include <algorithm>
 #include <deque>
 #include <future>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <array>
@@ -189,6 +191,11 @@ public:
         return stream_reuse_memo.size();
     }
 
+    /// B4S, 2026-12-08 (BB_TBR_PREPASS): the decoder window (stream_reuse_epoch) and the CPU write
+    /// epoch now. A pass's front takes uploads only while both are what they were at its begin
+    /// (Scheduler::ArmPrePass): no packet that may write guest memory and no CPU write fault since.
+    [[nodiscard]] std::pair<u64, u64> UploadWindow() const noexcept;
+
     /// engine BB_GUEST_IN_PLACE: where a command processor write (WRITE_DATA) the GPU performs in
     /// stream order lands: the arena over the game's memory, if the range is bound there in place.
     /// Not counted as a GPU write of the block (those move blocks to VRAM): it is CPU data, as a PC
@@ -302,6 +309,10 @@ private:
     /// B4S: without sparse buffers (Mali's stock drivers) the arenas are ordinary buffers over
     /// whole arena pages, their memory bound up front; residency only fills the BDA page table.
     const Buffer* GetDenseArena(u64 first_block, u64 last_block);
+    /// B4S B4S_FREE_REPLACED_ARENAS=1: destroys the VkBuffers of replaced arenas the GPU is done with
+    /// (retired_dense_arenas). `refresh`: asks the driver for the GPU's tick (a system call) when the oldest is
+    /// not done by the tick last known.
+    void ReapRetiredDenseArenas(bool refresh);
     /// The BDA page table entries of the blocks in `ranges` point into `arena`.
     void WriteBdaEntries(const Buffer* arena, const IntervalList<>& ranges);
     bool dense_arenas = false;
@@ -412,6 +423,73 @@ private:
     bool SynchronizeMemory(const Buffer* arena, VAddr device_addr, u32 size, bool is_written,
                            bool is_texel_buffer);
 
+    /// B4S, 2026-12-08 (BB_TBR_UPLOAD_ONCE, docs/research/mali-lowend-2026-12-08.md): the arena pages
+    /// read-only bindings uploaded in the current decoder window (stream_reuse_epoch), submission and
+    /// CPU write epoch, as sorted disjoint [lo, hi) runs. Hot pages (region_manager.h) stay "CPU
+    /// modified" after every upload, so each binding of them uploaded them again: a sprite draw's V#
+    /// runs from its vertices to the end of the game's per-frame vertex buffer, so a frame uploaded
+    /// those pages 10-14 times over, and each upload inside a pass ended it (X7 Pro: 101-127 passes a
+    /// frame begun again after a buffer copy). In one window the decoder ran no packet that may write
+    /// guest memory, and the game wrote the vertices of a submitted command buffer before it submitted
+    /// it (the rule B4S_PM4_STREAM_REUSE already relies on), so the first upload holds for the window.
+    /// A CPU write fault (a page not hot that was written again) changes the epoch and empties it.
+    struct UploadOnceMemo {
+        u64 tick = 0;
+        u64 window = 0;
+        u64 epoch = 0;
+        const Buffer* arena = nullptr;
+        boost::container::small_vector<std::pair<VAddr, VAddr>, 16> runs;
+        static constexpr std::size_t MaxRuns = 64; ///< past this the memo starts again (still correct)
+        /// Calls `gap(lo, hi)` for each part of [lo, hi) no run covers; returns the bytes covered.
+        template <typename Gap>
+        u64 ForEachGap(VAddr lo, VAddr hi, Gap&& gap) const {
+            u64 covered = 0;
+            for (const auto& [run_lo, run_hi] : runs) {
+                if (run_hi <= lo) {
+                    continue;
+                }
+                if (run_lo >= hi) {
+                    break;
+                }
+                if (run_lo > lo) {
+                    gap(lo, run_lo);
+                }
+                covered += std::min(run_hi, hi) - std::max(run_lo, lo);
+                lo = std::max(lo, run_hi);
+                if (lo >= hi) {
+                    return covered;
+                }
+            }
+            gap(lo, hi);
+            return covered;
+        }
+        void Add(VAddr lo, VAddr hi) {
+            if (runs.size() >= MaxRuns) {
+                runs.clear();
+            }
+            auto it = std::lower_bound(runs.begin(), runs.end(), std::pair<VAddr, VAddr>{lo, 0});
+            // Merge with the run before it when they touch, then with the runs after it.
+            if (it != runs.begin() && std::prev(it)->second >= lo) {
+                --it;
+                it->second = std::max(it->second, hi);
+            } else {
+                it = runs.insert(it, {lo, hi});
+            }
+            auto next = std::next(it);
+            while (next != runs.end() && next->first <= it->second) {
+                it->second = std::max(it->second, next->second);
+                next = runs.erase(next);
+            }
+        }
+    };
+    std::array<UploadOnceMemo, 4> upload_once_memos;
+    bool upload_once = false;    ///< BB_TBR_UPLOAD_ONCE, read by the constructor
+    bool upload_prepass = false; ///< BB_TBR_PREPASS, read by the constructor
+    /// B4S BB_TBR_PREPASS: records `copies` (staging `src` -> `arena`) in the open pass's front when
+    /// nothing tracked accessed those arena bytes since the last barrier and none is GPU-written.
+    bool PrePassUpload(const Buffer* src, const Buffer* arena, std::span<const vk::BufferCopy> copies,
+                       VAddr device_addr, u32 size);
+
     /// engine: batched small copies on the copy threads (BbCopy::QueueCopy).
     static void RunGuestCopy(const BbCopy::Item& item);
     void SmallGuestCopy(const BbCopy::Item& item);
@@ -449,6 +527,15 @@ private:
     u64 arena_page_size{u64{1} << MAX_ARENA_PAGE_BITS};
     u64 num_arena_pages{u64{1} << (ADDRESS_SPACE_BITS - MAX_ARENA_PAGE_BITS)};
     std::deque<Buffer> arenas;
+    /// B4S, 2026-12-07 (B4S_FREE_REPLACED_ARENAS=1, docs/research/memory-adaptive.md): the arenas GetDenseArena
+    /// replaced, oldest first. Their Buffers stay in `arenas` (a pointer to one stays valid and is never handed out
+    /// again); only the VkBuffer and its memory go.
+    struct RetiredDenseArena {
+        const Buffer* arena;
+        u64 packet; ///< packet_epoch when it was replaced
+        u64 tick;   ///< destroyed once the GPU has finished this tick (0: not known yet)
+    };
+    std::deque<RetiredDenseArena> retired_dense_arenas;
     std::vector<ArenaBinds> pending_binds;
     std::mutex preupload_mutex;               ///< the map hooks come from guest threads
     std::map<VAddr, VAddr> preupload_ranges; ///< start -> end of pre-uploaded guest memory
@@ -535,6 +622,15 @@ private:
         u32 evacuated_second = 0;      ///< when its blocks were last sent away (ProcessIdleBlocks)
     };
     std::unordered_map<VkDeviceMemory, ResidencyChunk> residency_chunks;
+    /// B4S, 2026-12-08 (docs/research/flicker-stale-frame-2026-12-08.md): blocks EvictVramBlock took out of VRAM
+    /// without unbinding them (block -> the arena and the chunk memory its range there still maps). The block's next
+    /// bind in that arena (EnsureResident) replaces the mapping; a chunk that goes back to the driver unbinds the
+    /// ones still mapping it first (ProcessIdleBlocks), so the driver can release its memory.
+    struct StaleBinding {
+        const Buffer* arena;
+        VkDeviceMemory memory;
+    };
+    std::unordered_map<u64, StaleBinding> stale_bindings;
     u32 idle_scan_second = 0;
     u32 last_evacuation = 0; ///< ProcessIdleBlocks: when a chunk was last emptied
     u32 block_size{};

@@ -127,5 +127,61 @@ cave_loop:                  /* FEX code: rax = 0, then rax = cave_fn(rax) rdi ti
 cave:                       /* the code cave (0x5400, 9 bytes): patch bytes outside every function */
     add rax, 100
     jmp cave_back
-    .org 0x5500
+
+    /* B4S, 2026-12-08 (docs/research/crash-decodeproc-2026-12-08.md): the shape of the GUI parser 0xd84090 that
+     * decodeProc runs for every GUI file. jt_fn keeps a frame pointer and dispatches through a jump table the
+     * lifter did not resolve, so its lift (g_6000) takes the in-body jmp rax for a tail call through
+     * b4s_recomp_call while the frame is still on the stack. jt_loop (FEX code) calls it rdi times. The bridge
+     * takes the jump for one inside jt_fn because rbp - rsp is the prologue's frame (8 + 24 bytes). */
+    .org 0x6000
+jt_fn:                      /* rax = rdi + 10 * ((rdi & 3) + 1) + 1: +10..40 in the case, +1 in f_add */
+    push rbp
+    mov rbp, rsp
+    push rbx
+    sub rsp, 24
+    mov qword ptr [rsp], 0  /* a local at [rsp], as in 0xd84090: CallGuest's marker lands on it */
+    mov rbx, rdi
+    lea rsi, [rip + jt_table]
+    mov eax, edi
+    and eax, 3
+    movsxd rax, dword ptr [rsi + rax*4]
+    add rax, rsi
+    jmp rax                 /* the dispatch the lift takes for a tail call */
+jt_case0:
+    mov eax, 10
+    jmp jt_join
+jt_case1:
+    mov eax, 20
+    jmp jt_join
+jt_case2:
+    mov eax, 30
+    jmp jt_join
+jt_case3:
+    mov eax, 40
+jt_join:
+    lea rdi, [rbx + rax]
+    mov esi, 1
+    call f_add              /* native, entered from the FEX run of the rest of jt_fn */
+    add rsp, 24
+    pop rbx
+    pop rbp
+    ret
+    .org 0x60c0
+jt_table:                   /* inside jt_fn's bytes, as clang places them; g_6000 reads it at this offset */
+    .long jt_case0 - jt_table, jt_case1 - jt_table, jt_case2 - jt_table, jt_case3 - jt_table
+
+    .org 0x6200
+jt_loop:                    /* FEX code: rax = 0, then rax = jt_fn(rax) rdi times */
+    push rbx
+    mov rbx, rdi
+    xor eax, eax
+    test rbx, rbx
+    jz 2f
+1:  mov rdi, rax
+    call jt_fn
+    dec rbx
+    jnz 1b
+2:  pop rbx
+    ret
+    .org 0x6300
     .byte 0
