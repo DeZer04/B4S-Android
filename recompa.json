@@ -1,0 +1,24 @@
+{
+  "$schema": "https://recompa.app/schema/recompa.json",
+  "format": 1,
+  "name": "B4S-Android",
+  "game": "Sengoku Basara 4 Sumeragi",
+  "original_platform": "ps4",
+  "type": "recomp",
+  "upstream": "https://github.com/krixsan/Basara-4-Sumeragi-Native-PC",
+  "license": "GPL-2.0-or-later",
+  "description": "Native Android port of Sengoku Basara 4 Sumeragi (PS4, CUSA01159): the game's code is recompiled to ARM64 and its graphics run on Vulkan. Requires your own PS4 dump of the base game and update 01.02 (.pkg files). Adreno, Mali (PanVK) and Xclipse; GPU drivers can be downloaded inside the app.",
+  "genres": ["action"],
+  "dual_screen": false,
+  "asset_pattern": "(?i)^b4s-.*\\.apk$",
+  "assets": [
+    {
+      "id": "game",
+      "label": "Sengoku Basara 4 Sumeragi (PS4, CUSA01159): base game .pkg + update 01.02 .pkg",
+      "accepted": [],
+      "manual": true,
+      "delivery": { "mode": "in_app_picker" },
+      "instructions_md": "Use your own PS4 dump of **CUSA01159** (Japan) as two `.pkg` files: the base game and update **01.02**.\n\n1. Open B4S-Android and allow **All files access**.\n2. **Settings > Game data > Choose .pkg files**: pick the base game and the 01.02 update, then **Prepare game**.\n3. Already unpacked (a `CUSA01159` folder with `eboot.bin`, `sce_sys`, `nativePS4`)? Use **Choose game folder** instead.\n\nNo game files are included or provided."
+    }
+  ]
+}
