@@ -99,6 +99,10 @@ vk::Format TranscodeFor(const ImageInfo& info);
 /// The transcode is on for at least one BC format.
 bool TranscodeOn();
 
+/// B4S, 2026-12-08 (docs/research/permanent-freeze-2026-12-08.md): the guest BC format is transcoded at all (the mode
+/// and the driver's EAC/ETC2 formats: TranscodeFor's format part), so its shader is made ahead of use.
+bool TranscodesFormat(vk::Format format);
+
 /// Accounting, driver sizes: a transcoded image was made or freed (`bc_bytes`: the same image's size in its BC
 /// format, 0 when the driver has no BC; `bytes`: its size), replaced by a BC image (`why`: what needed it), or
 /// uploaded (`blocks` 4x4 blocks transcoded).

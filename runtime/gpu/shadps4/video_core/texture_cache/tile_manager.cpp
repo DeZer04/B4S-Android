@@ -12,6 +12,20 @@
 #include "video_core/texture_cache/tile_manager.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <mutex>
+#include <thread>
+#ifndef _WIN32
+#include <pthread.h>
+#include <sys/resource.h>
+#include <unistd.h>
+#endif
+#ifdef B4S_ANDROID
+#include "../../../../b4s/gpu_stall.h" // B4S: runtime/b4s (not on bbgpu's include path)
+#endif
 
 // B4S, 2026-12-08 (B4S_BC_TRANSCODE): the BC -> EAC/ETC2 transcode shaders.
 #include "video_core/host_shaders/bc45_to_eac_comp.h"
@@ -94,7 +108,239 @@ TileManager::TileManager(const Vulkan::Instance& instance_, Vulkan::Scheduler& s
     pl_layout = std::move(layout);
 }
 
-TileManager::~TileManager() = default;
+namespace {
+// B4S, 2026-12-08 (docs/research/permanent-freeze-2026-12-08.md): the transcode shaders, by kind (TranscodeImage's
+// numbering): 0 BC4/BC5 -> EAC, 1 BC1, 2 BC2, 3 BC3, 4 BC7 -> ETC2.
+constexpr u32 NumTranscodeKinds = 5;
+constexpr std::array<const char*, NumTranscodeKinds> kTranscodeNames = {
+    "BC4/BC5 -> EAC", "BC1 -> ETC2 RGB8A1", "BC2 -> ETC2 RGBA8", "BC3 -> ETC2 RGBA8", "BC7 -> ETC2 RGBA8"};
+
+/// The kind of shader a guest BC format is transcoded with, or -1.
+int TranscodeKindOf(vk::Format format) {
+    switch (format) {
+    case vk::Format::eBc4UnormBlock:
+    case vk::Format::eBc4SnormBlock:
+    case vk::Format::eBc5UnormBlock:
+    case vk::Format::eBc5SnormBlock:
+        return 0;
+    case vk::Format::eBc1RgbaUnormBlock:
+    case vk::Format::eBc1RgbaSrgbBlock:
+        return 1;
+    case vk::Format::eBc2UnormBlock:
+    case vk::Format::eBc2SrgbBlock:
+        return 2;
+    case vk::Format::eBc3UnormBlock:
+    case vk::Format::eBc3SrgbBlock:
+        return 3;
+    case vk::Format::eBc7UnormBlock:
+    case vk::Format::eBc7SrgbBlock:
+        return 4;
+    default:
+        return -1;
+    }
+}
+
+s64 TranscodeNowNs() {
+    return std::chrono::steady_clock::now().time_since_epoch().count();
+}
+
+/// B4S, 2026-12-08: B4S_TRANSCODE_HANG_TEST=<kind>,<ms> (test only): making the shader of that kind spins <ms> first,
+/// as a driver compiler that does not come back would (a full core, no system call). With B4S_TRANSCODE_ASYNC=0 the
+/// GPU command thread spins there holding the texture cache's lock, and the game stops at its frame label (the
+/// Mali-G925 freeze); with the default only the shader's own thread does, and that kind stays BC meanwhile.
+void TranscodeHangTest(u32 kind) {
+    static const auto test = [] {
+        struct Test {
+            int kind = -1;
+            u64 ms = 0;
+        } t;
+        if (const char* env = std::getenv("B4S_TRANSCODE_HANG_TEST"); env && env[0]) {
+            char* end = nullptr;
+            t.kind = int(std::strtol(env, &end, 10));
+            if (end && *end == ',') {
+                t.ms = std::strtoull(end + 1, nullptr, 10);
+            }
+        }
+        return t;
+    }();
+    if (test.kind != int(kind) || test.ms == 0) {
+        return;
+    }
+    std::printf("B4S_TRANSCODE_HANG_TEST: the %s shader spins %llu ms before it is made (test)\n",
+                kTranscodeNames[kind], (unsigned long long)test.ms);
+    std::fflush(stdout);
+    const s64 until = TranscodeNowNs() + s64(test.ms) * 1000000;
+    for (volatile u64 spins = 0; TranscodeNowNs() < until; spins = spins + 1) {
+    }
+}
+
+/// One transcode shader made by the driver (its compiler runs here, on the calling thread).
+std::pair<vk::Result, vk::UniquePipeline> MakeTranscodePipeline(vk::Device device, vk::PipelineLayout layout,
+                                                                u32 kind) {
+#ifdef B4S_ANDROID
+    // B4S, 2026-12-08: the stall snapshot names it (a compile is no wait, and the thread shows as running).
+    B4sWaitScope wait_scope{"the GPU driver making a texture transcode shader (kind 0-4)", kind};
+#endif
+    TranscodeHangTest(kind);
+    std::span<const u32> code;
+    switch (kind) {
+    case 0:
+        code = BC45_TO_EAC_COMP;
+        break;
+    case 1:
+        code = BC_TO_ETC2_BC1_COMP;
+        break;
+    case 2:
+        code = BC_TO_ETC2_BC2_COMP;
+        break;
+    case 3:
+        code = BC_TO_ETC2_BC3_COMP;
+        break;
+    default:
+        code = BC_TO_ETC2_BC7_COMP;
+        break;
+    }
+    const auto module = Vulkan::CompileSPV(code, device);
+    LOG_INFO(Render_Vulkan, "Creating transcode pipeline {}", kTranscodeNames[kind]);
+    Vulkan::SetObjectName(device, module, "transcode {}", kTranscodeNames[kind]);
+    const vk::ComputePipelineCreateInfo compute_pipeline_ci = {
+        .stage =
+            {
+                .stage = vk::ShaderStageFlagBits::eCompute,
+                .module = module,
+                .pName = "main",
+            },
+        .layout = layout,
+    };
+    auto [result, pipeline] = device.createComputePipelineUnique(VK_NULL_HANDLE, compute_pipeline_ci);
+    device.destroyShaderModule(module);
+    return {result, std::move(pipeline)};
+}
+} // namespace
+
+/// B4S, 2026-12-08 (B4S_TRANSCODE_ASYNC): shared by the TileManager and the threads making its shaders, which may
+/// outlive it (a driver that never returns); `closed` once the TileManager is gone.
+struct TileManager::TranscodeBuild {
+    std::mutex mutex;
+    bool closed = false;
+    std::array<std::atomic<bool>, NumTranscodeKinds> ready{};
+    std::array<std::atomic<bool>, NumTranscodeKinds> warned{};
+    std::array<vk::Pipeline, NumTranscodeKinds> pipelines{};
+    s64 start_ns = 0;
+};
+
+TileManager::~TileManager() {
+    if (transcode_build) {
+        // B4S, 2026-12-08: the shaders made are destroyed with the device still there; one still being made is
+        // left to its thread (exit only).
+        std::scoped_lock lk{transcode_build->mutex};
+        transcode_build->closed = true;
+        for (u32 kind = 0; kind < NumTranscodeKinds; ++kind) {
+            if (transcode_build->ready[kind].load(std::memory_order_acquire)) {
+                instance.GetDevice().destroyPipeline(transcode_build->pipelines[kind]);
+            }
+        }
+    }
+}
+
+// B4S, 2026-12-08 (docs/research/permanent-freeze-2026-12-08.md): made at the first upload of their kind, the
+// transcode shaders were compiled on the GPU command thread inside TextureCache::RefreshImage, under the texture
+// cache's lock, with no timeout. On a Mali-G925 with PanVK r10 (app 1.0, the title screen after the opening movie,
+// twice in a row) that thread stayed on a full core for good while a sound loader waited for the lock: the game
+// stopped at its frame label. Each shader the mode uses is now made on a thread of its own from the start, at a low
+// priority; a texture is made in EAC/ETC2 only once its shader is there (it stays BC before, as with the transcode
+// off). B4S_TRANSCODE_ASYNC=0: made on first use on the GPU command thread, as before.
+void TileManager::StartTranscodePipelines() {
+    static const bool async = [] {
+        const char* env = std::getenv("B4S_TRANSCODE_ASYNC");
+        return !(env && env[0] == '0' && env[1] == '\0');
+    }();
+    if (!TexMem::TranscodeOn()) {
+        return;
+    }
+    if (!async) {
+        std::printf("Texture transcode: B4S_TRANSCODE_ASYNC=0: each shader made at the first upload of its kind on "
+                    "the GPU command thread\n");
+        return;
+    }
+    static constexpr std::array<std::array<vk::Format, 4>, NumTranscodeKinds> kFormats = {{
+        {vk::Format::eBc4UnormBlock, vk::Format::eBc4SnormBlock, vk::Format::eBc5UnormBlock,
+         vk::Format::eBc5SnormBlock},
+        {vk::Format::eBc1RgbaUnormBlock, vk::Format::eBc1RgbaSrgbBlock},
+        {vk::Format::eBc2UnormBlock, vk::Format::eBc2SrgbBlock},
+        {vk::Format::eBc3UnormBlock, vk::Format::eBc3SrgbBlock},
+        {vk::Format::eBc7UnormBlock, vk::Format::eBc7SrgbBlock},
+    }};
+    auto build = std::make_shared<TranscodeBuild>();
+    build->start_ns = TranscodeNowNs();
+    transcode_build = build;
+    const vk::Device device = instance.GetDevice();
+    const vk::PipelineLayout layout = *pl_layout;
+    for (u32 kind = 0; kind < NumTranscodeKinds; ++kind) {
+        if (std::ranges::none_of(kFormats[kind], [](vk::Format f) {
+                return f != vk::Format::eUndefined && TexMem::TranscodesFormat(f);
+            })) {
+            continue; // not transcoded: never asked for (TexMem::TranscodeFor)
+        }
+        try {
+            std::thread([build, device, layout, kind] {
+#ifndef _WIN32
+                pthread_setname_np(pthread_self(), "b4s:Transcode");
+                setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), 10); // behind the game's threads
+#endif
+                const s64 start = TranscodeNowNs();
+                auto [result, pipeline] = MakeTranscodePipeline(device, layout, kind);
+                const double ms = double(TranscodeNowNs() - start) / 1e6;
+                if (result != vk::Result::eSuccess) {
+                    std::printf("Texture transcode: the driver could not make the %s shader (%s): that kind stays "
+                                "BC\n",
+                                kTranscodeNames[kind], vk::to_string(result).c_str());
+                    return;
+                }
+                {
+                    std::scoped_lock lk{build->mutex};
+                    if (build->closed) {
+                        (void)pipeline.release(); // the device may be gone (exit)
+                        return;
+                    }
+                    build->pipelines[kind] = pipeline.release();
+                    build->ready[kind].store(true, std::memory_order_release);
+                }
+                std::printf("Texture transcode: the %s shader made in %.0f ms on its own thread "
+                            "(B4S_TRANSCODE_ASYNC)\n",
+                            kTranscodeNames[kind], ms);
+                std::fflush(stdout);
+            }).detach();
+        } catch (const std::exception& e) {
+            std::printf("Texture transcode: no thread for the %s shader (%s): that kind stays BC\n",
+                        kTranscodeNames[kind], e.what());
+        }
+    }
+}
+
+bool TileManager::TranscodeReady(vk::Format guest_format) {
+    if (!transcode_build) {
+        return true; // B4S_TRANSCODE_ASYNC=0: made on first use
+    }
+    const int kind = TranscodeKindOf(guest_format);
+    if (kind < 0) {
+        return false;
+    }
+    TranscodeBuild& build = *transcode_build;
+    if (build.ready[kind].load(std::memory_order_acquire)) {
+        return true;
+    }
+    // Said once a kind when the driver takes long: a compiler that never comes back is the case this is for.
+    const double seconds = double(TranscodeNowNs() - build.start_ns) / 1e9;
+    if (seconds >= 10.0 && !build.warned[kind].exchange(true, std::memory_order_relaxed)) {
+        std::printf("Texture transcode: the GPU driver has been making the %s shader for %.0f s (thread "
+                    "b4s:Transcode): textures of that kind stay BC until it is done (before 2026-12-08 the GPU "
+                    "command thread waited for it: B4S_TRANSCODE_ASYNC)\n",
+                    kTranscodeNames[kind], seconds);
+        std::fflush(stdout);
+    }
+    return false;
+}
 
 vk::Pipeline TileManager::GetTilingPipeline(const ImageInfo& info, bool is_tiler) {
     const TilingKey key{
@@ -193,6 +439,11 @@ vk::Pipeline TileManager::GetTilingPipeline(const ImageInfo& info, bool is_tiler
         .layout = *pl_layout,
     };
 
+#ifdef B4S_ANDROID
+    // B4S, 2026-12-08 (docs/research/permanent-freeze-2026-12-08.md): a compile that lasts shows in the stall snapshot.
+    B4sWaitScope wait_scope{"the GPU driver making a tiling shader (tile mode, bits)", u64(info.tile_mode),
+                            info.num_bits};
+#endif
     auto [result, pipeline] =
         device.createComputePipelineUnique(VK_NULL_HANDLE, compute_pipeline_ci);
     ASSERT_MSG(result == vk::Result::eSuccess, "Detiler pipeline creation failed {}",
@@ -292,46 +543,15 @@ std::pair<const Buffer*, u64> TileManager::DetileImage(const VideoCore::Buffer* 
 }
 
 vk::Pipeline TileManager::GetTranscodePipeline(u32 kind) {
+    // B4S, 2026-12-08 (B4S_TRANSCODE_ASYNC): made on its own thread (TranscodeReady let the image be transcoded).
+    if (transcode_build && transcode_build->ready[kind].load(std::memory_order_acquire)) {
+        return transcode_build->pipelines[kind];
+    }
     if (transcode_pipelines[kind]) {
         return *transcode_pipelines[kind];
     }
-    static constexpr std::array<const char*, 5> names = {"BC4/BC5 -> EAC", "BC1 -> ETC2 RGB8A1",
-                                                         "BC2 -> ETC2 RGBA8", "BC3 -> ETC2 RGBA8",
-                                                         "BC7 -> ETC2 RGBA8"};
-    std::span<const u32> code;
-    switch (kind) {
-    case 0:
-        code = BC45_TO_EAC_COMP;
-        break;
-    case 1:
-        code = BC_TO_ETC2_BC1_COMP;
-        break;
-    case 2:
-        code = BC_TO_ETC2_BC2_COMP;
-        break;
-    case 3:
-        code = BC_TO_ETC2_BC3_COMP;
-        break;
-    default:
-        code = BC_TO_ETC2_BC7_COMP;
-        break;
-    }
-    const auto device = instance.GetDevice();
-    const auto module = Vulkan::CompileSPV(code, device);
-    LOG_INFO(Render_Vulkan, "Creating transcode pipeline {}", names[kind]);
-    Vulkan::SetObjectName(device, module, "transcode {}", names[kind]);
-    const vk::ComputePipelineCreateInfo compute_pipeline_ci = {
-        .stage =
-            {
-                .stage = vk::ShaderStageFlagBits::eCompute,
-                .module = module,
-                .pName = "main",
-            },
-        .layout = *pl_layout,
-    };
-    auto [result, pipeline] = device.createComputePipelineUnique(VK_NULL_HANDLE, compute_pipeline_ci);
+    auto [result, pipeline] = MakeTranscodePipeline(instance.GetDevice(), *pl_layout, kind);
     ASSERT_MSG(result == vk::Result::eSuccess, "Transcode pipeline creation failed {}", vk::to_string(result));
-    device.destroyShaderModule(module);
     transcode_pipelines[kind] = std::move(pipeline);
     return *transcode_pipelines[kind];
 }

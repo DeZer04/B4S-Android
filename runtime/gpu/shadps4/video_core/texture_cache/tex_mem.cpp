@@ -434,6 +434,12 @@ bool TranscodeOn() {
     return transcode_mask.load(std::memory_order_relaxed) != 0;
 }
 
+bool TranscodesFormat(vk::Format format) {
+    const Mapping m = MapBc(format);
+    return (transcode_mask.load(std::memory_order_relaxed) & m.bit) != 0 &&
+           (targets_ok.load(std::memory_order_relaxed) >> m.target & 1u) != 0;
+}
+
 void NoteTranscodeMade(u64 bc_bytes, u64 bytes) {
     tc_live_images.fetch_add(1, std::memory_order_relaxed);
     tc_live_bytes.fetch_add(bytes, std::memory_order_relaxed);

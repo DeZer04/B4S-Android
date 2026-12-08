@@ -4,6 +4,7 @@
 #pragma once
 
 #include <array>
+#include <memory>
 #include <unordered_map>
 #include <utility>
 #include <boost/container_hash/hash.hpp>
@@ -61,6 +62,16 @@ public:
     std::pair<const Buffer*, u64> TranscodeImage(const VideoCore::Buffer* in_buffer, u64 in_offset,
                                                  const ImageInfo& info, u64 skip);
 
+    /// B4S, 2026-12-08 (docs/research/permanent-freeze-2026-12-08.md, B4S_TRANSCODE_ASYNC): the transcode shaders the
+    /// mode uses are made from the start on threads of their own (the texture cache calls this after TexMem::Init),
+    /// not on the GPU command thread at the first upload of their kind. A driver whose compiler never comes back
+    /// (PanVK r10 on a Mali-G925: the title screen froze for good) then stalls only that thread.
+    void StartTranscodePipelines();
+
+    /// B4S, 2026-12-08 (B4S_TRANSCODE_ASYNC): a new texture in this guest BC format may be made in EAC/ETC2 now (its
+    /// shader is made); until then it stays in its BC format. Always true with B4S_TRANSCODE_ASYNC=0.
+    [[nodiscard]] bool TranscodeReady(vk::Format guest_format);
+
 private:
     void RecordTilingDispatch(vk::Pipeline pipeline, const vk::DescriptorBufferInfo& tiled,
                               const vk::DescriptorBufferInfo& linear,
@@ -81,6 +92,10 @@ private:
     vk::UniquePipelineLayout pl_layout;
     std::unordered_map<TilingKey, vk::UniquePipeline, TilingKey::Hash> tiling_pipelines;
     std::array<vk::UniquePipeline, 5> transcode_pipelines; ///< B4S, 2026-12-08: B4S_BC_TRANSCODE
+    /// B4S, 2026-12-08 (B4S_TRANSCODE_ASYNC): the shaders being made, shared with their threads (null: made on first
+    /// use as before).
+    struct TranscodeBuild;
+    std::shared_ptr<TranscodeBuild> transcode_build;
 };
 
 } // namespace VideoCore

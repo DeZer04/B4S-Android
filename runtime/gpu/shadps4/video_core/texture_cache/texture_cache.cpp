@@ -45,6 +45,9 @@ TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler&
     CreateFallbackTexture();
     // B4S B4S_TEX_MEM: the driver probe and the low-memory texture mode, before any guest image.
     TexMem::Init(instance);
+    // B4S, 2026-12-08 (docs/research/permanent-freeze-2026-12-08.md, B4S_TRANSCODE_ASYNC): the transcode shaders the
+    // mode uses, made on threads of their own from now on (not on this thread at their first upload).
+    tile_manager.StartTranscodePipelines();
 
     u32 max_samplers = instance.GetMaxSamplerAllocationCount();
     trigger_gc_samplers = max_samplers * 3 / 4;
@@ -911,10 +914,14 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
     }
     // Create and register a new image
     if (!image_id) {
-        // B4S, 2026-12-08 (B4S_BC_TRANSCODE): in EAC/ETC2 when sampled in its own BC format.
-        const vk::Format transcode = sample_reduced && desc.view_info.format == info.pixel_format
-                                         ? TexMem::TranscodeFor(info)
-                                         : vk::Format::eUndefined;
+        // B4S, 2026-12-08 (B4S_BC_TRANSCODE): in EAC/ETC2 when sampled in its own BC format, and (B4S_TRANSCODE_ASYNC,
+        // docs/research/permanent-freeze-2026-12-08.md) once the driver has made that kind's shader: no compile here.
+        vk::Format transcode = sample_reduced && desc.view_info.format == info.pixel_format
+                                   ? TexMem::TranscodeFor(info)
+                                   : vk::Format::eUndefined;
+        if (transcode != vk::Format::eUndefined && !tile_manager.TranscodeReady(info.pixel_format)) {
+            transcode = vk::Format::eUndefined;
+        }
         image_id = InsertImage(info, true, sample_reduced ? TexMem::SkipFor(info) : 0, transcode);
         RegisterImage(image_id);
         // B4S: the new image is the request itself: no location from an overlap dropped above.
