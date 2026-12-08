@@ -1,6 +1,16 @@
 // B4S, 2026-12-08: "Yang baru" (TextPage, Tentang; once per versionCode after an update). Newest build first. Marks: TextPage's
 // class comment (# heading, > dim line, ## group, + added, * fixed/faster, ! known problem, - plain).
 
+# 1.0.1
+> Layar lebar lebih ringan, frame generation dikunci di GPU yang terlalu lemah.
+
+## Diperbaiki
+* Layar lebar: tiga fungsi game yang jalan setiap frame sekarang berjalan native, bukan lewat FEX lagi. Patah-patah saat Layar lebar menyala seharusnya jauh berkurang.
+* Frame generation tidak bisa dinyalakan lagi di Adreno 6xx, Mali Bifrost (G52, G76) dan Mali-G57. Di HP tester GPU macet sejak frame pertama (Adreno 618) atau FPS battle turun separuh (Mali-G76). Kalau sebelumnya menyala, game sekarang mulai tanpa frame generation.
+* Pantulan air ¼ layar dan preset Ultra Ringan: fungsi yang jalan saat stage dimuat sekarang native juga.
+
+! Build ini memakai modul game baru yang belum diuji di HP. Kalau ada yang lebih buruk dari 1.0, kirim log.
+
 # 1.0
 > Rilis 1.0: semua perbaikan sampai dev49.1 dalam satu versi (air tidak hitam, framegen, kompresi tekstur Mali, TurnipZ untuk Adreno 7xx).
 
