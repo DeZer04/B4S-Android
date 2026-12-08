@@ -1398,8 +1398,11 @@ public final class LauncherActivity extends Activity {
         final String gpu = AppFiles.prefs(this).getString("gpu_name", "");
         // B4S, 2026-12-08: a device lost on the bundled Turnip of an Adreno 6xx/740/8xx: the driver that held there first.
         // The bundled Turnip hung on the same shaders on a POCO F4 (650) and a realme GT Master (642L, in Ultimate),
-        // and TurnipZ v0.5.0 ran the F4 44 minutes without one (DriverManager.recommended).
+        // and TurnipZ v0.5.0 ran the F4 44 minutes without one (DriverManager.recommended). The other 7xx (TurnipZ in the
+        // download list since 1.0, untried there) keep this notice without the offer.
+        final int adreno = DeviceInfo.adrenoModel(gpu);
         final java.util.List<DriverManager.Remote> better = DeviceInfo.isAdreno(gpu) && r.what != null
+                && (adreno < 700 || adreno == 740 || adreno >= 800)
                 && r.what.contains("device lost") && AppFiles.DRIVER_BUNDLED.equals(AppFiles.effectiveDriver(this))
                 ? DriverManager.recommended(gpu) : java.util.Collections.emptyList();
         if (!better.isEmpty()) {
