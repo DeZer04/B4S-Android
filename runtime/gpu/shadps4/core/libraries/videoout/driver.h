@@ -10,7 +10,9 @@
 #include "common/polyfill_thread.h"
 #include "core/libraries/videoout/video_out.h"
 
+#include <chrono>
 #include <condition_variable>
+#include <cstddef>
 #include <mutex>
 #include <queue>
 
@@ -56,6 +58,47 @@ struct VideoOutPort {
     void WaitVoLabel(auto&& pred) {
         std::unique_lock lk{vo_mutex};
         vo_cv.wait(lk, pred);
+    }
+
+    /// B4S, 2026-12-08 (docs/research/permanent-freeze-2026-12-08.md): a WAIT_REG_MEM for this display buffer's label
+    /// to read 0 can never end: the buffer is the one on screen (Flip clears a label only when another buffer is
+    /// flipped, prev_index) and no flip is pending that would. The game draws into the shown buffer after its frame
+    /// counter ran 3 past its last flip (sRender's flush, 0xdc0090, skips the next submit; twice in a row at a briefing
+    /// load), and the only flip that could free the buffer is in the very frame that waits. Racy reads of prev_index
+    /// and the label (the present thread writes them): callers require it to hold for a while.
+    [[nodiscard]] bool VoLabelStuck(const u64* address) {
+        const auto index = address - &buffer_labels[0];
+        if (index < 0 || index >= static_cast<std::ptrdiff_t>(MaxDisplayBuffers) || index != prev_index ||
+            __atomic_load_n(&buffer_labels[index], __ATOMIC_ACQUIRE) == 0) {
+            return false;
+        }
+        std::scoped_lock lk{port_mutex};
+        return flip_status.flip_pending_num == 0;
+    }
+
+    /// B4S, 2026-12-08: WaitVoLabel that gives up (returns false) once VoLabelStuck has held for `grace`.
+    bool WaitVoLabelUnlessStuck(const u64* address, auto&& pred, std::chrono::nanoseconds grace) {
+        std::unique_lock lk{vo_mutex};
+        std::chrono::steady_clock::time_point stuck_since{};
+        bool stuck = false;
+        while (!pred()) {
+            vo_cv.wait_for(lk, std::chrono::milliseconds(50));
+            if (pred()) {
+                break;
+            }
+            if (!VoLabelStuck(address)) {
+                stuck = false;
+                continue;
+            }
+            const auto now = std::chrono::steady_clock::now();
+            if (!stuck) {
+                stuck = true;
+                stuck_since = now;
+            } else if (now - stuck_since >= grace) {
+                return false;
+            }
+        }
+        return true;
     }
 
     void SignalVoLabel() {

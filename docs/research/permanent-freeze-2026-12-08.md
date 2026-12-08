@@ -1,14 +1,21 @@
-# Permanent freeze at the title screen on the Mali-G925: the GPU driver's shader compiler (2026-12-08)
+# Permanent freezes: the GPU driver's shader compiler (Mali-G925 title) and a display buffer the game draws into while it is on screen (briefing loads) (2026-12-08)
 
-**Status: cause found from the tester's stall snapshot (strong inference, not yet confirmed on that phone); fix in
-libmain, built, compiles without new warnings; not run on a phone (no supported way to load a test libmain without
-installing an APK). One env.txt line on the tester's phone confirms or refutes the cause with the shipped 1.0
-(section 6).**
+**Status: two different freezes, both from tester stall snapshots, both fixed in libmain (built, no new
+warnings), neither run on a phone (no supported way to load a test libmain without installing an APK).**
+
+- **Part 1 (sections 1-7), Mali-G925, title screen:** the GPU command thread spins in the driver's compiler of a BC
+  transcode shader under the texture cache's lock. Strong inference; fix `B4S_TRANSCODE_ASYNC` (committed as
+  ee4b34d). One env.txt line on the tester's phone confirms it with the shipped 1.0 (section 6).
+- **Part 2 (section 8), Mali-G57 X6882, briefing load:** the game's frame counter runs 3 past its last flip (two
+  skipped submits), so its next frame waits (`sceGnmInsertWaitFlipDone`) for the display buffer that is on screen,
+  which only that frame's own flip would release. Proven from the game's code and the snapshot's values; recovery
+  `B4S_VO_LABEL_RELEASE` (the wait is let go after 200 ms when no flip can end it), host-tested. Very likely the
+  same freeze as the 8 earlier briefing freezes of gpu-stall-transition-2026-12-08.md.
 
 Follow-up of [gpu-stall-transition-2026-12-08.md](gpu-stall-transition-2026-12-08.md), whose stall snapshot this
 is the first full use of.
 
-## Short answer
+## Short answer (part 1, the Mali-G925)
 
 - The case: Xiaomi 2602BPC18G (Dimensity 9500, Mali-G925 Immortalis, PanVK r10), app 1.0, Seimbang + shadows,
   30 fps cap, low latency on. **Twice in a row** (`game.log` and `game-prev.log` of
@@ -107,7 +114,8 @@ from what can run under the lock, the device pattern and the timing. Section 6 g
 
 ## 3. What it is not
 
-- **WAIT_REG_MEM on a display-buffer label.** The last packet is a DrawIndexAuto at depth 0, not a WAIT_REG_MEM. The
+- **WAIT_REG_MEM on a display-buffer label** (not for this freeze; section 8 is one that is). The last packet is a
+  DrawIndexAuto at depth 0, not a WAIT_REG_MEM. The
   display-label wait (`liverpool.cpp`, `vo_port->IsVoLabel`) sleeps on a condition variable inside a wait scope ("WAIT_REG_MEM
   on a display buffer's label"); the thread would be `S` with that text, not `R` with none. Label 0 = 1 is the
   normal state: buffer 0 is on screen (VideoOut "current buffer 0"); the next frame draws into another buffer, and its
@@ -161,9 +169,9 @@ closed; the log line says so (`B4S_BC_TRANSCODE=off` avoids it).
 `~/ag/freeze` on rn4qsla: `~/ag/r10/src` (the 1.0 tree; the five files were byte-identical to the repo's) plus the
 five changed files, the r10 cmake line, under `/home/worklabs/ag/b4s-ps4.buildlock`
 (scratchpad `freeze/sh/freeze_build.sh`). Clean build 615/615, 280 warnings as r10's own build log, none in the
-changed files (an incremental build of the 25 dependent objects: 0). Stripped libmain `build/freeze/libmain.so`,
-21,080,944 bytes, sha256 `71d4b5558042d8bb29d1950be5e36260787e68a2461ebf483851eb5fa6aed7a5`, md5
-`78aa727ee7990ff06472aa525c1dc54c`; unstripped for llvm-symbolizer: `~/ag/freeze/build/libmain.so` on rn4qsla.
+changed files (an incremental build of the 25 dependent objects: 0). That libmain (part 1 alone: 21,080,944 bytes,
+sha256 `71d4b5558042d8bb29d1950be5e36260787e68a2461ebf483851eb5fa6aed7a5`) is superseded by section 9's build of
+both fixes.
 
 ## 6. Tests
 
@@ -200,3 +208,119 @@ changed files (an incremental build of the 25 dependent objects: 0). Stripped li
   for those.
 - On a compiler that never returns, a `b4s:Transcode` thread keeps a core busy (low priority) for the session.
 - Unrelated but real: the constant engine loop in section 3 would hang any game that submits CCBs; Basara does not.
+
+## 8. Part 2: the briefing freeze on the Mali-G57 (display buffer label)
+
+### 8.1 The case
+
+Infinix X6882 (Helio G99, Mali-G57 MC2, PanVK faux123 v1.1.9), app 1.0.2 (1.0's libmain), Super Ringan, no
+shadows, 30 fps cap, BC transcode on, low latency off (Mali). `b4s-log-1.0.2-20261209-004123.zip`, `game-prev.log`:
+froze for good at ~4.6 min, at the m503 briefing load (`m503_ex.arc` / `briefing_ex.arc` opened at lines 1008-1010
+and again at 1020-1021), ~18 fps before. Snapshot (lines 1027-1160):
+
+| Line | What it says |
+|---|---|
+| 1029 | the main thread (call site 0x800dbecd9) waits for the frame label to read **779**; it reads **776** |
+| 1074 | `shadPS4:GpuComm S 0%`, futex, `WAIT_REG_MEM on a display buffer's label (its flip shown) (0xb4000074690bfec0, 0x0) for 3550 ms` |
+| 1145-1147 | in queue 0's submission for 3597 ms, decoded 3073 of 3076; last packet `c0053c00` WaitRegMem at 0x1020000464 (the start of the frame's first chunk); EOP labels decoded 2304 = written 2304 |
+| 1148 | display buffer labels not 0: **1:1** |
+| 1149 | VideoOut: flips 768, pending 0 (EOP flips 0), **current buffer 1**; nothing queued for the present or swap thread |
+| 1150-1154 | every timeline finished, 11 of 11 presenter frames free, queue lock free |
+
+The GPU command thread sleeps in the display-label WAIT_REG_MEM, waiting for buffer 1's label to read 0. Buffer 1 is
+the buffer on screen, and no flip is pending. Nothing will ever clear it.
+
+### 8.2 The game's frame and buffer bookkeeping (code at image offsets, from `build/out/boot.bin`)
+
+- **Frame counter** `sRender+0x6789c`: incremented once per frame begun (0xdbfc2a in 0xdbfb90, only when no frame is
+  ready yet), and written by the frame's last EOP as the frame label (`+0x11008c8`).
+- **Display buffer of a frame** = `(counter - 1) % 3`, both for the frame's `sceGnmInsertWaitFlipDone` at its start
+  (0xdbee32-0xdbee5c in begin-frame 0xdbed50, via 0xee9c80) and for its flip (0xdbff09-0xdbff3a in present 0xdbfdf0,
+  `edx` of the submit 0xdbce00).
+- **Present** 0xdbfdf0: waits for the previous submitted frame's label (0xdbec30, only if `+0x11008e8`), clears
+  `+0x11008e8`; **if `+0x11008e9` is set, the frame is not submitted** (0xdbff00); else submit + flip,
+  `+0x11008e8 = 1`, `+0x11008d0 = counter` (the label the next present waits for); then `+0x11008e9 = 0`.
+- **sRender's flush** 0xdc0090 (a virtual, vtable entry at 0x13e9ac0; called at scene loads, as far as the logs
+  show): presents a ready frame,
+  frees every deferred GPU object, then `word [+0x11008e8] = 0x100`: no label wait next time, and **skip the next
+  submit**.
+
+So each flush costs one submitted frame while the counter goes on. One flush between two presents moves the next
+submitted frame's counter by 2 (another buffer). **Two flushes in two consecutive frames** (the briefing's archive
+pair is loaded twice, ~1 s apart, at ~18 fps) **move it by 3: the next frame's buffer is the one the last flip put
+on screen.** The snapshot's values say exactly that: the last flipped frame wrote label 776, buffer (776-1)%3 = 1
+("current buffer 1"); the next submitted frame is 779 (`+0x11008d0` = 779, the main thread's wait), buffer
+(779-1)%3 = 1; 777 and 778 were never submitted.
+
+### 8.3 Why it never ends
+
+The display labels follow shadPS4's model: the flip packet sets the buffer's label to 1 (PatchFlipRequest's
+WRITE_DATA), and `VideoOutDriver::Flip` clears the label of the *previous* buffer when another buffer is flipped
+(`prev_index`). Buffer 1's label is cleared only by the next flip, which is the flip at the end of frame 779, the
+frame that waits for it at its start. Nothing else is pending (flips 768 = frames decoded; EOP labels 2304 = 3 a
+frame), so the GPU command thread sleeps for good, frame 779's label is never written, and the main thread waits for
+it for good. Not the flip path, not low latency (off here), not the presenter (idle, all frames free).
+
+Whether a PS4 would hang the same way depends on when its VideoOut clears the label and on whether two flushes ever
+fall into consecutive frames there (at a steady 30/60 fps both loads may well fall between two presents). For the
+port it does not matter: the presenter copies each flipped buffer in stream order (`Presenter::PrepareFrame` at the
+flip), so a later frame drawing into the guest buffer that is on screen changes nothing on screen.
+
+The 8 earlier briefing freezes (gpu-stall-transition-2026-12-08.md) look the same: a frame-label wait 1-13 lines after
+a briefing starts loading, the archive pair opened twice after a movie, the GPU path asleep afterwards, every
+timeline finished. They had no snapshot with these values, so this is likely, not shown.
+
+### 8.4 The fix: let go of a display-label wait no flip can end (`B4S_VO_LABEL_RELEASE`)
+
+- `core/libraries/videoout/driver.h`: `VideoOutPort::VoLabelStuck(address)`: the label is not 0, its buffer is
+  `prev_index` (on screen) and `flip_status.flip_pending_num` is 0 (read under `port_mutex`).
+  `WaitVoLabelUnlessStuck(address, pred, grace)`: `WaitVoLabel` in 50 ms steps that returns false once
+  `VoLabelStuck` has held for `grace`.
+- `video_core/amdgpu/liverpool.cpp`, the DCB WAIT_REG_MEM: the display-label wait uses it; when it gives up, the
+  packet is done (as if the label read 0) and one line is logged: "GPU: the command stream waited for display buffer
+  1's label, but that buffer is the one on screen and no flip is pending (...): the wait is let go after 200 ms"
+  (the first 8, then every 100th). The spinning variant of the same wait (other queues with work) checks the same
+  every 50 ms.
+- What happens next: frame 779 draws into buffer 1; its flip writes label 1 = 1 again and `Flip` clears
+  `label[prev_index = 1]`; frame 780 takes buffer 2 and everything runs as before. The picture on screen is the
+  presenter's copy of 776 until 779's flip.
+- Normal waits are untouched: in triple buffering frame N+3 waits for frame N's buffer, which is not `prev_index` once
+  frame N+1 is flipped, or a flip is pending; the check is only true in the deadlock (and transiently inside `Flip`,
+  which the 200 ms covers).
+- `B4S_VO_LABEL_RELEASE=<ms>` (default 200); `0`: the old wait, for good (A/B).
+
+### 8.5 Tests
+
+- **Host test of the real `driver.h`** (scratchpad `freeze/vo_test/vo_label_test.cpp`, the header compiled with stub
+  dependencies, clang 18 on rn4qsla, `-Wall` clean):
+  - the G57 state (buffer 1 on screen, label 1, nothing pending): let go after 250 ms (200 ms + a 50 ms step);
+  - a flip pending: waits until the flip clears the label (500 ms), not let go;
+  - a buffer not on screen with its label 1: waits until it is cleared (600 ms), not let go;
+  - the old `WaitVoLabel` in the G57 state: still waiting after 1.5 s.
+- The libmain build: section 9.
+- Not run on a phone (as part 1). A deterministic in-game trigger would need the game's skip flag set in two
+  consecutive frames (`*(u8*)(sRender + 0x11008e9) = 1`, sRender* at image offset 0x1521d10); not added.
+- Tester check with the new build: play to a briefing after a movie (or a mission end); a log line "GPU: the command
+  stream waited for display buffer N's label ..." where 1.0.2 froze means the recovery ran.
+
+### 8.6 Open risks (part 2)
+
+- The release lets frame N+3 draw into the guest buffer that is on screen. On the port that is invisible (the
+  presenter's copy); a game that read its own display buffer back on the CPU would see the new frame early. Basara
+  does not.
+- If a game cleared the label some other way (re-registering its buffers) after more than 200 ms, it would have run
+  one frame early; RegisterBuffers resets labels, and no game path here waits on that.
+- The game still drops two frames at such a load (its own logic); only the hang is gone.
+- The earlier briefing freezes are matched by pattern, not by values; their phones' next logs with this build will
+  show the "let go" line if they are the same.
+
+## 9. Build (both fixes)
+
+`~/ag/freeze` on rn4qsla: the r10 (1.0) tree, the five texture cache files of part 1 (as committed in ee4b34d),
+`video_core/amdgpu/liverpool.cpp` and `core/libraries/videoout/driver.h` of part 2 (`liverpool.h` as r10), the r10
+cmake line under `/home/worklabs/ag/b4s-ps4.buildlock` (scratchpad `freeze/sh/freeze_build.sh`).
+Clean build 615/615, 280 warnings as r10's own build log, none in the changed files (`tile_manager`, `tex_mem`,
+`texture_cache`, `liverpool`, `videoout/driver`). Stripped libmain `build/freeze/libmain.so`: 21,070,640 bytes,
+sha256 `079c2af90f33f2653c1be9cf0c1d9b343dc02d2fe242f34ac9427b2fb43f077e`, md5 `27460c540912a0afa272980d150fb0dc`
+(both fixes' strings are in it: `B4S_TRANSCODE_ASYNC`, `B4S_VO_LABEL_RELEASE`); unstripped for llvm-symbolizer:
+`~/ag/freeze/build/libmain.so` on rn4qsla.

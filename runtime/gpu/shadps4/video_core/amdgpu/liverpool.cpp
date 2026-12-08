@@ -66,6 +66,41 @@ s64 B4sNowNs() {
 #define B4S_WAIT_SCOPE(...) (void)0
 #endif
 
+namespace {
+// B4S, 2026-12-08 (docs/research/permanent-freeze-2026-12-08.md): a WAIT_REG_MEM on a display buffer's label that can
+// never end (VideoOutPort::VoLabelStuck: the buffer on screen, no flip pending) is let go once that has held this long.
+// Basara's frame N+3 draws into the buffer frame N flipped when sRender's flush (0xdc0090) skipped the submits of
+// frames N+1 and N+2 (twice in a row at a briefing load): its sceGnmInsertWaitFlipDone waits for a flip that only
+// the frame itself would make. The presenter has its own copy of every flipped frame (PrepareFrame, in stream
+// order), so drawing into the shown guest buffer changes nothing on screen. B4S_VO_LABEL_RELEASE=<ms> (default 200),
+// 0: the old wait, for good.
+std::chrono::nanoseconds VoLabelReleaseGrace() {
+    static const std::chrono::nanoseconds grace = [] {
+        const char* env = std::getenv("B4S_VO_LABEL_RELEASE");
+        const long long ms = env && env[0] ? std::strtoll(env, nullptr, 10) : 200;
+        if (ms <= 0) {
+            std::printf("B4S_VO_LABEL_RELEASE=0: a WAIT_REG_MEM on the display buffer on screen waits for good\n");
+        }
+        return std::chrono::nanoseconds(std::max(0ll, ms) * 1000000);
+    }();
+    return grace;
+}
+
+void NoteVoLabelReleased(const Libraries::VideoOut::VideoOutPort& port, const u64* address) {
+    static std::atomic<u64> count{0};
+    const u64 n = count.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (n <= 8 || n % 100 == 0) {
+        std::printf("GPU: the command stream waited for display buffer %d's label, but that buffer is the one on "
+                    "screen and no flip is pending (the game's frame counter ran past skipped frames onto it): the "
+                    "wait is let go after %lld ms (%llu so far; B4S_VO_LABEL_RELEASE=0: the game stops here for good)\n",
+                    int(address - &port.buffer_labels[0]),
+                    (long long)std::chrono::duration_cast<std::chrono::milliseconds>(VoLabelReleaseGrace()).count(),
+                    (unsigned long long)n);
+        std::fflush(stdout);
+    }
+}
+} // namespace
+
 
 static const char* dcb_task_name{"DCB_TASK"};
 static const char* ccb_task_name{"CCB_TASK"};
@@ -1945,7 +1980,15 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                     }
                     B4S_WAIT_SCOPE("WAIT_REG_MEM on a display buffer's label (its flip shown)",
                                    reinterpret_cast<uint64_t>(wait_addr), wait_reg_mem->ref);
-                    vo_port->WaitVoLabel([&] { return wait_reg_mem->Test(regs.reg_array); });
+                    // B4S, 2026-12-08 (VoLabelReleaseGrace): not for good when no flip can ever end it.
+                    if (const auto grace = VoLabelReleaseGrace(); grace.count() > 0) {
+                        if (!vo_port->WaitVoLabelUnlessStuck(
+                                wait_addr, [&] { return wait_reg_mem->Test(regs.reg_array); }, grace)) {
+                            NoteVoLabelReleased(*vo_port, wait_addr);
+                        }
+                    } else {
+                        vo_port->WaitVoLabel([&] { return wait_reg_mem->Test(regs.reg_array); });
+                    }
                     break;
                 }
                 // engine: a fence handed to the draw recording thread counts as written: that
@@ -1961,7 +2004,28 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
                 // catch up before yielding to other queues.
                 B4S_WAIT_SCOPE("WAIT_REG_MEM (address, reference value), spinning", wait_reg_mem->Address<u64>(),
                                wait_reg_mem->ref);
+                // B4S, 2026-12-08 (VoLabelReleaseGrace): a display buffer's label met here while other queues have
+                // work is let go the same way when no flip can ever end it (checked every 50 ms).
+                const bool vo_label = vo_port->IsVoLabel(wait_addr) && VoLabelReleaseGrace().count() > 0;
+                auto vo_checked = std::chrono::steady_clock::now();
+                std::chrono::steady_clock::time_point vo_stuck_since{};
+                bool vo_stuck = false;
                 while (!wait_reg_mem->Test(regs.reg_array)) {
+                    if (vo_label) {
+                        const auto now = std::chrono::steady_clock::now();
+                        if (now - vo_checked >= std::chrono::milliseconds(50)) {
+                            vo_checked = now;
+                            if (!vo_port->VoLabelStuck(wait_addr)) {
+                                vo_stuck = false;
+                            } else if (!vo_stuck) {
+                                vo_stuck = true;
+                                vo_stuck_since = now;
+                            } else if (now - vo_stuck_since >= VoLabelReleaseGrace()) {
+                                NoteVoLabelReleased(*vo_port, wait_addr);
+                                break;
+                            }
+                        }
+                    }
                     if (rasterizer && !rasterizer->DrawPipeIdle()) {
                         rasterizer->DrainDrawPipe(static_cast<u32>(opcode));
                         continue;
