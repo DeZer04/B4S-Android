@@ -1253,6 +1253,37 @@ public final class LauncherActivity extends Activity {
                     swap.action("Tetap Main", null, better == null, false, this::launchChecked).show();
                     return;
                 }
+                // B4S, 2026-12-09: a Mali on the phone's own driver crashes in libGLES_mali.so at the first frames (POCO X7
+                // Pro, r49p1, again on a fresh 1.0 install: Otomatis picks the phone's driver when no PanVK is chosen, and
+                // the uninstall 1.0 needs cleared that choice). Every time: offer an installed PanVK, else the download.
+                if (DeviceInfo.isMali(gpu) && AppFiles.DRIVER_SYSTEM.equals(AppFiles.effectiveDriver(this))) {
+                    DriverManager.Installed panvk = null;
+                    for (DriverManager.Installed d : DriverManager.list()) {
+                        final String l = d.label().toLowerCase(java.util.Locale.ROOT);
+                        if (l.contains("panvk") || l.contains("mali")) panvk = d;
+                    }
+                    final java.util.List<DriverManager.Remote> rec = DriverManager.recommended(gpu);
+                    final Sheet need = new Sheet(this, "Mali butuh driver PanVK", "Driver bawaan HP (Mali) membuat game tertutup "
+                            + "di frame pertama. Pakai driver PanVK" + (panvk != null ? ": sudah ada di HP ini." : ".")
+                            + " Bisa diganti lagi di Pengaturan > Driver GPU.");
+                    if (panvk != null) {
+                        final DriverManager.Installed use = panvk;
+                        need.action("Pakai " + use.label(), null, true, false, () -> {
+                            AppFiles.prefs(this).edit().putString("driver", use.value).apply();
+                            refresh();
+                            launchChecked();
+                        });
+                    } else if (!rec.isEmpty()) {
+                        final DriverManager.Remote first = rec.get(0);
+                        need.action("Unduh " + first.file.replace(".zip", "") + " (disarankan)", first.release, true, false,
+                                () -> settingsPage.downloadRecommended(first));
+                    } else {
+                        need.paragraph("Impor driver PanVK (misalnya faux123 v1.1.9) di Pengaturan > Driver GPU > Impor driver (.zip).");
+                    }
+                    need.action("Tetap Main", "Kemungkinan besar langsung tertutup", false, true, this::launchChecked)
+                            .action("Batal", null, false, false, null).show();
+                    return;
+                }
                 final String gpuProblem = DeviceInfo.gpuProblem(this, gpu);
                 final android.content.SharedPreferences prefs = AppFiles.prefs(this);
                 if (gpuProblem != null && !gpu.equals(prefs.getString("gpu_warned", null))) {
