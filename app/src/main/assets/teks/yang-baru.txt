@@ -1,10 +1,8 @@
 // B4S, 2026-12-08: "Yang baru" (TextPage, Tentang; once per versionCode after an update). Newest build first. Marks: TextPage's
 // class comment (# heading, > dim line, ## group, + added, * fixed/faster, ! known problem, - plain).
 
-# 1.0
-> Rilis 1.0: semua perbaikan dev44 sampai dev48.1, kompresi tekstur untuk Mali, pengaman panas untuk Adreno 6xx.
-
-! Versi 1.0 ditandatangani dengan kunci rilis baru: hapus (uninstall) versi uji lama dulu, lalu pasang 1.0. Save di /sdcard/B4S tetap aman; setelan aplikasi dan cache shader dibuat ulang.
+# 0.1.3-dev49
+> Air tidak lagi hitam di preset Seimbang ke bawah, kompresi tekstur untuk Mali, pengaman panas untuk Adreno 6xx.
 
 ## Ditambah
 + Mali dengan driver PanVK (Helio G99, G100, Exynos, Dimensity): tekstur BC dikonversi ke format yang dibaca GPU Mali langsung (EAC/ETC2), sehingga memori GPU jauh lebih kecil (perkiraan Galaxy S10+: 450-570 MB lebih hemat). Otomatis; B4S_BC_TRANSCODE=off di env.txt untuk mematikan.
@@ -13,6 +11,8 @@
 
 ## Diperbaiki
 * Air hitam di stage berair pada Seimbang, Ringan, Super Ringan dan Ultra Ringan (juga Kualitas sejak dev48). Pantulan air tidak lagi dimatikan, tapi digambar di ¼ layar: air tampil normal lagi dan GPU tetap lebih ringan daripada pantulan penuh. Kualitas kembali ke pantulan air aslinya (½ layar).
+
+! Build uji: air ¼ layar, kompresi tekstur Mali dan pengaman panas belum semuanya dicoba di HP. Kalau ada yang lebih buruk dari dev48.1, kirim log.
 
 # 0.1.3-dev48.1
 > Perbaikan dev48: Pengaturan dan mulai game membeku.
