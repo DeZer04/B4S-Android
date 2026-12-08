@@ -66,8 +66,9 @@ finding releases as soon as the repository is public, with no rebuild.
 ```sh
 sha256sum b4s-0.1.3-dev45.apk > b4s-0.1.3-dev45.apk.sha256
 gh release create dev-0.1.3-dev45 -R PotatoRecomp/B4S-Android --prerelease --title "B4S 0.1.3-dev45 (build 71)" \
-    --notes-file notes.md b4s-0.1.3-dev45.apk b4s-0.1.3-dev45.apk.sha256
+    --notes-file notes.md b4s-0.1.3-dev45.apk b4s-0.1.3-dev45.apk.sha256 recompa.json
 # notes.md contains the line:  <!-- b4s-version-code: 71 -->
+# recompa.json (repository root): the Recompa catalog entry, read from the latest release (docs/release/CHECKLIST.md §8)
 ```
 
 ### The versionCode rule

@@ -207,8 +207,14 @@ cp build/apk/b4s-0.1.4-android-arm64.apk build/release/b4s-0.1.4.apk
 (cd build/release && sha256sum b4s-0.1.4.apk > b4s-0.1.4.apk.sha256)
 # part B of docs/release/0.1.4.md, placeholders filled, saved as build/release/notes-0.1.4.md
 gh release create v0.1.4 -R PotatoRecomp/B4S-Android --title "B4S 0.1.4" \
-    --notes-file build/release/notes-0.1.4.md [--prerelease] build/release/b4s-0.1.4.apk build/release/b4s-0.1.4.apk.sha256
+    --notes-file build/release/notes-0.1.4.md [--prerelease] build/release/b4s-0.1.4.apk build/release/b4s-0.1.4.apk.sha256 \
+    recompa.json
 ```
+
+`recompa.json` (repository root) is the port's entry in the Recompa catalog (https://recompa.app/recompa-agent.md): Recompa
+reads it from the **latest** release, so every release carries it. Check it first when it changed:
+`check-jsonschema --schemafile https://recompa.app/schema/recompa.json recompa.json`. Recompa trusts the first signing
+key it saw (the release key, `5cdf4c03…`): never publish a debug-signed APK on GitHub.
 
 Then upload the tester build to Pixeldrain and put its link into part A of the release notes.
 
