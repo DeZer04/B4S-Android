@@ -1253,6 +1253,22 @@ public final class LauncherActivity extends Activity {
                     swap.action("Tetap Main", null, better == null, false, this::launchChecked).show();
                     return;
                 }
+                // B4S, 2026-12-09: a Turnip build (Adreno only: it needs Qualcomm's KGSL) chosen on another GPU finds no
+                // device and the renderer stops at once (a Galaxy A56, Xclipse 540, with Mainline Turnip v32: code 23).
+                final DriverManager.Installed picked = DriverManager.find(AppFiles.driverChoice(this));
+                if (picked != null && !DeviceInfo.isAdreno(gpu)
+                        && picked.label().toLowerCase(java.util.Locale.ROOT).contains("turnip")) {
+                    new Sheet(this, "Turnip hanya untuk Adreno", picked.label() + " adalah driver untuk GPU Adreno (Snapdragon). Di "
+                            + gpu + " game langsung berhenti. " + (DeviceInfo.isMali(gpu) ? "Pakai driver PanVK."
+                            : "Pakai driver bawaan HP (Otomatis) atau driver yang dibuat untuk GPU ini."))
+                            .action("Pakai Otomatis", null, true, false, () -> {
+                                AppFiles.prefs(this).edit().putString("driver", AppFiles.DRIVER_AUTO).apply();
+                                refresh();
+                                play();
+                            })
+                            .action("Batal", null, false, false, null).show();
+                    return;
+                }
                 // B4S, 2026-12-09: a Mali on the phone's own driver crashes in libGLES_mali.so at the first frames (POCO X7
                 // Pro, r49p1, again on a fresh 1.0 install: Otomatis picks the phone's driver when no PanVK is chosen, and
                 // the uninstall 1.0 needs cleared that choice). Every time: offer an installed PanVK, else the download.

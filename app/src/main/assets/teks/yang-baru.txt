@@ -8,6 +8,7 @@
 * Game tidak lagi macet selamanya saat briefing cerita dimuat (terlihat di Helio G99 dan HP lain): game melewati dua frame saat memuat, lalu emulator menunggu layar yang sedang tampil. Sekarang tunggu itu dilepas setelah 0,2 detik.
 * Mali-G925 (Dimensity 9500): tidak lagi macet di layar judul. Shader kompresi tekstur dibuat di belakang saat game mulai, bukan di tengah permainan; kalau driver lambat membuatnya, tekstur memakai format aslinya dulu.
 * Mali dengan driver bawaan HP (misalnya setelah pasang ulang 1.0) tidak lagi langsung tertutup di frame pertama: sebelum main, aplikasi menawarkan driver PanVK yang sudah ada di HP, atau unduhan yang disarankan.
+* Driver Turnip (khusus Adreno) yang terpilih di GPU lain (Mali, Xclipse) sekarang diberi tahu sebelum main, dengan tombol kembali ke Otomatis. Sebelumnya game langsung berhenti (kode 23).
 * Layar hitam karena file .pkg game rusak (unduhan/salinan belum selesai) sekarang dijelaskan setelah game ditutup, dengan saran unduh/salin ulang.
 
 ## Diubah
