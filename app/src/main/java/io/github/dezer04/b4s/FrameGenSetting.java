@@ -56,13 +56,31 @@ final class FrameGenSetting {
     /** For the logs (device.txt, game.log's device line). */
     static String description(Context c) {
         if (!on(c)) return "off";
+        if (blockedGpu(AppFiles.prefs(c).getString("gpu_name", ""))) return "on, but off on this GPU (FrameGenSetting.blockedGpu)";
         final File f = dll(c);
         return f.isFile() ? "on (Lossless.dll " + String.format(Locale.ROOT, "%.1f MB, sha256 %s", f.length() / 1e6,
                 AppFiles.prefs(c).getString("framegen_dll_sha256", "?")) + ")" : "on but no Lossless.dll (off)";
     }
 
     /** A line under the setting: whether frame generation suits this phone's GPU (by its Adreno number). */
+    /**
+     * B4S, 2026-12-08: GPUs where frame generation did harm on testers' phones. POCO X3 NFC (Adreno 618, TurnipZ, 1.0): the
+     * GPU never finished the first frames, four stalls of ~10 s, no picture. Galaxy S10+ (Mali-G76, PanVK faux123,
+     * dev49.1): battle 2.6 fps against 4.5 without it, next to no frame generated. The other Bifrost Malis and the G57
+     * are as weak. The game starts without it there (GameActivity); env.txt's B4S_FRAMEGEN=1 and B4S_FRAMEGEN_DLL still
+     * turn it on for a test.
+     */
+    static boolean blockedGpu(String gpu) {
+        final int adreno = DeviceInfo.adrenoModel(gpu);
+        if (adreno > 0) return adreno < 700;
+        return DeviceInfo.bifrostMali(gpu) || DeviceInfo.maliModel(gpu) == 57;
+    }
+
     static String gpuHint(String gpu) {
+        if (blockedGpu(gpu)) {
+            return "Tidak tersedia di HP ini (" + gpu + "): di HP tester dengan GPU sekelas ini GPU macet sejak awal "
+                    + "(Adreno 618) atau FPS battle turun separuh (Mali-G76).";
+        }
         final int model = DeviceInfo.adrenoModel(gpu);
         if (model >= 740) return "HP ini (" + gpu + ") termasuk kuat: cocok dicoba.";
         if (model > 0) return "HP ini (" + gpu + ") tidak disarankan: GPU-nya sudah penuh untuk game, FPS asli akan turun.";

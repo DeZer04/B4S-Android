@@ -793,6 +793,10 @@ final class SettingsPage {
                 + (FrameGenSetting.libraryPresent(a) ? "" : "\nAPK ini tidak membawa libbloodframe.so: tidak tersedia.");
         final View row = toggle("Frame generation (eksperimen)", about, "framegen", on);
         row.setOnClickListener(v -> {
+            if (!on && FrameGenSetting.blockedGpu(AppFiles.prefs(a).getString("gpu_name", ""))) {
+                new Sheet(a, "Tidak tersedia di HP ini", hint).action("Tutup", null, false, false, null).show();
+                return;
+            }
             if (!on && !have) {
                 new Sheet(a, "Butuh Lossless.dll", "Frame generation memakai shader dari Lossless.dll milik Lossless Scaling "
                         + "(Steam) kamu sendiri. Aplikasi ini tidak menyertakan atau mengunduh file itu.")

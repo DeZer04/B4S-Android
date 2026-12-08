@@ -217,7 +217,9 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         // (or a multiple): the generated frames need refreshes between the real ones (a "30 fps" panel mode would
         // show none of them).
         if (FrameGenSetting.on(this)) {
-            if (FrameGenSetting.dll(this).isFile()) {
+            if (FrameGenSetting.blockedGpu(AppFiles.prefs(this).getString("gpu_name", ""))) {
+                Log.w(TAG, "frame generation is on, but this GPU is too weak for it (FrameGenSetting.blockedGpu): off");
+            } else if (FrameGenSetting.dll(this).isFile()) {
                 setenv("B4S_FRAMEGEN", "1");
                 setenv("B4S_FRAMEGEN_DLL", FrameGenSetting.dll(this).getPath());
                 if (displayDivisibleBy(60)) setenv("B4S_FRAME_RATE", "60");
