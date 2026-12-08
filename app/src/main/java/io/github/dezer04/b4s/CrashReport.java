@@ -138,6 +138,13 @@ final class CrashReport {
             // FEX for hours (slower, the cutscene sound crackling) while the overlay was what failed.
             r.nativeCrash = r.failed && newest.getReason() == ApplicationExitInfo.REASON_CRASH_NATIVE;
             readStall(c, newest.getPid(), r);
+            // B4S, 2026-12-09: a damaged game .pkg (a Helio G81 Ultra tester: block 422896 of the base package inflated to
+            // -1, game_common.arc unreadable): the game waits at a black screen for good and the player closes it, a
+            // normal exit. Said here so it isn't taken for a GPU or driver problem.
+            if (r.what == null) {
+                final String damaged = damagedPackage();
+                if (damaged != null) r.what = damaged;
+            }
             if (r.what == null && r.stallDriver == null) return null;
             final File d = dir(c);
             final StringBuilder text = new StringBuilder();
@@ -210,6 +217,30 @@ final class CrashReport {
      * The run's log is still game.log here (GameActivity rotates it at the next start).
      */
     static final String VULKAN_TOO_OLD = "Driver GPU yang dipakai hanya";
+
+    /** The player-facing note when the last game.log has pkgfs read failures (runtime/b4s/pkgfs.c), else null. */
+    static String damagedPackage() {
+        if (!AppFiles.hasFileAccess()) return null;
+        final File log = AppFiles.gameLog();
+        if (!log.isFile()) return null;
+        // The first 8 MB: game_common.arc and the boot files are read at the start.
+        try (java.io.BufferedReader in = new java.io.BufferedReader(new java.io.InputStreamReader(
+                new java.io.FileInputStream(log), StandardCharsets.UTF_8), 1 << 16)) {
+            long read = 0;
+            for (String line; (line = in.readLine()) != null && read < (8L << 20); ) {
+                read += line.length() + 1;
+                if (line.startsWith("pkgfs: ") && (line.contains(" inflates to -1") || (line.contains("failed at")
+                        && line.contains("I/O error")))) {
+                    return "File game (.pkg) rusak: sebagian isinya tidak bisa dibaca, jadi game tertahan di layar hitam. "
+                            + "Biasanya karena unduhan atau salinan belum selesai. Unduh atau salin ulang file .pkg game "
+                            + "dasar (cocokkan hash-nya kalau ada), lalu pilih lagi di Pengaturan > Data game.";
+                }
+            }
+        } catch (IOException e) {
+            return null;
+        }
+        return null;
+    }
 
     private static String logHint() {
         if (!AppFiles.hasFileAccess()) return null;

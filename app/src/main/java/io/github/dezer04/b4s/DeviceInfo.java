@@ -74,6 +74,11 @@ final class DeviceInfo {
         return gpu != null && gpu.toLowerCase(Locale.ROOT).contains("adreno");
     }
 
+    /** B4S, 2026-12-09: Samsung's Xclipse (AMD RDNA in Exynos; the GLES name reads "ANGLE (Samsung Xclipse 960 ...)"). */
+    static boolean isXclipse(String gpu) {
+        return gpu != null && gpu.toLowerCase(Locale.ROOT).contains("xclipse");
+    }
+
     static boolean isMali(String gpu) {
         return gpu != null && gpu.toLowerCase(Locale.ROOT).contains("mali");
     }
@@ -205,10 +210,18 @@ final class DeviceInfo {
         // B4S, 2026-12-07: which PanVK build the testers' Malis showed a picture with.
         if (isMali(gpu)) {
             final int m = maliModel(gpu);
-            final String driver = m >= 600 ? "JimVulkan mali-panvk r10" : "PanVK faux123 v1.1.9";
+            final String driver = m == 925 ? "PanVK G925 v0.003 (adesyaefull)" : m >= 600 ? "JimVulkan mali-panvk r10"
+                    : "PanVK faux123 v1.1.9";
             return gpu + " butuh driver PanVK (Pengaturan > Driver GPU). Yang sudah dicoba tester: " + driver
                     + (bifrostMali(gpu) ? ". Mali generasi ini masih sangat berat (3-10 fps di battle)." : ".")
                     + " Driver bawaan HP tidak bisa menjalankan game ini.";
+        }
+        // B4S, 2026-12-09: a Galaxy S26 (Xclipse 960) with JimVulkan's radv-xclipse v1.9.0 played Tinggi at 60 fps (battle
+        // median 59.9), 26 minutes without a stall. Cutscenes went black at 1-2 fps for a while there (BC7/BC4 images the
+        // driver refused), so it is the suggestion, not a promise; Samsung's own driver is untested.
+        if (isXclipse(gpu)) {
+            return gpu + ": coba driver radv-xclipse (Pengaturan > Driver GPU > Unduh). Di Galaxy S26 (Xclipse 960) game "
+                    + "jalan di Tinggi 60 fps; saat cutscene layar bisa hitam sebentar. Driver bawaan Samsung belum diuji.";
         }
         if (vk[0] == 0) return "HP ini tidak punya Vulkan. Game butuh Vulkan 1.3.";
         if (vk[0] == 1 && vk[1] < 3) {

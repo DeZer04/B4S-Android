@@ -1,6 +1,19 @@
 // B4S, 2026-12-08: "Yang baru" (TextPage, Tentang; once per versionCode after an update). Newest build first. Marks: TextPage's
 // class comment (# heading, > dim line, ## group, + added, * fixed/faster, ! known problem, - plain).
 
+# 1.0.3
+> Perbaikan game macet permanen (layar judul di Mali-G925, briefing di Helio G99), driver untuk G925 dan Xclipse.
+
+## Diperbaiki
+* Game tidak lagi macet selamanya saat briefing cerita dimuat (terlihat di Helio G99 dan HP lain): game melewati dua frame saat memuat, lalu emulator menunggu layar yang sedang tampil. Sekarang tunggu itu dilepas setelah 0,2 detik.
+* Mali-G925 (Dimensity 9500): tidak lagi macet di layar judul. Shader kompresi tekstur dibuat di belakang saat game mulai, bukan di tengah permainan; kalau driver lambat membuatnya, tekstur memakai format aslinya dulu.
+* Layar hitam karena file .pkg game rusak (unduhan/salinan belum selesai) sekarang dijelaskan setelah game ditutup, dengan saran unduh/salin ulang.
+
+## Diubah
+* Unduh driver: PanVK G925 v0.003 paling atas untuk Mali-G925 (paling stabil di tester Dimensity 9500); radv-xclipse v1.9.0 untuk Samsung Xclipse (Galaxy S26: Tinggi 60 fps).
+
+! Perbaikan macet permanen belum dicoba di HP yang pernah macet. Kalau masih macet saat briefing, kirim log.
+
 # 1.0.2
 > Game dari folder hasil ekstrak (.zip), di mana saja; Kirim Log bisa dibagikan ke aplikasi apa saja.
 

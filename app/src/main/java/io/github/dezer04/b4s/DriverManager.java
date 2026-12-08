@@ -283,8 +283,25 @@ final class DriverManager {
             out.add(turnipZ((adreno == 650 ? "Teruji di " : "Bisa dicoba untuk ") + gpu));
             return out;
         }
+        // B4S, 2026-12-09: Xclipse: JimVulkan's RADV port (MIT). A Galaxy S26 (Xclipse 960) played Tinggi at 60 fps on it.
+        if (DeviceInfo.isXclipse(gpu)) {
+            out.add(new Remote("Teruji di Galaxy S26 / Xclipse 960 (radv-xclipse v1.9.0, Mesa 27.0)", "radv-xclipse-v1.9.0",
+                    "radv-xclipse-27.0.0-devel-cc87fdf.zip",
+                    "https://github.com/JimVulkan/radv-xclipse/releases/download/v1.9.0/radv-xclipse-27.0.0-devel-cc87fdf.zip",
+                    "2026-11-11", 4396585, false));
+            return out;
+        }
         if (!DeviceInfo.isMali(gpu)) return out;
         final int model = DeviceInfo.maliModel(gpu);
+        // B4S, 2026-12-09: Mali-G925 (Dimensity 9500): adesyaefull's G925 build ran a tester's phone for hours without a
+        // stall or a lost device (dev38-dev47); JimVulkan r10 lost the device in 12 s on Kualitas and froze at the title.
+        if (model == 925) {
+            out.add(new Remote("Disarankan untuk " + gpu + " (PanVK G925 v0.003, stabil di Dimensity 9500)", "panvk-g925-v0.0.3",
+                    "PanVK-Kbase-Android-g925-v13-csf-v0.0.3-Mesa-27.0.0-devel-eed0ec65125.zip",
+                    "https://github.com/adesyaefull/panvk-kbase-android-g925-release/releases/download/v0.0.3-csf-20261206/"
+                            + "PanVK-Kbase-Android-g925-v13-csf-v0.0.3-Mesa-27.0.0-devel-eed0ec65125.zip",
+                    "2026-12-06", 4791184, false));
+        }
         final boolean jim = model >= 600 || DeviceInfo.bifrostMali(gpu);
         if (jim) {
             out.add(new Remote(model >= 600 ? "Disarankan untuk " + gpu + " (tampil di Mali-G615)"
