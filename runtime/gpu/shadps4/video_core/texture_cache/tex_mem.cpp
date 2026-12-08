@@ -62,6 +62,42 @@ std::atomic<u32> targets_ok{0}; ///< bit i: kTargets[i] can be made
 std::atomic<u64> tc_live_images{0}, tc_live_bytes{0}, tc_live_bc_bytes{0};
 std::atomic<u64> tc_made{0}, tc_promoted{0}, tc_uploads{0}, tc_blocks{0};
 
+// B4S, 2026-12-09: B4S_XCLIPSE_BC (tex_mem.h, bc_create.h).
+constexpr vk::FormatFeatureFlags2 kSampledFeatures = vk::FormatFeatureFlagBits2::eTransferSrc |
+                                                     vk::FormatFeatureFlagBits2::eTransferDst |
+                                                     vk::FormatFeatureFlagBits2::eSampledImage;
+/// The guest BC formats the transcode knows (MapBc).
+constexpr std::array<vk::Format, 12> kBcFormats = {
+    vk::Format::eBc1RgbaUnormBlock, vk::Format::eBc1RgbaSrgbBlock, vk::Format::eBc2UnormBlock,
+    vk::Format::eBc2SrgbBlock,      vk::Format::eBc3UnormBlock,    vk::Format::eBc3SrgbBlock,
+    vk::Format::eBc4UnormBlock,     vk::Format::eBc4SnormBlock,    vk::Format::eBc5UnormBlock,
+    vk::Format::eBc5SnormBlock,     vk::Format::eBc7UnormBlock,    vk::Format::eBc7SrgbBlock,
+};
+std::atomic<u32> targets_made{0};    ///< bit i: kTargets[i] can be made at all (even inflated)
+std::atomic<u32> unsampleable{0};    ///< bit BcIndex(f): the driver cannot sample or copy BC format f
+std::atomic<u32> bc_create_logged{0}; ///< bit BcIndex(f) (+16 for 3D images): NoteBcCreate said it
+std::atomic<u64> bc_refused_images{0}, bc_remade{0};
+u64 bc_refused_reported = ~0ull, bc_remade_reported = ~0ull;
+
+/// A Vulkan BC format's place among the 16 (BC1 RGB UNORM .. BC7 sRGB), or 16 for any other format.
+u32 BcIndex(vk::Format format) {
+    const u32 first = static_cast<u32>(vk::Format::eBc1RgbUnormBlock);
+    const u32 value = static_cast<u32>(format);
+    return value >= first && value < first + 16 ? value - first : 16;
+}
+
+bool Unsampleable(vk::Format format) {
+    const u32 index = BcIndex(format);
+    return index < 16 && (unsampleable.load(std::memory_order_relaxed) >> index & 1u) != 0;
+}
+
+/// The EAC/ETC2 formats `format` may be transcoded into (bit i: kTargets[i]): any the driver makes for a format it
+/// cannot sample (B4S_XCLIPSE_BC), else those it keeps as blocks (auto) or makes (forced).
+u32 TargetsFor(vk::Format format) {
+    return Unsampleable(format) ? targets_made.load(std::memory_order_relaxed)
+                                : targets_ok.load(std::memory_order_relaxed);
+}
+
 /// The guest BC format's bit and its kTargets index (bit 0: not transcoded).
 struct Mapping {
     u32 bit;
@@ -99,12 +135,10 @@ Mapping MapBc(vk::Format format) {
 }
 
 /// The driver's size for a 256x256 single-level image of `format`, made as guest BC textures are
-/// (Image::Image: mutable format, extended usage, storage when the format takes it); 0: not supported.
+/// (Image::Image: mutable format, extended usage, storage when the format takes it; B4S, 2026-12-09: with
+/// B4S_XCLIPSE_BC, the fewer flags of bc_create.h where the driver refuses those); 0: not supported.
 u64 ProbeSize(const Vulkan::Instance& instance, vk::Format format) {
-    constexpr vk::FormatFeatureFlags2 features = vk::FormatFeatureFlagBits2::eTransferSrc |
-                                                 vk::FormatFeatureFlagBits2::eTransferDst |
-                                                 vk::FormatFeatureFlagBits2::eSampledImage;
-    if (!instance.IsFormatSupported(format, features)) {
+    if (!instance.IsFormatSupported(format, kSampledFeatures)) {
         return 0;
     }
     vk::ImageCreateFlags flags =
@@ -112,9 +146,9 @@ u64 ProbeSize(const Vulkan::Instance& instance, vk::Format format) {
     if (instance.IsBlockTexelViewSupported()) {
         flags |= vk::ImageCreateFlagBits::eBlockTexelViewCompatible;
     }
-    vk::ImageUsageFlags usage = vk::ImageUsageFlagBits::eTransferSrc |
-                                vk::ImageUsageFlagBits::eTransferDst |
-                                vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eStorage;
+    const vk::ImageUsageFlags usage = vk::ImageUsageFlagBits::eTransferSrc |
+                                      vk::ImageUsageFlagBits::eTransferDst |
+                                      vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eStorage;
     vk::PhysicalDeviceImageFormatInfo2 format_info{
         .format = format,
         .type = vk::ImageType::e2D,
@@ -122,17 +156,22 @@ u64 ProbeSize(const Vulkan::Instance& instance, vk::Format format) {
         .usage = usage,
         .flags = flags,
     };
-    auto properties = instance.GetPhysicalDevice().getImageFormatProperties2(format_info);
-    if (properties.result != vk::Result::eSuccess) {
-        usage &= ~vk::ImageUsageFlagBits::eStorage;
-        format_info.usage = usage;
-        properties = instance.GetPhysicalDevice().getImageFormatProperties2(format_info);
-        if (properties.result != vk::Result::eSuccess) {
-            return 0;
-        }
+    // Any answer but success counts as "not supported" here (the probe always did so).
+    const BcCreate::Choice create =
+        BcCreate::Choose(flags, usage, true, XclipseBcOn(),
+                         [&](vk::ImageCreateFlags try_flags, vk::ImageUsageFlags try_usage) {
+                             format_info.flags = try_flags;
+                             format_info.usage = try_usage;
+                             return instance.GetPhysicalDevice().getImageFormatProperties2(format_info).result ==
+                                            vk::Result::eSuccess
+                                        ? vk::Result::eSuccess
+                                        : vk::Result::eErrorFormatNotSupported;
+                         });
+    if (create.mode == BcCreate::Mode::Refused) {
+        return 0;
     }
     const vk::ImageCreateInfo image_ci = {
-        .flags = flags,
+        .flags = create.flags,
         .imageType = vk::ImageType::e2D,
         .format = format,
         .extent = {.width = ProbeSide, .height = ProbeSide, .depth = 1},
@@ -140,7 +179,7 @@ u64 ProbeSize(const Vulkan::Instance& instance, vk::Format format) {
         .arrayLayers = 1,
         .samples = vk::SampleCountFlagBits::e1,
         .tiling = vk::ImageTiling::eOptimal,
-        .usage = usage,
+        .usage = create.usage,
         .initialLayout = vk::ImageLayout::eUndefined,
     };
     const vk::Device device = instance.GetDevice();
@@ -256,9 +295,22 @@ void InitTranscode(const Vulkan::Instance& instance, bool bc_emulated, bool bc_s
     }
     transcode_name = env && env[0] ? env : "auto";
 
+    // B4S, 2026-12-09 (B4S_XCLIPSE_BC): the BC formats the driver cannot sample or copy at all (Samsung's Xclipse
+    // driver: BC4-BC7; a driver without BC: all), by Vulkan format and by BCn.
+    u32 no_sampling = 0, no_sampling_bits = 0;
+    if (XclipseBcOn()) {
+        for (const vk::Format format : kBcFormats) {
+            if (!instance.IsFormatSupported(format, kSampledFeatures)) {
+                no_sampling |= 1u << BcIndex(format);
+                no_sampling_bits |= MapBc(format).bit;
+            }
+        }
+    }
+    unsampleable.store(no_sampling, std::memory_order_relaxed);
+
     // Which EAC/ETC2 formats can be made, and whether the driver keeps them as blocks.
     constexpr u64 blocks = u64(ProbeSide / 4) * (ProbeSide / 4);
-    u32 ok = 0;
+    u32 ok = 0, made = 0;
     std::string sizes;
     for (u32 i = 0; i < kTargets.size(); ++i) {
         const Target& t = kTargets[i];
@@ -267,6 +319,7 @@ void InitTranscode(const Vulkan::Instance& instance, bool bc_emulated, bool bc_s
         if (size && (!automatic || ratio <= EmulatedRatio)) {
             ok |= 1u << i;
         }
+        made |= size ? 1u << i : 0u;
         // The log names two of them (the others follow these on every known driver) and any that are missing.
         if (i == 0 || i == 6 || size == 0) {
             char item[96];
@@ -282,11 +335,16 @@ void InitTranscode(const Vulkan::Instance& instance, bool bc_emulated, bool bc_s
         }
     }
     targets_ok.store(ok, std::memory_order_relaxed);
+    targets_made.store(made, std::memory_order_relaxed);
 
     const char* why = "";
     if (automatic) {
         if (bc_emulated || !bc_supported) {
             why = bc_supported ? "on, the driver stores BC textures decompressed" : "on, no BC formats";
+        } else if (no_sampling_bits != 0) {
+            // B4S, 2026-12-09 (B4S_XCLIPSE_BC): BC stored as is, except the formats the driver cannot sample.
+            want = no_sampling_bits;
+            why = "on for the BC formats the driver cannot sample (B4S_XCLIPSE_BC)";
         } else {
             want = 0;
             why = "off, BC stored as is";
@@ -295,14 +353,17 @@ void InitTranscode(const Vulkan::Instance& instance, bool bc_emulated, bool bc_s
         why = want ? "forced on" : "off";
     }
     // A format is on when wanted and its EAC/ETC2 format can be made (the sRGB/SNORM one is checked per image).
-    const auto can = [ok](u32 index) { return (ok >> index & 1u) != 0; };
+    // B4S, 2026-12-09 (B4S_XCLIPSE_BC): one the driver cannot sample takes a target it inflates too (TargetsFor).
+    const auto can = [ok, made, no_sampling_bits](u32 bit, u32 index) {
+        return (((no_sampling_bits & bit) != 0 ? made : ok) >> index & 1u) != 0;
+    };
     u32 on = 0;
-    on |= (want & Bc1) && (can(4) || can(5)) ? Bc1 : 0u;
-    on |= (want & Bc2) && (can(6) || can(7)) ? Bc2 : 0u;
-    on |= (want & Bc3) && (can(6) || can(7)) ? Bc3 : 0u;
-    on |= (want & Bc4) && (can(0) || can(1)) ? Bc4 : 0u;
-    on |= (want & Bc5) && (can(2) || can(3)) ? Bc5 : 0u;
-    on |= (want & Bc7) && (can(6) || can(7)) ? Bc7 : 0u;
+    on |= (want & Bc1) && (can(Bc1, 4) || can(Bc1, 5)) ? Bc1 : 0u;
+    on |= (want & Bc2) && (can(Bc2, 6) || can(Bc2, 7)) ? Bc2 : 0u;
+    on |= (want & Bc3) && (can(Bc3, 6) || can(Bc3, 7)) ? Bc3 : 0u;
+    on |= (want & Bc4) && (can(Bc4, 0) || can(Bc4, 1)) ? Bc4 : 0u;
+    on |= (want & Bc5) && (can(Bc5, 2) || can(Bc5, 3)) ? Bc5 : 0u;
+    on |= (want & Bc7) && (can(Bc7, 6) || can(Bc7, 7)) ? Bc7 : 0u;
     transcode_mask.store(on, std::memory_order_relaxed);
 
     std::string formats;
@@ -424,7 +485,7 @@ vk::Format TranscodeFor(const ImageInfo& info) {
         return vk::Format::eUndefined;
     }
     const Mapping m = MapBc(info.pixel_format);
-    if ((mask & m.bit) == 0 || (targets_ok.load(std::memory_order_relaxed) >> m.target & 1u) == 0) {
+    if ((mask & m.bit) == 0 || (TargetsFor(info.pixel_format) >> m.target & 1u) == 0) {
         return vk::Format::eUndefined;
     }
     return kTargets[m.target].format;
@@ -437,7 +498,75 @@ bool TranscodeOn() {
 bool TranscodesFormat(vk::Format format) {
     const Mapping m = MapBc(format);
     return (transcode_mask.load(std::memory_order_relaxed) & m.bit) != 0 &&
-           (targets_ok.load(std::memory_order_relaxed) >> m.target & 1u) != 0;
+           (TargetsFor(format) >> m.target & 1u) != 0;
+}
+
+bool XclipseBcOn() {
+    static const bool on = [] {
+        const char* env = std::getenv("B4S_XCLIPSE_BC");
+        if (!env || !env[0] || Is(env, {"auto", "otomatis", "on", "1", "yes"})) {
+            return true;
+        }
+        if (!Is(env, {"off", "0", "no", "mati"})) {
+            std::printf("Texture formats: unknown B4S_XCLIPSE_BC=%s (auto|off): auto\n", env);
+            return true;
+        }
+        std::printf("Texture formats: B4S_XCLIPSE_BC=off: BC images the driver refuses are made with the usual "
+                    "flags, as before 2026-12-09\n");
+        return false;
+    }();
+    return on;
+}
+
+bool MustTranscode(vk::Format format) {
+    return Unsampleable(format) && TranscodesFormat(format);
+}
+
+void NoteBcCreate(vk::Format format, vk::ImageType type, vk::ImageCreateFlags flags, vk::ImageUsageFlags usage,
+                  const BcCreate::Choice& choice, bool sampleable) {
+    const u32 index = BcIndex(format);
+    const u32 bit = index < 16 ? 1u << (index + (type == vk::ImageType::e3D ? 16 : 0)) : 0u;
+    if (bit == 0 || (bc_create_logged.fetch_or(bit, std::memory_order_relaxed) & bit) != 0) {
+        return;
+    }
+    const std::string asked = vk::to_string(format) + " " + vk::to_string(type) + " with flags " +
+                              vk::to_string(flags) + ", usage " + vk::to_string(usage);
+    if (choice.mode == BcCreate::Mode::Plain) {
+        std::printf("Texture formats (B4S_XCLIPSE_BC): the driver refuses %s; such images are made without %s and "
+                    "%s (flags %s, usage %s): viewed in their own format class, filled by buffer copies\n",
+                    asked.c_str(), vk::to_string(flags & ~choice.flags).c_str(),
+                    vk::to_string(usage & ~choice.usage).c_str(), vk::to_string(choice.flags).c_str(),
+                    vk::to_string(choice.usage).c_str());
+    } else {
+        const Mapping m = MapBc(format);
+        const bool transcoded = MustTranscode(format);
+        std::printf("Texture formats (B4S_XCLIPSE_BC): the driver refuses %s, and with fewer flags too%s: %s%s%s\n",
+                    asked.c_str(), sampleable ? "" : " (it cannot sample the format at all)",
+                    transcoded ? "textures sampled in it are made in " : "such images are made as asked",
+                    transcoded ? kTargets[m.target].name : "",
+                    transcoded ? " (B4S_BC_TRANSCODE), any other use of it is made as asked" : "");
+    }
+    std::fflush(stdout);
+}
+
+void NoteBcRefusedImage(const ImageInfo& info) {
+    const u64 count = bc_refused_images.fetch_add(1, std::memory_order_relaxed);
+    if (count < 8) {
+        std::printf("Texture formats (B4S_XCLIPSE_BC): %#llx %ux%u %s mips %u made in its BC format, which the "
+                    "driver refuses (not sampled in its own format, or its transcode shader is not ready yet)\n",
+                    (unsigned long long)info.guest_address, info.size.width, info.size.height,
+                    vk::to_string(info.pixel_format).c_str(), info.resources.levels);
+    }
+}
+
+void NoteBcRemade(const ImageInfo& info) {
+    const u64 count = bc_remade.fetch_add(1, std::memory_order_relaxed);
+    if (count < 8) {
+        std::printf("Texture formats (B4S_XCLIPSE_BC): %#llx %ux%u %s mips %u made again in EAC/ETC2 (its transcode "
+                    "shader is ready)\n",
+                    (unsigned long long)info.guest_address, info.size.width, info.size.height,
+                    vk::to_string(info.pixel_format).c_str(), info.resources.levels);
+    }
 }
 
 void NoteTranscodeMade(u64 bc_bytes, u64 bytes) {
@@ -486,6 +615,16 @@ void Report(u64 second) {
                     (unsigned long long)tc_promoted.load(std::memory_order_relaxed),
                     (unsigned long long)tc_uploads.load(std::memory_order_relaxed),
                     double(tc_blocks.load(std::memory_order_relaxed)) / 1e6);
+    }
+    // B4S, 2026-12-09 (B4S_XCLIPSE_BC): BC images made in a format the driver refuses, when that changed.
+    const u64 refused = bc_refused_images.load(std::memory_order_relaxed);
+    const u64 remade = bc_remade.load(std::memory_order_relaxed);
+    if ((refused != 0 || remade != 0) && (refused != bc_refused_reported || remade != bc_remade_reported)) {
+        bc_refused_reported = refused;
+        bc_remade_reported = remade;
+        std::printf("Texture formats (B4S_XCLIPSE_BC): %llu BC textures made in a format the driver refuses, %llu "
+                    "made again in EAC/ETC2 once their transcode shader was ready, since the start\n",
+                    (unsigned long long)refused, (unsigned long long)remade);
     }
     const u64 total = made.load(std::memory_order_relaxed);
     if (!Low() || total == 0) {

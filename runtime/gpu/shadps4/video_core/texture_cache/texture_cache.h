@@ -464,7 +464,10 @@ private:
     /// same guest description, uploaded again from guest memory (a reduced image is never GPU-written,
     /// so guest memory has all its data). `why` is logged. Eviction stays off (FindImage may hold ids).
     /// B4S, 2026-12-08: the same for an EAC/ETC2 image (B4S_BC_TRANSCODE): the new one is in the BC format.
-    [[nodiscard]] ImageId PromoteImage(ImageId image_id, const char* why);
+    /// B4S, 2026-12-09 (B4S_XCLIPSE_BC): ... or in `transcode` (EAC/ETC2, every level) when given: a format the
+    /// driver cannot sample, for a texture binding in its own format.
+    [[nodiscard]] ImageId PromoteImage(ImageId image_id, const char* why,
+                                       vk::Format transcode = vk::Format::eUndefined);
 
     /// engine: free clean, idle cached images after an allocation failure. The caller holds
     /// `mutex`; this waits for deferred image destruction so the retry sees the freed memory.

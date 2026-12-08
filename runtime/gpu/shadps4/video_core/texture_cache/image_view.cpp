@@ -6,6 +6,7 @@
 #include "shader_recompiler/resource.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
+#include "video_core/texture_cache/host_compatibility.h"
 #include "video_core/texture_cache/image.h"
 #include "video_core/texture_cache/image_view.h"
 #include "video_core/texture_cache/tex_mem.h"
@@ -167,6 +168,31 @@ ImageView::ImageView(const Vulkan::Instance& instance, const ImageViewInfo& info
             }
         }
         format = image.transcode;
+    }
+    // B4S, 2026-12-09 (B4S_XCLIPSE_BC, bc_create.h): a BC image made with fewer flags than usual (Image::bc_plain) is
+    // viewed only in formats they allow: its own; one of its compatibility class with mutable format; one of the same
+    // block size with block texel views. Never as a storage image (it has no storage usage). B4S asks for no other
+    // view of a BC texture (none in the Mali transcode logs, where one would show as a promotion), so anything else
+    // here is logged and the view made in the image's own format (a view the flags do not allow is invalid).
+    if (image.bc_plain) {
+        const vk::ImageCreateFlags created = image.backing->image.image_ci.flags;
+        const vk::Format own = image.info.pixel_format;
+        const bool allowed =
+            format == own ||
+            ((created & vk::ImageCreateFlagBits::eMutableFormat) && IsVulkanFormatCompatible(own, format) &&
+             IsVulkanFormatCompatible(format, own)) ||
+            ((created & vk::ImageCreateFlagBits::eBlockTexelViewCompatible) && IsVulkanFormatCompatible(own, format));
+        if (!allowed || info.is_storage) {
+            static std::atomic<u32> logged{0};
+            if (logged.fetch_add(1, std::memory_order_relaxed) < 8) {
+                LOG_ERROR(Render_Vulkan,
+                          "ImageView: {:#x} ({} made with flags {}, usage {}) asked for as {}{}; viewed as {}",
+                          image.info.guest_address, vk::to_string(own), vk::to_string(created),
+                          vk::to_string(image.usage_flags), vk::to_string(format),
+                          info.is_storage ? " (storage)" : "", vk::to_string(own));
+            }
+            format = own;
+        }
     }
 
     // engine: storage writes never convert to sRGB and sRGB formats cannot be storage images

@@ -740,6 +740,10 @@ ImageId TextureCache::ExpandImage(const ImageInfo& info, ImageId image_id) {
 
     auto& src_image = slot_images[image_id];
     auto& new_image = slot_images[new_image_id];
+    // B4S, 2026-12-09 (B4S_XCLIPSE_BC): in a BC format the driver cannot sample, made again in EAC/ETC2 by the next
+    // texture binding that finds it, unless the copy below brings GPU-written data (FindImage's `remake`).
+    new_image.transcode_wanted = TexMem::MustTranscode(info.pixel_format) &&
+                                 TexMem::TranscodeFor(info) != vk::Format::eUndefined;
 
     RefreshImage(new_image);
     // B4S B4S_TEX_MEM: a reduced image holds only guest memory's data, uploaded just above.
@@ -757,16 +761,19 @@ ImageId TextureCache::ExpandImage(const ImageInfo& info, ImageId image_id) {
     return new_image_id;
 }
 
-ImageId TextureCache::PromoteImage(ImageId image_id, const char* why) {
+ImageId TextureCache::PromoteImage(ImageId image_id, const char* why, vk::Format transcode) {
     // A copy: the insert may move the slots, and it describes the new image.
     const ImageInfo info = slot_images[image_id].info;
     if (slot_images[image_id].mip_skip != 0) {
         TexMem::NotePromoted(info, why);
     }
-    if (slot_images[image_id].transcode != vk::Format::eUndefined) {
+    if (slot_images[image_id].transcode != vk::Format::eUndefined && transcode == vk::Format::eUndefined) {
         TexMem::NoteTranscodePromoted(info, why); // B4S, 2026-12-08: B4S_BC_TRANSCODE
     }
-    const ImageId new_image_id = InsertImage(info, false);
+    if (slot_images[image_id].transcode == vk::Format::eUndefined && transcode != vk::Format::eUndefined) {
+        TexMem::NoteBcRemade(info); // B4S, 2026-12-09: B4S_XCLIPSE_BC
+    }
+    const ImageId new_image_id = InsertImage(info, false, 0, transcode);
     RegisterImage(new_image_id);
 
     auto& old_image = slot_images[image_id];
@@ -790,12 +797,30 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
     // B4S B4S_TEX_MEM (tex_mem.h): only a plain sampled binding may use an image without its top mip
     // levels; anything else gets a full one (PromoteImage).
     const bool sample_reduced = desc.type == BindingType::Texture && desc.reducible;
+    // B4S, 2026-12-09 (B4S_XCLIPSE_BC, tex_mem.h): a BC format the driver cannot sample (Samsung's Xclipse driver:
+    // BC4-BC7) is EAC/ETC2 for every texture binding in its own format, texel loads and size queries included (the
+    // same size and levels; only B4S_TEX_MEM's reduced images need normalized coordinates). False on every driver
+    // that samples BC.
+    const bool sample_any = info.props.is_block && desc.type == BindingType::Texture &&
+                            !desc.view_info.is_storage && desc.view_info.format == info.pixel_format &&
+                            TexMem::MustTranscode(info.pixel_format);
     // B4S, 2026-12-08 (B4S_BC_TRANSCODE, tex_mem.h): an EAC/ETC2 image serves such a binding only in the guest
     // format it was made for (its views take the EAC/ETC2 format in place of that one).
     const auto serves = [&](const Image& image) {
         return !image.SampledOnly() ||
                (sample_reduced && (image.transcode == vk::Format::eUndefined ||
-                                   desc.view_info.format == image.info.pixel_format));
+                                   desc.view_info.format == image.info.pixel_format)) ||
+               (sample_any && image.mip_skip == 0 && image.info.pixel_format == info.pixel_format);
+    };
+    // B4S, 2026-12-09 (B4S_XCLIPSE_BC): such an image made in BC only because its transcode shader was still being
+    // made (B4S_TRANSCODE_ASYNC: Image::transcode_wanted) is made again in EAC/ETC2 from guest memory once the shader
+    // is there, unless the GPU wrote it meanwhile.
+    const auto remake = [&](const Image& image) {
+        return sample_any && image.transcode_wanted && image.transcode == vk::Format::eUndefined &&
+               image.mip_skip == 0 && !image.is_fallback && False(image.flags & ImageFlagBits::GpuModified) &&
+               image.info.pixel_format == info.pixel_format && image.info.guest_address == info.guest_address &&
+               image.info.guest_size == info.guest_size && image.info.size == info.size &&
+               image.info.resources == info.resources && tile_manager.TranscodeReady(info.pixel_format);
     };
 
     u64 key_hash = info.guest_address ^ info.guest_size << 17 ^ u64(info.pixel_format) << 40 ^
@@ -823,7 +848,8 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
         cached.format == info.pixel_format && cached.type == info.type &&
         cached.exact_fmt == exact_fmt && cached.binding == desc.type &&
         cached.levels == info.resources.levels && cached.layers == info.resources.layers &&
-        !BbToggle::Disabled(BbToggle::FindImageCache) && serves(slot_images[cached.image_id])) {
+        !BbToggle::Disabled(BbToggle::FindImageCache) && serves(slot_images[cached.image_id]) &&
+        !remake(slot_images[cached.image_id])) {
         Image& image = slot_images[cached.image_id];
         image.tick_accessed_last = scheduler.CurrentTick();
         TouchImage(image);
@@ -907,22 +933,39 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
             // B4S B4S_TEX_MEM: written, a target, read by texel or size, ...: every level, from guest
             // memory (the same description, so the view found above still holds).
             // B4S, 2026-12-08 (B4S_BC_TRANSCODE): also a transcoded image sampled in another format.
-            image_id = PromoteImage(image_id, desc.type != BindingType::Texture ? "bound other than as a texture"
-                                              : !sample_reduced ? "texel loads, size queries or offsets"
-                                                                : "sampled in another format");
+            // B4S, 2026-12-09 (B4S_XCLIPSE_BC): a reduced image of a format the driver cannot sample, wanted by a
+            // texture binding in its own format, gets every level in EAC/ETC2 (once its shader is there).
+            const vk::Format wanted = sample_any && image_resolved.info.pixel_format == info.pixel_format
+                                          ? TexMem::TranscodeFor(image_resolved.info)
+                                          : vk::Format::eUndefined;
+            const bool ready = wanted != vk::Format::eUndefined && tile_manager.TranscodeReady(info.pixel_format);
+            image_id = PromoteImage(image_id,
+                                    desc.type != BindingType::Texture ? "bound other than as a texture"
+                                    : !sample_reduced                 ? "texel loads, size queries or offsets"
+                                                                      : "sampled in another format",
+                                    ready ? wanted : vk::Format::eUndefined);
+            slot_images[image_id].transcode_wanted = wanted != vk::Format::eUndefined && !ready;
+        } else if (remake(image_resolved)) {
+            // B4S, 2026-12-09 (B4S_XCLIPSE_BC): the same description, so the view found above still holds.
+            image_id = PromoteImage(image_id, "its transcode shader is ready", TexMem::TranscodeFor(image_resolved.info));
         }
     }
     // Create and register a new image
     if (!image_id) {
         // B4S, 2026-12-08 (B4S_BC_TRANSCODE): in EAC/ETC2 when sampled in its own BC format, and (B4S_TRANSCODE_ASYNC,
         // docs/research/permanent-freeze-2026-12-08.md) once the driver has made that kind's shader: no compile here.
-        vk::Format transcode = sample_reduced && desc.view_info.format == info.pixel_format
+        // B4S, 2026-12-09 (B4S_XCLIPSE_BC): for any texture binding in its own format when the driver cannot sample
+        // the BC format (sample_any).
+        vk::Format transcode = (sample_reduced && desc.view_info.format == info.pixel_format) || sample_any
                                    ? TexMem::TranscodeFor(info)
                                    : vk::Format::eUndefined;
+        bool transcode_wanted = false;
         if (transcode != vk::Format::eUndefined && !tile_manager.TranscodeReady(info.pixel_format)) {
             transcode = vk::Format::eUndefined;
+            transcode_wanted = sample_any; // B4S_XCLIPSE_BC: made again once the shader is there
         }
         image_id = InsertImage(info, true, sample_reduced ? TexMem::SkipFor(info) : 0, transcode);
+        slot_images[image_id].transcode_wanted = transcode_wanted;
         RegisterImage(image_id);
         // B4S: the new image is the request itself: no location from an overlap dropped above.
         view_mip = -1;

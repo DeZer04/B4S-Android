@@ -20,11 +20,22 @@
 // guest's, and TileManager::TranscodeImage converts the detiled blocks on the GPU before each upload. Such an image
 // is, like a reduced one, never GPU-written, copied, read back or bound as a target or in another format
 // (Image::SampledOnly, TextureCache::PromoteImage).
+//
+// B4S, 2026-12-09: B4S_XCLIPSE_BC=auto|off (docs/research/xclipse-bc-2026-12-09.md, bc_create.h): BC formats the
+// driver refuses with the flags guest images are made with. auto (default) changes nothing where the driver takes
+// them; where it refuses a BC format:
+// - and can still sample and copy it (radv-xclipse: BC4-BC7, which it decodes itself), the image is made with fewer
+//   flags it takes (no storage, no extended usage, no block texel views: Image::bc_plain);
+// - and cannot sample it at all (Samsung's Xclipse driver: BC4-BC7), B4S_BC_TRANSCODE=auto makes it EAC/ETC2 for
+//   every texture binding in its own format (texel loads and size queries too), and an image of it made in BC while
+//   its transcode shader was not ready yet is made again in EAC/ETC2 once it is (TextureCache::FindImage).
+// off: the images are made with the refused flags as before.
 #pragma once
 
 #include <algorithm>
 #include "common/types.h"
 #include "video_core/renderer_vulkan/vk_common.h"
+#include "video_core/texture_cache/bc_create.h"
 
 namespace Vulkan {
 class Instance;
@@ -110,6 +121,27 @@ void NoteTranscodeMade(u64 bc_bytes, u64 bytes);
 void NoteTranscodeFreed(u64 bc_bytes, u64 bytes);
 void NoteTranscodePromoted(const ImageInfo& info, const char* why);
 void NoteTranscodeUpload(u64 blocks);
+
+/// B4S, 2026-12-09: B4S_XCLIPSE_BC is not off (read once, from the environment).
+bool XclipseBcOn();
+
+/// B4S, 2026-12-09 (B4S_XCLIPSE_BC): `format` is a BC format the driver cannot sample, and the transcode makes it
+/// EAC/ETC2 (TranscodeFor): every texture binding of it in its own format takes a transcoded image.
+bool MustTranscode(vk::Format format);
+
+/// B4S, 2026-12-09 (B4S_XCLIPSE_BC): a BC image refused with the usual flags (`flags`, `usage`) was made as `choice`
+/// (Plain, or Refused: as asked); `sampleable`: the driver samples the format at all. Logged once per format and
+/// image type.
+void NoteBcCreate(vk::Format format, vk::ImageType type, vk::ImageCreateFlags flags, vk::ImageUsageFlags usage,
+                  const BcCreate::Choice& choice, bool sampleable);
+
+/// B4S, 2026-12-09 (B4S_XCLIPSE_BC): a BC image made in a format the driver refuses with every flag set it was asked
+/// (not transcoded): counted, the first ones logged.
+void NoteBcRefusedImage(const ImageInfo& info);
+
+/// B4S, 2026-12-09 (B4S_XCLIPSE_BC): an image of a format MustTranscode made in BC (its transcode shader was not
+/// ready) made again in EAC/ETC2: counted, the first ones logged.
+void NoteBcRemade(const ImageInfo& info);
 
 /// Once a second from the texture collector: a line every 10 s while the low mode or the transcode is on.
 void Report(u64 second);

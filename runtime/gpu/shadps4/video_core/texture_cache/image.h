@@ -219,6 +219,14 @@ public:
     /// upload (TileManager::TranscodeImage); a view in the guest format uses this one (ImageView). Such an image is
     /// only ever sampled in that format: anything else gets a BC image first (TextureCache::PromoteImage).
     vk::Format transcode = vk::Format::eUndefined;
+    /// B4S, 2026-12-09 (B4S_XCLIPSE_BC, bc_create.h): a BC image the driver refused with the usual flags, made with
+    /// fewer it takes (no storage, no extended usage, maybe no block texel views or mutable format: its create info
+    /// says). Viewed only in formats those flags allow (ImageView), filled by buffer copies, never shader-written.
+    bool bc_plain = false;
+    /// B4S, 2026-12-09 (B4S_XCLIPSE_BC): made in BC only because its transcode shader was not ready yet, for a format
+    /// the driver cannot sample: TextureCache::FindImage makes it again in EAC/ETC2 once the shader is there (once:
+    /// an image promoted to BC for another use never has this set, so a promotion is never undone).
+    bool transcode_wanted = false;
     VAddr track_addr = 0;
     VAddr track_addr_end = 0;
     VAddr guest_begin = 0; ///< info.guest_address

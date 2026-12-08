@@ -525,30 +525,45 @@ Image::Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime_,
         .usage = usage_flags,
         .flags = flags,
     };
-    auto image_format_properties =
-        instance.GetPhysicalDevice().getImageFormatProperties2(format_info);
     // engine: storage usage is speculative (see ImageUsageFlags). Drivers that refuse it for a
     // format (AMD's Windows driver for BC6H) get the image without it: creating the unsupported
     // combination anyway loses the device a few frames later.
-    if (image_format_properties.result == vk::Result::eErrorFormatNotSupported &&
-        (usage_flags & vk::ImageUsageFlagBits::eStorage)) {
-        format_info.usage = usage_flags & ~vk::ImageUsageFlagBits::eStorage;
-        image_format_properties = instance.GetPhysicalDevice().getImageFormatProperties2(format_info);
-        if (image_format_properties.result == vk::Result::eSuccess) {
-            usage_flags = format_info.usage;
-            format_features = FormatFeatureFlags(usage_flags);
-        } else {
-            format_info.usage = usage_flags;
-        }
+    // B4S, 2026-12-09 (B4S_XCLIPSE_BC, bc_create.h): a BC format refused even so gets fewer flags the driver takes
+    // (radv-xclipse refuses block texel views of the BC4-BC7 it decodes itself). The same queries as before
+    // otherwise: BcCreate::Choose asks for the flags, then without storage, and only then for fewer flags.
+    vk::Result format_result = vk::Result::eErrorFormatNotSupported;
+    vk::SampleCountFlags format_samples = vk::SampleCountFlagBits::e1;
+    const vk::ImageCreateFlags asked_flags = flags;
+    const vk::ImageUsageFlags asked_usage = usage_flags;
+    const BcCreate::Choice create = BcCreate::Choose(
+        flags, usage_flags, info.props.is_block, TexMem::XclipseBcOn(),
+        [&](vk::ImageCreateFlags try_flags, vk::ImageUsageFlags try_usage) {
+            format_info.flags = try_flags;
+            format_info.usage = try_usage;
+            const auto properties = instance.GetPhysicalDevice().getImageFormatProperties2(format_info);
+            format_result = properties.result;
+            format_samples = properties.value.imageFormatProperties.sampleCounts;
+            return format_result;
+        });
+    flags = create.flags;
+    usage_flags = create.usage;
+    format_info.flags = flags;
+    format_info.usage = usage_flags;
+    if (create.mode != BcCreate::Mode::Usual) {
+        format_features = FormatFeatureFlags(usage_flags);
     }
-    if (image_format_properties.result == vk::Result::eErrorFormatNotSupported) {
+    // B4S_XCLIPSE_BC: a BC format refused with every flag set is noted once the transcode below is decided.
+    const bool bc_refused = create.mode == BcCreate::Mode::Refused && info.props.is_block && TexMem::XclipseBcOn();
+    if (create.mode == BcCreate::Mode::Plain || bc_refused) {
+        TexMem::NoteBcCreate(supported_format, format_info.type, asked_flags, asked_usage, create,
+                             instance.IsFormatSupported(supported_format,
+                                                        vk::FormatFeatureFlagBits2::eSampledImage));
+    } else if (create.mode == BcCreate::Mode::Refused) {
         LOG_ERROR(Render_Vulkan, "image format {} type {} is not supported (flags {}, usage {})",
                   vk::to_string(supported_format), vk::to_string(format_info.type),
                   vk::to_string(format_info.flags), vk::to_string(format_info.usage));
     }
-    supported_samples = image_format_properties.result == vk::Result::eSuccess
-                            ? image_format_properties.value.imageFormatProperties.sampleCounts
-                            : vk::SampleCountFlagBits::e1;
+    supported_samples = format_result == vk::Result::eSuccess ? format_samples : vk::SampleCountFlagBits::e1;
 
     // B4S B4S_TEX_MEM (tex_mem.h): without the top mip_skip levels, the image's level 0 is the guest's
     // level mip_skip (the same size as the guest's at every level kept: (w >> s) >> l == w >> (s + l)).
@@ -582,6 +597,12 @@ Image::Image(const Vulkan::Instance& instance, Vulkan::Runtime& runtime_,
             format_features = FormatFeatureFlags(usage_flags);
             supported_samples = vk::SampleCountFlagBits::e1;
         }
+    }
+    // B4S, 2026-12-09 (B4S_XCLIPSE_BC): a BC image with fewer flags (ImageView keeps its views to what they allow),
+    // or one in a format the driver refuses outright (counted: no picture where it is sampled).
+    bc_plain = create.mode == BcCreate::Mode::Plain && transcode == vk::Format::eUndefined;
+    if (bc_refused && transcode == vk::Format::eUndefined) {
+        TexMem::NoteBcRefusedImage(info);
     }
     const vk::ImageCreateInfo image_ci = {
         .flags = flags,
@@ -657,6 +678,8 @@ void Image::CreateFallback(const Vulkan::Instance& instance) {
     is_fallback = true;
     mip_skip = 0; // B4S B4S_TEX_MEM: the 1x1 has its one level
     transcode = vk::Format::eUndefined; // B4S, 2026-12-08: B4S_BC_TRANSCODE: the 1x1 is RGBA8
+    bc_plain = false;                   // B4S, 2026-12-09: B4S_XCLIPSE_BC: nor a BC image
+    transcode_wanted = false;
 
     // Keep the guest range so cache lookups still see the image where the guest asked
     // for it, but make every Vulkan-facing field describe a valid 1x1 RGBA8 texture.
