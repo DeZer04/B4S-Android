@@ -2,7 +2,10 @@
 // class comment (# heading, > dim line, ## group, + added, * fixed/faster, ! known problem, - plain).
 
 # 1.0.2
-> Game dari folder hasil ekstrak (.zip), di mana saja.
+> Game dari folder hasil ekstrak (.zip), di mana saja; Kirim Log bisa dibagikan ke aplikasi apa saja.
+
+## Diubah
+* Kirim Log kembali seperti dulu: tombol Bagikan File Log membuka daftar aplikasi berbagi (WhatsApp, Telegram, Drive, email...) dengan file log langsung terlampir. Telegram pengembang tetap ada sebagai pilihan kedua.
 
 ## Ditambah
 + Pilih Folder Game (Pengaturan › Data game): game 01.02 yang sudah diekstrak dari .zip (folder CUSA01159 berisi eboot.bin, sce_sys, sce_module, nativePS4) bisa dipakai langsung dari tempatnya, misalnya Download/1DM/Compressed/CUSA01159. Tidak perlu .pkg dan tidak perlu disalin. File .zip harus diekstrak dulu (misalnya dengan ZArchiver).

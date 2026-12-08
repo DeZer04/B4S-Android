@@ -24,7 +24,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 /**
- * "Kirim log": one zip for a bug report, to the developer's Telegram (toTelegram; the share sheet without Telegram): device.txt (the phone,
+ * "Kirim log": one zip for a bug report, through the share sheet or to the developer's Telegram (choose): device.txt (the phone,
  * the app version and every setting), the last two game logs, prepare.log, savedata.log, the last crash's report
  * and tombstone, env.txt. LogProvider hands the zip out with a one-off read grant (and a save backup, shareFile).
  */
@@ -53,9 +53,23 @@ final class LogShare {
                     new Sheet(a, "Kirim log", "Log tidak bisa dikemas: " + error).action("OK", null, true, false, null).show();
                     return;
                 }
-                toTelegram(a, done, caption(a));
+                choose(a, done, caption(a));
             });
         }, "b4s:logshare").start();
+    }
+
+    /**
+     * B4S, 2026-12-08 (owner): the zip goes out through the share sheet first again, as before dev46 (any app: WhatsApp,
+     * Drive, Telegram...); the developer's Telegram chat (toTelegram's two steps) is the second choice.
+     */
+    private static void choose(Activity a, File zip, String caption) {
+        new Sheet(a, "Kirim log", "Log sudah dikemas: " + zip.getName() + ". Bagikan file-nya lewat aplikasi apa saja, atau kirim ke "
+                + "Telegram pengembang (" + TELEGRAM_URL + ").")
+                .action("Bagikan File Log", "WhatsApp, Telegram, Drive, email, atau aplikasi lain", true, false,
+                        () -> send(a, zip, "B4S-Android " + BuildConfig.VERSION_NAME + " log", caption, "Kirim log B4S"))
+                .action("Telegram Pengembang", "Buka chat " + TELEGRAM_URL + ", lalu kirim file log ke sana", false, false,
+                        () -> toTelegram(a, zip, caption))
+                .action("Batal", null, false, false, null).show();
     }
 
     // --- Telegram (as SB3Utage's LogShare) -----------------------------------------------------------------
