@@ -33,10 +33,12 @@ generator (launcher/basara4_patches.py in the read-only PC port clone, GPL-2.0-o
     cameras take their aspect from the render size, so a wider size is Hor+ by itself. --hor-plus-motion-camera:
     uMotionCamera's horizontal-FOV mode (mFovType) keeps the 16:9 vertical FOV instead of the horizontal one.
     --gui-uniform: HUD elements keep their shape on a wide render size (GUI modes 3/4 uniform, HUD projection widened)
+  - B4S (2026-12-08, agent WIDEFEX; docs/research/widescreen-fex-2026-12-08.md): --wide-layer, only the app's "Layar lebar"
+    layer for --resolution WxH (AppFiles.widePatch, byte for byte; tools/app/check_wide_layer.py compares the two)
 The eboot image comes from game/eboot.bin through prepare.parse_self (fake-signed SELF or ELF).
 
     python tools/bbprobe/make_patches.py <game dir> <out patches.bin> [--resolution 540p|1060x480]
-        [--hor-plus-motion-camera] [--gui-uniform]
+        [--hor-plus-motion-camera] [--gui-uniform] [--wide-layer]
         [--scene-views] [--shadow-size 1024] [--shadow-bias-scale depth|both] [--no-shadow-cache]
         [--no-shadows] [--menu-res] [--no-canary] [--no-e2d] [--unlimited-fps]
         [--no-water-reflection | --water-reflection-quarter] [--motion-blur full|simple|off] [--skip-filters dof,bokeh,...]
@@ -609,7 +611,9 @@ def model_lod_patches(bp, image, game, model_scale, actor_scale):
 #   vmovss xmm0,[rip+K]; vmulss xmm1,xmm0,[r14]; vmovss [r14],xmm1; vmulss xmm0,xmm0,[r14+0x14]; vmovss [r14+0x14],xmm0
 #   (was: vmovss xmm0,[rbx+0x48]; xmm1 = 1/xmm0; m00 = m00 / xmm1; m11 = m11 * xmm0); 13 bytes of nop
 # Module: 0xb394e0 is reached through vtables only; without a lifted variant it runs under FEX (once per motion camera
-# per frame; check_patches.py --module reports it).
+# per frame; check_patches.py --module reports it). The block's bytes do not depend on the size (16/9 lives in the
+# slot): the module of 2026-12-08 (agent WIDEFEX, build/recomp-wide, docs/research/widescreen-fex-2026-12-08.md) has
+# its variant g_b394e0_p667f7efd, native for every render size.
 MOTION_CAM_HFOV_PAT = ('c5 fa 10 43 48 c5 fa 10 0d ?? ?? ?? ?? c5 f2 5e c8 c4 c1 7a 10 16 c5 ea 5e c9 c4 c1 7a 11 0e '
                        'c4 c1 7a 59 46 14 c4 c1 7a 11 46 14 4c 89 f0')
 MOTION_CAM_HFOV_LEN = 43
@@ -648,7 +652,10 @@ def motion_camera_hor_plus(bp, image, game):
 # screen's corners when wider. The world-to-HUD projection (0x1d8bc0, HUD_PROJ_CLAMP_PAT) maps x into a 1920-wide design
 # space, which a uniform scale would squeeze into the left 16:9 part; with this switch its width constant is
 # 1080 * W / H (a float in the zero padding after the 16/9 slot), so x covers the whole wide screen at scale sy.
-# Module: both functions then match no lifted variant and run under FEX (0xaea860 per GUI layout update; check_patches).
+# Module: both functions then match no variant of the 1.0 module and run under FEX (0xaea860 per GUI layout update;
+# check_patches). The code bytes do not depend on the size (the width lives in the slot): the module of 2026-12-08
+# (agent WIDEFEX, build/recomp-wide, docs/research/widescreen-fex-2026-12-08.md) has g_aea780_pfc2c9ac0 and
+# g_1d8bc0_p9b09ed89 for them, native for every render size.
 GUI_SCALE_UNIFORM = (bytes.fromhex('c5 78 28 c4 c5 f8 28 ec') +                # xmm8, xmm5 = max(x, y) (as krixsan)
                      bytes.fromhex('c5 78 28 ca c5 78 28 d2 c5 78 28 da c5 78 28 e2') +  # xmm9..xmm12 = min(x, y)
                      bytes.fromhex('c5 f8 28 fa c5 f8 28 da') +                # xmm7, xmm3 = min(x, y) (as krixsan)
@@ -671,6 +678,25 @@ def gui_uniform_patches(bp, image, game, w, h):
              (WIDE_DESIGN_W_SLOT, struct.pack('<f', width))],
             f'GUI modes 3/4 uniform (code {gui:#x}), HUD projection {width:g} wide (code {proj:#x}, '
             f'slot {WIDE_DESIGN_W_SLOT:#x})')
+
+
+# B4S (2026-12-08, agent WIDEFEX; docs/research/widescreen-fex-2026-12-08.md): --wide-layer. The app makes the "Layar lebar"
+# layer itself for the phone's screen (AppFiles.widePatch, laid over the preset's file): krixsan's 8 render size writes, then
+# --gui-uniform's three and --hor-plus-motion-camera's two. Only the render size writes and the design width float (a data
+# slot) depend on the size; the code bytes of the per-frame functions (the GUI scale 0xaea780, the HUD projection 0x1d8bc0
+# and uMotionCamera's projection 0xb394e0) are the same for every W x H, so one module variant each serves every phone. The
+# three sRender setup functions with the size writes run once at start (under FEX: no variant can hold every size).
+def wide_layer(bp, image, game, name):
+    """AppFiles.widePatch's 13 writes, in its order, for the render size RESOLUTION_SIZES[name]."""
+    w, h = bp.RESOLUTION_SIZES[name]
+    res = bp.resolution_patches(image, name)
+    gui = one_site(bp, image, bp.GUI_SCALE_CLAMP_PAT, 'GUI scale clamp')
+    size = res[:next((k for k, (off, _) in enumerate(res) if off == gui), len(res))]  # krixsan's groups 1-5
+    if len(size) != 8:
+        raise SystemExit(f'render size writes: {len(size)} (need 8)')
+    gw, _ = gui_uniform_patches(bp, image, game, w, h)
+    hw, _ = motion_camera_hor_plus(bp, image, game)
+    return size + gw + hw
 
 
 def one_site(bp, image, pattern, what):
@@ -861,6 +887,9 @@ def main():
     ap.add_argument('--hor-plus-motion-camera', action='store_true',
                     help='uMotionCamera\'s horizontal-FOV mode keeps the 16:9 vertical FOV on a wider render size '
                          '(event cameras; prototype, docs/research/widescreen-2026-12-08.md)')
+    ap.add_argument('--wide-layer', action='store_true',
+                    help='with --resolution WxH: only the "Layar lebar" layer the app makes (AppFiles.widePatch: the render '
+                         'size, --gui-uniform and --hor-plus-motion-camera; 13 writes), laid over a preset file')
     ap.add_argument('--pc-repo', default='F:/basara_work/Basara-4-Sumeragi-Native-PC')
     a = ap.parse_args()
 
@@ -883,6 +912,13 @@ def main():
         bp.RESOLUTION_SIZES[a.resolution] = (w, h)
 
     image = eboot_image(a.game)
+    if a.wide_layer:
+        if a.resolution not in bp.RESOLUTION_SIZES or a.resolution == 'native':
+            raise SystemExit('--wide-layer needs --resolution')
+        writes = wide_layer(bp, image, a.game, a.resolution)
+        bp.write_patches(a.out, writes)
+        print(f'{a.out}: {len(writes)} writes: "Layar lebar" layer {"x".join(map(str, bp.RESOLUTION_SIZES[a.resolution]))}')
+        return
     writes, notes = [], []
     if a.unlimited_fps:
         writes += bp.unlimited_fps(image)

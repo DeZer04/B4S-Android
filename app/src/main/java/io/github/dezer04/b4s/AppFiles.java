@@ -483,9 +483,13 @@ final class AppFiles {
      * - --gui-uniform: GUI modes 3/4 at min(sx, sy) in place of krixsan's unclamp (HUD shapes kept, anchored to the
      *   corners), and the world-to-HUD projection 1080 * W / H wide (enemy names and HP bars over their owners);
      * - --hor-plus-motion-camera: uMotionCamera's horizontal-FOV mode keeps the 16:9 vertical field (cutscenes not cut).
-     * Bytes from tools/bbprobe/make_patches.py on v1.02 (build/widescreen/tpl-1060x480.bin). Menus without an Alignment
-     * anchor stay in the left 16:9 part (widescreen-2026-12-08.md §12), and the GUI scale, HUD projection and motion
-     * camera functions run under FEX (no lifted variant for these bytes yet).
+     * Bytes from tools/bbprobe/make_patches.py --wide-layer on v1.02 (the same bytes for every size:
+     * tools/app/check_wide_layer.py). Menus without an Alignment anchor stay in the left 16:9 part
+     * (widescreen-2026-12-08.md §12). Only the 8 render size writes and the design width float depend on W x H; the code
+     * bytes of the per-frame GUI scale, HUD projection and motion camera functions do not, so one module variant each runs
+     * them natively on every phone: the module of 2026-12-08 (build/recomp-wide, widescreen-fex-2026-12-08.md). The 1.0
+     * module has none and runs them under FEX. The three sRender setup functions with the size writes run once at start,
+     * under FEX (no module can hold every size).
      */
     static byte[] widePatch(int w, int h) {
         final java.nio.ByteBuffer b = java.nio.ByteBuffer.allocate(1024).order(java.nio.ByteOrder.LITTLE_ENDIAN);

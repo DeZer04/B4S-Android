@@ -298,6 +298,9 @@ pertama, bukan piksel.
 - **FEX per frame:** `--gui-uniform` dan `--hor-plus-motion-camera` mengubah `0xaea780`, `0x1d8bc0`, `0xb394e0`.
   Tanpa varian modul ketiganya jalan di FEX tiap frame. Hitch ≥ 50 ms naik dari 11,5 ke 32,6/menit di uji (bisa juga
   panas). Rilis butuh lift baru di rn4qsla.
+  - **Update malam (agent WIDEFEX, [widescreen-fex-2026-12-08.md](widescreen-fex-2026-12-08.md)):** byte kode layer sama
+    untuk semua ukuran. Modul `build/recomp-wide` punya varian untuk ketiganya, native di semua ukuran yang dicek. APK
+    perlu membawa modul itu. Uji HP belum.
 - **Thread perintah GPU:** +18 % draw = +3 ms/frame. Di X6 hangat thread itu sudah 80-99 % sibuk.
 - **Film:** film 16:9 ditarik di target lebar.
 - **Cutscene `uMotionCamera`:** Vert- tanpa patch; patch-nya di bawah FEX sampai modul punya varian.
@@ -345,6 +348,8 @@ pertama, bukan piksel.
    ada zoom. Bandingkan dengan file tanpa switch itu.
 7. **Modul** (saat rn4qsla kembali): lift varian `0xaea780`, `0x1d8bc0`, `0xb394e0` dan tiga fungsi init sRender
    dengan file lebar, supaya tidak ada yang di FEX tiap frame. `check_patches.py --module` harus bersih.
+   **Selesai untuk ketiga fungsi per frame** (widescreen-fex-2026-12-08.md). Init sRender tetap di FEX sekali saat
+   start: tidak ada modul yang bisa memuat semua ukuran.
 8. **App** (perubahan kecil, belum dibuat):
    - layer patch "lebar" yang dibuat app saat start: 8 tulisan ukuran render (`0xdbc322`, `0xdbc32d`, `0xdbc362`,
      `0xdbcbeb`, `0xdbd21d`, `0xdbd227`, `0xdbd28a`, `0xdbd294`) + byte `--gui-uniform` + konstanta lebar desain
