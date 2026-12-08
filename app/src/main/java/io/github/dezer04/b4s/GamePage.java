@@ -51,7 +51,9 @@ final class GamePage {
         final GameSource s = GameSource.load(a);
         final GameSource.Kind kind = s.kind();
         if (kind == GameSource.Kind.FOLDER) {
-            rows.addView(row("Folder game", AppFiles.gameDir().getPath(), "Dipasang lewat adb (cara pengujian di PC)", Ui.SUCCESS));
+            final boolean picked = !AppFiles.folderDir(a).equals(AppFiles.gameDir());
+            rows.addView(row("Folder game", AppFiles.folderDir(a).getPath(), picked ? "Dipilih dari penyimpanan HP (game 01.02 hasil ekstrak)"
+                    : "Folder " + AppFiles.TITLE_ID + " di " + AppFiles.dataDir(), Ui.SUCCESS));
         }
         rows.addView(pkgRow("Game dasar", s.base(), "Belum dipilih (CUSA01159, kategori gd)"));
         rows.addView(pkgRow("Update 01.02", s.update(), "Belum dipilih: wajib, versi 01.02"));
@@ -98,6 +100,15 @@ final class GamePage {
         final boolean any = !s.pkgs.isEmpty();
         actions.addView(button(R.drawable.ic_folder, any ? "Pilih File .pkg Lagi" : "Pilih File .pkg", any ? Ui.PLAIN : Ui.PRIMARY,
                 a::pickPackages));
+        // B4S, 2026-12-08: a dump already unpacked (a .zip holding CUSA01159/eboot.bin, sce_sys, nativePS4...), wherever it is.
+        actions.addView(button(R.drawable.ic_folder, kind == GameSource.Kind.FOLDER ? "Pilih Folder Game Lain" : "Pilih Folder Game (hasil ekstrak)",
+                Ui.PLAIN, a::pickGameFolder));
+        if (!AppFiles.folderDir(a).equals(AppFiles.gameDir())) {
+            actions.addView(button("Lupakan Folder Game", Ui.DANGER, () -> new Sheet(a, "Lupakan folder game?",
+                    "Aplikasi berhenti memakai " + AppFiles.folderDir(a) + ". Folder dan isinya tidak dihapus.")
+                    .action("Lupakan", null, false, true, a::forgetGameFolder)
+                    .action("Batal", null, false, false, null).show()));
+        }
         // B4S, 2026-12-08: add-ons on their own, after the base game and the update (only DLC packages are taken).
         if (kind == GameSource.Kind.PACKAGES && s.base() != null && s.update() != null) {
             actions.addView(button(R.drawable.ic_folder, "Tambah DLC (.pkg / .zip)", Ui.PLAIN, a::pickDlc));
@@ -122,7 +133,9 @@ final class GamePage {
                     }, "b4s:delete").start())
                     .action("Batal", null, false, false, null).show()));
         }
-        note.setText("Baca langsung: tidak perlu ruang tambahan, file .pkg tetap di tempatnya. Ekstrak: ~30 GB, sekali saja. "
+        note.setText("Game dalam .zip (folder CUSA01159 berisi eboot.bin, sce_sys, nativePS4...): ekstrak dulu, misalnya "
+                + "dengan ZArchiver, lalu Pilih Folder Game dan pilih folder CUSA01159-nya. Harus versi 01.02. "
+                + "Baca langsung: tidak perlu ruang tambahan, file .pkg tetap di tempatnya. Ekstrak: ~30 GB, sekali saja. "
                 + "PKG retail (terenkripsi PSN) tidak bisa dipakai. DLC dibongkar ke " + AppFiles.dlcDir() + " saat game disiapkan; "
                 + "ketuk baris DLC untuk menghapusnya. Tambah DLC juga menerima .zip berisi banyak file .pkg DLC (langsung "
                 + "dibongkar, satu per satu).");

@@ -185,6 +185,16 @@ final class AppFiles {
         return new File(dataDir(), TITLE_ID);
     }
 
+    /**
+     * B4S, 2026-12-08: the game folder the game is played from when no .pkg is chosen: one the player picked (an
+     * unpacked dump, e.g. a .zip's CUSA01159 folder left where it was extracted; "Pilih Folder Game"), else gameDir().
+     * gameDir() stays the extract target, so "Hapus Folder Hasil Ekstrak" never touches the player's own folder.
+     */
+    static File folderDir(Context c) {
+        final String p = prefs(c).getString("game_folder", "");
+        return p.isEmpty() ? gameDir() : new File(p);
+    }
+
     static File bootDir() {
         return new File(dataDir(), "boot");
     }
@@ -250,6 +260,7 @@ final class AppFiles {
      */
     static File app0Dir(Context c) {
         final GameSource s = GameSource.load(c);
+        if (s.kind() == GameSource.Kind.FOLDER) return folderDir(c);
         return s.kind() == GameSource.Kind.PACKAGES && s.mode == io.github.dezer04.b4s.pkg.GamePreparer.MODE_READ
                 ? smallDir(c) : gameDir();
     }

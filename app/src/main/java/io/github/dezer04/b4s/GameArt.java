@@ -50,7 +50,8 @@ final class GameArt {
             if (out.isFile() && out.length() > 0) continue;
             // Read mode keeps both next to the index (GamePreparer.SMALL_FILES); a folder or an unpacked game has them.
             final File[] places = AppFiles.hasFileAccess()
-                    ? new File[] {new File(AppFiles.smallDir(c), "sce_sys/" + name), new File(AppFiles.gameDir(), "sce_sys/" + name)}
+                    ? new File[] {new File(AppFiles.smallDir(c), "sce_sys/" + name), new File(AppFiles.folderDir(c), "sce_sys/" + name),
+                            new File(AppFiles.gameDir(), "sce_sys/" + name)}
                     : new File[] {new File(AppFiles.smallDir(c), "sce_sys/" + name)};
             boolean copied = false;
             for (File f : places) {

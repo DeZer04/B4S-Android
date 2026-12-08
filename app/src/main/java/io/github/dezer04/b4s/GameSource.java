@@ -67,11 +67,14 @@ final class GameSource {
 
     final List<Pkg> pkgs = new ArrayList<>();
     int mode = GamePreparer.MODE_READ;
+    /** The game folder used when no .pkg is chosen (AppFiles.folderDir). */
+    File folder = AppFiles.gameDir();
 
     static GameSource load(Context c) {
         final GameSource s = new GameSource();
         final SharedPreferences p = AppFiles.prefs(c);
         s.mode = p.getInt("source_mode", GamePreparer.MODE_READ);
+        s.folder = AppFiles.folderDir(c);
         try {
             final JSONArray a = new JSONArray(p.getString("source_pkgs", "[]"));
             for (int i = 0; i < a.length(); i++) s.pkgs.add(Pkg.from(a.getJSONObject(i)));
@@ -128,7 +131,7 @@ final class GameSource {
     Kind kind() {
         if (base() != null || update() != null) return Kind.PACKAGES;
         if (!pkgs.isEmpty()) return Kind.PACKAGES;
-        return AppFiles.hasFileAccess() && new File(AppFiles.gameDir(), "eboot.bin").isFile() ? Kind.FOLDER : Kind.NONE;
+        return AppFiles.hasFileAccess() && new File(folder, "eboot.bin").isFile() ? Kind.FOLDER : Kind.NONE;
     }
 
     /** The files and the mode, for the "prepared" marker: anything else and the game is prepared again. */
@@ -171,7 +174,7 @@ final class GameSource {
                         .append(", ").append(p.size).append(" bytes)");
             }
         } else if (k == Kind.FOLDER) {
-            s.append(' ').append(AppFiles.gameDir());
+            s.append(' ').append(folder);
         }
         return s.toString();
     }

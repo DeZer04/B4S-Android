@@ -70,6 +70,7 @@ public final class LauncherActivity extends Activity {
     private static final int REQUEST_SAVE_TREE = 5; // B4S SAVE: Impor Save, a folder
     private static final int REQUEST_TOUCH_LAYOUT = 6; // B4S, 2026-12-07: Edit layout tombol (LayoutEditorActivity)
     private static final int REQUEST_DLC = 8; // B4S, 2026-12-08: Tambah DLC, add-on packages only
+    private static final int REQUEST_GAME_FOLDER = 9; // B4S, 2026-12-08: Pilih Folder Game, an unpacked dump anywhere
     /** The pages: the bar at the top in portrait, the rail on the left in landscape. */
     static final int TAB_HOME = 0, TAB_SETTINGS = 1, TAB_ABOUT = 2;
     private static final String[] TAB_NAMES = {"Beranda", "Pengaturan", "Tentang"};
@@ -167,7 +168,7 @@ public final class LauncherActivity extends Activity {
                 return s.prepared(this) && BootFiles.status(AppFiles.gameDir(), AppFiles.bootDir()).missingBundled.isEmpty()
                         ? State.READY : State.NEEDS_PREPARE;
             case FOLDER:
-                return BootFiles.status(AppFiles.gameDir(), AppFiles.bootDir()).ready() ? State.READY : State.NEEDS_PREPARE;
+                return BootFiles.status(AppFiles.folderDir(this), AppFiles.bootDir()).ready() ? State.READY : State.NEEDS_PREPARE;
             default:
                 return State.NO_GAME;
         }
@@ -539,6 +540,10 @@ public final class LauncherActivity extends Activity {
             settingsPage.importFramegenDll(data.getData());
             return;
         }
+        if (requestCode == REQUEST_GAME_FOLDER) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) gameFolderPicked(data.getData());
+            return;
+        }
         if ((requestCode != REQUEST_PKGS && requestCode != REQUEST_DLC) || resultCode != RESULT_OK || data == null) return;
         final List<Uri> uris = new ArrayList<>();
         if (data.getClipData() != null) {
@@ -837,6 +842,71 @@ public final class LauncherActivity extends Activity {
     }
 
     /** Forgets every chosen package (their grants too); what was prepared stays until the next preparation. */
+    /** B4S, 2026-12-08: "Pilih Folder Game": the system folder picker for an unpacked dump (CUSA01159 or its parent). */
+    void pickGameFolder() {
+        if (!AppFiles.hasFileAccess()) {
+            requireAccess();
+            return;
+        }
+        final Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        i.putExtra("android.content.extra.SHOW_ADVANCED", true);
+        try {
+            startActivityForResult(i, REQUEST_GAME_FOLDER);
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, "HP ini tidak punya pemilih folder.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /**
+     * The picked tree as a file path (the game is read with plain file access, which "Akses semua file" allows):
+     * "primary:Download/x" is the phone's storage, "1234-ABCD:x" a memory card. Then the folder holding eboot.bin and
+     * sce_sys/param.sfo: the picked one or its CUSA01159 child. The .pkg choice is forgotten so the folder is used.
+     */
+    private void gameFolderPicked(Uri tree) {
+        String id;
+        try {
+            id = android.provider.DocumentsContract.getTreeDocumentId(tree);
+        } catch (IllegalArgumentException e) {
+            id = "";
+        }
+        final int colon = id.indexOf(':');
+        File dir = null;
+        if (colon > 0) {
+            final String volume = id.substring(0, colon), rest = id.substring(colon + 1);
+            final File root = "primary".equalsIgnoreCase(volume) ? android.os.Environment.getExternalStorageDirectory()
+                    : new File("/storage", volume);
+            dir = rest.isEmpty() ? root : new File(root, rest);
+        }
+        File game = null;
+        if (dir != null) {
+            for (File d : new File[] {dir, new File(dir, AppFiles.TITLE_ID)}) {
+                if (new File(d, "eboot.bin").isFile() && new File(d, "sce_sys/param.sfo").isFile()) {
+                    game = d;
+                    break;
+                }
+            }
+        }
+        if (game == null) {
+            new Sheet(this, "Bukan folder game", "Folder " + (dir != null ? dir : tree) + " tidak berisi eboot.bin dan "
+                    + "sce_sys/param.sfo. Pilih folder " + AppFiles.TITLE_ID + " hasil ekstrak (isinya eboot.bin, sce_sys, "
+                    + "sce_module, nativePS4...). File .zip harus diekstrak dulu, misalnya dengan ZArchiver.")
+                    .action("Tutup", null, false, false, null).show();
+            return;
+        }
+        AppFiles.prefs(this).edit().putString("game_folder", game.getPath()).apply();
+        if (!GameSource.load(this).pkgs.isEmpty()) clearPackages();
+        GameSource.clearPrepared(this);
+        refresh();
+        prepare(false);
+    }
+
+    /** "Lupakan Folder Game": back to the default folder (/sdcard/B4S/CUSA01159) or the chosen .pkg files. */
+    void forgetGameFolder() {
+        AppFiles.prefs(this).edit().remove("game_folder").apply();
+        GameSource.clearPrepared(this);
+        refresh();
+    }
+
     void clearPackages() {
         final GameSource s = GameSource.load(this);
         for (GameSource.Pkg p : s.pkgs) {
@@ -1075,13 +1145,14 @@ public final class LauncherActivity extends Activity {
 
     /** The adb tests' game folder: boot-linked.bin from it (BootLinker), checked against the tested file. */
     private void prepareFolder(GamePreparer.Listener listener) throws IOException {
-        final BootStatus st = BootFiles.status(AppFiles.gameDir(), AppFiles.bootDir());
+        final File dir = AppFiles.folderDir(this);
+        final BootStatus st = BootFiles.status(dir, AppFiles.bootDir());
         if (!st.canGenerate()) {
-            throw new GamePreparer.Problem(GamePreparer.Problem.Kind.CORRUPT, "Folder game " + AppFiles.gameDir()
+            throw new GamePreparer.Problem(GamePreparer.Problem.Kind.CORRUPT, "Folder game " + dir
                     + " tidak lengkap: " + String.join("; ", st.gameProblems), null);
         }
         try {
-            final BootLinker.Result r = BootFiles.generate(AppFiles.gameDir(), AppFiles.bootDir(),
+            final BootLinker.Result r = BootFiles.generate(dir, AppFiles.bootDir(),
                     (step, percent) -> listener.step("Membuat boot-linked.bin", percent));
             listener.log("boot-linked.bin: " + r.sha256 + (r.verified ? " (the tested v1.02 file)" : " NOT verified: " + r.notes));
             if (!r.verified) {
@@ -1089,7 +1160,7 @@ public final class LauncherActivity extends Activity {
                         + "dengan file versi 01.02 yang sudah diuji. Pastikan folder berisi game 01.02 yang tidak dimodifikasi.",
                         String.join("; ", r.notes));
             }
-            final File icon = new File(AppFiles.gameDir(), "sce_sys/icon0.png");
+            final File icon = new File(dir, "sce_sys/icon0.png");
             if (icon.isFile()) copy(icon, AppFiles.iconFile(this));
         } catch (BootException e) {
             throw new GamePreparer.Problem(GamePreparer.Problem.Kind.CORRUPT, "boot-linked.bin tidak bisa dibuat: " + e.getMessage(), null);

@@ -1,6 +1,12 @@
 // B4S, 2026-12-08: "Yang baru" (TextPage, Tentang; once per versionCode after an update). Newest build first. Marks: TextPage's
 // class comment (# heading, > dim line, ## group, + added, * fixed/faster, ! known problem, - plain).
 
+# 1.0.2
+> Game dari folder hasil ekstrak (.zip), di mana saja.
+
+## Ditambah
++ Pilih Folder Game (Pengaturan › Data game): game 01.02 yang sudah diekstrak dari .zip (folder CUSA01159 berisi eboot.bin, sce_sys, sce_module, nativePS4) bisa dipakai langsung dari tempatnya, misalnya Download/1DM/Compressed/CUSA01159. Tidak perlu .pkg dan tidak perlu disalin. File .zip harus diekstrak dulu (misalnya dengan ZArchiver).
+
 # 1.0.1
 > Layar lebar lebih ringan, frame generation dikunci di GPU yang terlalu lemah.
 

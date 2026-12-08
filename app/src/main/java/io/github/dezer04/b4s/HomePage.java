@@ -197,7 +197,7 @@ final class HomePage {
         String value, sub;
         switch (st == LauncherActivity.State.NO_ACCESS ? GameSource.Kind.NONE : s.kind()) {
             case FOLDER:
-                value = "Folder " + AppFiles.TITLE_ID + " (" + AppFiles.gameDir() + ")";
+                value = "Folder " + AppFiles.TITLE_ID + " (" + AppFiles.folderDir(a) + ")";
                 sub = st == LauncherActivity.State.READY ? "Siap · boot-linked.bin sudah ada" : "boot-linked.bin perlu dibuat";
                 break;
             case PACKAGES:
