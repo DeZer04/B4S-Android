@@ -134,6 +134,24 @@ ImageView::ImageView(const Vulkan::Instance& instance, const ImageViewInfo& info
         level_count = host.count;
         min_lod = TexMem::HostMinLod(min_lod, image.mip_skip);
     }
+    // B4S, 2026-12-09 (docs/research/xclipse-bc-2026-12-09.md): a view asking for more levels than the image has (a
+    // 3-level view of a 1-level 1920x1080 D32S8 depth image at Galaxy S26 cutscenes) is clamped to the image, as the
+    // barrier already is (Image::Transit). On RADV such a view reads past the image: the GPU took 0.6-0.8 s a frame and
+    // the screen went black until the cutscene ended. Other drivers tolerated it; a valid view changes nothing there.
+    if (!image.is_fallback && image.HostLevels() > 0) {
+        const u32 host_levels = image.HostLevels();
+        const u32 asked_base = base_level, asked_count = level_count;
+        base_level = std::min(base_level, host_levels - 1);
+        level_count = std::max(1u, std::min(level_count, host_levels - base_level));
+        if (base_level != asked_base || level_count != asked_count) {
+            static std::atomic<u32> clamped{0};
+            if (clamped.fetch_add(1, std::memory_order_relaxed) < 8) {
+                LOG_WARNING(Render_Vulkan, "ImageView: {:#x} ({}, {} levels) asked for levels {}+{}; viewed as {}+{}",
+                            image.info.guest_address, vk::to_string(image.info.pixel_format), host_levels,
+                            asked_base, asked_count, base_level, level_count);
+            }
+        }
+    }
     vk::ImageViewMinLodCreateInfoEXT min_lod_ci{};
     if (min_lod != 0.f && instance.IsImageViewMinLodSupported()) {
         const float last_level = static_cast<float>(base_level + level_count - 1);
