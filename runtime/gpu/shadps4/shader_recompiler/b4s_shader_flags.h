@@ -170,6 +170,63 @@ inline bool B4sSetNoFragSubgroups(bool device_has_fragment_subgroups) {
     return without;
 }
 
+/// B4S, 2026-12-09 (docs/research/effect-flood-2026-12-09.md): NaN in a colour export to a fixed-point target.
+/// GCN's colour buffer converts what a pixel shader exports to a UNORM, SNORM or SRGB target with NaN -> 0 (the
+/// D3D rule) before it blends, so a NaN channel ends dark on the PS4; on Adreno NaN shows black too (the hair spots
+/// of shader-offline.md). Vulkan leaves a NaN there undefined. Suspected, not yet seen with B4S_SHADER_NANVIS: a
+/// Mali blends it as 1.0, which fits Oda Nobunaga's Basara attack flooding the blue channel only (a Mali-G610
+/// video, PanVK) where the PS4 shows dark red, and the pink areas a Mali-G925 tester saw.
+/// With the switch on, Translator::ExportRenderTarget does GCN's conversion itself: each component exported to
+/// such a target is 0 where it is NaN (an IsNan and a select; any other value as before, Vulkan clamps it).
+/// B4S_NAN_EXPORT: "auto" (default) = on where the GPU is an Arm Mali (Vulkan vendor 0x13B5), unless
+/// B4S_SHADER_NANVIS=1 asks to see the raw exports; "on" (1) = on any GPU; "off" (0) = the translation as before.
+/// Not part of the Profile (it has no spare byte): set before the shader cache opens, the cache folder gets "-nx"
+/// with it, so SPIR-V of the two translations never mixes; with it off nothing changes, folder included.
+enum class B4sNanExportMode : u8 { Auto, Off, On };
+
+inline B4sNanExportMode B4sNanExportModeFromEnv() {
+    const char* value = std::getenv("B4S_NAN_EXPORT");
+    if (value && (!std::strcmp(value, "off") || !std::strcmp(value, "0") || !std::strcmp(value, "mati"))) {
+        return B4sNanExportMode::Off;
+    }
+    if (value && (!std::strcmp(value, "on") || !std::strcmp(value, "1") || !std::strcmp(value, "nyala"))) {
+        return B4sNanExportMode::On;
+    }
+    return B4sNanExportMode::Auto;
+}
+
+/// The Vulkan vendor ID of Arm (Mali GPUs, with Arm's driver or Mesa's PanVK).
+constexpr u32 B4sVendorArm = 0x13B5;
+
+/// Whether B4S_NAN_EXPORT turns the conversion on for this mode, GPU vendor and NANVIS setting (pure: the host test).
+constexpr bool B4sNanExportWanted(B4sNanExportMode mode, u32 vendor_id, bool nan_visible) {
+    return mode == B4sNanExportMode::On ||
+           (mode == B4sNanExportMode::Auto && vendor_id == B4sVendorArm && !nan_visible);
+}
+
+/// Whether an export to a target of this GCN number format (AmdGpu::NumberFormat: Unorm 0, Snorm 1, Srgb 9) and
+/// conversion (AmdGpu::NumberConversion, None 0) is fixed-point, where GCN turns NaN into 0. Float, integer and
+/// converted (Uint32ToUnorm, ...) exports keep their bits.
+constexpr bool B4sNanExportFixedPoint(u32 num_format, u32 num_conversion) {
+    return num_conversion == 0 && (num_format == 0 || num_format == 1 || num_format == 9);
+}
+
+inline std::atomic<bool> b4s_nan_export{false};
+
+/// True when fixed-point colour exports turn NaN into 0 (set once, before translation).
+inline bool B4sNanExport() {
+    return b4s_nan_export.load(std::memory_order_relaxed);
+}
+
+/// Decides the mode from B4S_NAN_EXPORT, the GPU's vendor and B4S_SHADER_NANVIS; returns it. Call before the
+/// shader cache opens (B4sShaderCacheSuffix depends on it).
+inline bool B4sSetNanExport(u32 vendor_id) {
+    const char* vis = std::getenv("B4S_SHADER_NANVIS");
+    const bool on = B4sNanExportWanted(B4sNanExportModeFromEnv(), vendor_id, vis && vis[0] == '1');
+    b4s_nan_export.store(on, std::memory_order_relaxed);
+    return on;
+}
+
 /// B4S, 2026-12-07 (docs/research/shader-precision.md): float precision of pixel shaders, all off by default (the
 /// translation as before, byte for byte). Like B4S_FRAG_SUBGROUP not part of the Profile (it has no spare byte):
 /// read once from the environment, by the runtime and b4s-shaderc alike, and each switch adds its own suffix to the
@@ -232,7 +289,7 @@ inline u8 B4sPrecisionFlags() {
 
 /// The pipeline cache folder's suffix for a set: none for the default set; "-nfsg" added for pixel shaders
 /// without subgroup operations (B4sNoFragSubgroups); "-fsc" / "-fsca" and "-fsr" for the precision switches
-/// (B4sPrecisionFlags).
+/// (B4sPrecisionFlags); "-nx" for fixed-point exports without NaN (B4sNanExport).
 inline std::string B4sShaderCacheSuffix(u8 flags) {
     std::string suffix;
     if (flags != B4sDefaultShaderFlags) {
@@ -251,6 +308,9 @@ inline std::string B4sShaderCacheSuffix(u8 flags) {
     }
     if (precision & B4sFsRelaxed) {
         suffix += "-fsr";
+    }
+    if (B4sNanExport()) {
+        suffix += "-nx";
     }
     return suffix;
 }

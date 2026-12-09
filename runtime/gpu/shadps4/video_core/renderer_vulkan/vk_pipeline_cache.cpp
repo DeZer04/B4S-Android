@@ -460,6 +460,22 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
                     without ? ": s_wqm_b64 as the identity, cache folder suffix -nfsg" : "");
         std::fflush(stdout);
     }
+    // B4S, 2026-12-09 (docs/research/effect-flood-2026-12-09.md): NaN in colour exports to UNORM/SNORM/SRGB targets
+    // turned into 0 as GCN's colour buffer does (B4S_NAN_EXPORT=auto|on|off; auto: Arm GPUs). Before the cache folder
+    // is named.
+    {
+        const auto mode = Shader::B4sNanExportModeFromEnv();
+        const bool on = Shader::B4sSetNanExport(instance.GetVendorID());
+        const char* vis = std::getenv("B4S_SHADER_NANVIS");
+        std::printf("Shaders: NaN in fixed-point colour exports %s (B4S_NAN_EXPORT=%s; %s GPU%s)%s\n",
+                    on ? "becomes 0 as on GCN" : "left to the driver",
+                    mode == Shader::B4sNanExportMode::Off  ? "off"
+                    : mode == Shader::B4sNanExportMode::On ? "on"
+                                                           : "auto",
+                    instance.GetVendorID() == Shader::B4sVendorArm ? "an Arm" : "not an Arm",
+                    vis && vis[0] == '1' ? ", B4S_SHADER_NANVIS=1" : "", on ? ", cache folder suffix -nx" : "");
+        std::fflush(stdout);
+    }
     // B4S, 2026-12-08 (docs/research/opt-plan-A-stutter.md L2 d): what the driver reports for
     // VK_EXT_graphics_pipeline_library (fast-linked pipelines from precompiled stages). Not used yet; the line says
     // whether it could be.

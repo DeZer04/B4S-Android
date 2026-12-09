@@ -126,11 +126,22 @@ void Translator::ExportRenderTarget(const GcnInst& inst) {
                                     color_buffer.data_format == AmdGpu::DataFormat::Format8_8 ||
                                     color_buffer.data_format == AmdGpu::DataFormat::Format8_8_8_8);
 
+    // B4S, 2026-12-09 (B4S_NAN_EXPORT, b4s_shader_flags.h; docs/research/effect-flood-2026-12-09.md): GCN's colour
+    // buffer turns NaN into 0 for a UNORM, SNORM or SRGB target before blending; Vulkan leaves it undefined (a Mali
+    // appears to blend it as 1.0). With the switch on, each such component is 0 where it is NaN.
+    const bool nan_to_zero =
+        B4sNanExport() && B4sNanExportFixedPoint(static_cast<u32>(color_buffer.num_format),
+                                                 static_cast<u32>(color_buffer.num_conversion));
+
     // Swizzle components and export
     for (u32 i = 0; i < 4; ++i) {
-        const auto swizzled_comp = components[color_buffer.swizzle.Map(i)];
+        auto swizzled_comp = components[color_buffer.swizzle.Map(i)];
         if (swizzled_comp.IsEmpty()) {
             continue;
+        }
+        if (nan_to_zero) {
+            swizzled_comp =
+                IR::F32{ir.Select(ir.FPIsNan(swizzled_comp), ir.Imm32(0.f), swizzled_comp)};
         }
         auto converted = ApplyWriteNumberConversion(ir, swizzled_comp, color_buffer.num_conversion);
         if (needs_unorm_fixup) {

@@ -548,6 +548,10 @@ int main(int argc, char** argv) {
     const bool no_frag_subgroups = Shader::B4sSetNoFragSubgroups(profile_name != "turnip-a618");
     std::printf("pixel shaders %s subgroup operations (B4S_FRAG_SUBGROUP, profile %s)\n",
                 no_frag_subgroups ? "without" : "with", profile_name.c_str());
+    // B4S_NAN_EXPORT=auto|on|off as on the device; no profile here is an Arm GPU's (Turnip, lavapipe), so auto is off
+    // and B4S_NAN_EXPORT=on gives a Mali's translation (docs/research/effect-flood-2026-12-09.md)
+    const bool nan_export = Shader::B4sSetNanExport(0x5143);
+    std::printf("fixed-point colour exports: NaN %s (B4S_NAN_EXPORT)\n", nan_export ? "becomes 0" : "as exported");
     std::printf("shader flags: %#x (default %#x)\n", unsigned{profile.b4s_shader_flags},
                 unsigned{Shader::B4sDefaultShaderFlags});
     // B4S_FS_CONTRACT / B4S_FS_RELAXED as on the device (docs/research/shader-precision.md)
