@@ -57,19 +57,22 @@ final class GamePage {
         }
         rows.addView(pkgRow("Game dasar", s.base(), "Belum dipilih (CUSA01159, kategori gd)"));
         rows.addView(pkgRow("Update 01.02", s.update(), "Belum dipilih: wajib, versi 01.02"));
-        // B4S, 2026-12-08: add-ons a .zip brought in (LauncherActivity.importDlcZips): DLC folders no chosen package names.
+        // B4S, 2026-12-08: add-ons a .zip brought in (LauncherActivity.importDlc): DLC folders no chosen package names.
+        // B4S, 2026-12-09: and the ones from a DLC folder, and in folder mode every add-on (no package is kept there).
         final java.util.Set<String> fromPkgs = new java.util.HashSet<>();
         for (GameSource.Pkg d : s.dlc()) if (d.contentId != null) fromPkgs.add(d.contentId);
         final File[] dlcFolders = AppFiles.hasFileAccess() ? AppFiles.dlcDir().listFiles(File::isDirectory) : null;
         int fromZip = 0;
         if (dlcFolders != null) for (File f : dlcFolders) if (!fromPkgs.contains(f.getName())) fromZip++;
         if (fromZip > 0) {
-            final View r = row("DLC (.zip)", fromZip + " DLC terpasang", "Ketuk untuk menghapus DLC dari .zip", Ui.SUCCESS);
+            final View r = row("DLC", fromZip + " DLC terpasang", (kind == GameSource.Kind.PACKAGES ? "Dari .zip/folder" : "Dari .pkg, .zip "
+                    + "atau folder") + " · ketuk untuk menghapus", Ui.SUCCESS);
             final int count = fromZip;
             r.setOnClickListener(v -> {
                 if (a.busy()) return;
-                new Sheet(a, "Hapus DLC dari .zip?", count + " DLC yang dipasang dari file .zip dihapus dari " + AppFiles.dlcDir()
-                        + ". File .zip-nya sendiri tidak dihapus.")
+                new Sheet(a, "Hapus DLC terpasang?", count + " DLC yang dipasang lewat Tambah DLC (.zip, folder"
+                        + (kind == GameSource.Kind.PACKAGES ? "" : " atau .pkg") + ") dihapus dari " + AppFiles.dlcDir()
+                        + ". File .zip, folder atau .pkg asalnya tidak dihapus.")
                         .action("Hapus", null, false, true, a::removeZipDlc)
                         .action("Batal", null, false, false, null).show();
             });
@@ -110,8 +113,9 @@ final class GamePage {
                     .action("Batal", null, false, false, null).show()));
         }
         // B4S, 2026-12-08: add-ons on their own, after the base game and the update (only DLC packages are taken).
-        if (kind == GameSource.Kind.PACKAGES && s.base() != null && s.update() != null) {
-            actions.addView(button(R.drawable.ic_folder, "Tambah DLC (.pkg / .zip)", Ui.PLAIN, a::pickDlc));
+        // B4S, 2026-12-09: also for a game played from a folder; .zip of packages or unpacked DLC folders, or a DLC folder.
+        if (kind == GameSource.Kind.PACKAGES && s.base() != null && s.update() != null || kind == GameSource.Kind.FOLDER) {
+            actions.addView(button(R.drawable.ic_folder, "Tambah DLC (.pkg / .zip / folder)", Ui.PLAIN, a::pickDlc));
         }
         if (kind == GameSource.Kind.PACKAGES && s.base() != null && s.update() != null) {
             actions.addView(button("Ganti Cara Memuat", Ui.PLAIN, () -> a.prepare(false)));
@@ -136,9 +140,10 @@ final class GamePage {
         note.setText("Game dalam .zip (folder CUSA01159 berisi eboot.bin, sce_sys, nativePS4...): ekstrak dulu, misalnya "
                 + "dengan ZArchiver, lalu Pilih Folder Game dan pilih folder CUSA01159-nya. Harus versi 01.02. "
                 + "Baca langsung: tidak perlu ruang tambahan, file .pkg tetap di tempatnya. Ekstrak: ~30 GB, sekali saja. "
-                + "PKG retail (terenkripsi PSN) tidak bisa dipakai. DLC dibongkar ke " + AppFiles.dlcDir() + " saat game disiapkan; "
-                + "ketuk baris DLC untuk menghapusnya. Tambah DLC juga menerima .zip berisi banyak file .pkg DLC (langsung "
-                + "dibongkar, satu per satu).");
+                + "PKG retail (terenkripsi PSN) tidak bisa dipakai. DLC dipasang ke " + AppFiles.dlcDir() + "; ketuk baris DLC "
+                + "untuk menghapusnya. Tambah DLC menerima file .pkg DLC, file .zip berisi file .pkg DLC atau folder DLC hasil "
+                + "ekstrak (tiap folder berisi sce_sys/param.sfo; zip dibaca langsung, satu per satu), atau Pilih Folder DLC "
+                + "untuk folder DLC yang sudah diekstrak. Bisa juga saat game dimuat dari folder.");
     }
 
     private View pkgRow(String what, GameSource.Pkg p, String missing) {

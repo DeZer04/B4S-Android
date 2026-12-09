@@ -47,9 +47,8 @@ import io.github.dezer04.b4s.boot.BootException;
 import io.github.dezer04.b4s.boot.BootFiles;
 import io.github.dezer04.b4s.boot.BootLinker;
 import io.github.dezer04.b4s.boot.BootStatus;
+import io.github.dezer04.b4s.pkg.DlcImport;
 import io.github.dezer04.b4s.pkg.GamePreparer;
-import io.github.dezer04.b4s.pkg.PkgExtractor;
-import io.github.dezer04.b4s.pkg.PkgFileSystem;
 
 /**
  * The start screen, for testers without a PC, in three pages laid out like the sibling port's launcher
@@ -71,6 +70,7 @@ public final class LauncherActivity extends Activity {
     private static final int REQUEST_TOUCH_LAYOUT = 6; // B4S, 2026-12-07: Edit layout tombol (LayoutEditorActivity)
     private static final int REQUEST_DLC = 8; // B4S, 2026-12-08: Tambah DLC, add-on packages only
     private static final int REQUEST_GAME_FOLDER = 9; // B4S, 2026-12-08: Pilih Folder Game, an unpacked dump anywhere
+    private static final int REQUEST_DLC_FOLDER = 10; // B4S, 2026-12-09: Tambah DLC › Pilih Folder DLC, unpacked add-ons
     /** The pages: the bar at the top in portrait, the rail on the left in landscape. */
     static final int TAB_HOME = 0, TAB_SETTINGS = 1, TAB_ABOUT = 2;
     private static final String[] TAB_NAMES = {"Beranda", "Pengaturan", "Tentang"};
@@ -441,9 +441,35 @@ public final class LauncherActivity extends Activity {
         pickPackages(REQUEST_PKGS);
     }
 
-    /** B4S, 2026-12-08 (Pengaturan › Data game › Tambah DLC): the same picker; only add-on packages are taken. */
+    /**
+     * B4S, 2026-12-08 (Pengaturan › Data game › Tambah DLC): the same picker; only add-on packages are taken. B4S, 2026-12-09:
+     * first a choice: files (.pkg, or .zip holding DLC packages or unpacked DLC folders) or an unpacked DLC folder.
+     */
     void pickDlc() {
-        pickPackages(REQUEST_DLC);
+        if (busy) return;
+        if (!AppFiles.hasFileAccess()) {
+            requireAccess();
+            return;
+        }
+        new Sheet(this, "Tambah DLC", "DLC dipasang ke " + AppFiles.dlcDir() + ". File atau folder asalnya tidak diubah.")
+                .action("Pilih File .pkg / .zip", "File .pkg DLC, atau .zip berisi file .pkg DLC atau folder DLC hasil ekstrak (tiap "
+                        + "folder berisi sce_sys/param.sfo). Zip dibaca langsung, tidak perlu diekstrak dulu.", true, false,
+                        () -> pickPackages(REQUEST_DLC))
+                .action("Pilih Folder DLC (hasil ekstrak)", "Folder berisi folder-folder DLC (misalnya SBS4-PS4-DLC), atau satu folder "
+                        + "DLC (berisi sce_sys/param.sfo). Isinya disalin ke " + AppFiles.dlcDir() + ".", false, false, this::pickDlcFolder)
+                .action("Batal", null, false, false, null)
+                .show();
+    }
+
+    /** B4S, 2026-12-09: Tambah DLC › Pilih Folder DLC: the system folder picker; the folder is then read by path (dlcFolderPicked). */
+    private void pickDlcFolder() {
+        final Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        i.putExtra("android.content.extra.SHOW_ADVANCED", true);
+        try {
+            startActivityForResult(i, REQUEST_DLC_FOLDER);
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, "HP ini tidak punya pemilih folder.", Toast.LENGTH_LONG).show();
+        }
     }
 
     private void pickPackages(int request) {
@@ -586,6 +612,10 @@ public final class LauncherActivity extends Activity {
             if (resultCode == RESULT_OK && data != null && data.getData() != null) gameFolderPicked(data.getData());
             return;
         }
+        if (requestCode == REQUEST_DLC_FOLDER) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) dlcFolderPicked(data.getData());
+            return;
+        }
         if ((requestCode != REQUEST_PKGS && requestCode != REQUEST_DLC) || resultCode != RESULT_OK || data == null) return;
         final List<Uri> uris = new ArrayList<>();
         if (data.getClipData() != null) {
@@ -594,14 +624,21 @@ public final class LauncherActivity extends Activity {
             uris.add(data.getData());
         }
         if (uris.isEmpty()) return;
-        // B4S, 2026-12-08: Tambah DLC also takes .zip files holding add-on packages (importDlcZips); the rest as before.
+        // B4S, 2026-12-08: Tambah DLC also takes .zip files holding add-on packages (importDlc); the rest as before.
         final List<Uri> zips = new ArrayList<>(), rest = new ArrayList<>();
         for (Uri u : uris) {
             if (requestCode == REQUEST_DLC && displayName(u).toLowerCase(Locale.ROOT).endsWith(".zip")) zips.add(u);
             else rest.add(u);
         }
-        if (!zips.isEmpty()) importDlcZips(zips, rest);
-        else checkPicked(rest, requestCode == REQUEST_DLC);
+        // B4S, 2026-12-09: a game played from a folder keeps no chosen packages (one would make it the .pkg mode,
+        // GameSource.kind): its DLC packages are unpacked at once, like the ones in a zip.
+        if (requestCode == REQUEST_DLC && GameSource.load(this).kind() != GameSource.Kind.PACKAGES) {
+            importDlc(zips, rest, null, new ArrayList<>());
+        } else if (!zips.isEmpty()) {
+            importDlc(zips, new ArrayList<>(), null, rest);
+        } else {
+            checkPicked(rest, requestCode == REQUEST_DLC);
+        }
     }
 
     /** The name the provider shows for `u`, else the address's last part. */
@@ -616,118 +653,150 @@ public final class LauncherActivity extends Activity {
     }
 
     /**
-     * B4S, 2026-12-08 (Tambah DLC): .zip files holding add-on packages (e.g. one zip with dozens of DLC .pkg files). Each
-     * .pkg entry is copied to the cache (one at a time, so the space needed is the largest package, not the zip), checked
-     * like a picked package (CUSA01159, an add-on), unpacked to <dlcDir>/<content id>/ as GamePreparer does for a chosen
-     * DLC package, and deleted. The zip itself is not remembered: its add-ons stay in the DLC folder (GamePage lists
-     * them) and the content profile is written again from that folder (GamePreparer.installedDlcLabels), here and at
-     * every preparation. Then the packages picked with it (`rest`) go through checkPicked.
+     * B4S, 2026-12-08 (Tambah DLC): .zip files holding add-on packages (e.g. one zip with dozens of DLC .pkg files). B4S,
+     * 2026-12-09: DlcImport does the work, for zips of unpacked DLC folders too (each folder with sce_sys/param.sfo, at any
+     * depth, copied to <dlcDir>/<content id>/), for packages to unpack at once (`now`: folder mode) and for a folder
+     * picked with "Pilih Folder DLC" (`folder`, read by path). A .pkg in a zip is copied to the cache one at a time (the
+     * space needed is the largest package, not the zip), checked like a picked package, unpacked and deleted; the zip is
+     * read in place through its table of contents. Nothing picked here is remembered: the add-ons stay in the DLC folder
+     * (GamePage lists them) and the content profile is written again from that folder (GamePreparer.installedDlcLabels),
+     * here, at every preparation and before every start (syncDlcProfile). Then the packages picked with the zips (`later`,
+     * .pkg mode) go through checkPicked.
      */
-    private void importDlcZips(List<Uri> zips, List<Uri> rest) {
+    private void importDlc(List<Uri> zips, List<Uri> now, File folder, List<Uri> later) {
         busy = true;
         refresh();
         final ProgressBar bar = progressBar();
         bar.setIndeterminate(true);
-        final TextView label = Ui.text(this, "Membuka .zip…", 13, Ui.SECONDARY);
+        final TextView label = Ui.text(this, folder != null ? "Membaca folder…" : zips.isEmpty() ? "Membuka file…" : "Membuka .zip…", 13,
+                Ui.SECONDARY);
         final LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.addView(bar, Ui.matchWidth(0));
         box.addView(label, Ui.matchWidth(dp(6)));
         final AtomicBoolean cancel = new AtomicBoolean();
-        final Sheet wait = new Sheet(this, "Memasang DLC dari .zip", "File .pkg di dalam zip dibongkar satu per satu.").view(box)
-                .cancelable(false);
+        final String title = folder != null ? "Memasang DLC dari folder" : !zips.isEmpty() ? "Memasang DLC dari .zip" : "Memasang DLC";
+        final Sheet wait = new Sheet(this, title, "DLC dipasang satu per satu: file .pkg dibongkar, folder DLC (berisi "
+                + "sce_sys/param.sfo) disalin ke " + AppFiles.dlcDir() + ".").view(box).cancelable(false);
         wait.actionStay("Batal", true, b -> {
             cancel.set(true);
             b.setText("Menghentikan…");
         });
         wait.show();
         new Thread(() -> {
-            final List<String[]> lines = new ArrayList<>(); // {name, text, ok}
-            final File tmp = new File(getCacheDir(), "dlc-import.pkg");
-            int added = 0;
+            final DlcImport.Report r = new DlcImport.Report();
+            final File dlcDir = AppFiles.dlcDir();
+            final File scratch = new File(getCacheDir(), "dlc-import.pkg");
+            final DlcImport.Listener progress = (text, percent) -> main.post(() -> {
+                if (cancel.get()) return;
+                bar.setIndeterminate(false);
+                bar.setProgress(percent * 10);
+                label.setText(text);
+            });
             for (Uri zip : zips) {
+                if (cancel.get()) break;
                 final String zipName = displayName(zip);
-                int seen = 0;
-                try (InputStream raw = getContentResolver().openInputStream(zip);
-                     java.util.zip.ZipInputStream zin = new java.util.zip.ZipInputStream(new java.io.BufferedInputStream(raw, 1 << 20))) {
-                    if (raw == null) throw new IOException("tidak bisa dibuka");
-                    for (java.util.zip.ZipEntry e; !cancel.get() && (e = zin.getNextEntry()) != null; ) {
-                        final String entry = e.getName();
-                        if (e.isDirectory() || !entry.toLowerCase(Locale.ROOT).endsWith(".pkg")) continue;
-                        final String name = entry.substring(entry.lastIndexOf('/') + 1);
-                        seen++;
-                        final int n = seen;
-                        main.post(() -> label.setText("DLC " + n + ": " + name));
-                        try {
-                            try (OutputStream out = new FileOutputStream(tmp)) {
-                                final byte[] buf = new byte[1 << 20];
-                                for (int k; (k = zin.read(buf)) > 0; ) {
-                                    if (cancel.get()) throw new IOException("dibatalkan");
-                                    out.write(buf, 0, k);
-                                }
-                            }
-                            final GamePreparer.Checked checked;
-                            try (FileInputStream in = new FileInputStream(tmp)) {
-                                checked = GamePreparer.check(in.getChannel(), name);
-                            }
-                            if (checked == null || checked.problem != null) {
-                                lines.add(new String[] {name, checked == null ? "Bukan file .pkg yang bisa dibaca." : checked.problem, "0"});
-                                continue;
-                            }
-                            if (!GamePreparer.ROLE_DLC.equals(checked.role)) {
-                                lines.add(new String[] {name, "Bukan DLC; game dasar dan update dipilih lewat \"Pilih File .pkg\".", "0"});
-                                continue;
-                            }
-                            final PkgExtractor.Options o = new PkgExtractor.Options();
-                            o.resume = true;
-                            try (PkgFileSystem fs = PkgFileSystem.open(tmp, 64)) {
-                                PkgExtractor.extract(fs, new File(AppFiles.dlcDir(), checked.info.contentId), null, cancel, o);
-                            }
-                            added++;
-                        } catch (IOException | RuntimeException ex) {
-                            if (cancel.get()) break;
-                            lines.add(new String[] {name, "Gagal dipasang: " + ex.getMessage(), "0"});
-                        } finally {
-                            //noinspection ResultOfMethodCallIgnored
-                            tmp.delete();
-                        }
-                    }
-                    if (seen == 0) lines.add(new String[] {zipName, "Tidak ada file .pkg di dalam zip ini.", "0"});
-                } catch (IOException | RuntimeException ex) {
-                    lines.add(new String[] {zipName, "Tidak bisa dibaca: " + ex.getMessage(), "0"});
+                try (FileInputStream in = stream(getContentResolver().openFileDescriptor(zip, "r"))) {
+                    final FileChannel ch = in.getChannel();
+                    if (ch.size() <= 0) throw new IOException("bukan file biasa. Simpan .zip-nya di memori HP dulu (misalnya Download), lalu pilih lagi");
+                    DlcImport.importZip(ch, zipName, dlcDir, scratch, progress, cancel, r);
+                } catch (IOException | RuntimeException e) {
+                    r.refused.add(new String[] {zipName, "Tidak bisa dibaca: " + e.getMessage()});
                 }
             }
-            final GamePreparer.Paths paths = new GamePreparer.Paths();
-            paths.dlcDir = AppFiles.dlcDir();
-            paths.noDlcProfile = new File(AppFiles.bootDir(), "content-nodlc.bin");
-            paths.dlcProfile = AppFiles.dlcProfile();
-            String profile = null;
-            try {
-                GamePreparer.rewriteDlcProfile(paths, new GamePreparer.Listener() {
-                    @Override public void step(String step, int percent) {}
-                    @Override public void log(String line) {}
-                });
-            } catch (IOException e) {
-                profile = "Daftar DLC untuk game dibuat saat game disiapkan berikutnya.";
+            for (Uri u : now) {
+                if (cancel.get()) break;
+                final String name = displayName(u);
+                try (FileInputStream in = stream(getContentResolver().openFileDescriptor(u, "r"))) {
+                    final FileChannel ch = in.getChannel();
+                    if (ch.size() <= 0) throw new IOException("bukan file biasa. Simpan file-nya di memori HP dulu (misalnya Download), lalu pilih lagi");
+                    DlcImport.installPkg(ch, name, dlcDir, progress, cancel, r);
+                } catch (IOException | RuntimeException e) {
+                    r.refused.add(new String[] {name, "Tidak bisa dibaca: " + e.getMessage()});
+                }
             }
-            final int total = added;
-            final String note = profile;
-            final boolean stopped = cancel.get();
+            if (folder != null && !cancel.get()) DlcImport.importFolder(folder, dlcDir, scratch, progress, cancel, r);
+            //noinspection ResultOfMethodCallIgnored
+            scratch.delete();
+            final String note = syncDlcProfile() ? null : "Daftar DLC untuk game belum bisa ditulis; dibuat lagi sebelum game dimulai.";
+            final boolean stopped = cancel.get() || r.cancelled;
             main.post(() -> {
                 wait.dismiss();
                 busy = false;
                 refresh();
-                final Sheet s = new Sheet(this, "DLC dari .zip", total + " DLC terpasang" + (stopped ? " (dibatalkan)." : "."));
-                for (String[] l : lines) s.warning(l[0], l[1]);
-                if (note != null) s.paragraph(note);
-                s.action("OK", null, true, false, () -> {
-                    if (!rest.isEmpty()) checkPicked(rest, true);
-                }).show();
+                showDlcReport(folder != null ? "DLC dari folder" : !zips.isEmpty() ? "DLC dari .zip" : "Tambah DLC", r, stopped, note, later);
             });
-        }, "b4s:dlc-zip").start();
+        }, "b4s:dlc-import").start();
     }
 
-    /** B4S, 2026-12-08: deletes the add-ons a .zip brought in (DLC folders no chosen package names), and writes the profile again. */
+    /** B4S, 2026-12-09: what an import did: installed, already there (skipped) and refused add-ons, with the reasons. */
+    private void showDlcReport(String title, DlcImport.Report r, boolean stopped, String note, List<Uri> later) {
+        String head = r.installed.size() + " DLC terpasang";
+        if (!r.skipped.isEmpty()) head += ", " + r.skipped.size() + " dilewati";
+        if (!r.refused.isEmpty()) head += ", " + r.refused.size() + " ditolak";
+        final Sheet s = new Sheet(this, title, head + (stopped ? " (dibatalkan)." : "."));
+        if (!r.installed.isEmpty()) {
+            final StringBuilder names = new StringBuilder();
+            for (String[] i : r.installed) names.append(names.length() > 0 ? ", " : "").append(DlcImport.label(i[1]));
+            s.step("✓", r.installed.size() + " DLC terpasang di " + AppFiles.dlcDir(), names.toString());
+        }
+        if (!r.skipped.isEmpty()) {
+            final StringBuilder why = new StringBuilder();
+            for (String[] i : r.skipped) why.append(why.length() > 0 ? "\n" : "").append(i[0]).append(": ").append(i[1]);
+            s.step("–", r.skipped.size() + " DLC dilewati", why.toString());
+        }
+        for (String[] i : r.refused) s.warning(i[0], i[1]);
+        if (note != null) s.paragraph(note);
+        s.action("OK", null, true, false, () -> {
+            if (!later.isEmpty()) checkPicked(later, true);
+        }).show();
+    }
+
+    /** B4S, 2026-12-09: "Pilih Folder DLC": the picked tree read by path, its add-on folders (or .pkg files) installed. */
+    private void dlcFolderPicked(Uri tree) {
+        final File dir = treePath(tree);
+        if (dir == null || !dir.isDirectory() || dir.list() == null) {
+            new Sheet(this, "Folder tidak bisa dibaca", "Folder " + (dir != null ? dir : tree) + " tidak bisa dibaca langsung. Pilih "
+                    + "folder di memori HP atau kartu memori (misalnya Download/SBS4-PS4-DLC).")
+                    .action("Tutup", null, false, false, null).show();
+            return;
+        }
+        importDlc(new ArrayList<>(), new ArrayList<>(), dir, new ArrayList<>());
+    }
+
+    /** B4S, 2026-12-09: the add-on folders and the profile that names them, for GamePreparer.rewriteDlcProfile. */
+    private static GamePreparer.Paths dlcPaths() {
+        final GamePreparer.Paths paths = new GamePreparer.Paths();
+        paths.dlcDir = AppFiles.dlcDir();
+        paths.noDlcProfile = new File(AppFiles.bootDir(), "content-nodlc.bin");
+        paths.dlcProfile = AppFiles.dlcProfile();
+        return paths;
+    }
+
+    /**
+     * B4S, 2026-12-09: content-dlc.bin again from what the DLC folder holds (off the main thread), the bundled
+     * content-nodlc.bin it is made from installed first when missing. The game is started with it and --dlc-dir
+     * (AppFiles.contentProfile) whatever loads the game: packages or a folder. False when it could not be written.
+     */
+    boolean syncDlcProfile() {
+        final GamePreparer.Paths paths = dlcPaths();
+        try {
+            if (!paths.noDlcProfile.isFile()) BootFiles.installBundled(this, AppFiles.bootDir());
+            GamePreparer.rewriteDlcProfile(paths, new GamePreparer.Listener() {
+                @Override public void step(String step, int percent) {}
+                @Override public void log(String line) {}
+            });
+            return true;
+        } catch (IOException | RuntimeException e) {
+            android.util.Log.w("B4S/app", "dlc profile: " + e);
+            return false;
+        }
+    }
+
+    /**
+     * B4S, 2026-12-08: deletes the add-ons a .zip brought in (DLC folders no chosen package names), and writes the profile
+     * again. B4S, 2026-12-09: the same for a folder's and, in folder mode, a package's (no package is kept then).
+     */
     void removeZipDlc() {
         if (busy) return;
         final java.util.Set<String> fromPkgs = new java.util.HashSet<>();
@@ -735,18 +804,7 @@ public final class LauncherActivity extends Activity {
         new Thread(() -> {
             final File[] folders = AppFiles.dlcDir().listFiles(File::isDirectory);
             if (folders != null) for (File f : folders) if (!fromPkgs.contains(f.getName())) GamePreparer.deleteTree(f);
-            final GamePreparer.Paths paths = new GamePreparer.Paths();
-            paths.dlcDir = AppFiles.dlcDir();
-            paths.noDlcProfile = new File(AppFiles.bootDir(), "content-nodlc.bin");
-            paths.dlcProfile = AppFiles.dlcProfile();
-            try {
-                GamePreparer.rewriteDlcProfile(paths, new GamePreparer.Listener() {
-                    @Override public void step(String step, int percent) {}
-                    @Override public void log(String line) {}
-                });
-            } catch (IOException ignored) {
-                // written again at the next preparation
-            }
+            syncDlcProfile();
             main.post(this::refresh);
         }, "b4s:dlc-zip-remove").start();
     }
@@ -905,20 +963,7 @@ public final class LauncherActivity extends Activity {
      * sce_sys/param.sfo: the picked one or its CUSA01159 child. The .pkg choice is forgotten so the folder is used.
      */
     private void gameFolderPicked(Uri tree) {
-        String id;
-        try {
-            id = android.provider.DocumentsContract.getTreeDocumentId(tree);
-        } catch (IllegalArgumentException e) {
-            id = "";
-        }
-        final int colon = id.indexOf(':');
-        File dir = null;
-        if (colon > 0) {
-            final String volume = id.substring(0, colon), rest = id.substring(colon + 1);
-            final File root = "primary".equalsIgnoreCase(volume) ? android.os.Environment.getExternalStorageDirectory()
-                    : new File("/storage", volume);
-            dir = rest.isEmpty() ? root : new File(root, rest);
-        }
+        final File dir = treePath(tree);
         File game = null;
         if (dir != null) {
             for (File d : new File[] {dir, new File(dir, AppFiles.TITLE_ID)}) {
@@ -940,6 +985,25 @@ public final class LauncherActivity extends Activity {
         GameSource.clearPrepared(this);
         refresh();
         prepare(false);
+    }
+
+    /**
+     * A picked tree as a file path, or null: "primary:Download/x" is the phone's storage, "1234-ABCD:x" a memory card
+     * (B4S, 2026-12-09: out of gameFolderPicked, for "Pilih Folder DLC" too).
+     */
+    private static File treePath(Uri tree) {
+        String id;
+        try {
+            id = DocumentsContract.getTreeDocumentId(tree);
+        } catch (IllegalArgumentException e) {
+            id = "";
+        }
+        final int colon = id.indexOf(':');
+        if (colon <= 0) return null;
+        final String volume = id.substring(0, colon), rest = id.substring(colon + 1);
+        final File root = "primary".equalsIgnoreCase(volume) ? android.os.Environment.getExternalStorageDirectory()
+                : new File("/storage", volume);
+        return rest.isEmpty() ? root : new File(root, rest);
     }
 
     /** "Lupakan Folder Game": back to the default folder (/sdcard/B4S/CUSA01159) or the chosen .pkg files. */
@@ -1204,6 +1268,12 @@ public final class LauncherActivity extends Activity {
             }
             final File icon = new File(dir, "sce_sys/icon0.png");
             if (icon.isFile()) copy(icon, AppFiles.iconFile(this));
+            // B4S, 2026-12-09: the add-ons in the DLC folder declared for this game too (GamePreparer does it for packages).
+            try {
+                GamePreparer.rewriteDlcProfile(dlcPaths(), listener);
+            } catch (IOException e) {
+                listener.log("content profile: " + e);
+            }
         } catch (BootException e) {
             throw new GamePreparer.Problem(GamePreparer.Problem.Kind.CORRUPT, "boot-linked.bin tidak bisa dibuat: " + e.getMessage(), null);
         }
@@ -1243,6 +1313,8 @@ public final class LauncherActivity extends Activity {
         busy = true;
         refresh();
         new Thread(() -> {
+            // B4S, 2026-12-09: the profile always names what the DLC folder holds now (an add-on removed or copied by hand).
+            if (AppFiles.hasFileAccess()) syncDlcProfile();
             String missing = null;
             if (s.kind() == GameSource.Kind.PACKAGES && s.mode == GamePreparer.MODE_READ) {
                 for (GameSource.Pkg p : new GameSource.Pkg[] {s.base(), s.update()}) {

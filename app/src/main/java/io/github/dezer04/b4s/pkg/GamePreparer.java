@@ -127,6 +127,37 @@ public final class GamePreparer {
             final Problem p = problem(e, null);
             return new Checked(name, null, null, p.getMessage(), p.kind);
         }
+        return classify(info, name);
+    }
+
+    /** B4S, 2026-12-09: a CONTENT_ID's shape (JP0102-CUSA01159_00-DLCXBGMXXXXXX024); its last 16 characters are the label. */
+    public static final String CONTENT_ID_PATTERN = "[A-Z]{2}\\d{4}-[A-Z]{4}\\d{5}_\\d{2}-[0-9A-Z]{16}";
+
+    /**
+     * B4S, 2026-12-09: what a folder with sce_sys/param.sfo is (an add-on already unpacked, DlcImport), from its param.sfo
+     * and with the same checks and messages as a package ({@link #check}): TITLE_ID and the content id's title
+     * CUSA01159, CATEGORY ac for an add-on, a CONTENT_ID of the usual shape (it names the add-on's folder).
+     */
+    public static Checked checkUnpacked(Sfo sfo, String name) {
+        final String id = sfo.getString("CONTENT_ID");
+        if (id == null || !id.matches(CONTENT_ID_PATTERN)) {
+            return new Checked(name, null, null, "param.sfo-nya tidak berisi CONTENT_ID yang sah" + (id != null && !id.isEmpty()
+                    ? " (" + id + ")" : "") + ".", Problem.Kind.CORRUPT);
+        }
+        final PkgInfo info = new PkgInfo(name, 0, id, 0, 0, sfo, 0, -1, -1);
+        final String titleId = sfo.getString("TITLE_ID");
+        if (titleId != null && !titleId.isEmpty() && !titleId.equals(info.titleId)) {
+            return new Checked(name, info, null, "TITLE_ID (" + titleId + ") dan CONTENT_ID (" + id + ") di param.sfo-nya tidak "
+                    + "cocok.", Problem.Kind.CORRUPT);
+        }
+        if (info.category == null || info.category.isEmpty()) {
+            return new Checked(name, info, null, "param.sfo-nya tidak berisi CATEGORY.", Problem.Kind.WRONG_TYPE);
+        }
+        return classify(info, name);
+    }
+
+    /** What a package (or an unpacked folder's param.sfo) is: the role it can take, or why it does not fit. */
+    private static Checked classify(PkgInfo info, String name) {
         final String title = info.title != null ? info.title : "";
         if (!TITLE_ID.equals(info.titleId)) {
             return new Checked(name, info, null, "Ini game lain: " + info.titleId + (title.isEmpty() ? "" : " (" + title + ")")
@@ -343,7 +374,7 @@ public final class GamePreparer {
         if (folders == null) return labels;
         for (File f : folders) {
             String id = f.getName();
-            if (!id.matches("[A-Z]{2}\\d{4}-[A-Z]{4}\\d{5}_\\d{2}-[0-9A-Z]{16}")) {
+            if (!id.matches(CONTENT_ID_PATTERN)) {
                 id = null;
                 final File sfo = new File(f, "sce_sys/param.sfo");
                 try {

@@ -43,6 +43,15 @@ DLC (`ac` packages) are always unpacked (small) into `/sdcard/B4S/dlc/<content i
 `boot/content-dlc.bin` declaring their labels; the loader gets `--dlc-dir`. Not tested with a real DLC
 package (none on this PC).
 
+B4S, 2026-12-09: Tambah DLC (`pkg/DlcImport.java`) also takes a .zip of add-ons already unpacked (any folder in it
+with `sce_sys/param.sfo`: CUSA01159, category `ac`, a content id), read in place through the zip's central directory
+entry by entry and copied to `<dlcDir>/<content id>/` (temporary names, `param.sfo` last, `..`/absolute names never
+written, an add-on with the same files skipped), and a picked DLC folder read by path ("Pilih Folder DLC"). In folder
+mode it is offered too, a picked .pkg is unpacked at once (none is kept in GameSource), and the profile is written by
+`prepareFolder` and again before every start. `PkgTest dlc-import|dlc-compare|dlc-same|dlc-selftest` run it on the PC:
+the owner's two DLC zips (unpacked folders, and .pkg files) give the same 56 labels and the same content-dlc.bin, and
+the folder zip's result is sha256-identical to the unpacked reference (670 files).
+
 ## What runs where
 
 ```
@@ -78,7 +87,7 @@ Launcher (Java, app process)                          Game (:game process)
 | `GameSource`, `DeviceInfo`, `CrashReport`, `LogShare` | chosen files and the marker; device.txt and GPU checks; the last exit (ApplicationExitInfo); "Kirim log" zip |
 | `GameActivity.java`, `AppFiles.java` | the env: B4S_PKG_*, Mode aman (`B4S_RECOMP=none`), stats, `--app0`, `--dlc-dir`; driver "auto" |
 | `app/build.gradle` | `NOTICE.md` copied into the APK's assets (About › Lisensi) |
-| `tools/app/pkgtest/` | `PkgTest index|check|prepare|synthetic`, `IndexCheck.java` (Java copy of pkgfs.c's decoding, synthetic packages), `pkgfs_test.c` |
+| `tools/app/pkgtest/` | `PkgTest index|check|prepare|synthetic|dlc-*` (`DlcTest.java`), `IndexCheck.java` (Java copy of pkgfs.c's decoding, synthetic packages), `pkgfs_test.c` |
 
 ### Checks the player sees (Indonesian)
 

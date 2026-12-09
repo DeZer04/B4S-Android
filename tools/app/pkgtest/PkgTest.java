@@ -96,6 +96,18 @@ public final class PkgTest {
             case "cpubench":
                 cpuBench(new File(r[0]), r.length > 1 ? Integer.parseInt(r[1]) : 10);
                 break;
+            case "dlc-import":
+                System.exit(io.github.dezer04.b4s.pkg.DlcTest.importAll(new File(r[0]), java.util.Arrays.copyOfRange(r, 1, r.length)) ? 0 : 1);
+                break;
+            case "dlc-compare":
+                System.exit(io.github.dezer04.b4s.pkg.DlcTest.compare(new File(r[0]), new File(r[1])) ? 0 : 1);
+                break;
+            case "dlc-same":
+                System.exit(io.github.dezer04.b4s.pkg.DlcTest.same(new File(r[0]), new File(r[1])) ? 0 : 1);
+                break;
+            case "dlc-selftest":
+                System.exit(io.github.dezer04.b4s.pkg.DlcTest.selftest(new File(r[0])) ? 0 : 1);
+                break;
             default:
                 usage();
         }
@@ -118,7 +130,11 @@ public final class PkgTest {
                 "  synthetic <dir> [seed]                 made-up packages + index for pkgfs_test.c (no game data), checked in Java",
                 "  index <out.idx> <base.pkg> [update.pkg]  the native reader's index (PkgIndex); its Java reader vs PkgFileSystem",
                 "  check <pkg>...                         GamePreparer.check: what each file is, the player's message",
-                "  prepare <outDir> read|extract <base.pkg> <update.pkg> [dlc.pkg...]   GamePreparer.prepare (the launcher's step)"));
+                "  prepare <outDir> read|extract <base.pkg> <update.pkg> [dlc.pkg...]   GamePreparer.prepare (the launcher's step)",
+                "  dlc-import <outDir> <zip|folder|pkg>...   Tambah DLC (DlcImport) into outDir/dlc, profile outDir/boot/content-dlc.bin",
+                "  dlc-compare <dlcDir> <referenceDir>    every add-on folder of the reference (by label) vs dlcDir, sha256 per file",
+                "  dlc-same <outDirA> <outDirB>            same labels and the same content-dlc.bin",
+                "  dlc-selftest <tmpDir>                  made-up zips (no game data): zip-slip, refusals, stored/deflated, ZIP64, skips"));
     }
 
     /**
