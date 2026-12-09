@@ -388,7 +388,7 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
                 .append("; low latency mode: ").append(lowLatencyInForce() ? "on" : "off")
                 .append(mali() ? " (Mali: FIFO, pixel shaders without subgroups, PanVK present thread)" : "")
                 .append("; frame generation: ").append(FrameGenSetting.description(this))
-                .append("; surface: ").append(AppFiles.DISPLAY_NAMES[AppFiles.display(this)]).append(maliSurfaceNote());
+                .append("; surface: ").append(AppFiles.DISPLAY_NAMES[AppFiles.display(this)]).append(surfaceNote());
         try {
             if (android.os.Build.VERSION.SDK_INT >= 31) {
                 final android.app.GameManager gm = getSystemService(android.app.GameManager.class);
@@ -490,27 +490,63 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
      * Display Resolution: the surface gets that many lines and the compositor stretches it to the
      * screen for free, so the swapchain and the presenter's passes cost less GPU time (the renderer
      * draws the game at its own resolution, set by the resolution patch).
+     * B4S, 2026-12-09 (docs/research/fit-stretch-2026-12-09.md): the view always fills the window, as SDL made it; only the
+     * buffer's shape differs (surfaceSize). "Pas": the screen's shape, the presenter letterboxes the 16:9 frame in the
+     * middle of it (vk_presenter.cpp FitImage) and the compositor scales the whole buffer evenly. "Regang penuh": 16:9, the
+     * frame fills it and the compositor stretches it to the screen. Before, "Sama dengan game" sized the view itself to the
+     * game's shape, centred in the window (RelativeLayout CENTER_IN_PARENT): the one layout that depended on the window's
+     * size and position, and an owner's POCO X6 (B4S Lite 1.1.0, started from a portrait launcher) showed the picture off
+     * centre ("mojok"). A full-window view leaves the centring to the buffer.
      */
     private void applyDisplayResolution() {
         if (mSurface == null) return;
         final int lines = AppFiles.DISPLAY_LINES[AppFiles.display(this)]; // env.txt's B4S_DISPLAY wins (phone tests)
+        final int[] screen = screenSides();
+        final boolean stretch = AppFiles.stretch(this); // env.txt's B4S_FIT wins
+        mSurface.setLayoutParams(new android.widget.RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        final int[] size = surfaceSize(lines, screen[0], screen[1], stretch);
+        if (size != null) mSurface.getHolder().setFixedSize(size[0], size[1]);
+        surfaceLine = surfaceDescription(lines, screen[0], screen[1], stretch, size);
+        Log.i(TAG, "display resolution " + surfaceLine);
+        // Where the view sits after each layout (the rotation from a portrait launcher, a configuration change), in the
+        // game's log: the picture's place on the screen without a screenshot.
+        mSurface.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if (l == ol && t == ot && r == or && b == ob) return;
+            final View parent = (View) v.getParent();
+            org.libsdl.app.SDLSurface.b4sLog("surface view at " + l + "," + t + " " + (r - l) + "x" + (b - t) + " in a "
+                    + (parent != null ? parent.getWidth() + "x" + parent.getHeight() : "?") + " window; " + surfaceLine);
+        });
+    }
+
+    /** The screen's {long side, short side} (the real display, the same in either orientation). */
+    private int[] screenSides() {
         final android.util.DisplayMetrics m = new android.util.DisplayMetrics();
         getWindowManager().getDefaultDisplay().getRealMetrics(m);
-        final int longSide = Math.max(m.widthPixels, m.heightPixels), shortSide = Math.min(m.widthPixels, m.heightPixels);
-        if (lines < 0 && shortSide > 0) {
-            // The game's own size, in a view of the game's shape centred on the screen (black bars
-            // at the sides): the presenter's blit is 1:1 and the compositor scales the buffer up
-            // without stretching it. The on-screen controls stay full-screen above it.
-            final int[] size = AppFiles.gameRenderSize(this);
-            mSurface.getHolder().setFixedSize(size[0], size[1]);
-            final int viewWidth = Math.min(longSide, Math.round(shortSide * size[0] / (float) size[1]));
-            final android.widget.RelativeLayout.LayoutParams lp =
-                    new android.widget.RelativeLayout.LayoutParams(viewWidth, shortSide);
-            lp.addRule(android.widget.RelativeLayout.CENTER_IN_PARENT);
-            mSurface.setLayoutParams(lp);
-            Log.i(TAG, "display resolution " + size[0] + "x" + size[1] + " (the game's), view " + viewWidth + "x"
-                    + shortSide + " on a " + longSide + "x" + shortSide + " screen");
-            return;
+        return new int[] {Math.max(m.widthPixels, m.heightPixels), Math.min(m.widthPixels, m.heightPixels)};
+    }
+
+    /** applyDisplayResolution's line (logcat and the view's layout lines in game.log). */
+    private String surfaceLine = "";
+
+    /**
+     * B4S, 2026-12-09 (docs/research/fit-stretch-2026-12-09.md): the surface's fixed size {width, height} for the "Resolusi
+     * layar" choice of `lines` (AppFiles.DISPLAY_LINES) and "Isi layar", or null where the surface follows the window (the
+     * screen's own size). Pure: the game log's device line asks it too.
+     * - The game's size (lines < 0): Pas: the game's frame in a buffer of the screen's shape at the game's height (POCO X6,
+     *   640x360 game: 800x360; the presenter's blit stays 1:1, the bars are cleared black). Regang: the game's size.
+     * - A Mali (maliFixedSurface: "Resolusi layar HP", or a choice the screen would take as its own): Pas: as before, at
+     *   most 1080 lines of the screen's shape, width a multiple of 16. Regang: the frame's shape at those lines
+     *   (1920x1080).
+     * - "Resolusi layar HP" elsewhere, or a choice within 5 % of the screen: Pas: the window. Regang: the frame's shape
+     *   at the screen's short side (X6: 2160x1215).
+     * - 720p, 540p, 1080p: Pas: the screen's shape at those lines, as before. Regang: the frame's shape at those lines.
+     */
+    private int[] surfaceSize(int lines, int longSide, int shortSide, boolean stretch) {
+        if (shortSide <= 0) return null;
+        if (lines < 0) {
+            final int[] game = AppFiles.gameRenderSize(this);
+            return stretch ? game : screenShaped(game, longSide, shortSide, mali() && !AppFiles.maliNativeSurface(this));
         }
         // B4S, 2026-12-09 (docs/research/mali-0x88-native-surface-2026-12-09.md): on a Mali the surface never follows the
         // window. JimVulkan r10 lost the device (kbase exception 0x88, GPU_SHAREABILITY_FAULT) in every session where it did
@@ -519,16 +555,43 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         // choice the screen would take as its own size, get a fixed surface of at most 1080 lines, width a multiple of 16
         // (the X7 Pro's 2712x1220 screen: 2400x1080, the size its 1080p ran at). env.txt B4S_MALI_SURFACE=native: as before.
         final int[] maliFixed = maliFixedSurface(lines, longSide, shortSide);
-        if (maliFixed != null) {
-            mSurface.getHolder().setFixedSize(maliFixed[0], maliFixed[1]);
-            Log.i(TAG, "display resolution " + maliFixed[0] + "x" + maliFixed[1] + " on a " + longSide + "x" + shortSide
-                    + " screen (Mali: a fixed surface of at most " + AppFiles.MALI_SURFACE_MAX_LINES + " lines)");
-            return;
+        if (maliFixed != null) return stretch ? stretchedSize(maliFixed[1]) : maliFixed;
+        if (lines <= 0 || lines >= shortSide * 0.95f) return stretch ? stretchedSize(shortSide) : null;
+        return stretch ? stretchedSize(lines) : new int[] {Math.round(longSide * (float) lines / shortSide) & ~1, lines};
+    }
+
+    /**
+     * B4S, 2026-12-09: "Regang penuh"'s buffer: the game frame's own shape (16:9; the 480p and 270p presets' 860x480 and
+     * 500x280 a little wider) with at most `lines` lines, width a multiple of 16. The presenter's frame fills it (no bars,
+     * at most a line of rounding) and the compositor stretches it to the screen. A 16:9 frame: 1080 -> 1920x1080, 720 ->
+     * 1280x720, 1220 -> 2160x1215.
+     */
+    private int[] stretchedSize(int lines) {
+        final int[] frame = AppFiles.gameRenderSize(this);
+        int width = Math.max(16, (int) ((long) lines * frame[0] / frame[1]) & ~15);
+        int height = Math.round(width * (float) frame[1] / frame[0]);
+        while (height > lines && width > 16) {
+            width -= 16;
+            height = Math.round(width * (float) frame[1] / frame[0]);
         }
-        if (lines <= 0 || shortSide <= 0 || lines >= shortSide * 0.95f) return;
-        final int width = Math.round(longSide * (float) lines / shortSide) & ~1;
-        mSurface.getHolder().setFixedSize(width, lines);
-        Log.i(TAG, "display resolution " + width + "x" + lines + " on a " + longSide + "x" + shortSide + " screen");
+        return new int[] {width, height};
+    }
+
+    /**
+     * B4S, 2026-12-09: "Pas" at the game's size: the smallest buffer of the screen's shape that holds the frame at 1:1 (the
+     * presenter centres it, FitImage). A frame within 1 % of the screen's shape (Layar lebar) keeps its own size: no bars
+     * to clear, and the compositor's stretch of under 1 % is not seen. `mali`: width a multiple of 16 (the Mali rule).
+     */
+    private static int[] screenShaped(int[] frame, int longSide, int shortSide, boolean mali) {
+        int w = frame[0], h = frame[1];
+        if ((long) frame[0] * shortSide < (long) frame[1] * longSide) { // narrower than the screen: bars at the sides
+            w = Math.max(frame[0], Math.round(frame[1] * (float) longSide / shortSide) & ~1);
+        } else { // wider than the screen (or as wide): bars over and under
+            h = Math.max(frame[1], Math.round(frame[0] * (float) shortSide / longSide) & ~1);
+        }
+        if (w - frame[0] <= frame[0] / 100 && h - frame[1] <= frame[1] / 100) return frame;
+        if (mali && w > frame[0]) w = (w + 15) & ~15;
+        return new int[] {w, h};
     }
 
     /**
@@ -544,13 +607,46 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         return new int[] {fixedWidth, fixedLines};
     }
 
+    /**
+     * B4S, 2026-12-09: the surface in words: "800x360 on a 2712x1220 screen, the game's 640x360, Pas: 16:9 in the middle
+     * with black bars, view the whole window". For logcat, the view's layout lines and game.log's device line.
+     */
+    private String surfaceDescription(int lines, int longSide, int shortSide, boolean stretch, int[] size) {
+        final StringBuilder s = new StringBuilder();
+        s.append(size != null ? size[0] + "x" + size[1] : "the window's size").append(" on a ").append(longSide).append('x')
+                .append(shortSide).append(" screen");
+        if (lines < 0) {
+            final int[] game = AppFiles.gameRenderSize(this);
+            s.append(", the game's ").append(game[0]).append('x').append(game[1]);
+        }
+        if (stretch) {
+            s.append(", Regang penuh: stretched to the whole screen");
+        } else {
+            final boolean bars = AppFiles.widerThan16x9(longSide, shortSide) && AppFiles.wideSize(this) == null;
+            s.append(bars ? ", Pas: 16:9 in the middle with black bars" : ", Pas");
+        }
+        return s.append(", view the whole window").toString();
+    }
+
+    /** For the game log's device line: the surface's size and Isi layar (surfaceDescription), and the Mali note. */
+    private String surfaceNote() {
+        try {
+            final int[] screen = screenSides();
+            final int lines = AppFiles.DISPLAY_LINES[AppFiles.display(this)];
+            final boolean stretch = AppFiles.stretch(this);
+            return " (" + surfaceDescription(lines, screen[0], screen[1], stretch, surfaceSize(lines, screen[0], screen[1], stretch))
+                    + ")" + maliSurfaceNote() + "; fit: " + AppFiles.fitDescription(this);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "surface note", e);
+            return "";
+        }
+    }
+
     /** For the game log's device line: " (Mali: fixed WxH ...)" when maliFixedSurface applies, else "". */
     private String maliSurfaceNote() {
         try {
-            final android.util.DisplayMetrics m = new android.util.DisplayMetrics();
-            getWindowManager().getDefaultDisplay().getRealMetrics(m);
-            final int longSide = Math.max(m.widthPixels, m.heightPixels), shortSide = Math.min(m.widthPixels, m.heightPixels);
-            final int[] fixed = maliFixedSurface(AppFiles.DISPLAY_LINES[AppFiles.display(this)], longSide, shortSide);
+            final int[] screen = screenSides();
+            final int[] fixed = maliFixedSurface(AppFiles.DISPLAY_LINES[AppFiles.display(this)], screen[0], screen[1]);
             if (fixed != null) {
                 return " (Mali: fixed " + fixed[0] + "x" + fixed[1] + ", at most " + AppFiles.MALI_SURFACE_MAX_LINES
                         + " lines; B4S_MALI_SURFACE=native for the screen's size)";

@@ -254,6 +254,9 @@ final class DeviceInfo {
         final File recomp = new File(c.getApplicationInfo().nativeLibraryDir, "librecomp.so");
         s.append("frame rate: ").append(AppFiles.frameRateDescription(c)).append('\n');
         s.append("graphics preset: ").append(AppFiles.presetDescription(c)).append('\n');
+        // B4S, 2026-12-09 (docs/research/fit-stretch-2026-12-09.md): Resolusi layar and Isi layar.
+        s.append("display: ").append(AppFiles.DISPLAY_NAMES[AppFiles.display(c)]).append("; fit: ").append(AppFiles.fitDescription(c))
+                .append('\n');
         s.append("texture quality: ").append(AppFiles.texMemDescription(c)).append('\n');
         s.append("native code: ").append(AppFiles.safeMode(c) ? "OFF (Mode aman: FEX only)" : "on")
                 .append(", librecomp.so ").append(recomp.isFile() ? recomp.length() + " bytes" : "missing").append('\n');

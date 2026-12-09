@@ -575,17 +575,84 @@ final class AppFiles {
         if (!(forced >= 0 ? forced == 1 : wideChoice(c))) return null;
         final int[] base = baseRenderSize(c);
         if (preset(c) == PRESET_CUSTOM || base[1] >= 1080) return null;
-        int w = 0, h = 0;
-        try {
-            final android.graphics.Rect r = c.getSystemService(android.view.WindowManager.class).getMaximumWindowMetrics().getBounds();
-            w = Math.max(r.width(), r.height());
-            h = Math.min(r.width(), r.height());
-        } catch (RuntimeException e) {
-            Log.w(TAG, "screen size for Layar lebar: " + e);
-        }
-        if (w <= 0 || h <= 0 || w * 9 <= h * 16 + h / 10) return null;
+        final int[] screen = screenSides(c);
+        final int w = screen[0], h = screen[1];
+        if (!widerThan16x9(w, h)) return null;
         final int wide = Math.round(base[1] * (float) w / h / 20f) * 20;
         return wide > base[0] ? new int[] {wide, base[1]} : null;
+    }
+
+    /** The screen's {long side, short side} in pixels (the largest window), {0, 0} when Android does not say. */
+    static int[] screenSides(Context c) {
+        try {
+            final android.graphics.Rect r = c.getSystemService(android.view.WindowManager.class).getMaximumWindowMetrics().getBounds();
+            return new int[] {Math.max(r.width(), r.height()), Math.min(r.width(), r.height())};
+        } catch (RuntimeException e) {
+            Log.w(TAG, "screen size: " + e);
+            return new int[] {0, 0};
+        }
+    }
+
+    /** A screen of `longSide` x `shortSide` clearly wider than 16:9 (Layar lebar's and Isi layar's test; tablets are not). */
+    static boolean widerThan16x9(int longSide, int shortSide) {
+        return longSide > 0 && shortSide > 0 && longSide * 9 > shortSide * 16 + shortSide / 10;
+    }
+
+    // --- B4S, 2026-12-09 (docs/research/fit-stretch-2026-12-09.md): "Isi layar" --------------------------------------------
+
+    /** Pengaturan › Grafis › Isi layar, saved as an index under FIT_KEY. Pas: the 16:9 picture with black bars at the sides. */
+    static final String[] FIT_NAMES = {"Pas (bar hitam)", "Regang penuh"};
+    static final String[] FIT_ABOUT = {"Bentuk asli 16:9, bar hitam di kiri dan kanan layar HP yang lebih lebar.",
+            "Gambar memenuhi seluruh layar tanpa bar hitam, tapi sedikit melebar (ditarik ke samping)."};
+    static final int FIT_BARS = 0, FIT_STRETCH = 1;
+    static final String FIT_KEY = "fit_mode";
+    /** Why "Regang penuh" is not in force although chosen (stretchBlock): it applies, Layar lebar is on, a 16:9 screen. */
+    static final int STRETCH_OK = 0, STRETCH_WIDE = 1, STRETCH_NARROW = 2;
+
+    static int fitChoice(Context c) {
+        return clamp(prefs(c).getInt(FIT_KEY, FIT_BARS), FIT_NAMES.length);
+    }
+
+    /** env.txt's B4S_FIT (stretch/regang/1, fit/pas/bars/0) as FIT_STRETCH or FIT_BARS; -1 when unset or unknown. */
+    static int fitFromEnv() {
+        final String value = readEnvFile().get("B4S_FIT");
+        if (value == null) return -1;
+        final String v = value.toLowerCase(Locale.ROOT);
+        if (v.equals("stretch") || v.equals("regang") || v.equals("1")) return FIT_STRETCH;
+        if (v.equals("fit") || v.equals("pas") || v.equals("bars") || v.equals("0")) return FIT_BARS;
+        Log.w(TAG, "env.txt: unknown B4S_FIT " + value);
+        return -1;
+    }
+
+    /** The choice in force: env.txt's B4S_FIT when it says (phone tests), else the saved one. */
+    static int fit(Context c) {
+        final int forced = fitFromEnv();
+        return forced >= 0 ? forced : fitChoice(c);
+    }
+
+    /**
+     * Whether "Regang penuh" can apply here: not while Layar lebar is in force (the frame already has the screen's shape,
+     * nothing to stretch) and not on a screen no wider than 16:9 (no bars to fill; a tablet would be squeezed).
+     */
+    static int stretchBlock(Context c) {
+        if (wideSize(c) != null) return STRETCH_WIDE;
+        final int[] screen = screenSides(c);
+        return widerThan16x9(screen[0], screen[1]) ? STRETCH_OK : STRETCH_NARROW;
+    }
+
+    /** "Regang penuh" in force (GameActivity.surfaceSize): chosen (or env.txt) and not blocked. */
+    static boolean stretch(Context c) {
+        return fit(c) == FIT_STRETCH && stretchBlock(c) == STRETCH_OK;
+    }
+
+    /** For the logs (game.log's device line, device.txt): "stretch (Regang penuh)" or "bars (Pas)", and why. */
+    static String fitDescription(Context c) {
+        final boolean chosen = fit(c) == FIT_STRETCH;
+        final int block = chosen ? stretchBlock(c) : STRETCH_OK;
+        return (chosen && block == STRETCH_OK ? "stretch (Regang penuh)" : "bars (Pas)")
+                + (fitFromEnv() >= 0 ? " from env.txt B4S_FIT" : "")
+                + (block == STRETCH_WIDE ? ", stretch chosen but off: Layar lebar in force"
+                        : block == STRETCH_NARROW ? ", stretch chosen but off: screen not wider than 16:9" : "");
     }
 
     /**

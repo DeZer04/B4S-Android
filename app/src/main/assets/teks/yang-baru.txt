@@ -2,10 +2,14 @@
 // class comment (# heading, > dim line, ## group, + added, * fixed/faster, ! known problem, - plain).
 
 # 1.1.1
-> Musik latar tidak lagi hilang setelah lagu berganti.
+> Musik latar tidak lagi hilang setelah lagu berganti. Baru: Isi layar › Regang penuh untuk layar tanpa bar hitam.
 
 ## Diperbaiki
 * Musik latar (BGM) tidak lagi hilang setelah lagu berganti, misalnya selesai battle lalu kembali ke menu utama atau menu awal; sebelumnya musik diam dan hanya efek suara yang terdengar sampai game ditutup. Saat sebuah lagu diputar di jalur suara yang pernah dipakai, emulator masih melaporkan posisi lagu sebelumnya, sehingga game mengira musiknya sudah habis diputar dan berhenti mengisinya. Sekarang jalur suara itu mulai dari nol seperti jalur baru. Baris B4S_NGS2_SETUP_RESET=off di env.txt mengembalikan cara lama.
+* Resolusi layar "Sama dengan game": gambar game sekarang selalu di tengah layar dengan bar hitam sama lebar di kiri dan kanan. Sebelumnya area gambar diatur sendiri di tengah jendela, dan di sebagian HP (misalnya POCO X6 dengan B4S Lite, game dimulai dari launcher posisi portrait) gambar bisa mojok. Sekarang area gambar selalu memenuhi layar seperti resolusi lain, dan bar hitamnya digambar di dalam gambar itu sendiri.
+
+## Ditambah
++ Isi layar (Pengaturan › Grafis): Regang penuh membuat gambar game memenuhi layar HP 20:9 tanpa bar hitam (gambar sedikit melebar). Pas (bar hitam) tetap bawaan. Layar lebar tetap tersedia untuk layar penuh tanpa regang; selama Layar lebar aktif, Isi layar tidak berlaku. Baris B4S_FIT=stretch atau B4S_FIT=fit di env.txt mengalahkan pilihan ini.
 
 ! Belum dicoba di HP yang mengalaminya (Infinix GT 20 Pro, Mali-G610). Kalau musik masih hilang, kirim log dengan baris B4S_NGS2_LOG=1 di env.txt.
 

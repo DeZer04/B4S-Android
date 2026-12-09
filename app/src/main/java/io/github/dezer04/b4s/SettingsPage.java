@@ -104,6 +104,8 @@ final class SettingsPage {
             card.addView(choice("Resolusi layar", "Ukuran gambar yang dikirim ke layar." + envLine("B4S_DISPLAY",
                     AppFiles.DISPLAY_NAMES[AppFiles.display(a)]), AppFiles.DISPLAY_NAMES, "display", AppFiles.displayChoice(a)));
         }
+        // B4S, 2026-12-09 (docs/research/fit-stretch-2026-12-09.md): Pas or Regang penuh, both editions.
+        card.addView(fitChoice());
         // B4S, 2026-12-06: Snapdragon GSR 1 as the last step (B4S_UPSCALE=gsr; docs/research/present-gsr2-pacing.md).
         if (!BuildConfig.LITE) { // B4S, 2026-12-09: not in B4S Lite (AppFiles.imageSharpener)
             card.addView(toggle("Penajam gambar (Snapdragon GSR)", "Tepi gambar game lebih tajam. Dengan Resolusi layar \"Sama dengan "
@@ -450,6 +452,43 @@ final class SettingsPage {
             a.refresh();
             refresh();
             a.settingChangedNeedsRestart("Layar lebar");
+        });
+        return row;
+    }
+
+    /**
+     * B4S, 2026-12-09 (docs/research/fit-stretch-2026-12-09.md): "Isi layar", Pas (bar hitam) by default or Regang penuh
+     * (AppFiles.FIT_NAMES under "fit_mode"; GameActivity.surfaceSize). Not in force while Layar lebar is (the frame has the
+     * screen's shape already) or on a screen no wider than 16:9: the row is dimmed and says why. env.txt's B4S_FIT wins.
+     */
+    private View fitChoice() {
+        final int selected = AppFiles.fitChoice(a);
+        final int forced = AppFiles.fitFromEnv();
+        final int block = AppFiles.stretchBlock(a);
+        final String why = block == AppFiles.STRETCH_WIDE ? "Tidak berlaku selama Layar lebar aktif: gambar sudah selebar layar."
+                : block == AppFiles.STRETCH_NARROW ? "Tidak berlaku di layar ini: layar tidak lebih lebar dari 16:9." : null;
+        final String about = "Regang penuh: gambar memenuhi seluruh layar tanpa bar hitam, tapi terlihat sedikit melebar "
+                + "(ditarik ke samping). Layar lebar juga memenuhi layar tanpa regang, tapi GPU bekerja sedikit lebih berat."
+                + (why != null ? "\n" + why : "")
+                + (forced >= 0 ? "\nenv.txt (B4S_FIT) memakai " + AppFiles.FIT_NAMES[forced] + "." : "");
+        final LinearLayout row = row("Isi layar", why != null ? "Tidak berlaku" : AppFiles.FIT_NAMES[selected], about);
+        if (why != null) {
+            row.setAlpha(0.55f);
+            row.setOnClickListener(v -> Toast.makeText(a, why, Toast.LENGTH_SHORT).show());
+            return row;
+        }
+        row.setOnClickListener(v -> {
+            final Sheet s = new Sheet(a, "Isi layar", "Berlaku saat game dimulai berikutnya.");
+            for (int i = 0; i < AppFiles.FIT_NAMES.length; i++) {
+                final int pick = i;
+                s.option(AppFiles.FIT_NAMES[i], AppFiles.FIT_ABOUT[i], i == selected, () -> {
+                    AppFiles.prefs(a).edit().putInt(AppFiles.FIT_KEY, pick).apply();
+                    a.refresh();
+                    refresh();
+                    if (pick != selected) a.settingChangedNeedsRestart("Isi layar");
+                });
+            }
+            s.action("Tutup", null, false, false, null).show();
         });
         return row;
     }
