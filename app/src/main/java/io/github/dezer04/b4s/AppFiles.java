@@ -514,10 +514,17 @@ final class AppFiles {
                 + wideDescription(c);
     }
 
-    /** B4S, 2026-12-08: "; wide 1060x480 (Layar lebar)" when the wide layer is in force, else "". */
+    /**
+     * B4S, 2026-12-08: "; wide 1060x480 (Layar lebar)" when the wide layer is in force, else "". B4S, 2026-12-10: with the
+     * tier it starts from: "(Layar lebar; B4S_WIDE_TIER=lower from env.txt: one tier below the preset's 960x540)".
+     */
     static String wideDescription(Context c) {
         final int[] wide = wideSize(c);
-        return wide == null ? "" : "; wide " + wide[0] + "x" + wide[1] + " (Layar lebar" + (wideFromEnv() >= 0 ? ", env.txt B4S_WIDE" : "") + ")";
+        if (wide == null) return "";
+        final int[] base = baseRenderSize(c);
+        return "; wide " + wide[0] + "x" + wide[1] + " (Layar lebar" + (wideFromEnv() >= 0 ? ", env.txt B4S_WIDE" : "")
+                + "; B4S_WIDE_TIER=" + (wideTierLower() ? "lower" : "same") + (wideTierFromEnv() >= 0 ? " from env.txt" : "")
+                + (wide[1] < base[1] ? ": one tier below the preset's " + base[0] + "x" + base[1] : ": the preset's height") + ")";
     }
 
     /** The saved "Bayangan" choice (on by default; off in B4S Lite: SHADOWS_DEFAULT). */
@@ -684,12 +691,52 @@ final class AppFiles {
     }
 
     /**
+     * B4S, 2026-12-10 (docs/research/wide-tier-2026-12-10.md, plan 1.2 Q4): the presets' 16:9 render sizes, lowest first
+     * (baseRenderSize's). Layar lebar starts from one of them: the preset's own, or with wideTierLower the one below it.
+     */
+    static final int[][] RENDER_TIERS = {{500, 280}, {640, 360}, {860, 480}, {960, 540}, {1280, 720}};
+    /**
+     * Layar lebar one tier lower ("lebar setara"): the wide frame at about the pixels of the preset's 16:9 one (2712x1220,
+     * Kualitas/Seimbang: 1060x480, -2 % against 960x540, instead of 1200x540, +25 %). Off until a phone A/B shows it holds
+     * the fps cap better (X7 Pro, Seimbang + Layar lebar); env.txt's B4S_WIDE_TIER=lower tries it.
+     */
+    static final boolean WIDE_TIER_LOWER_DEFAULT = false;
+
+    /** env.txt's B4S_WIDE_TIER (same/sama, lower/bawah) as 0 or 1; -1 when unset or unknown. */
+    static int wideTierFromEnv() {
+        final String value = readEnvFile().get("B4S_WIDE_TIER");
+        if (value == null) return -1;
+        final String v = value.trim().toLowerCase(Locale.ROOT);
+        if (v.equals("same") || v.equals("sama")) return 0;
+        if (v.equals("lower") || v.equals("bawah")) return 1;
+        Log.w(TAG, "env.txt: unknown B4S_WIDE_TIER " + value);
+        return -1;
+    }
+
+    /** Layar lebar from the tier below the preset's: env.txt's B4S_WIDE_TIER when it says, else WIDE_TIER_LOWER_DEFAULT. */
+    static boolean wideTierLower() {
+        final int forced = wideTierFromEnv();
+        return forced >= 0 ? forced == 1 : WIDE_TIER_LOWER_DEFAULT;
+    }
+
+    /** The 16:9 size Layar lebar starts from: `base`, or with wideTierLower the tier below it (Ultra Ringan's has none). */
+    static int[] wideTier(int[] base) {
+        if (!wideTierLower()) return base;
+        int[] below = base;
+        for (int[] tier : RENDER_TIERS) if (tier[1] < base[1]) below = tier;
+        return below;
+    }
+
+    /**
      * B4S, 2026-12-08 (docs/research/widescreen-2026-12-08.md §11): the wide render size for this screen when "Layar lebar"
      * is on (env.txt's B4S_WIDE wins), else null. The height stays the preset's; the width follows the screen's shape,
      * rounded to whole 20 px motion blur tiles: Poco X6 (2712x1220) at 480 lines gives 1060x480. The game's cameras take
      * their aspect from the render size with a vertical field of view, so a wider size is Hor+ (more at the sides, nothing
      * stretched). Null on a screen no wider than 16:9 (tablets: the feature switches itself off), for Kustom and without a
      * patch file (no known size to start from).
+     * B4S, 2026-12-10 (plan 1.2 Q4): with B4S_WIDE_TIER=lower the height is the tier below the preset's (wideTier): Seimbang
+     * 1060x480 on the X6, not 1200x540. Every other wide write follows W x H at run time (widePatch), so the HUD and the
+     * centred menus map as at any other wide size; a screen too narrow to widen that tier gets the preset's 16:9 frame.
      */
     static int[] wideSize(Context c) {
         final int forced = wideFromEnv();
@@ -699,8 +746,9 @@ final class AppFiles {
         final int[] screen = screenSides(c);
         final int w = screen[0], h = screen[1];
         if (!widerThan16x9(w, h)) return null;
-        final int wide = Math.round(base[1] * (float) w / h / 20f) * 20;
-        return wide > base[0] ? new int[] {wide, base[1]} : null;
+        final int[] tier = wideTier(base);
+        final int wide = Math.round(tier[1] * (float) w / h / 20f) * 20;
+        return wide > tier[0] ? new int[] {wide, tier[1]} : null;
     }
 
     /** The screen's {long side, short side} in pixels (the largest window), {0, 0} when Android does not say. */

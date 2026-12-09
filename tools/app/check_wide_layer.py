@@ -15,10 +15,12 @@ AppFiles.patchLayers / layerPatches). This script:
      0xaec2d0 to have a native variant: the GUI scale's lift calls it directly, so without one the menus stay at the left;
   4. with --lift-inputs DIR: writes each preset with the layer minus its render size writes, the --patches files a
      module lift needs to hold the per-frame variants (size-free: the sRender setup functions keep the preset's bytes).
+  B4S, 2026-12-10 (plan 1.2 Q4, docs/research/wide-tier-2026-12-10.md): --tier lower pairs each size in 3. with the presets
+  one tier above its height, as AppFiles.wideTier does with env.txt B4S_WIDE_TIER=lower (Seimbang + 1060x480).
 
     python -I tools/app/check_wide_layer.py <game dir> [--sizes 1060x480,1560x720,800x360,1120x540]
         [--java-home E:/Installers/andr/jbr] [--layered DIR --boot build/out/boot-linked.bin --module librecomp.so]
-        [--lift-inputs DIR]
+        [--tier same|lower] [--lift-inputs DIR]
 
 Exit status 1 when the two makers differ, a code byte depends on the size, check_patches fails or a per-frame
 function would run under FEX.
@@ -122,6 +124,12 @@ def python_layer(game, size, pc_repo):
         return out.read_bytes()
 
 
+def wide_height(height, tier):
+    """AppFiles.wideTier: the height Layar lebar starts from, the preset's or with tier 'lower' the next one below it."""
+    below = [h for _, h in HEIGHT_TAGS if h < height]
+    return max(below) if tier == 'lower' and below else height
+
+
 def preset_files():
     """AppFiles.PRESET_FILES with a size (Kustom left out) and their heights (AppFiles.baseRenderSize)."""
     src = APPFILES.read_text(encoding='utf-8')
@@ -140,6 +148,8 @@ def main():
     ap.add_argument('--layered', help='folder for the layered files the app would load')
     ap.add_argument('--boot', default=str(REPO / 'build/out/boot-linked.bin'))
     ap.add_argument('--module', help='librecomp.so: check_patches.py --module on the layered and the bundled files')
+    ap.add_argument('--tier', choices=('same', 'lower'), default='same',
+                    help='with --layered: the presets each size goes over (AppFiles.wideTier, env.txt B4S_WIDE_TIER)')
     ap.add_argument('--lift-inputs', help='folder for the module lift inputs (each preset + the layer minus the sizes)')
     a = ap.parse_args()
 
@@ -190,7 +200,7 @@ def main():
         for size in sizes:
             h = int(size.split('x')[1])
             for name, ph in presets.items():
-                if ph != h:
+                if wide_height(ph, a.tier) != h:
                     continue
                 for shadows in (True, False):
                     files = [bundled[name]] + ([] if shadows else [bundled[NO_SHADOW]]) + [layers[size], bundled[CHEATS],

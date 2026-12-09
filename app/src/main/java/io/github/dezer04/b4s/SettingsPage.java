@@ -449,7 +449,9 @@ final class SettingsPage {
                 + "film menu ikut melebar, dan GPU bekerja ±20-25 % lebih berat."
                 + (wide != null ? "\nUkuran game di HP ini: " + wide[0] + "x" + wide[1] + "." : on ? (BuildConfig.LITE
                         ? "\nTidak berlaku di layar ini." : "\nTidak berlaku di layar ini / preset Kustom.") : "")
-                + (forced >= 0 ? "\nenv.txt (B4S_WIDE) memakai " + (forced == 1 ? "Aktif" : "Mati") + "." : "");
+                + (forced >= 0 ? "\nenv.txt (B4S_WIDE) memakai " + (forced == 1 ? "Aktif" : "Mati") + "." : "")
+                // B4S, 2026-12-10 (plan 1.2 Q4): the A/B's tier, shown so the size above is not a surprise
+                + envLine("B4S_WIDE_TIER", AppFiles.wideTierLower() ? "tinggi satu tingkat di bawah preset" : "tinggi preset");
         final View row = toggle("Layar lebar (eksperimen)", about, "widescreen", on);
         row.setOnClickListener(v -> {
             AppFiles.prefs(a).edit().putBoolean("widescreen", !on).apply();
