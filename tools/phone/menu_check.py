@@ -22,6 +22,16 @@ best wins. Templates: build/phone-ref/menu-slots.npz (game imagery: not in git),
     python -I menu_check.py build [labels]               templates from labelled screenshots
     python -I menu_check.py test [labels]                leave-one-out test: the confusion table
 labels: build/phone-ref/menu-labels.txt ("<path relative to build/> <label>" per line).
+
+"Isi layar" (B4S, 2026-12-10): the references are Pas captures, the game's 16:9 picture in the middle of the
+screen with black bars at the sides (Layar lebar draws its menu in the same place). "Regang penuh"
+(B4S_FIT=stretch) stretches the picture over the whole screen, so such a capture is squeezed back to the
+16:9 picture in the middle (to_reference) before it is read. --fit <mode> (anywhere in the arguments) says how:
+    auto     (the default) a capture with the Pas bars is read as it is (as before); one without them (Layar
+             lebar or Regang penuh) as it is first, and squeezed when that does not read as the menu or its
+             popup; the squeezed reading counts when it does ("(full screen: read as Regang penuh)")
+    pas      always as it is (as before 2026-12-10)
+    stretch  always squeezed (battle_bench.sh: game.log's "surface view" line says "Regang penuh")
 """
 import os
 import sys
@@ -53,12 +63,38 @@ MENU_GOLD = 0.08         # gold fraction of the big column: menus 0.14-0.37, bat
 MATCH_MIN = 0.45         # mean template correlation of the best entry
 MARGIN_MIN = 0.12        # over the second best
 
+# "Isi layar" (B4S, 2026-12-10). The references' picture: 16:9 in the middle, 2169 of the 2712 columns (the best
+# squeeze of the 20261209-dev6-fit-stretch capture: 2172 px, score 0.96; the Pas captures of an 860x480 frame show
+# it 2188 px wide and read 0.78). Regang penuh shows the picture over all 2712; the touch overlay is not stretched
+# (its OPTIONS rows are left out anyway).
+FITS = ('auto', 'pas', 'stretch')
+PICTURE_WIDTH = round(SIZE[1] * 16 / 9)
+BAR_STRIPS = ((40, 240), (2472, 2672))  # inside the Pas bars (black outside x 262-2450 with an 860x480 frame)
+BAR_DARK = 0.8           # dark fraction of both strips: Pas 0.95 (the overlay's buttons cover the rest),
+                         # Regang penuh and Layar lebar <= 0.04, their dark loading screens <= 0.55
+
 
 def load(path):
     image = Image.open(path).convert('RGB')
     if image.size != SIZE:
         return None
     return np.asarray(image).astype(np.int16)
+
+
+def has_bars(a):
+    """Pas: both side strips are black (the 2026-12-09 captures: 0.95; Regang penuh, Layar lebar: <= 0.04)."""
+    dark = a.max(axis=2) < 16
+    return all(float(dark[:, x0:x1].mean()) >= BAR_DARK for x0, x1 in BAR_STRIPS)
+
+
+def to_reference(a):
+    """A Regang penuh capture (the picture over the whole screen) in the references' geometry: the picture
+    squeezed to 16:9 in the middle, black at the sides. The rows stay: both fill the screen's height."""
+    image = Image.fromarray(a.astype(np.uint8)).resize((PICTURE_WIDTH, SIZE[1]), Image.BILINEAR)
+    out = np.zeros_like(a)
+    x0 = (SIZE[0] - PICTURE_WIDTH) // 2
+    out[:, x0:x0 + PICTURE_WIDTH] = np.asarray(image)
+    return out
 
 
 def light_fraction(a):
@@ -118,11 +154,24 @@ def next_action(index):
     return 'right' if right <= left else 'left'
 
 
-def classify(path, templates):
-    """(state, index or None, detail)."""
+def classify(path, templates, fit='auto'):
+    """(state, index or None, detail); `fit`: auto, pas or stretch (the module's notes on "Isi layar")."""
     a = load(path)
     if a is None:
         return 'other', None, 'not a 2712x1220 landscape screenshot'
+    if fit == 'stretch':
+        state, index, detail = read_menu(to_reference(a), templates)
+        return state, index, detail + ' (Regang penuh)'
+    result = read_menu(a, templates)
+    if fit == 'auto' and result[0] not in ('menu', 'popup') and not has_bars(a):
+        state, index, detail = read_menu(to_reference(a), templates)
+        if state in ('menu', 'popup'):
+            return state, index, detail + ' (full screen: read as Regang penuh)'
+    return result
+
+
+def read_menu(a, templates):
+    """classify's reading of a capture in the references' geometry."""
     light = light_fraction(a)
     if light >= POPUP_LIGHT:
         return 'popup', None, f'light {light:.2f}'
@@ -202,14 +251,14 @@ def expected(label):
     return label if label in ('popup', 'other') else 'menu'
 
 
-def test(rows):
+def test(rows, fit='auto'):
     """Leave-one-out: each screenshot classified with templates built without it."""
     classes = NAMES + ['popup', 'other']
     table = {(t, p): 0 for t in classes for p in classes + ['uncertain']}
     failures = []
     for i, (path, label) in enumerate(rows):
         templates, _ = build_templates(rows[:i] + rows[i + 1:])
-        state, index, detail = classify(path, templates)
+        state, index, detail = classify(path, templates, fit)
         predicted = NAMES[index] if state == 'menu' else state
         table[(label, predicted)] += 1
         # "uncertain" is right for a screen that is not the main menu: the route waits on it.
@@ -294,7 +343,7 @@ class Driver:
         return action, round(self.hold, 2), self.settle
 
 
-def drive(path, state_path, templates):
+def drive(path, state_path, templates, fit='auto'):
     """One look: classify the screenshot, step the driver kept in `state_path` (JSON), print
     "action=<a> hold=<s> wait=<s> | <what the look saw>"."""
     import json
@@ -304,7 +353,7 @@ def drive(path, state_path, templates):
     except (OSError, ValueError):
         state = None
     driver = Driver(state)
-    kind, index, detail = classify(path, templates)
+    kind, index, detail = classify(path, templates, fit)
     action, hold, wait = driver.step(kind, index)
     with open(state_path, 'w') as f:
         json.dump(driver.to_dict(), f)
@@ -409,10 +458,27 @@ def simulate(runs=5000, seed=1):
     return ok
 
 
+def take_fit(args):
+    """--fit <mode> or --fit=<mode> anywhere in the arguments: (mode, the other arguments)."""
+    fit, rest = 'auto', []
+    it = iter(args)
+    for arg in it:
+        if arg == '--fit':
+            fit = next(it, '')
+        elif arg.startswith('--fit='):
+            fit = arg[len('--fit='):]
+        else:
+            rest.append(arg)
+    if fit not in FITS:
+        print(f'--fit: {fit!r} is none of {", ".join(FITS)}', file=sys.stderr)
+        sys.exit(2)
+    return fit, rest
+
+
 def main():
-    args = sys.argv[1:]
+    fit, args = take_fit(sys.argv[1:])
     if args and args[0] == 'drive':
-        drive(args[1], args[2], load_templates())
+        drive(args[1], args[2], load_templates(), fit)
         return
     if args and args[0] == 'simulate':
         sys.exit(0 if simulate() else 1)
@@ -422,9 +488,9 @@ def main():
         save_references(rows, templates, counts)
         return
     if args and args[0] == 'test':
-        sys.exit(0 if test(read_labels(args[1] if len(args) > 1 else LABELS)) else 1)
+        sys.exit(0 if test(read_labels(args[1] if len(args) > 1 else LABELS), fit) else 1)
     if args and args[0] == 'classify':
-        state, index, detail = classify(args[1], load_templates())
+        state, index, detail = classify(args[1], load_templates(), fit)
         if state == 'menu':
             print(f'menu {index} {NAMES[index]} {detail} next={next_action(index)}')
         elif state == 'popup':
@@ -434,7 +500,7 @@ def main():
         return
     if args:
         # The old use: exit 0 when 自由合戦 is selected.
-        state, index, detail = classify(args[0], load_templates())
+        state, index, detail = classify(args[0], load_templates(), fit)
         print(f'{state} {NAMES[index] if index is not None else "-"} {detail}')
         sys.exit(0 if state == 'menu' and index == TARGET else 1)
     print(__doc__)

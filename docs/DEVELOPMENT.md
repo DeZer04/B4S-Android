@@ -242,6 +242,12 @@ The bench scripts save each run in `build/phone-logs/<label>/` (game.log, env.tx
 thread samples). The 自由合戦 check reads a screenshot with `tools/phone/menu_check.py`, which is calibrated for a
 2712x1220 screen and needs templates made from your own screenshots
 (`python -I tools/phone/menu_check.py build`, from `build/phone-ref/menu-labels.txt`; game imagery, never in git).
+The templates are Pas captures (the 16:9 picture between black bars; Layar lebar's menu sits in the same place).
+With Isi layar "Regang penuh" (`B4S_FIT=stretch` or the launcher's choice) the picture fills the whole screen, so
+`battle_bench.sh` reads game.log's `surface view` line and passes `--fit stretch`: menu_check.py squeezes the
+screenshot back to 16:9 in the middle before reading it. Without the flag (`--fit auto`) it tells from the
+screenshot: one without the side bars that does not read as the menu as it is gets a second, squeezed reading.
+`--fit pas` reads every screenshot as it is.
 
 **Reading the stats lines** (game.log):
 

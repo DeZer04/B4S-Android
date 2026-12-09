@@ -18,7 +18,9 @@
 # SYSSTAT=1 samples the whole phone every 2 s (tools/phone/sysstat_phone.sh; report in <label>/sysstat-summary.txt).
 # SFLAT=1 samples SurfaceFlinger's frame times every 3 s (report in <label>/sflat-summary.txt: refreshes per frame).
 # The 自由合戦 check reads a screenshot (tools/phone/menu_check.py: 2712x1220, templates in build/phone-ref made
-# from your own screenshots with `menu_check.py build`). The run's game.log, env.txt, screenshots (menu.png,
+# from your own screenshots with `menu_check.py build`). Isi layar: with "Regang penuh" (B4S_FIT=stretch, or the
+# launcher's choice) the screenshot is squeezed back to the references' 16:9 picture first (--fit, from game.log's
+# "surface view" line; Pas and Layar lebar are read as before). The run's game.log, env.txt, screenshots (menu.png,
 # prep.png of the battle preparation screen, battle.png at the end), thread table and thermal samples go to
 # build/phone-logs/<label>/.
 set -uo pipefail
@@ -128,17 +130,29 @@ done
 menu2 || fail "no main menu after the touchpad"
 # The owner's route (2026-12-06): right once to 自由合戦, then circle five times. A short press, then the
 # screenshot check (menu_check.py: exit 0 = 自由合戦 selected); the old driver loop only as a fallback.
+# B4S, 2026-12-10: "Isi layar" in force, from the view's "surface view" line in game.log (env.txt's B4S_FIT alone
+# does not decide: Layar lebar or a 16:9 screen turn Regang penuh off). Regang penuh stretches the picture over the
+# whole screen and menu_check.py squeezes it back to the references' 16:9 picture (--fit stretch: the 20261209-dev6
+# -fit-stretch and -lite-fit-stretch screenshots read "uncertain score 0.29" as they are, 自由合戦 0.96 squeezed);
+# Pas and Layar lebar ("Pas" in the line) are read as they are, as before. No line (an older build): --fit auto,
+# from the screenshot (squeezed only when it has no black bars at the sides and does not read as it is).
+case "$($A shell "grep 'surface view' $LOG | tail -1")" in
+  *"Regang penuh"*) FIT=stretch ;;
+  *", Pas"*) FIT=pas ;;
+  *) FIT=auto ;;
+esac
+echo "Isi layar: $FIT (menu_check.py --fit)"
 sleep 6
 pad right 0.12; sleep 4
 $A exec-out screencap -p > "$OUT/menu.png"
-if ! python -I "$B/tools/phone/menu_check.py" "$OUT/menu.png"; then
+if ! python -I "$B/tools/phone/menu_check.py" --fit "$FIT" "$OUT/menu.png"; then
   menu_until=$((SECONDS + ${MENU_TIMEOUT:-150})); state= picked=0
   rm -f "$OUT/menu-state.json"
   while [ $SECONDS -lt $menu_until ]; do
     focused || fail "the app is not in front"
     alive || fail "the game ended"
     $A exec-out screencap -p > "$OUT/menu.png"
-    state=$(python -I "$B/tools/phone/menu_check.py" drive "$OUT/menu.png" "$OUT/menu-state.json" 2>&1)
+    state=$(python -I "$B/tools/phone/menu_check.py" --fit "$FIT" drive "$OUT/menu.png" "$OUT/menu-state.json" 2>&1)
     echo "menu: $state"
     action= hold= wait=
     read -r action hold wait <<< "$(echo "$state" | sed -n 's/^action=\([a-z]*\) hold=\([0-9.]*\) wait=\([0-9.]*\) .*/\1 \2 \3/p')"
