@@ -19,7 +19,9 @@
 #            them into B4S_LDS too, and a frame variable another thread writes needs acquire loads).
 #   RELR     android: 1 (default) packs the relative relocations as DT_RELR (API 30+), 0 keeps .rela.dyn
 #   MARCH    android -march (default armv8.2-a like the runtime; armv8.2-a+rcpc makes the TSO loads LDAPR,
-#            cheaper than LDAR and what FEX uses where the cores have RCpc, as the X6's A78/A55 do)
+#            cheaper than LDAR and what FEX uses where the cores have RCpc, as the X6's A78/A55 do; armv8-a is the
+#            ARMv8.0 build, B4S_ARMV80: lock ops become calls to compiler-rt's outline helpers, LSE or LDAXR/STLXR by
+#            HWCAP, and an unaligned one is emulated by FEX like the inline ones, docs/research/armv80-2026-12-10.md)
 #   RECOMP_INC    the contract headers (b4s_recomp.h, the lifter's b4s_x86_ops.h; default runtime/recomp/include)
 # Output: out.so (stripped; default <dir>/recomp.so), out.unstripped.so (symbols: simpleperf --symfs,
 # addr2line), objects in out.obj/ (reused while a source, the headers and the flags are unchanged).

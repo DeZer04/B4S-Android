@@ -14,8 +14,18 @@ set(CMAKE_CXX_STANDARD 20)
 # which need not wait for earlier release stores; the Cortex-A55/A75 and later cores have it. The
 # battle profile showed acquire loads stalling in the guest copy path (see gpu/shim/bbgpu.cpp
 # B4S_FAST_COPY). Needs its own build tree (every object changes).
+# B4S_ARMV80 (off; B4S, 2026-12-10): the ARMv8.0 build, an extra APK for phones whose cores lack LSE (Snapdragon
+# 460/662/665/680/685: Cortex-A73/A53 with an Adreno 610), where the normal build dies with SIGILL. Atomics go
+# through compiler-rt's outline helpers, which pick LSE or an LDAXR/STLXR loop from HWCAP at load time. FEXCore
+# and the module get the same (tools/app/build_native_linux.sh CPU=v80; docs/research/armv80-2026-12-10.md).
 option(B4S_RCPC "Acquire loads as LDAPR (-march=armv8.2-a+rcpc)" OFF)
-if(B4S_RCPC)
+option(B4S_ARMV80 "ARMv8.0 build: -march=armv8-a with outline atomics" OFF)
+if(B4S_ARMV80)
+  if(B4S_RCPC)
+    message(FATAL_ERROR "B4S_RCPC needs ARMv8.3 cores; B4S_ARMV80 is for ARMv8.0 ones")
+  endif()
+  add_compile_options(-march=armv8-a $<$<COMPILE_LANGUAGE:C,CXX>:-moutline-atomics>)
+elseif(B4S_RCPC)
   add_compile_options(-march=armv8.2-a+rcpc)
 else()
   add_compile_options(-march=armv8.2-a)

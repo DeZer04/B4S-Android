@@ -18,6 +18,10 @@
 # check compiles with CMAKE_CXX_FLAGS in the default C++17, where atomic_ref_compat.h's memory_order:: names do
 # not exist (FEX's own targets are C++20 either way).
 # Outputs: $WS/build/{fex-android,app-android} and the stripped .so files in $WS/out.
+# CPU=v80 (B4S, 2026-12-10): the ARMv8.0 build for cores without LSE (docs/research/armv80-2026-12-10.md): FEXCore
+# at TUNE_ARCH=generic (-march=armv8-a+crc), the runtime with -DB4S_APP=ON -DB4S_ARMV80=ON, in their own trees
+# ($WS/build/{fex-android,app-android}-armv80) with the libraries in $WS/out-armv80. The module is built apart
+# (tools/recomp/build_module.sh MARCH=armv8-a).
 set -euo pipefail
 WS=${WS:?workspace}
 JOBS=${JOBS:-8}
@@ -33,9 +37,15 @@ PCPORT=${PCPORT:-$SRC/pcport}
 SDL=${SDL:-$SRC/u3wii/third_party/deps/SDL}
 ADRENOTOOLS=${ADRENOTOOLS:-$SRC/u3wii/third_party/src/libadrenotools}
 FEX=$B/third_party/FEX
-FEX_OUT=$WS/build/fex-android
-APP_OUT=$WS/build/app-android
-OUT=$WS/out/jniLibs/arm64-v8a
+CPU=${CPU:-v82}
+case "$CPU" in
+v82) SFX=; FEX_ARCH=armv8.2-a; APP_CPU=() ;;
+v80) SFX=-armv80; FEX_ARCH=generic; APP_CPU=(-DB4S_ARMV80=ON) ;;
+*) echo "CPU is v82 (default) or v80"; exit 1 ;;
+esac
+FEX_OUT=$WS/build/fex-android$SFX
+APP_OUT=$WS/build/app-android$SFX
+OUT=$WS/out$SFX/jniLibs/arm64-v8a
 TOOLCHAIN=$NDK/build/cmake/android.toolchain.cmake
 LAUNCHER=()
 command -v ccache >/dev/null && LAUNCHER=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
@@ -46,7 +56,7 @@ echo "== FEXCore ($FEX_OUT)"
 # B4S, 2026-12-01: FEXCore's own C++ for ARMv8.2 like the runtime (runtime/CMakeLists.txt): LSE atomics
 # inline in its locks and allocators instead of the outlined __aarch64_* helpers. A tree configured
 # with other tune flags is configured again (FEX_TUNE is recorded next to build.ninja).
-FEX_TUNE="-DTUNE_CPU=none -DTUNE_ARCH=armv8.2-a"
+FEX_TUNE="-DTUNE_CPU=none -DTUNE_ARCH=$FEX_ARCH"
 if [ -f "$FEX_OUT/build.ninja" ] && [ "$(cat "$FEX_OUT/b4s-tune.txt" 2>/dev/null)" != "$FEX_TUNE" ]; then
   echo "FEXCore tune flags changed: configuring again"
   rm -f "$FEX_OUT/build.ninja"
@@ -63,12 +73,12 @@ if [ ! -f "$FEX_OUT/build.ninja" ]; then
     -DENABLE_JEMALLOC_GLIBC_ALLOC=OFF -DENABLE_LTO=OFF -DENABLE_CCACHE=OFF \
     -DENABLE_OFFLINE_TELEMETRY=OFF \
     -DOVERRIDE_VERSION=FEX-2611.1 -DOVERRIDE_HASH=4f9c1f1e36443d22d7655477e34f51b95b685bf1 \
-    "${LAUNCHER[@]}" > "$WS/build/fex-configure.log" 2>&1 || { tail -30 "$WS/build/fex-configure.log"; exit 1; }
+    "${LAUNCHER[@]}" > "$WS/build/fex-configure$SFX.log" 2>&1 || { tail -30 "$WS/build/fex-configure$SFX.log"; exit 1; }
   echo "$FEX_TUNE" > "$FEX_OUT/b4s-tune.txt"
 fi
 ninja -C "$FEX_OUT" -j "$JOBS" libFEXCore.a libFEXCore_Base.a libJemallocLibs.a librpmalloc.a libfmt.a libxxhash.a \
-  libsoftfloat_3e.a libcephes_128bit.a > "$WS/build/fex-build.log" 2>&1 || { tail -40 "$WS/build/fex-build.log"; exit 1; }
-tail -1 "$WS/build/fex-build.log"
+  libsoftfloat_3e.a libcephes_128bit.a > "$WS/build/fex-build$SFX.log" 2>&1 || { tail -40 "$WS/build/fex-build$SFX.log"; exit 1; }
+tail -1 "$WS/build/fex-build$SFX.log"
 
 echo "== runtime and renderer ($APP_OUT)"
 if [ ! -f "$APP_OUT/build.ninja" ]; then
@@ -76,18 +86,18 @@ if [ ! -f "$APP_OUT/build.ninja" ]; then
   cmake -G Ninja -S "$B/runtime" -B "$APP_OUT" \
     -DCMAKE_TOOLCHAIN_FILE="$TOOLCHAIN" \
     -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-30 -DANDROID_STL=c++_static \
-    -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DB4S_APP=ON \
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DB4S_APP=ON "${APP_CPU[@]}" \
     -DPCPORT_REPO="$PCPORT" \
     -DSDL3_INCLUDE="$SDL/include" \
     -DSDL3_SOURCE="$SDL" \
     -DADRENOTOOLS_SOURCE="$ADRENOTOOLS" \
     -DFEX_BUILD="$FEX_OUT" \
-    "${LAUNCHER[@]}" > "$WS/build/app-configure.log" 2>&1 || { tail -40 "$WS/build/app-configure.log"; exit 1; }
+    "${LAUNCHER[@]}" > "$WS/build/app-configure$SFX.log" 2>&1 || { tail -40 "$WS/build/app-configure$SFX.log"; exit 1; }
 fi
 ninja -C "$APP_OUT" -j "$JOBS" b4s_main main_hook file_redirect_hook gsl_alloc_hook hook_impl \
-  > "$WS/build/app-build.log" 2>&1 || { grep -E "error|FAILED" "$WS/build/app-build.log" | head -40; exit 1; }
-tail -1 "$WS/build/app-build.log"
-echo "warnings: $(grep -c 'warning:' "$WS/build/app-build.log" || true) (log $WS/build/app-build.log)"
+  > "$WS/build/app-build$SFX.log" 2>&1 || { grep -E "error|FAILED" "$WS/build/app-build$SFX.log" | head -40; exit 1; }
+tail -1 "$WS/build/app-build$SFX.log"
+echo "warnings: $(grep -c 'warning:' "$WS/build/app-build$SFX.log" || true) (log $WS/build/app-build$SFX.log)"
 
 echo "== stripped libraries ($OUT)"
 STRIP=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip
