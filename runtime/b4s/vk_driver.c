@@ -30,6 +30,7 @@
 #endif
 
 #include "log.h"
+void b4s_kbase_import_hook_report(void); /* kbase_import_hook.c */
 #ifdef B4S_ADRENOTOOLS
 #include <adrenotools/driver.h>
 #endif
@@ -355,6 +356,8 @@ void b4s_vulkan_driver_log(void) {
     }
     if (!count) printf("  (none)\n");
     fflush(stdout);
+    /* B4S, 2026-12-09: whether B4S_KBASE_IMPORT changed the driver's dma-buf imports (kbase_import_hook.c). */
+    b4s_kbase_import_hook_report();
 #endif
 }
 

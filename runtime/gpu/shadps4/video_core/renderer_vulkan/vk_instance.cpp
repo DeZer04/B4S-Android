@@ -24,6 +24,8 @@
 #include <vk_mem_alloc.h>
 #ifdef B4S_ANDROID
 #include "b4s_framegen.h" // B4S FRAMEGEN: the device extensions it needs, when on
+// B4S, 2026-12-09: B4S_KBASE_IMPORT (b4s/kbase_import_hook.c).
+extern "C" void b4s_kbase_import_hook_install(unsigned vendor_id);
 #endif
 
 namespace Vulkan {
@@ -264,6 +266,11 @@ Instance::Instance(const Frontend::WindowSystemInfo& window_info, s32 physical_d
     properties = physical_device.getProperties();
     memory_properties = physical_device.getMemoryProperties();
     CollectDeviceParameters();
+#ifdef B4S_ANDROID
+    // B4S, 2026-12-09 (docs/research/mali-0x88-root-cause-2026-12-09.md): B4S_KBASE_IMPORT, the player's PanVK's
+    // dma-buf import flags (b4s/kbase_import_hook.c). The driver is loaded now; the swapchain's imports come later.
+    b4s_kbase_import_hook_install(properties.vendorID);
+#endif
     ASSERT_MSG(properties.apiVersion >= TargetVulkanApiVersion,
                "Vulkan {}.{} is required, but only {}.{} is supported by device!",
                VK_VERSION_MAJOR(TargetVulkanApiVersion), VK_VERSION_MINOR(TargetVulkanApiVersion),

@@ -128,7 +128,7 @@ include(gpu/android.cmake)
 # B4S_HEADLESS=1 renders into offscreen images and B4S_VK_DRIVER=<Turnip HAL .so> loads the
 # driver directly; BB_FINAL_DUMP_TRIGGER=<file> saves the next frame (raw BGRA) when the file
 # exists. Input and audio are still the null SDL.
-add_executable(b4s_gpu b4s/loader.c b4s/vk_driver.c b4s/sdl_headless.c b4s/sdl_headless_video.c
+add_executable(b4s_gpu b4s/loader.c b4s/vk_driver.c b4s/kbase_import_hook.c b4s/sdl_headless.c b4s/sdl_headless_video.c
   $<TARGET_OBJECTS:pcport>)
 target_include_directories(b4s_gpu PRIVATE pcport b4s ${SDL3_INCLUDE} ${B4S_ROOT}/third_party/deps/Vulkan-Headers/include)
 target_compile_definitions(b4s_gpu PRIVATE _GNU_SOURCE B4S_ANDROID=1)
@@ -156,6 +156,7 @@ if(B4S_APP)
   add_subdirectory(${ADRENOTOOLS_SOURCE} ${CMAKE_BINARY_DIR}/adrenotools EXCLUDE_FROM_ALL)
 
   add_library(b4s_main SHARED b4s/app_android.c b4s/loader.c b4s/vk_driver.c
+    b4s/kbase_import_hook.c # B4S_KBASE_IMPORT (docs/research/mali-0x88-root-cause-2026-12-09.md)
     b4s/shader_prepare.c # the launcher's shader preparation (JNI ShaderPrepare.nativePrepare)
     $<TARGET_OBJECTS:pcport>)
   set_target_properties(b4s_main PROPERTIES OUTPUT_NAME main)
