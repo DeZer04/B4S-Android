@@ -482,6 +482,71 @@ static void setup_cheats(Segment *segments, uint64_t ns) {
            "the in-game menu switches them)\n", CHEAT_FLAGS, cheat_flags[0], cheat_flags[1], cheat_flags[2], env ? env : "");
 }
 
+/* B4S, 2026-12-09 ("HUD minimal", docs/research/lite-edition-2026-12-09.md part A): patches-litehud.bin
+ * (tools/bbprobe/make_patches.py --lite-hud), which the launcher lays over every preset after the cheats, points the draw
+ * slot (+0x60) of four GUI classes' vtables at stubs in the zero run after the cheats' caves. Each stub reads one flag
+ * byte, LITE_HUD_FLAG, beside the cheats' flags on the data segment's last page (no patch can write there): bit 1 hides
+ * the battle's dialog box, battle reports and "achieved" messages (hud00's n_CenterCenter), bit 2 the notices
+ * (uGUIPlInfo, uGUIGate, hud01's level-up / skill / item / money / stat-up nodes); a clear bit runs the class's own draw.
+ * Bits 4 (over-head names) and 8 (the general's bar) are reserved: the file has no stub for them (the owner keeps both).
+ * Here, when all four slots point into the stubs' run: B4S_LITE_HUD sets the byte ("on" or "dialog,notice": the launcher's
+ * "HUD minimal"; "none" or unset: off). The in-game menu (b4s/app_android.c) reads and flips it through
+ * b4s_lite_hud_flag; NULL without the file. b4s_lite_hud_parts: the bits this file hides (0 without it). */
+#define LITE_HUD_FLAG 0x153df08u
+#define LITE_HUD_CAVE 0x10640e0u
+#define LITE_HUD_CAVE_END 0x1064220u
+#define LITE_HUD_DIALOG 1
+#define LITE_HUD_NOTICE 2
+static unsigned char *lite_hud_flag;
+static int lite_hud_parts;
+unsigned char *b4s_lite_hud_flag(void) { return lite_hud_flag; }
+int b4s_lite_hud_parts(void) { return lite_hud_parts; }
+static void setup_lite_hud(Segment *segments, uint64_t ns) {
+    /* the vtables of uGUIHud, uGUIGuide, uGUIPlInfo, uGUIGate (v1.02); their slot +0x60 holds a rebased pointer */
+    static const uint64_t vtables[] = {0x135b3b0, 0x135aae0, 0x1362330, 0x135a8d0};
+    unsigned found = 0;
+    for (size_t k = 0; k < sizeof vtables / sizeof vtables[0]; ++k) {
+        uint64_t slot;
+        if (vtables[k] + 0x68 > image_size) continue;
+        memcpy(&slot, image + vtables[k] + 0x60, 8);
+        if (slot >= (uintptr_t)image + LITE_HUD_CAVE && slot < (uintptr_t)image + LITE_HUD_CAVE_END) ++found;
+    }
+    if (!found) return;
+    if (found != sizeof vtables / sizeof vtables[0]) {
+        printf("B4S: lite HUD: %u of %zu draw slots in the image (not this build's patches-litehud.bin): off\n", found,
+               sizeof vtables / sizeof vtables[0]);
+        return;
+    }
+    /* the flag's page: as the cheats' (setup_cheats), after a read/write segment's end, on its last 4 KiB page */
+    int page_ok = 0;
+    for (uint64_t i = 0; i < ns; ++i) {
+        const uint64_t end = segments[i].address + segments[i].size;
+        if ((segments[i].flags & 2) && end <= LITE_HUD_FLAG && LITE_HUD_FLAG + 1 <= ((end + 4095) & ~(uint64_t)4095))
+            page_ok = 1;
+    }
+    if (!page_ok || mapped(segments, ns, LITE_HUD_FLAG, 1) || LITE_HUD_FLAG + 1 > image_size) {
+        puts("B4S: lite HUD: the flag byte is not after the data segment in this image: off");
+        return;
+    }
+    lite_hud_flag = image + LITE_HUD_FLAG;
+    lite_hud_parts = LITE_HUD_DIALOG | LITE_HUD_NOTICE;
+    const char *env = getenv("B4S_LITE_HUD");
+    int bits = 0;
+    for (const char *p = env; p && *p;) { /* comma or space separated: on / 1 / all, dialog, notice; none / 0 / off */
+        const size_t n = strcspn(p, ", ");
+        if ((n == 2 && !strncmp(p, "on", 2)) || (n == 1 && *p == '1') || (n == 3 && !strncmp(p, "all", 3)))
+            bits |= lite_hud_parts;
+        else if (n == 6 && !strncmp(p, "dialog", 6)) bits |= LITE_HUD_DIALOG;
+        else if (n == 6 && !strncmp(p, "notice", 6)) bits |= LITE_HUD_NOTICE;
+        p += n;
+        p += strspn(p, ", ");
+    }
+    *lite_hud_flag = (unsigned char)(bits & lite_hud_parts);
+    printf("B4S: lite HUD (patches-litehud.bin): flag at image offset 0x%x = 0x%02x (dialog %d, notice %d; B4S_LITE_HUD=%s; "
+           "the in-game menu switches it)\n", LITE_HUD_FLAG, *lite_hud_flag, *lite_hud_flag & LITE_HUD_DIALOG ? 1 : 0,
+           *lite_hud_flag & LITE_HUD_NOTICE ? 1 : 0, env ? env : "");
+}
+
 void b4s_thread_placed(const char *name); /* b4s/thread_placement.c */
 
 static void watchdog(int sig) {
@@ -720,6 +785,7 @@ int main(int argc, char **argv) {
 
     if (patch_file) apply_patches(patch_file, segments, ns, relocs, nr);
     setup_cheats(segments, ns); /* B4S (agent CHEAT): only with patches-cheats.bin's hooks in the image */
+    setup_lite_hud(segments, ns); /* B4S, 2026-12-09: only with patches-litehud.bin's draw slots in the image */
     if (unlock_fps && !unlock_60fps(image, size)) fail("60 FPS limiter signature not found");
     raise_delta_limit(image, size);
     force_30fps_mode(image, size);

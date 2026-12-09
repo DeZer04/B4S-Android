@@ -47,6 +47,9 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
     static native void nativeSetMenuPause(boolean paused);
     static native int nativeCheats();
     static native void nativeSetCheat(int which, boolean on);
+    // B4S, 2026-12-09: "HUD minimal" (AppFiles.LITE_HUD_PATCH): its flag's bits (-1 without the file), one switch.
+    static native int nativeLiteHud();
+    static native void nativeSetLiteHud(boolean on);
     static native boolean nativeHudOn();
     static native void nativeSetHud(boolean on);
     static native void nativeRescanPads();
@@ -192,6 +195,8 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         // B4S, 2026-12-07 (agent CHEAT, docs/research/cheats.md): the cheats switched on at the start, written by the loader
         // into the caves' flag bytes; only with AppFiles.CHEAT_PATCH in the patch file (the in-game menu switches them later).
         if (AppFiles.cheatsInForce(this)) setenv("B4S_CHEATS", AppFiles.cheatsAtStart(this));
+        // B4S, 2026-12-09: "HUD minimal" at the start (b4s/loader.c setup_lite_hud; the in-game menu switches it later).
+        setenv("B4S_LITE_HUD", AppFiles.liteHudAtStart(this));
         // The menus' background movie target at the game's resolution (AppFiles.prepareMenuTargetMod).
         if (AppFiles.menuTarget(this)) {
             final File mods = AppFiles.prepareMenuTargetMod(this);
@@ -356,6 +361,7 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
                 .append("; frame rate: ").append(AppFiles.frameRateDescription(this))
                 .append("; graphics preset: ").append(AppFiles.presetDescription(this))
                 .append("; cheats: ").append(AppFiles.cheatDescription(this))
+                .append("; HUD minimal: ").append(AppFiles.liteHud(this) ? "on" : "off")
                 .append("; texture quality: ").append(AppFiles.texMemDescription(this))
                 .append("; anisotropy: ").append(AppFiles.anisoCap4(this) ? "4x cap (Ringan / Super Ringan)" : "the game's own")
                 .append("; image sharpener (Snapdragon GSR): ").append(AppFiles.imageSharpener(this) ? "on" : "off")
@@ -570,6 +576,25 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
             nativeSetCheat(which, on);
         } catch (UnsatisfiedLinkError e) {
             Log.e(TAG, "cheat switch missing from libmain.so", e);
+        }
+    }
+
+    /** B4S, 2026-12-09: "HUD minimal"'s flag bits now (0 = off), or -1 when its file is not in force. */
+    int liteHud() {
+        if (!nativeReady) return -1;
+        try {
+            return nativeLiteHud();
+        } catch (UnsatisfiedLinkError e) {
+            return -1;
+        }
+    }
+
+    void setLiteHud(boolean on) {
+        if (!nativeReady) return;
+        try {
+            nativeSetLiteHud(on);
+        } catch (UnsatisfiedLinkError e) {
+            Log.e(TAG, "HUD minimal switch missing from libmain.so", e);
         }
     }
 

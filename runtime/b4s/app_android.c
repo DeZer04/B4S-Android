@@ -78,12 +78,14 @@ JNIEXPORT void JNICALL Java_io_github_dezer04_b4s_GameActivity_nativeSetTouchSta
 /* B4S, 2026-12-07: GameActivity's in-game menu (PauseMenu.java), in place of the ImGui one on Android. It opens from the
  * on-screen "MENU" button, or when L3+R3 on a gamepad or Insert on a keyboard asked for it (gpu/shim/bbport_overlay.cpp;
  * the activity polls nativeTakeMenuRequest). While it is open the game stands still at its flip (gpu/shim/window.cpp).
- * Its switches act at once: the cheat caves' flag bytes (b4s/loader.c), the performance overlay (b4s/perf_android.c),
- * a controller rescan; each change goes to the game's log as the ImGui menu's did. */
+ * Its switches act at once: the cheat caves' flag bytes and the HUD minimal flag (b4s/loader.c), the performance
+ * overlay (b4s/perf_android.c), a controller rescan; each change goes to the game's log as the ImGui menu's did. */
 void bbgpu_android_set_menu_pause(int paused);                 /* gpu/shim/window.cpp */
 int b4s_overlay_take_menu_request(void) __attribute__((weak));  /* gpu/shim/bbport_overlay.cpp */
 void b4s_overlay_request_pad_rescan(void) __attribute__((weak)); /* gpu/shim/bbport_overlay.cpp */
 unsigned char *b4s_cheat_flags(void) __attribute__((weak));     /* b4s/loader.c: NULL without patches-cheats.bin */
+unsigned char *b4s_lite_hud_flag(void) __attribute__((weak));   /* b4s/loader.c: NULL without patches-litehud.bin */
+int b4s_lite_hud_parts(void) __attribute__((weak));
 void b4s_hud_set(int on) __attribute__((weak));                 /* b4s/perf_android.c */
 int b4s_hud_enabled(void) __attribute__((weak));
 
@@ -135,6 +137,28 @@ JNIEXPORT void JNICALL Java_io_github_dezer04_b4s_GameActivity_nativeSetCheat(JN
     __atomic_store_n(&flags[which], (unsigned char)(on ? 1 : 0), __ATOMIC_RELAXED);
     char line[96];
     snprintf(line, sizeof line, "Menu: cheat %s = %d (live)", menu_cheat_keys[which], on ? 1 : 0);
+    menu_log(line);
+}
+
+/* B4S, 2026-12-09 ("HUD minimal", docs/research/lite-edition-2026-12-09.md): the flag byte of patches-litehud.bin's
+ * stubs (b4s/loader.c setup_lite_hud): its bits (1 dialog, 2 notice), or -1 when the file is not in force. */
+JNIEXPORT jint JNICALL Java_io_github_dezer04_b4s_GameActivity_nativeLiteHud(JNIEnv *env, jclass cls) {
+    (void)env;
+    (void)cls;
+    unsigned char *flag = b4s_lite_hud_flag ? b4s_lite_hud_flag() : NULL;
+    return flag ? (jint)__atomic_load_n(flag, __ATOMIC_RELAXED) : -1;
+}
+
+/* One switch: on hides every part the file has (b4s_lite_hud_parts), off none; the stubs read the byte at each draw. */
+JNIEXPORT void JNICALL Java_io_github_dezer04_b4s_GameActivity_nativeSetLiteHud(JNIEnv *env, jclass cls, jboolean on) {
+    (void)env;
+    (void)cls;
+    unsigned char *flag = b4s_lite_hud_flag ? b4s_lite_hud_flag() : NULL;
+    if (!flag) return;
+    const int bits = on && b4s_lite_hud_parts ? b4s_lite_hud_parts() : 0;
+    __atomic_store_n(flag, (unsigned char)bits, __ATOMIC_RELAXED);
+    char line[96];
+    snprintf(line, sizeof line, "Menu: HUD minimal = %d (live; flag 0x%02x)", on ? 1 : 0, bits);
     menu_log(line);
 }
 

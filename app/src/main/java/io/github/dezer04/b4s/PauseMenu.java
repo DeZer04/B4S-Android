@@ -338,8 +338,9 @@ final class PauseMenu {
         rows.addView(box, cardParams());
     }
 
-    /** What this game runs with, read only (the launcher's choices at its start). */
+    /** What this game runs with, read only (the launcher's choices at its start); "HUD minimal" first, switched at once. */
     private void generalRows() {
+        liteHudRow();
         infoRow("Versi aplikasi", BuildConfig.VERSION_NAME);
         infoRow("Preset grafis", AppFiles.PRESET_NAMES[AppFiles.preset(a)] + (AppFiles.shadows(a) ? "" : ", tanpa bayangan"));
         infoRow("Batas FPS", AppFiles.frameCap(a) + " FPS" + (AppFiles.gameFps30(a) ? " (mode 30 fps bawaan game)" : ""));
@@ -347,6 +348,23 @@ final class PauseMenu {
         // B4S, 2026-12-08 (quick win 4): the guide to the Japanese menus, over this menu (TextPage).
         actionRow("Panduan game", "Arti istilah menu Jepang, layar judul, Pemain 2, gauge BASARA dan Sengoku Drive.",
                 () -> TextPage.showGuide(a, true));
+    }
+
+    /**
+     * B4S, 2026-12-09: "HUD minimal" (AppFiles.LITE_HUD_PATCH), switched at once in its flag byte (b4s/loader.c; the launcher
+     * lays the file over every preset). Not saved: the launcher's Pengaturan › Grafis › HUD minimal decides at the next start.
+     */
+    private void liteHudRow() {
+        final int bits = a.liteHud();
+        if (bits < 0) {
+            notice("HUD minimal tidak terpasang di sesi ini. Tutup game lalu mulai lagi dari launcher.");
+            return;
+        }
+        toggleRow("HUD minimal", AppFiles.LITE_HUD_ABOUT + " Langsung berlaku. Saat game dimulai lagi, pilihan di launcher "
+                + "(Pengaturan › Grafis) yang dipakai.", bits != 0, on -> {
+            a.setLiteHud(on);
+            return a.liteHud() > 0;
+        });
     }
 
     // --- the pieces (Pengaturan's cards: SettingsPage.cardRow, toggle, row, button) ----------------------------------

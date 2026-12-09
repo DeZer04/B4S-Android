@@ -88,6 +88,9 @@ final class SettingsPage {
         // B4S, 2026-12-07 (agent SHADOW, docs/research/shadows-60fps-720p.md): AppFiles.NO_SHADOW_PATCH over any preset.
         card.addView(shadowsToggle());
         card.addView(wideToggle());
+        // B4S, 2026-12-09 (docs/research/lite-edition-2026-12-09.md): AppFiles.LITE_HUD_PATCH's flag at the start.
+        card.addView(toggle("HUD minimal", AppFiles.LITE_HUD_ABOUT
+                + "\nBisa diubah langsung saat main: tombol ≡ MENU (atau L3+R3) › Umum.", AppFiles.LITE_HUD_KEY, AppFiles.liteHud(a)));
         group("Gambar");
         card.addView(choice("Resolusi layar", "Ukuran gambar yang dikirim ke layar." + envLine("B4S_DISPLAY",
                 AppFiles.DISPLAY_NAMES[AppFiles.display(a)]), AppFiles.DISPLAY_NAMES, "display", AppFiles.displayChoice(a)));

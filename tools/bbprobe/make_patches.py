@@ -35,10 +35,13 @@ generator (launcher/basara4_patches.py in the read-only PC port clone, GPL-2.0-o
     --gui-uniform: HUD elements keep their shape on a wide render size (GUI modes 3/4 uniform, HUD projection widened)
   - B4S (2026-12-08, agent WIDEFEX; docs/research/widescreen-fex-2026-12-08.md): --wide-layer, only the app's "Layar lebar"
     layer for --resolution WxH (AppFiles.widePatch, byte for byte; tools/app/check_wide_layer.py compares the two)
+  - B4S (2026-12-09, "HUD minimal"; docs/research/lite-edition-2026-12-09.md part A): --lite-hud, only the layer
+    patches-litehud.bin: the battle's dialog box, battle reports and notices not drawn while the loader's flag byte
+    says so (vtable draw slots and a code cave, no game function changed; the in-game menu switches it live)
 The eboot image comes from game/eboot.bin through prepare.parse_self (fake-signed SELF or ELF).
 
     python tools/bbprobe/make_patches.py <game dir> <out patches.bin> [--resolution 540p|1060x480]
-        [--hor-plus-motion-camera] [--gui-uniform] [--wide-layer]
+        [--hor-plus-motion-camera] [--gui-uniform] [--wide-layer] [--lite-hud [--against ...] [--list]]
         [--scene-views] [--shadow-size 1024] [--shadow-bias-scale depth|both] [--no-shadow-cache]
         [--no-shadows] [--menu-res] [--no-canary] [--no-e2d] [--unlimited-fps]
         [--no-water-reflection | --water-reflection-quarter] [--motion-blur full|simple|off] [--skip-filters dof,bokeh,...]
@@ -47,8 +50,13 @@ The eboot image comes from game/eboot.bin through prepare.parse_self (fake-signe
         [--pc-repo F:/basara_work/Basara-4-Sumeragi-Native-PC]
 """
 import argparse
+import functools
+import glob
+import operator
+import re
 import struct
 import sys
+import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -823,6 +831,263 @@ def render_size(width, height):
 # --- end of Razz's code
 
 
+# B4S, 2026-12-09 (docs/research/lite-edition-2026-12-09.md part A, the owner's decisions of the same day): --lite-hud,
+# only the "HUD minimal" layer (app/src/main/assets/boot/patches-litehud.bin), which the launcher lays over every preset
+# after patches-cheats.bin (AppFiles.patchLayers). The battle's GUI units draw through their vtable slot +0x60
+# (uBasaraGUI's 0x1d77f0: the unit's switches +0x2cd/+0x2ce, then uGUI's draw 0xaea650, whose tree walk 0xc25380 draws an
+# instance only while (flags +0x54 & 9) == 9 and skips its children otherwise). The layer points four classes' slot at
+# stubs in the zero run after the cheats' caves. Each stub tests its bit of the flag byte LITE_HUD_FLAGS; clear, it
+# jumps to the class's own draw and does nothing else. Set:
+#   - uGUIPlInfo (item / skill acquired) and uGUIGate (the gate-open banner): the unit is not drawn;
+#   - uGUIHud (ui\gui\hud\hud00) and uGUIGuide (hud01): a shared routine clears Visible (bit 0 of +0x54) on the listed
+#     instances that have it (by record index in the unit's instance table [unit+0x110], below the count in its rGUI's
+#     header [[unit+0x100]+0x70]+0x44), calls the draw, and sets the bit again on exactly those. The game's update
+#     (0xc252b0, which never reads Visible), its sequences, timers, voice tags and its own Visible setter see no change.
+# Bit 1 dialog: hud00 [37] n_CenterCenter (SerihuM, the dialog box with a portrait; SenkyoM, battle reports; TasseiM,
+# "achieved"; 1P and 2P). Bit 2 notice: uGUIPlInfo, uGUIGate and hud01's notices (item, level up, new skill, stat up,
+# money). The owner keeps the over-head names and HP bars (uGUILifeGauge, vtable 0x135c6d0, draw 0x47bba0: ally bars
+# matter in escort missions) and the enemy general's bar (hud00 [17] n_EmGauge): bits 4 (tags) and 8 (boss) are
+# reserved, and the file has neither.
+# The flag byte lies after the eboot's data segment, beside the cheats' flags (make_cheats.FLAGS), where no patch can
+# write: the loader sets it (b4s/loader.c setup_lite_hud, B4S_LITE_HUD) and the in-game menu flips it. Only pointer
+# slots (whole RELATIVE slots, rebased by the loader as --no-shadows' are) and bytes in a zero run change, no function's
+# bytes, so the recompiled module keeps every function native (check_patches.py --module); the stubs run under FEX
+# (reached through the slots by b4s_recomp_call) and call the native draw.
+LITE_HUD_FLAGS = 0x153df08     # one byte after the data segment's end, on its last page (the cheats' flags: 0x153df00..02)
+LITE_HUD_CAVE = 0x10640e0      # after patches-cheats.bin's caves (make_cheats.CAVE_BASE 0x1063f00 + 480 B)
+LITE_HUD_CAVE_END = 0x1064220  # the end of that zero run (make_cheats.CAVE_RUN_END)
+LITE_HUD_DIALOG, LITE_HUD_NOTICE = 1, 2
+GUI_DRAW = 0x1d77f0
+GUI_DRAW_BYTES = '80 bf cd 02 00 00 00 75 09 80 bf ce 02 00 00 00 74 05 e9'  # cmp [rdi+0x2cd], 0; jne; ...; jmp 0xaea650
+GUI_TYPE = 0x22948394          # rGUI's type hash in an .arc entry
+# class: (vtable, its draw in slot +0x60, the hidden part: [(instance index, its name in the .gui file, bit)] or the bit
+# of the whole unit, the .gui file in ui\game.arc). v1.02, from the class names (name -> DTI -> constructor -> vtable).
+LITE_HUD_UNITS = {
+    'uGUIHud': (0x135b3b0, GUI_DRAW, [(37, 'n_CenterCenter', LITE_HUD_DIALOG)], 'hud00'),
+    'uGUIGuide': (0x135aae0, GUI_DRAW, [(3, 'Item', LITE_HUD_NOTICE), (5, 'LevelUp', LITE_HUD_NOTICE),
+                                        (6, 'a_Arts', LITE_HUD_NOTICE), (9, 'ParaUp00', LITE_HUD_NOTICE),
+                                        (10, 'ParaUp01', LITE_HUD_NOTICE), (11, 'ParaUp02', LITE_HUD_NOTICE),
+                                        (12, 'ParaUp03', LITE_HUD_NOTICE), (14, 'MoneyPlus', LITE_HUD_NOTICE),
+                                        (15, 'MoneyPlus2', LITE_HUD_NOTICE)], 'hud01'),
+    'uGUIPlInfo': (0x1362330, GUI_DRAW, LITE_HUD_NOTICE, None),
+    'uGUIGate': (0x135a8d0, GUI_DRAW, LITE_HUD_NOTICE, None),
+}
+LITE_HUD_MAX_HIDDEN = 16       # instances one draw hides at most (the routine's stack array)
+
+
+class _LiteAsm:
+    """x86-64 bytes at a known image offset: rel8 jumps to labels, rel32 jumps and rip-relative operands to offsets."""
+
+    def __init__(self, at):
+        self.at, self.b, self.labels, self.fixups = at, bytearray(), {}, []
+
+    def here(self):
+        return self.at + len(self.b)
+
+    def raw(self, text):
+        self.b += bytes.fromhex(text)
+
+    def rip(self, before, target, after=''):
+        """An instruction whose rip-relative disp32 lies between `before` and `after` (an immediate)."""
+        b, a = bytes.fromhex(before), bytes.fromhex(after)
+        self.b += b + struct.pack('<i', target - (self.here() + len(b) + 4 + len(a))) + a
+
+    def rel32(self, opcode, target):
+        """jmp (e9) or jcc (0f 8x) rel32 to an image offset."""
+        o = bytes.fromhex(opcode)
+        self.b += o + struct.pack('<i', target - (self.here() + len(o) + 4))
+
+    def j8(self, opcode, label):
+        self.b += bytes([opcode, 0])
+        self.fixups.append((len(self.b) - 1, label))
+
+    def label(self, name):
+        self.labels[name] = self.here()
+
+    def done(self):
+        for pos, name in self.fixups:
+            rel = self.labels[name] - (self.at + pos + 1)
+            if not -128 <= rel <= 127:
+                raise SystemExit(f'lite HUD cave: short jump to {name} out of range')
+            self.b[pos] = rel & 0xFF
+        return bytes(self.b)
+
+
+def _lite_hud_hide_routine(a):
+    """The shared routine: rdi the unit, rsi the draw context, r10 the list ((index, bit) byte pairs ending in 0xff),
+    r11 the class's draw. Clears Visible on the listed instances whose bit is set in the flag byte, calls the draw, sets
+    Visible again on those; the draw's rax comes back as is."""
+    a.label('hide')
+    a.raw('55 48 89 e5 53 41 54 41 55 41 56 41 57')  # push rbp; mov rbp, rsp; push rbx, r12, r13, r14, r15
+    a.raw('48 81 ec 88 00 00 00')                   # sub rsp, 0x88: 16 pointers; rsp 16-byte aligned for the call
+    a.raw('49 89 fc 49 89 f5 4d 89 de 31 db')       # mov r12, rdi; mov r13, rsi; mov r14, r11; xor ebx, ebx
+    a.raw('4c 8b bf 10 01 00 00')                   # mov r15, [rdi+0x110]: the instance table
+    a.raw('4d 85 ff'); a.j8(0x74, 'draw')           # test r15, r15; jz draw
+    a.raw('4c 8b 87 00 01 00 00')                   # mov r8, [rdi+0x100]: the rGUI
+    a.raw('4d 85 c0'); a.j8(0x74, 'draw')
+    a.raw('4d 8b 40 70')                            # mov r8, [r8+0x70]: its file header
+    a.raw('4d 85 c0'); a.j8(0x74, 'draw')
+    a.raw('45 8b 40 44')                            # mov r8d, [r8+0x44]: the instance count
+    a.rip('0f b6 05', LITE_HUD_FLAGS)               # movzx eax, byte [rip+LITE_HUD_FLAGS]
+    a.label('next')
+    a.raw('41 0f b6 0a')                            # movzx ecx, byte [r10]
+    a.raw('81 f9 ff 00 00 00'); a.j8(0x74, 'draw')  # cmp ecx, 0xff; je draw (the list's end)
+    a.raw('41 0f b6 52 01 49 83 c2 02')             # movzx edx, byte [r10+1]; add r10, 2
+    a.raw('85 d0'); a.j8(0x74, 'next')              # test eax, edx; jz next (its bit is clear)
+    a.raw('44 39 c1'); a.j8(0x73, 'next')           # cmp ecx, r8d; jae next (not in this unit's table)
+    a.raw('49 8b 14 cf')                            # mov rdx, [r15+rcx*8]
+    a.raw('48 85 d2'); a.j8(0x74, 'next')
+    a.raw('f6 42 54 01'); a.j8(0x74, 'next')        # test byte [rdx+0x54], 1 (Visible); jz next
+    a.raw('80 62 54 fe')                            # and byte [rdx+0x54], 0xfe
+    a.raw('48 89 14 dc ff c3')                      # mov [rsp+rbx*8], rdx; inc ebx
+    a.raw(f'83 fb {LITE_HUD_MAX_HIDDEN:02x}'); a.j8(0x72, 'next')  # cmp ebx, 16; jb next
+    a.label('draw')
+    a.raw('4c 89 e7 4c 89 ee 41 ff d6')             # mov rdi, r12; mov rsi, r13; call r14
+    a.label('restore')
+    a.raw('85 db'); a.j8(0x74, 'out')               # test ebx, ebx; jz out
+    a.raw('ff cb 48 8b 14 dc 80 4a 54 01')          # dec ebx; mov rdx, [rsp+rbx*8]; or byte [rdx+0x54], 1
+    a.j8(0xEB, 'restore')
+    a.label('out')
+    a.raw('48 81 c4 88 00 00 00 41 5f 41 5e 41 5d 41 5c 5b 5d c3')  # add rsp, 0x88; pop ...; ret
+
+
+def lite_hud_cave():
+    """(cave bytes at LITE_HUD_CAVE, {class: its stub's image offset}): the shared routine, one stub per class, then
+    the instance lists."""
+    a = _LiteAsm(LITE_HUD_CAVE)
+    _lite_hud_hide_routine(a)
+    stubs, lists = {}, []
+    for cls, (_, draw, hide, _) in LITE_HUD_UNITS.items():
+        stubs[cls] = a.here()
+        mask = hide if isinstance(hide, int) else functools.reduce(operator.or_, (bit for _, _, bit in hide))
+        a.rip('f6 05', LITE_HUD_FLAGS, f'{mask:02x}')  # test byte [rip+LITE_HUD_FLAGS], mask
+        a.rel32('0f 84', draw)                          # jz draw: the bit clear, the game's own draw
+        if isinstance(hide, int):
+            a.raw('c3')                                 # the whole unit hidden: no draw
+            continue
+        lists.append((len(a.b), bytes(b for i, _, bit in hide for b in (i, bit)) + b'\xff'))
+        a.raw('4c 8d 15 00 00 00 00')                   # lea r10, [rip+list] (placed below)
+        a.rip('4c 8d 1d', draw)                         # lea r11, [rip+draw]
+        a.rel32('e9', a.labels['hide'])                 # jmp hide
+    for pos, entries in lists:
+        a.b[pos + 3:pos + 7] = struct.pack('<i', a.here() - (a.at + pos + 7))
+        a.b += entries
+    return a.done(), stubs
+
+
+def gui_instance_names(game, stems):
+    """{stem: [instance names by record index]} of the rGUI files ui\\gui\\hud\\<stem>_ps4 in the player's
+    nativePS4/rom/ui/game.arc, or None without that file. rGUI, as uGUI's builder 0xaeb6b0 reads it: header +0x44 the
+    instance count, +0xd8 the offset of its 0x38-byte records, +0x168 the string table; a record's name at +0x18."""
+    arc = Path(game) / 'nativePS4' / 'rom' / 'ui' / 'game.arc'
+    if not arc.is_file():
+        return None
+    d = arc.read_bytes()
+    magic, _, count = struct.unpack_from('<4sHH', d, 0)
+    if magic != b'ARC\0':
+        raise SystemExit(f'{arc}: not an ARC file')
+    out = {}
+    for k in range(count):
+        name, kind, csize, _, off = struct.unpack_from('<64sIIII', d, 8 + 80 * k)
+        name = name.split(b'\0')[0].decode('latin1')
+        stem = name.rsplit('\\', 1)[-1][:-len('_ps4')]
+        if kind != GUI_TYPE or stem not in stems or name.lower() != f'ui\\gui\\hud\\{stem}_ps4'.lower():
+            continue
+        g = zlib.decompress(d[off:off + csize])
+        n, = struct.unpack_from('<I', g, 0x44)
+        records, strings = struct.unpack_from('<Q', g, 0xd8)[0], struct.unpack_from('<Q', g, 0x168)[0]
+        names = []
+        for i in range(n):
+            at = strings + struct.unpack_from('<Q', g, records + 0x38 * i + 0x18)[0]
+            names.append(g[at:g.index(b'\0', at)].decode('latin1'))
+        out[stem] = names
+    return out
+
+
+def lite_hud_layer(bp, image, game, against):
+    """(patches-litehud.bin's writes, notes): the cave write, then the four draw slots, each checked against v1.02."""
+    want = bytes.fromhex(GUI_DRAW_BYTES)
+    if image[GUI_DRAW:GUI_DRAW + len(want)] != want:
+        raise SystemExit(f'uBasaraGUI draw at {GUI_DRAW:#x}: the v1.02 bytes differ')
+    slots = pointer_slots(game)
+    # Each vtable: its draw slot holds the expected draw, and a constructor builds it (lea reg, [vtable - 0x10];
+    # add reg, 0x10; mov [obj], reg).
+    wanted = {vt - 0x10 for vt, _, _, _ in LITE_HUD_UNITS.values()}
+    built = set()
+    for m in re.finditer(rb'[\x48\x4c]\x8d[\x05\x0d\x15\x1d\x25\x2d\x35\x3d]', image):
+        target = m.start() + 7 + struct.unpack_from('<i', image, m.start() + 3)[0]
+        if target in wanted:
+            built.add(target)
+    for cls, (vt, draw, _, _) in LITE_HUD_UNITS.items():
+        if slots.get(vt + UNIT_DRAW_SLOT) != draw:
+            raise SystemExit(f'{cls}: vtable {vt:#x} slot +{UNIT_DRAW_SLOT:#x} holds {slots.get(vt + UNIT_DRAW_SLOT)}, '
+                             f'not its draw {draw:#x}')
+        if vt - 0x10 not in built:
+            raise SystemExit(f'{cls}: no constructor stores vtable {vt:#x}')
+    # The instance indexes against the player's own .gui files, when the game folder has them.
+    stems = {f: hide for _, _, hide, f in LITE_HUD_UNITS.values() if f}
+    names = gui_instance_names(game, set(stems))
+    if names is None:
+        names_note = 'instance names not checked (no nativePS4/rom/ui/game.arc in the game folder)'
+    else:
+        for stem, hide in stems.items():
+            if stem not in names:
+                raise SystemExit(f'ui\\gui\\hud\\{stem}_ps4: not in ui\\game.arc')
+            for i, name, _ in hide:
+                if i >= len(names[stem]) or names[stem][i] != name:
+                    raise SystemExit(f'{stem} [{i}]: {names[stem][i] if i < len(names[stem]) else "none"}, not {name}')
+        names_note = 'instance names checked in ui\\game.arc'
+    blob, stubs = lite_hud_cave()
+    end = LITE_HUD_CAVE + len(blob)
+    # The cave: zero in the image, in the read-only executable segment, under no relocation and pointed at by none.
+    elf, _, ph, _, _ = prepare.parse_self((Path(game) / 'eboot.bin').read_bytes())
+    loads = [p for p in ph if p['type'] == PT_LOAD]
+    seg = [p for p in loads if p['vaddr'] <= LITE_HUD_CAVE and end <= p['vaddr'] + p['filesz']]
+    if len(seg) != 1 or seg[0]['flags'] & 2 or not seg[0]['flags'] & 1:
+        raise SystemExit('lite HUD cave: not in the read-only executable segment')
+    if end > LITE_HUD_CAVE_END or any(image[LITE_HUD_CAVE:LITE_HUD_CAVE_END]):
+        raise SystemExit(f'lite HUD cave {LITE_HUD_CAVE:#x}..{end:#x}: not inside the zero run up to {LITE_HUD_CAVE_END:#x}')
+    if any(LITE_HUD_CAVE - 8 < s < end for s in slots) or any(LITE_HUD_CAVE <= t < end for t in slots.values()):
+        raise SystemExit('lite HUD cave: a relocation slot covers or points into it')
+    # The flag: after the data segment's end on its last page, inside no segment (as make_cheats.FLAGS).
+    data = [p for p in loads if p['flags'] & 2]
+    data_end = data[0]['vaddr'] + data[0]['memsz'] if len(data) == 1 else None
+    if data_end is None or not data_end <= LITE_HUD_FLAGS < -(-data_end // 0x1000) * 0x1000 \
+            or any(p['vaddr'] <= LITE_HUD_FLAGS < p['vaddr'] + p['memsz'] for p in loads):
+        raise SystemExit(f'lite HUD flag {LITE_HUD_FLAGS:#x}: not after the data segment\'s end on its last page')
+    writes = [(LITE_HUD_CAVE, blob)]
+    for cls, (vt, _, _, _) in LITE_HUD_UNITS.items():
+        writes.append((vt + UNIT_DRAW_SLOT, struct.pack('<Q', bp.EBOOT_BASE + stubs[cls])))
+    # No overlap with the files the launcher lays it over or beside: the bundled ones, the app's "Layar lebar" layer
+    # (AppFiles.widePatch, the same offsets for every size) and krixsan's cave region.
+    if against is None:
+        root = Path(__file__).resolve().parents[2]
+        against = sorted(glob.glob(str(root / 'app/src/main/assets/boot/patches-*.bin')))
+    spans = [(0x106F600, 0x106F7C8, "krixsan's cave region")]
+    for p in against:
+        if Path(p).name == 'patches-litehud.bin':
+            continue
+        d = Path(p).read_bytes()
+        base, count = struct.unpack_from('<QQ', d, 8)
+        if d[:8] not in (b'G3PATCH2', b'BBPATCH2') or base != bp.EBOOT_BASE:
+            raise SystemExit(f'{p}: not a patch file at base {bp.EBOOT_BASE:#x}')
+        pos = 24
+        for _ in range(count):
+            o, n = struct.unpack_from('<QQ', d, pos)
+            spans.append((o, o + n, Path(p).name))
+            pos += 16 + n
+    bp.RESOLUTION_SIZES.setdefault('1060x480', render_size(1060, 480))
+    spans += [(o, o + len(b), 'the "Layar lebar" layer') for o, b in wide_layer(bp, image, game, '1060x480')]
+    for o, b in writes:
+        for s, e, what in spans:
+            if o < e and s < o + len(b):
+                raise SystemExit(f'write {o:#x}+{len(b)} overlaps {what} ({s:#x}..{e:#x})')
+    note = (f'"HUD minimal" layer: cave {LITE_HUD_CAVE:#x}..{end:#x} ({len(blob)} B), flag {LITE_HUD_FLAGS:#x} '
+            f'(bit 1 dialog, 2 notice), stubs ' + ', '.join(f'{c} {s:#x}' for c, s in stubs.items())
+            + f'; {names_note}; checked against {len(against)} patch files and the "Layar lebar" layer')
+    return writes, note
+
+
 def eboot_image(game):
     """The eboot's PT_LOAD bytes at their virtual addresses (basara4_patches.eboot_image)."""
     elf, _, ph, _, _ = prepare.parse_self((Path(game) / 'eboot.bin').read_bytes())
@@ -890,6 +1155,12 @@ def main():
     ap.add_argument('--wide-layer', action='store_true',
                     help='with --resolution WxH: only the "Layar lebar" layer the app makes (AppFiles.widePatch: the render '
                          'size, --gui-uniform and --hor-plus-motion-camera; 13 writes), laid over a preset file')
+    ap.add_argument('--lite-hud', action='store_true',
+                    help='only the "HUD minimal" layer (patches-litehud.bin): the battle dialog box, battle reports and '
+                         'notices hidden while the flag byte says so (docs/research/lite-edition-2026-12-09.md)')
+    ap.add_argument('--against', nargs='*', default=None,
+                    help='with --lite-hud: patch files its writes must not overlap (default: the bundled ones)')
+    ap.add_argument('--list', action='store_true', help='with --lite-hud: print the cave (capstone, when installed)')
     ap.add_argument('--pc-repo', default='F:/basara_work/Basara-4-Sumeragi-Native-PC')
     a = ap.parse_args()
 
@@ -912,6 +1183,21 @@ def main():
         bp.RESOLUTION_SIZES[a.resolution] = (w, h)
 
     image = eboot_image(a.game)
+    if a.lite_hud:
+        writes, note = lite_hud_layer(bp, image, a.game, a.against)
+        bp.write_patches(a.out, writes)
+        print(f'{a.out}: {len(writes)} writes, {sum(len(b) for _, b in writes)} B: {note}')
+        if a.list:
+            try:
+                import capstone
+            except ImportError:
+                print('  (no capstone: no listing)')
+                return
+            md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64)
+            md.skipdata = True
+            for i in md.disasm(writes[0][1], writes[0][0]):
+                print(f'  {i.address:#x}: {i.bytes.hex():<26} {i.mnemonic} {i.op_str}')
+        return
     if a.wide_layer:
         if a.resolution not in bp.RESOLUTION_SIZES or a.resolution == 'native':
             raise SystemExit('--wide-layer needs --resolution')

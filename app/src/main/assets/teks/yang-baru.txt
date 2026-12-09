@@ -10,6 +10,7 @@
 * Xclipse dengan radv-xclipse (misalnya Galaxy S26): ratusan error tekstur BC hilang, dan cutscene tidak lagi hitam 1-2 fps (tekstur kedalaman diminta dengan level lebih banyak dari yang ada; sekarang dibatasi).
 
 ## Ditambah
++ HUD minimal (Pengaturan › Grafis; bawaan mati, di B4S Lite nyala): saat battle, kotak dialog berpotret, laporan battle, pesan "tercapai" dan notifikasi (naik level, jurus baru, item, uang, gerbang terbuka) disembunyikan; suara dialog tetap ada. Nama dan bar HP di atas kepala, bar jenderal, gauge, kill, combo dan minimap tetap tampil. Bisa dinyalakan/dimatikan langsung saat main dari ≡ MENU › Umum.
 + Tombol Dukung di Saweria di Beranda (di bawah Main) dan di Tentang.
 + Orientasi launcher (Pengaturan › Lanjutan › Tampilan launcher): Ikuti HP, Landscape, atau Portrait. Landscape berguna untuk tablet atau HP dengan gamepad.
 + Tentang › Kode Sumber sekarang membuka halaman GitHub project.

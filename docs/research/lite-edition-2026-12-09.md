@@ -330,6 +330,8 @@ bukan dari HUD.
 
 ### A8. Langkah implementasi
 
+Langkah 1-6 sudah dibangun (tanpa sub-switch: owner memilih satu switch). Hasilnya di A10.
+
 | # | Langkah | File | Status |
 |---|---|---|---|
 | 1 | **Generator** `make_lite_hud.py`, dari prototipe. Isinya: (a) cek byte asli di slot vtable (5 kelas, nilai draw yang diharapkan); (b) buka `ui\game.arc` milik pemain dan cocokkan nama indeks `hud00`/`hud01` (37 = `n_CenterCenter`, 17 = `n_EmGauge`, 3 = `Item`...); (c) cek tumpang tindih dengan `--against` seperti `make_cheats.py`; (d) tulis `app/src/main/assets/boot/patches-litehud.bin` | `tools/bbprobe/make_lite_hud.py` (baru) | Prototipe terverifikasi offline |
@@ -359,6 +361,62 @@ bukan dari HUD.
   - sekali main sampai menang atau kalah.
 - **Kedip:** tidak ada frame yang memunculkan kotak sekejap (syarat thread di A5).
 - **Performa:** A/B sesuai A7, di Poco X6 dan satu HP G99 tester.
+
+### A10. Yang dibangun (2026-12-09, sesuai keputusan owner)
+
+**Keputusan owner (2026-12-09):**
+
+- **Disembunyikan** saat battle (switch nyala):
+  - `hud00 [37] n_CenterCenter`: kotak dialog berpotret (`SerihuM`), laporan battle (`SenkyoM`), pesan "tercapai"
+    (`TasseiM`), 1P dan 2P;
+  - notifikasi `hud01` (`Item`, `LevelUp`, `a_Arts`, `ParaUp00-03`, `MoneyPlus`, `MoneyPlus2`);
+  - unit `uGUIPlInfo` (item/jurus didapat) dan `uGUIGate` (banner gerbang terbuka).
+- **Tetap tampil:** nama dan bar HP di atas kepala (`uGUILifeGauge`; bar sekutu penting di misi kawal), bar jenderal
+  kiri-atas (`hud00 [17]`), gauge pemain, kill, combo, minimap dan ikonnya, panel misi dan tutorial.
+- **Satu switch** "HUD minimal": bawaan mati di APK biasa, nyala di B4S Lite. Bawaan itu hanya di
+  `AppFiles.HUD_MINIMAL_DEFAULT` = `BuildConfig.HUD_MINIMAL_DEFAULT` (flavor, `app/build.gradle`).
+
+**Byte flag `0x153df08`:** bit 1 `dialog`, bit 2 `notice`. Bit 4 (`tags`) dan 8 (`boss`) dicadangkan: file patch tidak
+punya stub untuknya, jadi nilainya tidak berpengaruh.
+
+| Bagian | File | Isi |
+|---|---|---|
+| Generator | `tools/bbprobe/make_patches.py --lite-hud` (pengganti prototipe A6) | Mengecek: byte draw `0x1d77f0`; isi slot `+0x60` tiap vtable; ada konstruktor yang memasang tiap vtable; nama instance di `ui\game.arc` milik pemain (37 = `n_CenterCenter`, 3 = `Item`...); cave di area nol R+X tanpa relokasi; flag setelah segmen data; tidak tumpang tindih dengan 21 file bawaan dan lapisan "Layar lebar" |
+| File patch | `app/src/main/assets/boot/patches-litehud.bin` | 5 tulisan, 324 B: cave `0x10640e0..0x1064204` + 4 slot draw. Stub: `uGUIHud 0x1064192`, `uGUIGuide 0x10641b2`, `uGUIPlInfo 0x10641d2`, `uGUIGate 0x10641e0`. sha256 `5efad7c2…e036` |
+| Loader | `runtime/b4s/loader.c` `setup_lite_hud()`, setelah `setup_cheats()` | Aktif hanya bila keempat slot menunjuk ke cave. `B4S_LITE_HUD`: `on`/`1`/`all`/`dialog,notice` = nyala, `none` atau kosong = mati. Ekspor `b4s_lite_hud_flag()`, `b4s_lite_hud_parts()`. Log `B4S: lite HUD (patches-litehud.bin): flag at image offset 0x153df08 = 0x03 (...)` |
+| JNI | `runtime/b4s/app_android.c` | `nativeLiteHud()` (bit, atau -1 tanpa file), `nativeSetLiteHud(boolean)`; log `Menu: HUD minimal = 1 (live; flag 0x03)` |
+| Launcher | `AppFiles`, `GameActivity`, `SettingsPage`, `PauseMenu` | Lapisan `patches-litehud.bin` selalu dipasang setelah cheat. `B4S_LITE_HUD` dari pref `lite_hud`. Pengaturan › Grafis › "HUD minimal". ≡ MENU › Umum: switch langsung, tidak disimpan (seperti cheat). Baris `HUD minimal: on/off` di baris device `game.log` |
+| Uji cave | `tools/bbprobe/lite_hud_cave_test.c` | Menjalankan byte cave dari file patch di host x86-64 Linux pada unit GUI palsu |
+
+**Beda dengan prototipe A6:** tanpa stub `uGUILifeGauge` dan tanpa entri `(17, boss)`. Target FEX baru di A9 tinggal empat
+alamat stub di atas (`0x10641ee` tidak ada lagi).
+
+**Uji di PC (semua lulus):**
+
+- `check_patches.py` dengan modul 1.1 (`build/app-native/jniLibs/arm64-v8a/librecomp.so`):
+  `patches-litehud.bin: 5 writes, 324 B; module: 0 functions native: OK`. Ke-21 file bawaan lain tetap OK.
+- 44 file berlapis seperti buatan app: 11 file preset/resolusi × bayangan nyala/mati × dengan/tanpa "Layar lebar"
+  1060x480, ditambah cheat dan litehud. Semua OK.
+- `tools/app/check_wide_layer.py --layered` (kini ikut memasang litehud): OK. Fungsi per-frame layar lebar tetap native.
+- `lite_hud_cave_test.c` (gcc dan clang, `-O1`/`-O2`): flag 0..255 × 4 kelas, tabel instance kecil, tanpa tabel, tanpa
+  rGUI. Yang dicek:
+  - instance yang disembunyikan hanya yang terdaftar, terlihat dan ada;
+  - bit `Visible` kembali setelah draw, bit lain tidak tersentuh;
+  - argumen dan nilai balik draw utuh;
+  - register callee-saved utuh, stack rata 16 byte saat draw.
+- Java: Gradle `compileReleaseJavaWithJavac` lulus.
+- libmain (pohon `~/ag/flood/src` + `loader.c` dan `app_android.c` ini; `runtime/` dan `patches/` pohon itu sama md5
+  dengan 6e133f4), dibangun di rn4qsla `~/ag/hud` dengan baris cmake/ninja `depth_build.sh`: 0 peringatan baru (0 di
+  `loader.c`/`app_android.c`), sha256 `b361ddf1…dfb9` (21.121.024 B, stripped). Simbol JNI `nativeLiteHud`/
+  `nativeSetLiteHud` ada. Perubahan flavor Lite (69e5b9a) di sisi native hanya `path_util.cpp`, jadi libmain gabungan
+  dibangun ulang di akhir.
+
+**Masih harus dicek di HP** (A9):
+
+- Suara dialog tetap terdengar dengan switch nyala.
+- Tidak macet setelah dialog yang disembunyikan: dialog berikutnya, gerbang, misi selesai datang tepat waktu.
+- Switch di ≡ MENU › Umum langsung berlaku di tengah battle, ke dua arah, tanpa kedip.
+- Log: `B4S: lite HUD ... = 0x00` (mati) atau `0x03` (nyala), dan `Menu: HUD minimal = ...`.
 
 ---
 

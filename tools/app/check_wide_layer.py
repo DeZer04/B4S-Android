@@ -9,8 +9,8 @@ AppFiles.patchLayers / layerPatches). This script:
      width float (a data slot) differ between the sizes: the code bytes of the per-frame functions are the same for
      every W x H, so one module variant each serves every phone;
   3. with --layered DIR: writes the files the app would load (preset [+ patches-noshadow.bin] + wide layer +
-     patches-cheats.bin, for each preset of the size's height) and, with --module, runs tools/bbprobe/check_patches.py
-     on them and on the bundled files, and requires the three per-frame functions the layer changes (0x1d8bc0,
+     patches-cheats.bin + patches-litehud.bin, for each preset of the size's height) and, with --module, runs
+     tools/bbprobe/check_patches.py on them and on the bundled files, and requires the three per-frame functions the layer changes (0x1d8bc0,
      0xaea780, 0xb394e0) to run natively in every layered file;
   4. with --lift-inputs DIR: writes each preset with the layer minus its render size writes, the --patches files a
      module lift needs to hold the per-frame variants (size-free: the sRender setup functions keep the preset's bytes).
@@ -45,6 +45,7 @@ PER_FRAME = (0x1d8bc0, 0xaea780, 0xb394e0)
 # AppFiles.baseRenderSize: a preset file's height from its name.
 HEIGHT_TAGS = (('270p', 280), ('360p', 360), ('480p', 480), ('540p', 540), ('720p', 720))
 NO_SHADOW, CHEATS = 'patches-noshadow.bin', 'patches-cheats.bin'
+LITE_HUD = 'patches-litehud.bin'  # B4S, 2026-12-09: after the cheats, as AppFiles.patchLayers
 
 
 def read_patches(data):
@@ -187,8 +188,9 @@ def main():
                 if ph != h:
                     continue
                 for shadows in (True, False):
-                    files = [bundled[name]] + ([] if shadows else [bundled[NO_SHADOW]]) + [layers[size], bundled[CHEATS]]
-                    stem = name[:-4] + ('' if shadows else '+noshadow') + f'+wide-{size}+cheats'
+                    files = [bundled[name]] + ([] if shadows else [bundled[NO_SHADOW]]) + [layers[size], bundled[CHEATS],
+                                                                                          bundled[LITE_HUD]]
+                    stem = name[:-4] + ('' if shadows else '+noshadow') + f'+wide-{size}+cheats+litehud'
                     f = out / (stem + '.bin')
                     f.write_bytes(layer(files))
                     made.append(f)

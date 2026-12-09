@@ -138,6 +138,22 @@ final class AppFiles {
             "Gauge Boost (Iki / Sengoku Drive) selalu penuh dan waktunya tidak habis."};
 
     /**
+     * B4S, 2026-12-09 (docs/research/lite-edition-2026-12-09.md part A): "HUD minimal". This bundled file
+     * (make_patches.py --lite-hud) is laid over every preset after CHEAT_PATCH, so the in-game menu can switch it at any
+     * time; B4S_LITE_HUD (liteHudAtStart) sets it at the start. On, the battle's dialog box with portraits, battle reports,
+     * "achieved" messages and the notices (level up, new skill, item, money, stat up, gate open) are not drawn; names and
+     * HP bars over heads, the general's bar, the player's gauges, kills, combo, minimap, missions and tutorials stay.
+     */
+    static final String LITE_HUD_PATCH = "patches-litehud.bin";
+    static final String LITE_HUD_KEY = "lite_hud";
+    static final String LITE_HUD_ABOUT = "Saat battle, kotak dialog berpotret, laporan battle, pesan \"tercapai\" dan notifikasi "
+            + "(naik level, jurus baru, item, uang, parameter naik, gerbang terbuka) tidak ditampilkan. Suara dialog tetap "
+            + "terdengar. Nama dan bar HP di atas kepala, bar jenderal, gauge pemain, kill, combo, minimap, misi dan tutorial "
+            + "tetap tampil.";
+    /** The switch's default, from the edition's flavor (app/build.gradle): off in the normal app, on in B4S Lite. */
+    static final boolean HUD_MINIMAL_DEFAULT = BuildConfig.HUD_MINIMAL_DEFAULT;
+
+    /**
      * The surface's height (the compositor scales it to the screen for free); 0 = the screen's own;
      * -1 = the game's own render size, the surface in the game's 16:9 shape (the GPU does no scaling at
      * all: the fast present path, b4s vk_presenter.cpp). New choices go at the end: the index is saved.
@@ -577,6 +593,16 @@ final class AppFiles {
         return cheats(c) ? cheatList(c) : "none";
     }
 
+    /** B4S, 2026-12-09: the saved "HUD minimal" switch (LITE_HUD_PATCH's flag at the start; HUD_MINIMAL_DEFAULT until set). */
+    static boolean liteHud(Context c) {
+        return prefs(c).getBoolean(LITE_HUD_KEY, HUD_MINIMAL_DEFAULT);
+    }
+
+    /** B4S_LITE_HUD for the loader (b4s/loader.c setup_lite_hud): what the switch hides at the start. */
+    static String liteHudAtStart(Context c) {
+        return liteHud(c) ? "dialog,notice" : "none";
+    }
+
     static int displayChoice(Context c) {
         return clamp(prefs(c).getInt("display", DISPLAY_GAME), DISPLAY_LINES.length);
     }
@@ -890,6 +916,7 @@ final class AppFiles {
         final int[] wide = wideSize(c);
         if (wide != null) layers.add(WIDE_PATCH_PREFIX + wide[0] + "x" + wide[1] + ".bin");
         layers.add(CHEAT_PATCH);
+        layers.add(LITE_HUD_PATCH); // B4S, 2026-12-09: "HUD minimal", always (the in-game menu switches it)
         return layers;
     }
 
