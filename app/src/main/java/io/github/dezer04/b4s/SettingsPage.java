@@ -91,6 +91,8 @@ final class SettingsPage {
         card.addView(shadowsToggle());
         card.addView(shadowQualityChoice()); // B4S, 2026-12-09 (agent SHADOWRES): AppFiles.shadowPatch over any preset
         card.addView(wideToggle());
+        // B4S, 2026-12-10 (owner, plan 1.2 Q4): the wide frame's height, only while Layar lebar is switched on.
+        if (AppFiles.wideOn(a)) card.addView(wideTierChoice());
         // B4S, 2026-12-09 (docs/research/lite-edition-2026-12-09.md): AppFiles.LITE_HUD_PATCH's flag at the start.
         card.addView(toggle("HUD minimal", AppFiles.LITE_HUD_ABOUT
                 + "\nBisa diubah langsung saat main: tombol ≡ MENU (atau L3+R3) › Umum.", AppFiles.LITE_HUD_KEY, AppFiles.liteHud(a)));
@@ -446,12 +448,11 @@ final class SettingsPage {
         final int[] wide = AppFiles.wideSize(a);
         final String about = "Gambar memenuhi layar tanpa gepeng: dunia 3D terlihat lebih luas di kiri-kanan, HUD battle tetap "
                 + "proporsional di pojok. Masih eksperimen: sebagian menu (persiapan battle, menu utama) tetap di area 16:9 kiri, "
-                + "film menu ikut melebar, dan GPU bekerja ±20-25 % lebih berat."
+                + "film menu ikut melebar, dan GPU bekerja ±20-25 % lebih berat (Resolusi layar lebar › Lebih ringan mengurangi "
+                + "beban itu)."
                 + (wide != null ? "\nUkuran game di HP ini: " + wide[0] + "x" + wide[1] + "." : on ? (BuildConfig.LITE
                         ? "\nTidak berlaku di layar ini." : "\nTidak berlaku di layar ini / preset Kustom.") : "")
-                + (forced >= 0 ? "\nenv.txt (B4S_WIDE) memakai " + (forced == 1 ? "Aktif" : "Mati") + "." : "")
-                // B4S, 2026-12-10 (plan 1.2 Q4): the A/B's tier, shown so the size above is not a surprise
-                + envLine("B4S_WIDE_TIER", AppFiles.wideTierLower() ? "tinggi satu tingkat di bawah preset" : "tinggi preset");
+                + (forced >= 0 ? "\nenv.txt (B4S_WIDE) memakai " + (forced == 1 ? "Aktif" : "Mati") + "." : "");
         final View row = toggle("Layar lebar (eksperimen)", about, "widescreen", on);
         row.setOnClickListener(v -> {
             AppFiles.prefs(a).edit().putBoolean("widescreen", !on).apply();
@@ -460,6 +461,66 @@ final class SettingsPage {
             a.settingChangedNeedsRestart("Layar lebar");
         });
         return row;
+    }
+
+    /**
+     * B4S, 2026-12-10 (owner; docs/research/wide-tier-2026-12-10.md): "Resolusi layar lebar" under Layar lebar, while it is
+     * switched on: Sesuai preset (the default) or Lebih ringan, the tier below the preset's (AppFiles.WIDE_TIER_*). The row
+     * gives the size this phone gets and the other choice's; dimmed with the reason where Layar lebar does not apply (Kustom,
+     * a screen no wider than 16:9). The render size is fixed when the game starts (sRender's setup), so there is no live
+     * change in the in-game menu: a change asks for a restart. env.txt's B4S_WIDE_TIER wins, and the row says so.
+     */
+    private View wideTierChoice() {
+        final int selected = AppFiles.wideTierChoice(a);
+        final int preset = AppFiles.preset(a);
+        final int[] base = AppFiles.baseRenderSize(a);
+        final int[][] sizes = {AppFiles.wideSize(a, false), AppFiles.wideSize(a, true)};
+        final String why = sizes[0] != null ? null : preset == AppFiles.PRESET_CUSTOM ? "Tidak berlaku di preset Kustom."
+                : "Tidak berlaku di layar ini: layar tidak lebih lebar dari 16:9.";
+        final boolean lower = AppFiles.wideTierLower(a);
+        final StringBuilder about = new StringBuilder("Sesuai preset: tinggi gambar sama dengan preset, paling tajam. Lebih "
+                + "ringan: satu tingkat di bawah preset, sedikit lebih lembut tapi GPU lebih ringan.");
+        if (why != null) {
+            about.append('\n').append(why);
+        } else {
+            about.append("\nUkuran game di HP ini: ").append(wideSizeText(sizes[lower ? 1 : 0], base)).append(" (")
+                    .append(AppFiles.PRESET_NAMES[preset]).append("; ").append(AppFiles.WIDE_TIER_NAMES[lower ? 0 : 1]).append(": ")
+                    .append(wideSizeText(sizes[lower ? 0 : 1], base)).append("; tanpa Layar lebar: ").append(base[0]).append('x')
+                    .append(base[1]).append(").");
+            if (AppFiles.wideTier(base, true)[1] == base[1]) {
+                about.append('\n').append(AppFiles.PRESET_NAMES[preset]).append(" tidak punya tingkat di bawahnya: Lebih ringan "
+                        + "sama dengan Sesuai preset.");
+            }
+        }
+        about.append(envLine("B4S_WIDE_TIER", AppFiles.WIDE_TIER_NAMES[lower ? 1 : 0]));
+        final LinearLayout row = row("Resolusi layar lebar", why != null ? "Tidak berlaku" : AppFiles.WIDE_TIER_NAMES[selected],
+                about.toString());
+        if (why != null) {
+            row.setAlpha(0.55f);
+            row.setOnClickListener(v -> Toast.makeText(a, why, Toast.LENGTH_SHORT).show());
+            return row;
+        }
+        row.setOnClickListener(v -> {
+            final Sheet s = new Sheet(a, "Resolusi layar lebar", "Berlaku saat game dimulai berikutnya (ukuran gambar dikunci saat "
+                    + "game mulai, tidak bisa diubah dari ≡ MENU).");
+            for (int i = 0; i < AppFiles.WIDE_TIER_NAMES.length; i++) {
+                final int pick = i;
+                s.option(AppFiles.WIDE_TIER_NAMES[i] + " (" + wideSizeText(sizes[i], base) + ")", AppFiles.WIDE_TIER_ABOUT[i],
+                        i == selected, () -> {
+                            AppFiles.prefs(a).edit().putInt(AppFiles.WIDE_TIER_KEY, pick).apply();
+                            a.refresh();
+                            refresh();
+                            if (pick != selected) a.settingChangedNeedsRestart("Resolusi layar lebar");
+                        });
+            }
+            s.action("Tutup", null, false, false, null).show();
+        });
+        return row;
+    }
+
+    /** "1060x480", or where that tier gives no wider frame on this screen the preset's "960x540 16:9 dengan bar hitam". */
+    private static String wideSizeText(int[] wide, int[] base) {
+        return wide != null ? wide[0] + "x" + wide[1] : base[0] + "x" + base[1] + " 16:9 dengan bar hitam";
     }
 
     /**

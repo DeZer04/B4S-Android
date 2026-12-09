@@ -516,14 +516,16 @@ final class AppFiles {
 
     /**
      * B4S, 2026-12-08: "; wide 1060x480 (Layar lebar)" when the wide layer is in force, else "". B4S, 2026-12-10: with the
-     * tier it starts from: "(Layar lebar; B4S_WIDE_TIER=lower from env.txt: one tier below the preset's 960x540)".
+     * tier it starts from and who chose it: "(Layar lebar; tier lower, Resolusi layar lebar Lebih ringan: one tier below the
+     * preset's 960x540)", "(Layar lebar; tier lower from env.txt B4S_WIDE_TIER: ...)".
      */
     static String wideDescription(Context c) {
         final int[] wide = wideSize(c);
         if (wide == null) return "";
         final int[] base = baseRenderSize(c);
         return "; wide " + wide[0] + "x" + wide[1] + " (Layar lebar" + (wideFromEnv() >= 0 ? ", env.txt B4S_WIDE" : "")
-                + "; B4S_WIDE_TIER=" + (wideTierLower() ? "lower" : "same") + (wideTierFromEnv() >= 0 ? " from env.txt" : "")
+                + "; tier " + (wideTierLower(c) ? "lower" : "same") + (wideTierFromEnv() >= 0 ? " from env.txt B4S_WIDE_TIER"
+                        : ", Resolusi layar lebar " + WIDE_TIER_NAMES[wideTierChoice(c)])
                 + (wide[1] < base[1] ? ": one tier below the preset's " + base[0] + "x" + base[1] : ": the preset's height") + ")";
     }
 
@@ -690,6 +692,12 @@ final class AppFiles {
         return -1;
     }
 
+    /** "Layar lebar" switched on: env.txt's B4S_WIDE when it says, else the saved choice (wideSize: whether it applies here). */
+    static boolean wideOn(Context c) {
+        final int forced = wideFromEnv();
+        return forced >= 0 ? forced == 1 : wideChoice(c);
+    }
+
     /**
      * B4S, 2026-12-10 (docs/research/wide-tier-2026-12-10.md, plan 1.2 Q4): the presets' 16:9 render sizes, lowest first
      * (baseRenderSize's). Layar lebar starts from one of them: the preset's own, or with wideTierLower the one below it.
@@ -697,10 +705,25 @@ final class AppFiles {
     static final int[][] RENDER_TIERS = {{500, 280}, {640, 360}, {860, 480}, {960, 540}, {1280, 720}};
     /**
      * Layar lebar one tier lower ("lebar setara"): the wide frame at about the pixels of the preset's 16:9 one (2712x1220,
-     * Kualitas/Seimbang: 1060x480, -2 % against 960x540, instead of 1200x540, +25 %). Off until a phone A/B shows it holds
-     * the fps cap better (X7 Pro, Seimbang + Layar lebar); env.txt's B4S_WIDE_TIER=lower tries it.
+     * Kualitas/Seimbang: 1060x480, -2 % against 960x540, instead of 1200x540, +25 %). Off: the owner keeps the preset's
+     * height as the default (2026-12-10); the phone A/B (X7 Pro, Seimbang + Layar lebar) uses env.txt's B4S_WIDE_TIER.
+     * B4S, 2026-12-10 (owner): Pengaturan › Grafis › "Resolusi layar lebar" under Layar lebar, both editions, saved as an
+     * index under WIDE_TIER_KEY: Sesuai preset (the default, this constant) or Lebih ringan. env.txt's B4S_WIDE_TIER wins.
      */
     static final boolean WIDE_TIER_LOWER_DEFAULT = false;
+    static final String WIDE_TIER_KEY = "wide_tier";
+    static final String[] WIDE_TIER_NAMES = {"Sesuai preset", "Lebih ringan"};
+    static final String[] WIDE_TIER_ABOUT = {
+            "Tinggi gambar sama dengan preset, lebarnya selebar layar. Paling tajam; GPU sekitar 20-25 % lebih berat daripada "
+                    + "tanpa Layar lebar.",
+            "Tinggi gambar satu tingkat di bawah preset (720 → 540, 540 → 480, 480 → 360, 360 → 280 baris), lebarnya selebar "
+                    + "layar. Sedikit lebih lembut, tapi GPU lebih ringan: di Kualitas dan Seimbang jumlah pikselnya hampir sama "
+                    + "dengan tanpa Layar lebar."};
+
+    /** The saved "Resolusi layar lebar" choice: 0 Sesuai preset, 1 Lebih ringan. */
+    static int wideTierChoice(Context c) {
+        return clamp(prefs(c).getInt(WIDE_TIER_KEY, WIDE_TIER_LOWER_DEFAULT ? 1 : 0), WIDE_TIER_NAMES.length);
+    }
 
     /** env.txt's B4S_WIDE_TIER (same/sama, lower/bawah) as 0 or 1; -1 when unset or unknown. */
     static int wideTierFromEnv() {
@@ -713,15 +736,15 @@ final class AppFiles {
         return -1;
     }
 
-    /** Layar lebar from the tier below the preset's: env.txt's B4S_WIDE_TIER when it says, else WIDE_TIER_LOWER_DEFAULT. */
-    static boolean wideTierLower() {
+    /** Layar lebar from the tier below the preset's: env.txt's B4S_WIDE_TIER when it says, else the saved choice. */
+    static boolean wideTierLower(Context c) {
         final int forced = wideTierFromEnv();
-        return forced >= 0 ? forced == 1 : WIDE_TIER_LOWER_DEFAULT;
+        return forced >= 0 ? forced == 1 : wideTierChoice(c) == 1;
     }
 
-    /** The 16:9 size Layar lebar starts from: `base`, or with wideTierLower the tier below it (Ultra Ringan's has none). */
-    static int[] wideTier(int[] base) {
-        if (!wideTierLower()) return base;
+    /** The 16:9 size Layar lebar starts from: `base`, or with `lower` the tier below it (Ultra Ringan's has none). */
+    static int[] wideTier(int[] base, boolean lower) {
+        if (!lower) return base;
         int[] below = base;
         for (int[] tier : RENDER_TIERS) if (tier[1] < base[1]) below = tier;
         return below;
@@ -737,16 +760,21 @@ final class AppFiles {
      * B4S, 2026-12-10 (plan 1.2 Q4): with B4S_WIDE_TIER=lower the height is the tier below the preset's (wideTier): Seimbang
      * 1060x480 on the X6, not 1200x540. Every other wide write follows W x H at run time (widePatch), so the HUD and the
      * centred menus map as at any other wide size; a screen too narrow to widen that tier gets the preset's 16:9 frame.
+     * B4S, 2026-12-10 (owner): the tier is "Resolusi layar lebar" (wideTierLower) unless env.txt says.
      */
     static int[] wideSize(Context c) {
-        final int forced = wideFromEnv();
-        if (!(forced >= 0 ? forced == 1 : wideChoice(c))) return null;
+        return wideSize(c, wideTierLower(c));
+    }
+
+    /** wideSize at the preset's tier or, `lower`, the one below it, whatever is chosen (the choice's sheet shows both). */
+    static int[] wideSize(Context c, boolean lower) {
+        if (!wideOn(c)) return null;
         final int[] base = baseRenderSize(c);
         if (preset(c) == PRESET_CUSTOM || base[1] >= 1080) return null;
         final int[] screen = screenSides(c);
         final int w = screen[0], h = screen[1];
         if (!widerThan16x9(w, h)) return null;
-        final int[] tier = wideTier(base);
+        final int[] tier = wideTier(base, lower);
         final int wide = Math.round(tier[1] * (float) w / h / 20f) * 20;
         return wide > tier[0] ? new int[] {wide, tier[1]} : null;
     }

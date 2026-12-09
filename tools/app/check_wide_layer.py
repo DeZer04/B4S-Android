@@ -16,7 +16,8 @@ AppFiles.patchLayers / layerPatches). This script:
   4. with --lift-inputs DIR: writes each preset with the layer minus its render size writes, the --patches files a
      module lift needs to hold the per-frame variants (size-free: the sRender setup functions keep the preset's bytes).
   B4S, 2026-12-10 (plan 1.2 Q4, docs/research/wide-tier-2026-12-10.md): --tier lower pairs each size in 3. with the presets
-  one tier above its height, as AppFiles.wideTier does with env.txt B4S_WIDE_TIER=lower (Seimbang + 1060x480).
+  one tier above its height, as AppFiles.wideTier does for "Resolusi layar lebar" Lebih ringan or env.txt
+  B4S_WIDE_TIER=lower (Seimbang + 1060x480).
 
     python -I tools/app/check_wide_layer.py <game dir> [--sizes 1060x480,1560x720,800x360,1120x540]
         [--java-home E:/Installers/andr/jbr] [--layered DIR --boot build/out/boot-linked.bin --module librecomp.so]
