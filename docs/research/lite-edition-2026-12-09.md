@@ -812,6 +812,10 @@ profil; film dibuang (atau `--movies empty` = file 0 byte). Profil `cutscenes`: 
 menu berulang (68 gambar dalam 2,6 s) sampai ditutup; film normal tetap dengan stream-nya sendiri. `off`: model macet
 di state 1 (hilang) dan 5 (0 byte, 1 frame). Model = bacaan kita atas kode game, bukan game-nya.
 
+**Build:** libmain dari pohon 1.1 di rn4qsla (`~/ag/flood/src`, `runtime/` sama md5 dengan 6e133f4, 1.722 file) + 3 file
+ini, di `~/ag/reduce`: `build/reduce/libmain.so` (stripped, 21.125.120 byte, sha256 `0cd88b8b…ea7f94`), 280 warning
+seperti build flood/depth, tidak ada yang baru. Belum dipasang di APK.
+
 **Tidak diuji di PC:** rilis PC (krixsan, pemutar FFmpeg) bukan runtime kita, jadi tidak bisa menguji perubahan ini;
 build Windows dari pohon kita tidak disiapkan, dan menavigasi menu butuh input di desktop owner.
 
