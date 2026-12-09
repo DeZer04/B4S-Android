@@ -77,13 +77,14 @@ press_until() {
 cur=$($A shell dumpsys window | grep mCurrentFocus | tr -d '\r')
 # FORCE=1: the owner said to go ahead although another app is in front.
 [ "${FORCE:-0}" = 1 ] || case "$cur" in
-  *globallauncher*|*$PKG*) ;;
+  *globallauncher*|*io.github.dezer04.b4s*) ;; # either edition: the other one is stopped below
   *) echo "STOP ($LABEL): another app is in front: $cur"; exit 2 ;;
 esac
 # The KEY=VALUE arguments become env.txt (with the pad file and the stats lines).
 { printf 'BB_PAD_FILE=%s/pad.txt\nB4S_GPU_STATS=1\nBB_FRAME_STATS=1\n' $D; for kv in "$@"; do echo "$kv"; done; } \
   | $A shell "cat > $D/env.txt"
-$A shell am force-stop $PKG
+$A shell am force-stop io.github.dezer04.b4s   # both editions: a game of the other one keeps the focus
+$A shell am force-stop io.github.dezer04.b4s.lite
 $A shell ": > $D/pad.txt"
 COOL=${COOL:-40}
 if [ "$COOL" != 0 ]; then
@@ -170,7 +171,8 @@ focused && $A exec-out screencap -p > "$OUT/prep.png" # its look (grass, shadows
 TAP=${TAP:-0.7}
 gpu_lines() { $A shell "grep -c 'GPU stats' $LOG" | tr -d '\r'; }
 # Presses circle for TAP s until a GPU stats line written after the press has fewer than $1 draws: $2 presses at
-# most, $3 s each. TRY: the press that worked.
+# most, $3 s each. TRY: the press that worked. $4 (optional): also done when a line has at least that many draws
+# (2026-12-09: with warm caches the loading after 出陣 can end between two stats lines, so the battle comes first).
 tap_until_below() {
   local n until
   TRY=0
@@ -180,7 +182,8 @@ tap_until_below() {
     pad circle "$TAP"
     until=$((SECONDS + $3))
     while [ $SECONDS -lt $until ]; do
-      $A shell "grep 'GPU stats' $LOG | tail -n +$((n + 1))" | awk -v lim="$1" '$5 < lim {f = 1} END {exit !f}' && return 0
+      $A shell "grep 'GPU stats' $LOG | tail -n +$((n + 1))" |
+        awk -v lim="$1" -v above="${4:-0}" '$5 < lim || (above > 0 && $5 >= above) {f = 1} END {exit !f}' && return 0
       alive || fail "the game ended"
       sleep 1
     done
@@ -191,7 +194,7 @@ prep=$(gpu_line | awk '{print int($5)}'); prep=${prep:-1000}
 tap_until_below $((prep * 4 / 5)) 4 10 || fail "進軍: no 出陣 screen after 4 presses of $TAP s (preparation screen: $prep draws)"
 echo "進軍 -> 出陣 screen: taken on press $TRY of $TAP s"
 sleep 5                                 # the screen's opening animation
-tap_until_below 40 4 10 || fail "出陣: no loading screen after 4 presses of $TAP s"
+tap_until_below 40 4 10 500 || fail "出陣: no loading screen or battle after 4 presses of $TAP s"
 echo "出陣 -> loading: taken on press $TRY of $TAP s"
 wait_draws 500 90                       # the battle
 echo "in battle; settling 15 s, measuring $MEASURE s"
