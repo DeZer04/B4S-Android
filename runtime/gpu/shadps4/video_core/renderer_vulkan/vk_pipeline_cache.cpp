@@ -1093,7 +1093,7 @@ void PipelineCache::EnsureCompiler() {
                                     : std::clamp(std::thread::hardware_concurrency() / 4, 1u, 4u);
     compiler = std::make_unique<PipelineCompiler>(std::max(threads, 1u));
     std::printf("GPU: new pipelines of passes drawn every frame compile on %u threads "
-                "(BB_ASYNC_PIPELINES=1; unset: on the GPU thread, the game waits)\n",
+                "(BB_ASYNC_PIPELINES, on by default; =0: on the GPU thread, the game waits)\n",
                 std::max(threads, 1u));
 }
 
@@ -1249,10 +1249,11 @@ bool PipelineCache::AsyncSkippable(const PipelineSelection& selection, bool indi
     // loading screens (a frame of fewer than 300 draws before this one). The pipeline must not
     // depend on the draw's vertex buffers (VK_EXT_vertex_input_dynamic_state). A size rule (the
     // scene's, the output's) missed most passes: many set a 16384 scissor.
-    // Engine: opt-in (BB_ASYNC_PIPELINES=1). On the Steam Deck, runs with pipelines compiling
-    // in the background hit the clobbered-dword bug (STATUS.md: a dword of a submitted command
-    // buffer or a shader address register overwritten with 1) within 3-4 minutes in 2 of 3 cold
-    // starts; runs without it did not (docs/engine/11-upstream-backports.md).
+    // Engine: on by default (bbport_settings.cpp Load; BB_ASYNC_PIPELINES=0 or async_pipelines=0 in
+    // basara.ini turns it off). On the Steam Deck, runs with pipelines compiling in the background
+    // hit the clobbered-dword bug (STATUS.md: a dword of a submitted command buffer or a shader
+    // address register overwritten with 1) within 3-4 minutes in 2 of 3 cold starts; runs without
+    // it did not (docs/engine/11-upstream-backports.md). Not seen on Android, where it was always on.
     // Engine: BB_ASYNC_PIPELINES when set, else the in-game menu's switch (applies at once).
     static const char* const env = std::getenv("BB_ASYNC_PIPELINES");
     const bool enabled = env && *env ? env[0] != '0' : BbSettings::Get().async_pipelines.load();
