@@ -48,6 +48,7 @@ versionCode (below), so a name never decides an update; the names are for player
 | B4S Lite | the same name plus `-lite` (gradle `versionNameSuffix`) | `1.1.0-lite` |
 | GitHub tag | `v<name>` | `v1.1.0` |
 | Release assets | `b4s-<name>-android-arm64.apk`, `b4slite-<name>-android-arm64.apk`, each with `.sha256` | `b4s-1.1.0-android-arm64.apk` |
+| ARMv8.0 build (2026-12-10) | the same name and versionCode; asset `b4s-<name>-android-armv8.0.apk` with `.sha256` | `b4s-1.2.0-android-armv8.0.apk` |
 | Title | `B4S <name> (build <code>)` | `B4S 1.1.0 (build 112)` |
 
 The changelog headings in `app/src/main/assets/teks/yang-baru.txt` use the same names (`# 1.1.0`). Builds before 1.1.0
@@ -64,6 +65,11 @@ used two-number names (`1.0`, `1.0.3`, `1.1`).
    `b4s-0.1.3-dev45-android-arm64.apk` works. If a release has several `b4s-*.apk`, the app takes the one ending in
    `-android-arm64.apk`. With none of those, or with two, it skips the release. The version shown in the app comes from
    this file name.
+   - **The ARMv8.0 build** (2026-12-10, docs/research/armv80-2026-12-10.md; `build_apk.ps1 -Mode apk -Cpu v80`) goes in
+     the same release as `b4s-<name>-android-armv8.0.apk`, built from the same sources with the same versionCode and key.
+     It takes only that asset, and the normal build never does, so each install stays on its own build. A release
+     without it has no update for ARMv8.0 installs. Builds older than this rule take any single `b4s-*.apk`: never
+     publish a release whose only `b4s-*.apk` is the ARMv8.0 one.
 3. **Add the SHA-256.** Upload `<apk name>.sha256`, made with `sha256sum b4s-0.1.3-dev45.apk >
    b4s-0.1.3-dev45.apk.sha256`, and/or write a line `SHA-256: <hex>` in the release text.
    - GitHub's own asset digest is used too.

@@ -63,7 +63,9 @@ import java.util.regex.Pattern;
  * <li><b>The APK:</b> the release's one asset named {@code b4s-*.apk} (with several, the one ending
  *     {@code -android-arm64.apk}). Its version for the screen comes from its name ({@code b4s-<versionName>[-android-arm64].apk}).
  *     B4S, 2026-12-09: B4S Lite takes {@code b4slite-*.apk} instead (BuildConfig.APK_PREFIX), so one release carries both
- *     editions and each app sees only its own.</li>
+ *     editions and each app sees only its own. B4S, 2026-12-10: the ARMv8.0 build (BuildConfig.CPU_V80) takes only the
+ *     asset ending {@code -android-armv8.0.apk}, which the normal build never takes; a release without one has no update
+ *     for it.</li>
  * <li><b>SHA-256:</b> from a {@code <apk>.sha256} asset (or SHA256SUMS), a "SHA-256: &lt;hex&gt;" line in the text, and
  *     GitHub's own digest of the asset; the download must match every one given. Without any, UpdateFlow asks first.</li>
  * <li><b>Where from:</b> the list only from api.github.com, the APK and its checksum only from a release download path on
@@ -90,13 +92,15 @@ final class Updater {
     /** The quiet check runs at most this often (when the launcher opens). */
     static final long AUTO_INTERVAL_MS = 12L * 60 * 60 * 1000;
 
-    private static final String APK_SUFFIX = "-android-arm64.apk";
+    /** The ARMv8.0 build's asset (docs/research/armv80-2026-12-10.md); this build's own marked one. */
+    private static final String V80_SUFFIX = "-android-armv8.0.apk";
+    private static final String APK_SUFFIX = BuildConfig.CPU_V80 ? V80_SUFFIX : "-android-arm64.apk";
     private static final Set<String> DOWNLOAD_HOSTS = new HashSet<>(Arrays.asList("github.com",
             "objects.githubusercontent.com", "release-assets.githubusercontent.com"));
     private static final Pattern RELEASE_DOWNLOAD = Pattern.compile("^/[^/]+/[^/]+/releases/download/");
     /** This edition's release asset: b4s-*.apk, B4S Lite's b4slite-*.apk (BuildConfig.APK_PREFIX: letters, digits, '-'). */
     private static final String APK_PREFIX = BuildConfig.APK_PREFIX;
-    private static final Pattern APK_NAME = Pattern.compile("(?i)" + APK_PREFIX + "(.+?)(?:-android-arm64)?\\.apk");
+    private static final Pattern APK_NAME = Pattern.compile("(?i)" + APK_PREFIX + "(.+?)(?:-android-arm64|-android-armv8\\.0)?\\.apk");
     private static final Pattern CODE_MARK = Pattern.compile("(?i)b4s-version-code\\s*[:=]\\s*(\\d{1,9})");
     private static final Pattern CODE_TITLE = Pattern.compile("(?i)\\(\\s*(?:code|build|versionCode)\\s*[:=]?\\s*(\\d{1,9})\\s*\\)");
     private static final Pattern CODE_BODY = Pattern.compile("(?i)\\(\\s*(?:code|versionCode)\\s*[:=]?\\s*(\\d{1,9})\\s*\\)");
@@ -284,7 +288,7 @@ final class Updater {
             if (!state.isEmpty() && !"uploaded".equals(state)) continue; // still uploading
             final String name = text(asset, "name").toLowerCase(Locale.ROOT);
             byName.put(name, asset);
-            if (name.startsWith(APK_PREFIX) && name.endsWith(".apk")) apks.add(asset);
+            if (name.startsWith(APK_PREFIX) && name.endsWith(".apk") && name.endsWith(V80_SUFFIX) == BuildConfig.CPU_V80) apks.add(asset);
         }
         JSONObject apk = apks.size() == 1 ? apks.get(0) : null;
         if (apks.size() > 1) {

@@ -1338,10 +1338,21 @@ public final class LauncherActivity extends Activity {
                     return;
                 }
                 // B4S, 2026-12-07: an ARMv8.0 CPU (Snapdragon 680 class) cannot run the native code at all (SIGILL).
-                if (!DeviceInfo.cpuSupported()) {
-                    new Sheet(this, "CPU HP ini belum didukung", "Prosesor HP ini (ARMv8.0, misalnya Snapdragon 460/662/665/680/685 "
-                            + "atau Helio G35/G37) tidak punya instruksi yang dipakai game ini, jadi game langsung tertutup saat dibuka.")
-                            .action("Tutup", null, true, false, null).show();
+                // B4S, 2026-12-10: the ARMv8.0 build (BuildConfig.CPU_V80, docs/research/armv80-2026-12-10.md) runs there;
+                // the normal one points to it.
+                if (!BuildConfig.CPU_V80 && !DeviceInfo.cpuSupported()) {
+                    new Sheet(this, "CPU HP ini butuh APK ARMv8.0", "Prosesor HP ini (ARMv8.0, misalnya Snapdragon 460/662/665/680/685 "
+                            + "atau Helio G35/G37) tidak punya instruksi yang dipakai APK ini, jadi game langsung tertutup saat dibuka.")
+                            .paragraph("Pasang APK edisi ARMv8.0 dari halaman rilis: file yang namanya berakhiran -android-armv8.0.apk. "
+                                    + "APK itu terpasang di atas yang ini; save dan setelan tetap ada.")
+                            .action("Buka Halaman Rilis", null, true, false, () -> {
+                                try {
+                                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(Updater.RELEASES_PAGE)));
+                                } catch (RuntimeException e) {
+                                    Toast.makeText(this, Updater.RELEASES_PAGE, Toast.LENGTH_LONG).show();
+                                }
+                            })
+                            .action("Tutup", null, false, false, null).show();
                     return;
                 }
                 // B4S, 2026-12-07: soulexit PanVK 1.0.004 drew skinned models as long spikes on two Mali-G52 testers'

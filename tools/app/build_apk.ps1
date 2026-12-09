@@ -17,6 +17,11 @@
 # -Edition normal|lite|both (default normal): B4S, 2026-12-09, the app's flavors (app/build.gradle). lite is B4S Lite
 # (io.github.dezer04.b4s.lite, /sdcard/B4S-Lite), built from the same sources and native libraries and signed with the
 # same key: build\apk\b4slite-<version>-android-arm64.apk (docs/research/lite-edition-2026-12-09.md, part B).
+# -Cpu arm64|v80 (default arm64): B4S, 2026-12-10, v80 is the ARMv8.0 build for phones whose cores lack LSE (Snapdragon
+# 460/662/665/680/685; docs/research/armv80-2026-12-10.md), with -Mode apk only: its libmain.so and librecomp.so come from
+# -Armv80 (default build\armv80; build_native_linux.sh CPU=v80 and build_module.sh MARCH=armv8-a on Linux) and go over a
+# copy of the staged libraries in build\app-native-armv80 (hooks too when -Armv80 has them). Same package and key as the
+# normal build: build\apk\b4s-<version>-android-armv8.0.apk (b4slite- with -Edition lite).
 #
 # Tools: the defaults are the owner's paths; elsewhere pass -Ndk, -Cmake, -Ninja, -JavaHome, -Gradle, or put
 # cmake, ninja and gradle on PATH (JAVA_HOME from the environment). The sources outside the repository
@@ -30,6 +35,8 @@ param(
     [int]$Code = 1,
     [string]$Signing = '',
     [ValidateSet('normal', 'lite', 'both')][string]$Edition = 'normal',
+    [ValidateSet('arm64', 'v80')][string]$Cpu = 'arm64',
+    [string]$Armv80 = '',
     [string]$Ndk = 'E:\Installers\andr_1\ndk\28.2.13676358',
     [string]$Driver = '',
     [string]$Recomp = '',
@@ -137,6 +144,24 @@ function Stage {
     Get-Item (Join-Path $libDir 'libmain.so') | ForEach-Object { '{0:N1} MB {1}' -f ($_.Length / 1MB), $_.FullName }
 }
 
+# -Cpu v80: build\app-native-armv80 = the staged libraries (build\app-native) with -Armv80's .so files over them.
+function StageArmv80 {
+    $from = Join-Path $native 'jniLibs\arm64-v8a'
+    $v80 = if ($Armv80) { $Armv80 } else { Join-Path $root 'build\armv80' }
+    foreach ($so in 'libmain.so', 'librecomp.so') {
+        if (-not (Test-Path (Join-Path $v80 $so))) { throw "-Cpu v80: no $so in $v80 (-Armv80)" }
+    }
+    if (-not (Test-Path (Join-Path $from 'libmain.so'))) { throw "-Cpu v80: nothing staged in $from (-Mode stage first)" }
+    $libDir = Join-Path $root 'build\app-native-armv80\jniLibs\arm64-v8a'
+    if (Test-Path (Split-Path $libDir)) { Remove-Item (Split-Path $libDir) -Recurse -Force }
+    New-Item -ItemType Directory -Force $libDir | Out-Null
+    Copy-Item (Join-Path $from '*.so') $libDir
+    Get-ChildItem $v80 -Filter *.so | ForEach-Object {
+        Copy-Item $_.FullName (Join-Path $libDir $_.Name) -Force
+        "ARMv8.0 $($_.Name) sha256 $((Get-FileHash $_.FullName -Algorithm SHA256).Hash)"
+    }
+}
+
 function Apk {
     if ($JavaHome) { $env:JAVA_HOME = $JavaHome }
     elseif (Test-Path 'E:\Installers\andr\jbr') { $env:JAVA_HOME = 'E:\Installers\andr\jbr' }
@@ -149,6 +174,8 @@ function Apk {
     $gargs = @($picked | ForEach-Object { $editions[$_][0] }) + @("-Pb4sVersionCode=$Code", "-Pb4sVersionName=$Version")
     if (-not $Online) { $gargs = @('--offline') + $gargs }
     if ($Signing) { $gargs += "-Pb4sSigning=$(P $Signing)" }
+    if ($Cpu -eq 'v80') { StageArmv80; $gargs += '-Pb4sCpu=armv8.0' }
+    $abi = if ($Cpu -eq 'v80') { 'armv8.0' } else { 'arm64' }
     Push-Location (Join-Path $root 'app')
     $ErrorActionPreference = 'Continue'
     & $gradle @gargs 2>&1 | ForEach-Object { "$_" } | Out-File (Join-Path $logs 'gradle.log') -Encoding utf8
@@ -164,12 +191,13 @@ function Apk {
         $apk = Get-ChildItem (Join-Path $root "app\build\outputs\apk\$flavor\release") -Filter *.apk -ErrorAction SilentlyContinue |
             Sort-Object LastWriteTime -Descending | Select-Object -First 1
         if (-not $apk -or $apk.LastWriteTime -lt $t) { "gradle produced no new $e APK"; exit 1 }
-        $out = Join-Path $outDir "$($editions[$e][2])-$Version-android-arm64.apk"
+        $out = Join-Path $outDir "$($editions[$e][2])-$Version-android-$abi.apk"
         Copy-Item $apk.FullName $out -Force
         "built $out ($('{0:N1}' -f ((Get-Item $out).Length / 1MB)) MB) sha256 $((Get-FileHash $out -Algorithm SHA256).Hash)"
     }
 }
 
+if ($Cpu -eq 'v80' -and $Mode -ne 'apk') { throw '-Cpu v80 packs the ARMv8.0 libraries built on Linux: use it with -Mode apk' }
 switch ($Mode) {
     'configure' { Configure }
     'build' { Build }

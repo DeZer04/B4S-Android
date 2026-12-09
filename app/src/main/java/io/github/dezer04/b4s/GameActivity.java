@@ -425,6 +425,7 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         s.append(android.os.Build.MANUFACTURER).append(' ').append(android.os.Build.MODEL)
                 .append(", Android API ").append(android.os.Build.VERSION.SDK_INT)
                 .append("; app ").append(BuildConfig.VERSION_NAME).append(" (").append(BuildConfig.VERSION_CODE).append(')')
+                .append(BuildConfig.CPU_V80 ? ", ARMv8.0 build" : "") // B4S, 2026-12-10 (docs/research/armv80-2026-12-10.md)
                 .append("; GPU driver: ").append(AppFiles.driverDescription(this))
                 .append("; frame rate: ").append(AppFiles.frameRateDescription(this))
                 .append("; graphics preset: ").append(AppFiles.presetDescription(this))

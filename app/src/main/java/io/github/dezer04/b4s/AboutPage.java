@@ -35,7 +35,8 @@ final class AboutPage {
         app.setTypeface(Typeface.DEFAULT_BOLD);
         card.addView(app);
         card.addView(Ui.text(a, "Sengoku Basara 4 Sumeragi untuk Android  ·  v" + BuildConfig.VERSION_NAME + " (build "
-                + BuildConfig.VERSION_CODE + ", " + BuildConfig.BUILD_TYPE + ")", 12.5f, Ui.SECONDARY));
+                + BuildConfig.VERSION_CODE + ", " + BuildConfig.BUILD_TYPE + (BuildConfig.CPU_V80 ? ", ARMv8.0" : "") + ")", 12.5f,
+                Ui.SECONDARY));
         // B4S, 2026-12-08 (Updater, docs/release/UPDATER.md): Cek Update, and what the last check found under it.
         card.addView(button(R.drawable.ic_download, "Cek Update", () -> a.updates().checkNow()));
         updateLine = Ui.text(a, "", 12, Ui.MUTED);

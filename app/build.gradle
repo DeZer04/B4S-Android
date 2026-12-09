@@ -7,6 +7,11 @@ plugins {
 // the PC port's HLE runtime and its shadPS4-based Vulkan renderer (libmain.so, which SDL's activity runs).
 // No game data is in the APK: the player's own .pkg files are read in place or unpacked (LauncherActivity).
 
+// B4S, 2026-12-10 (docs/research/armv80-2026-12-10.md): -Pb4sCpu=armv8.0 (tools/app/build_apk.ps1 -Cpu v80) packs the
+// ARMv8.0 native libraries (build/app-native-armv80) for phones whose cores lack LSE (Snapdragon 680 class). Same package
+// and key as the normal build, so either installs over the other; its release asset ends -android-armv8.0.apk.
+def cpuV80 = project.findProperty('b4sCpu') == 'armv8.0'
+
 android {
     namespace 'io.github.dezer04.b4s'
     compileSdk 35
@@ -35,6 +40,8 @@ android {
         buildConfigField 'String', 'APK_PREFIX', '"b4s-"'
         // "HUD minimal" (patches-litehud.bin) until the player chooses: the HUD switch's getter reads this.
         buildConfigField 'boolean', 'HUD_MINIMAL_DEFAULT', 'false'
+        // The ARMv8.0 build (-Pb4sCpu=armv8.0): no CPU check before the game, its own release asset (Updater.APK_SUFFIX).
+        buildConfigField 'boolean', 'CPU_V80', cpuV80 ? 'true' : 'false'
     }
 
     // B4S, 2026-12-09: two editions from one source, installable side by side. "normal" is the app as before
@@ -93,8 +100,9 @@ android {
     sourceSets {
         main {
             // Staged by tools/app/build_apk.ps1 -Mode stage from the native build (build/app-android):
-            // libmain.so and libadrenotools' hooks, and the bundled Turnip driver.
-            jniLibs.srcDirs = ['../build/app-native/jniLibs']
+            // libmain.so and libadrenotools' hooks, and the bundled Turnip driver. The ARMv8.0 build's libraries are
+            // staged apart by build_apk.ps1 -Cpu v80 (the normal ones with its libmain.so and librecomp.so over them).
+            jniLibs.srcDirs = [cpuV80 ? '../build/app-native-armv80/jniLibs' : '../build/app-native/jniLibs']
             // generated/b4s-notice: NOTICE.md for the launcher's About tab (copyNotice below).
             assets.srcDirs = ['../build/app-native/assets', 'src/main/assets', layout.buildDirectory.dir('generated/b4s-notice').get().asFile]
         }

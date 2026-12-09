@@ -118,7 +118,8 @@ final class DeviceInfo {
     /**
      * B4S, 2026-12-07: whether every core has the ARMv8.1 atomics (LSE) the native libraries are built with
      * (-march=armv8.2-a). A Snapdragon 680 (Cortex-A73/A53, ARMv8.0) died with SIGILL in libmain as the game started.
-     * True when /proc/cpuinfo cannot be read or names no features (unknown: let it try).
+     * True when /proc/cpuinfo cannot be read or names no features (unknown: let it try). The ARMv8.0 build
+     * (BuildConfig.CPU_V80) runs on both and does not ask.
      */
     static boolean cpuSupported() {
         try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader("/proc/cpuinfo"))) {
@@ -131,6 +132,21 @@ final class DeviceInfo {
             return true;
         } catch (java.io.IOException | RuntimeException e) {
             return true;
+        }
+    }
+
+    /**
+     * B4S, 2026-12-10: the first core's feature list from /proc/cpuinfo ("fp asimd ... atomics ..."), "?" when unreadable,
+     * for device.txt: the ARMv8.0 build needs crc32 (FEXCore is built with it) and uses atomics/aes/pmull where present.
+     */
+    static String cpuFeatures() {
+        try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader("/proc/cpuinfo"))) {
+            for (String line; (line = r.readLine()) != null; ) {
+                if (line.startsWith("Features")) return line.substring(line.indexOf(':') + 1).trim();
+            }
+            return "?";
+        } catch (java.io.IOException | RuntimeException e) {
+            return "?";
         }
     }
 
@@ -235,7 +251,8 @@ final class DeviceInfo {
     static String report(Context c) {
         final StringBuilder s = new StringBuilder();
         String version = BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")";
-        s.append("app: B4S-Android ").append(version).append(", ").append(BuildConfig.BUILD_TYPE).append('\n');
+        s.append("app: B4S-Android ").append(version).append(", ").append(BuildConfig.BUILD_TYPE)
+                .append(BuildConfig.CPU_V80 ? ", ARMv8.0 build" : "").append('\n');
         s.append("device: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append(" (").append(Build.DEVICE)
                 .append(")\n");
         s.append("soc: ").append(Build.VERSION.SDK_INT >= 31 ? Build.SOC_MANUFACTURER + " " + Build.SOC_MODEL : Build.HARDWARE)
@@ -243,6 +260,7 @@ final class DeviceInfo {
         s.append("android: ").append(Build.VERSION.RELEASE).append(" (API ").append(Build.VERSION.SDK_INT).append("), ")
                 .append(Build.DISPLAY).append('\n');
         s.append("abi: ").append(String.join(",", Build.SUPPORTED_ABIS)).append('\n');
+        s.append("cpu features: ").append(cpuFeatures()).append('\n');
         s.append("ram: ").append(ramMb(c)).append(" MB\n");
         final String gpu = AppFiles.prefs(c).getString("gpu_name", "?");
         final int[] vk = systemVulkan(c);
