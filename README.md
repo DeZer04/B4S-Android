@@ -6,8 +6,10 @@ Sengoku Basara 4 Sumeragi (PS4, Japan, CUSA01159, update 01.02) on Android arm64
 
 **☕ Suka project ini? Dukung pengembangannya di [Saweria](https://saweria.co/deozz).**
 
-**Download:** the latest APK is on the [Releases](../../releases/latest) page (`b4s-<version>.apk`, with its
-SHA-256). Android 11 or later, arm64. Since 1.0 the releases are signed with a new key: uninstall a 0.1.x test build
+**Download:** the latest APKs are on the [Releases](../../releases/latest) page, each with its SHA-256:
+`b4s-<version>-android-arm64.apk`, and `b4slite-<version>-android-arm64.apk` for **B4S Lite** (a lighter, separate app
+with its own data folder `/sdcard/B4S-Lite`, the minimal HUD on and lighter suggested settings; it installs next to
+the normal one). Android 11 or later, arm64. Since 1.0 the releases are signed with a new key: uninstall a 0.1.x test build
 first (your saves in `/sdcard/B4S` stay). The app checks for updates itself.
 
 - **Game code:** the game's x86-64 code is recompiled ahead of time to arm64 (`librecomp.so`, `tools/recomp`).
@@ -23,7 +25,7 @@ first (your saves in `/sdcard/B4S` stay). The app checks for updates itself.
 `.pkg` files or as an unpacked `CUSA01159` folder (for example a `.zip` you extracted). Never commit or upload game
 files.
 
-## Status (2026-12-09, release 1.0.x)
+## Status (2026-12-09, release 1.1.0)
 
 Battle frame rate from testers' logs and our own runs: only builds from 0.1.3-dev45 on, only sessions that reached a
 battle and did not crash. Battle = median fps over 45+ seconds of 600+ draws a frame; Low = the slowest 10 %.
@@ -42,10 +44,10 @@ battle and did not crash. Battle = median fps over 45+ seconds of 600+ draws a f
 | Infinix X6882 (Mali-G57, Helio G99) | PanVK faux123 | Super Ringan | 12-14 | 10 |
 | Galaxy S10+ (Mali-G76, Exynos 9820) | PanVK faux123 | Ultra Ringan | 4.5 | 4 |
 
-Known problems (1.0.x):
+Known problems (1.1.0):
 
-- Xclipse: with some drivers, BC-compressed textures are refused, so scenes or cutscenes can go dark for a while
-  (a fix is in progress).
+- Audio delay reported on a few phones (Snapdragon 8 Gen 5, Galaxy S26); being looked into.
+- Xclipse with Samsung's own driver: BC textures are converted since 1.1.0, not yet confirmed on a phone.
 - Adreno 642L and Adreno 8xx on Turnip Gen8 V39 can still lose the GPU when the phone is very hot; on the POCO F7
   (Adreno 825) use Turnip Gen8 V37.
 - Mali Bifrost (G52, G76) and the G57 are too slow for battles (under 15 fps).
