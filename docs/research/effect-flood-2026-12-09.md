@@ -166,3 +166,18 @@ are over the scene area away from the HUD (frames scaled to 271x120, x 80-190, y
 
 Widescreen and the preset need no A/B (section 2). If the tester wants to, Kualitas without Layar lebar on the old
 libmain should still flood.
+
+## 8. Later the same day: the Oda device loss is not this switch
+
+A POCO X7 Pro (Mali-G720, JimVulkan r10) on 1.1 (108) lost the device twice "while playing Oda" (kbase exception
+0x88, GPU_SHAREABILITY_FAULT). [mali-0x88-native-surface-2026-12-09.md](mali-0x88-native-surface-2026-12-09.md) clears
+`B4S_NAN_EXPORT`:
+
+- The fault was an **atomic** memory access. The switch adds exactly 4 `OpIsNan` and 4 `OpSelect` to each changed
+  module (2,312 of the 2,578 recipe modules). There is no memory operation in either set, and spirv-val is clean.
+- The game's shader pack has no atomics at all.
+- The same fault hit a Mali-G925 on dev47, before this switch existed.
+- The trigger was the "Resolusi layar HP" surface: 6 of 6 r10 sessions at the screen's size lost the device. The fix
+  is `B4S_MALI_SURFACE`.
+
+The flood fix stays on.

@@ -368,7 +368,7 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
                 .append("; low latency mode: ").append(lowLatencyInForce() ? "on" : "off")
                 .append(mali() ? " (Mali: FIFO, pixel shaders without subgroups, PanVK present thread)" : "")
                 .append("; frame generation: ").append(FrameGenSetting.description(this))
-                .append("; surface: ").append(AppFiles.DISPLAY_NAMES[AppFiles.display(this)]);
+                .append("; surface: ").append(AppFiles.DISPLAY_NAMES[AppFiles.display(this)]).append(maliSurfaceNote());
         try {
             if (android.os.Build.VERSION.SDK_INT >= 31) {
                 final android.app.GameManager gm = getSystemService(android.app.GameManager.class);
@@ -492,10 +492,54 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
                     + shortSide + " on a " + longSide + "x" + shortSide + " screen");
             return;
         }
+        // B4S, 2026-12-09 (docs/research/mali-0x88-native-surface-2026-12-09.md): on a Mali the surface never follows the
+        // window. JimVulkan r10 lost the device (kbase exception 0x88, GPU_SHAREABILITY_FAULT) in every session where it did
+        // ("Resolusi layar HP": 6 of 6, G615, G720 and G925, within 3 minutes) and in none at a fixed size of 1080 lines or
+        // fewer (42 sessions, 382 minutes; the POCO X7 Pro 17 minutes of battle at 1080p). So "Resolusi layar HP", and a
+        // choice the screen would take as its own size, get a fixed surface of at most 1080 lines, width a multiple of 16
+        // (the X7 Pro's 2712x1220 screen: 2400x1080, the size its 1080p ran at). env.txt B4S_MALI_SURFACE=native: as before.
+        final int[] maliFixed = maliFixedSurface(lines, longSide, shortSide);
+        if (maliFixed != null) {
+            mSurface.getHolder().setFixedSize(maliFixed[0], maliFixed[1]);
+            Log.i(TAG, "display resolution " + maliFixed[0] + "x" + maliFixed[1] + " on a " + longSide + "x" + shortSide
+                    + " screen (Mali: a fixed surface of at most " + AppFiles.MALI_SURFACE_MAX_LINES + " lines)");
+            return;
+        }
         if (lines <= 0 || shortSide <= 0 || lines >= shortSide * 0.95f) return;
         final int width = Math.round(longSide * (float) lines / shortSide) & ~1;
         mSurface.getHolder().setFixedSize(width, lines);
         Log.i(TAG, "display resolution " + width + "x" + lines + " on a " + longSide + "x" + shortSide + " screen");
+    }
+
+    /**
+     * B4S, 2026-12-09: the fixed surface a Mali gets instead of the screen's own size ({width, height}), or null where the
+     * choice is kept: not a Mali, env.txt B4S_MALI_SURFACE=native, the game's size (lines < 0) or a choice well under the
+     * screen (it is fixed already). At most 1080 lines, the screen's shape, width rounded to a multiple of 16.
+     */
+    private int[] maliFixedSurface(int lines, int longSide, int shortSide) {
+        if (!mali() || AppFiles.maliNativeSurface() || shortSide <= 0 || lines < 0) return null;
+        if (lines > 0 && lines < shortSide * 0.95f) return null;
+        final int fixedLines = Math.min(shortSide, AppFiles.MALI_SURFACE_MAX_LINES) & ~1;
+        final int fixedWidth = Math.max(16, (Math.round(longSide * (float) fixedLines / shortSide) + 8) / 16 * 16);
+        return new int[] {fixedWidth, fixedLines};
+    }
+
+    /** For the game log's device line: " (Mali: fixed WxH ...)" when maliFixedSurface applies, else "". */
+    private String maliSurfaceNote() {
+        try {
+            final android.util.DisplayMetrics m = new android.util.DisplayMetrics();
+            getWindowManager().getDefaultDisplay().getRealMetrics(m);
+            final int longSide = Math.max(m.widthPixels, m.heightPixels), shortSide = Math.min(m.widthPixels, m.heightPixels);
+            final int[] fixed = maliFixedSurface(AppFiles.DISPLAY_LINES[AppFiles.display(this)], longSide, shortSide);
+            if (fixed != null) {
+                return " (Mali: fixed " + fixed[0] + "x" + fixed[1] + ", at most " + AppFiles.MALI_SURFACE_MAX_LINES
+                        + " lines; B4S_MALI_SURFACE=native for the screen's size)";
+            }
+            if (mali() && AppFiles.maliNativeSurface()) return " (B4S_MALI_SURFACE=native)";
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Mali surface note", e);
+        }
+        return "";
     }
 
     @Override

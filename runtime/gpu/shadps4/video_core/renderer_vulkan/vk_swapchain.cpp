@@ -22,6 +22,7 @@
 #include <chrono>
 #include <ctime>
 #include "b4s_framegen.h" // B4S FRAMEGEN: optional frame generation at present time (B4S_FRAMEGEN=1)
+#include "video_core/renderer_vulkan/b4s_mali_surface.h" // B4S, 2026-12-09: B4S_MALI_SURFACE
 #include "b4s_pacing.h" // B4S PRESENT: B4S_LOW_LATENCY, B4S_PACE_VSYNC, the Pacing/Latency lines
 #include "bbport_toggles.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h" // B4S: Scheduler::submit_stats
@@ -851,6 +852,42 @@ void Swapchain::SetSurfaceProperties() {
         extent.height = std::max(capabilities.minImageExtent.height,
                                  std::min(capabilities.maxImageExtent.height, height));
     }
+#ifdef B4S_ANDROID
+    // B4S, 2026-12-09 (b4s_mali_surface.h; docs/research/mali-0x88-native-surface-2026-12-09.md): on a Mali, a surface
+    // of more than 1080 lines (the screen's own size) gets a swapchain of 1080 lines, width a multiple of 16; Android's
+    // swapchain scales it to the window. JimVulkan r10 lost the device (kbase 0x88) in every session at the screen's
+    // size. B4S_MALI_SURFACE=native keeps the window's size.
+    {
+        static const B4sMaliSurface::Mode mali_mode = B4sMaliSurface::ModeFromEnv();
+        const B4sMaliSurface::Extent fitted =
+            B4sMaliSurface::Fit(extent.width, extent.height, instance.GetVendorID(), mali_mode);
+        const bool fit = fitted.width != extent.width || fitted.height != extent.height;
+        const auto clamp_to = [](u32 value, u32 lo, u32 hi) { return std::max(lo, std::min(hi, value)); };
+        const vk::Extent2D chosen =
+            fit ? vk::Extent2D{clamp_to(fitted.width, capabilities.minImageExtent.width,
+                                        capabilities.maxImageExtent.width),
+                               clamp_to(fitted.height, capabilities.minImageExtent.height,
+                                        capabilities.maxImageExtent.height)}
+                : extent;
+        static u64 told = 0; // the last window size reported, so each size is said once
+        const u64 key = (u64(extent.width) << 32) | extent.height;
+        const bool arm = instance.GetVendorID() == B4sMaliSurface::kVendorArm;
+        if (arm && told != key) {
+            told = key;
+            if (fit) {
+                std::printf("B4S: Mali surface %ux%u: swapchain %ux%u (at most %u lines, width a multiple of 16; "
+                            "B4S_MALI_SURFACE=native keeps the window's size)\n",
+                            extent.width, extent.height, chosen.width, chosen.height, B4sMaliSurface::kMaxLines);
+            } else {
+                std::printf("B4S: Mali surface %ux%u: swapchain at that size (%s)\n", extent.width, extent.height,
+                            mali_mode == B4sMaliSurface::Mode::Native ? "B4S_MALI_SURFACE=native"
+                                                                       : "1080 lines or fewer");
+            }
+            std::fflush(stdout);
+        }
+        extent = chosen;
+    }
+#endif
 
     // Select number of images in swap chain, we prefer one buffer in the background to work on
     // Engine: frame generation presents two images per game frame: one more to work on.

@@ -634,6 +634,21 @@ final class AppFiles {
         return displayChoice(c);
     }
 
+    /** B4S, 2026-12-09: the most lines a Mali's surface gets (GameActivity.applyDisplayResolution; b4s_mali_surface.h). */
+    static final int MALI_SURFACE_MAX_LINES = 1080;
+
+    /**
+     * B4S, 2026-12-09 (docs/research/mali-0x88-native-surface-2026-12-09.md): env.txt's B4S_MALI_SURFACE=native (off, 0,
+     * mati) lets a Mali's surface take the screen's own size again, as before (the A/B; JimVulkan r10 lost the device with
+     * kbase 0x88 in every such session). Unset or anything else: a fixed surface of at most 1080 lines on a Mali.
+     */
+    static boolean maliNativeSurface() {
+        final String value = readEnvFile().get("B4S_MALI_SURFACE");
+        if (value == null) return false;
+        final String v = value.toLowerCase(Locale.ROOT);
+        return v.equals("native") || v.equals("off") || v.equals("0") || v.equals("mati");
+    }
+
     static int fpsChoice(Context c) {
         return clamp(prefs(c).getInt("fps", 0), FPS_NAMES.length);
     }
