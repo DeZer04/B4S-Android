@@ -122,7 +122,8 @@ final class SettingsPage {
                 "low_latency", AppFiles.lowLatency(a)));
         // B4S, 2026-12-07: B4S_HUD=1 (b4s/perf_android.c, gpu/shim/bbport_overlay.cpp).
         card.addView(toggle("Overlay performa", "Bar di tengah atas layar saat main: FPS, kecepatan game, CPU, GPU (kalau HP mengizinkan), "
-                + "RAM dan suhu baterai. Diperbarui sekali per detik, sangat ringan.", "hud", AppFiles.hud(a)));
+                + "RAM dan suhu baterai. Dengan frame generation: fps asli/fps tampil (contoh 30/60, FG x2). "
+                + "Diperbarui sekali per detik, sangat ringan.", "hud", AppFiles.hud(a)));
         group("Panas dan memori");
         card.addView(toggle("Turunkan FPS saat HP panas", "Thermal governor: membatasi frame rate sebelum HP mulai throttle.",
                 "thermal_gov", AppFiles.thermalGovernor(a)));

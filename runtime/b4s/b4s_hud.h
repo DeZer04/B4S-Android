@@ -4,6 +4,8 @@
 #ifndef B4S_HUD_H
 #define B4S_HUD_H
 
+#include "b4s_fg_readout.h" /* B4S, 2026-12-09: frame generation's "30/60 FPS" */
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -19,6 +21,7 @@ struct B4sHud {
     float ram_gb;     /* the process's resident memory */
     float free_gb;    /* MemAvailable */
     float temp_c;     /* the battery's temperature */
+    struct B4sFramegenReadout fg; /* frame generation's frames on screen, B4S_FRAMEGEN (mult 0: none shown) */
 };
 
 /* unsigned b4s_hud_values(struct B4sHud *out) (perf_android.c) copies the latest numbers and returns their sequence

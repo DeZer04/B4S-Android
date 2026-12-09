@@ -14,6 +14,8 @@
 // copyExternalAhbToSwapchain: ownership through VK_QUEUE_FAMILY_EXTERNAL, GENERAL outside the copies).
 #include "b4s_framegen.h"
 
+#include "../../b4s/b4s_fg_readout.h" // B4S, 2026-12-09: the overlays' totals (b4s_framegen_totals)
+
 #if defined(__ANDROID__)
 
 #define VK_USE_PLATFORM_ANDROID_KHR
@@ -203,6 +205,12 @@ State& S() {
     static State s;
     return s;
 }
+
+// B4S, 2026-12-09: the overlays' running totals (b4s_framegen_totals, b4s/b4s_fg_readout.h): generated frames
+// presented (as st_gen), the last multiplier that presented some, the generation's GPU time. Relaxed atomics
+// written on the presenting thread, read once a second by the overlays: no lock on the present path.
+std::atomic<uint64_t> ov_generated{0}, ov_gen_us{0}, ov_gen_timed{0};
+std::atomic<uint32_t> ov_mult{0};
 
 uint64_t NowNs() {
     timespec ts{};
@@ -762,6 +770,8 @@ void Reclaim(State& s, Slot& slot) {
                 s.st_gen_ms += ms;
                 s.st_gen_ms_max = std::max(s.st_gen_ms_max, ms);
                 ++s.st_gen_timed;
+                ov_gen_us.fetch_add(uint64_t(ms * 1000.0), std::memory_order_relaxed);
+                ov_gen_timed.fetch_add(1, std::memory_order_relaxed);
             }
         }
     }
@@ -1268,7 +1278,11 @@ bool BeforePresent(uint32_t image_index, VkSemaphore rendered, uint32_t frame_ca
             shown_ok = present_one(targets[t], s.gen_shown[targets[t]]);
             if (shown_ok && t > 0) ++s.st_repeats;
         }
-        if (shown_ok) ++s.st_gen;
+        if (shown_ok) {
+            ++s.st_gen;
+            ov_generated.fetch_add(1, std::memory_order_relaxed); // the overlays' "30/60 FPS", "FG x2"
+            ov_mult.store(count + 1, std::memory_order_relaxed);
+        }
     }
 
     // 4. The real frame's repeats: copies of it in images of their own, presented before it (the same picture).
@@ -1342,6 +1356,13 @@ bool BeforePresent(uint32_t image_index, VkSemaphore rendered, uint32_t frame_ca
 
 } // namespace B4sFramegen
 
+extern "C" void b4s_framegen_totals(B4sFramegenTotals* out) {
+    out->generated = ov_generated.load(std::memory_order_relaxed);
+    out->gen_us = ov_gen_us.load(std::memory_order_relaxed);
+    out->gen_timed = ov_gen_timed.load(std::memory_order_relaxed);
+    out->mult = ov_mult.load(std::memory_order_relaxed);
+}
+
 #else // not Android: frame generation is an Android feature (AHardwareBuffer, sync files)
 
 namespace B4sFramegen {
@@ -1359,5 +1380,9 @@ bool BeforePresent(uint32_t, VkSemaphore, uint32_t, RealPresent*) {
     return false;
 }
 } // namespace B4sFramegen
+
+extern "C" void b4s_framegen_totals(B4sFramegenTotals* out) {
+    *out = B4sFramegenTotals{};
+}
 
 #endif

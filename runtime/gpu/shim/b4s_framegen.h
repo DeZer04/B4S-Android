@@ -29,6 +29,8 @@
 //   B4S_FRAMEGEN_QUALITY=1   LSFG's quality model (default: the performance model)
 //   B4S_FRAMEGEN_FP16=0      the dll's full-precision shaders (default: half precision where the GPU has it)
 // Log: "B4S framegen:" lines; every 5 s one with the real and generated frames per second and the cost.
+// Overlays (B4S, 2026-12-09): the same counts as running totals, extern "C" b4s_framegen_totals
+// (b4s/b4s_fg_readout.h): the corner FPS counter and the performance bar show "30/60 FPS" and "FG x2".
 #pragma once
 
 #include <cstdint>

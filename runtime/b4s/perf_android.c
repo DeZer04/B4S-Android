@@ -673,10 +673,22 @@ static void hud_add(char *line, size_t size, size_t *used, const char *fmt, ...)
     if (w > 0 && (size_t)w < size - *used) *used += (size_t)w;
 }
 
+/* B4S, 2026-12-09: frame generation's totals (gpu/shim/b4s_framegen.cpp; weak: tools link the monitor alone). */
+void b4s_framegen_totals(struct B4sFramegenTotals *out) __attribute__((weak));
+
 static void hud_tick(double fps, double mean_ms, double speed, long big_khz, int have_speed) {
     static long long last_ticks = -1, last_busy, last_total;
     static uint64_t last_ns;
     const uint64_t now = now_ns();
+    /* B4S, 2026-12-09: with frame generation presenting, the frames on screen beside the game's ("30/60 FPS"). */
+    static struct B4sFramegenTotals fg_last;
+    static uint64_t fg_ns;
+    struct B4sFramegenTotals fg_now = {0, 0, 0, 0};
+    if (b4s_framegen_totals) b4s_framegen_totals(&fg_now);
+    struct B4sFramegenReadout fg;
+    b4s_fg_readout(&fg_last, &fg_now, fps, fg_ns ? (double)(now - fg_ns) / 1e9 : 0.0, &fg);
+    fg_last = fg_now;
+    fg_ns = now;
     const long long ticks = hud_cpu_ticks();
     double cpu_pct = -1.0;
     if (ticks >= 0 && last_ticks >= 0 && now > last_ns) {
@@ -686,7 +698,7 @@ static void hud_tick(double fps, double mean_ms, double speed, long big_khz, int
     last_ticks = ticks;
     last_ns = now;
     struct B4sHud v = {(float)fps, (float)mean_ms, have_speed ? (float)speed : -1.0f, (float)cpu_pct,
-                       big_khz > 0 ? (float)((double)big_khz / 1e6) : -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f};
+                       big_khz > 0 ? (float)((double)big_khz / 1e6) : -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, fg};
     char line[192] = "";
     size_t used = 0;
     if (cpu_pct >= 0.0) hud_add(line, sizeof line, &used, "CPU %.0f%%", cpu_pct);
@@ -746,11 +758,20 @@ static void hud_tick(double fps, double mean_ms, double speed, long big_khz, int
             hud_add(line, sizeof line, &used, "  %ldC", t / 10);
         }
     }
-    char text[sizeof hud_text];
-    if (have_speed) {
-        snprintf(text, sizeof text, "%.0f FPS  %.1f ms  speed %.0f%%\n%s", fps, mean_ms, speed, line);
+    char text[sizeof hud_text], fps_text[48]; /* 48: with the 192 of `line` within the 256 */
+    if (fg.mult) { /* "30/60 FPS  33.3 ms  FG x2" */
+        char tag[32];
+        const int w = b4s_fg_fps_text(fps_text, sizeof fps_text, &fg);
+        b4s_fg_tag_text(tag, sizeof tag, &fg, 0);
+        if (w > 0 && (size_t)w < sizeof fps_text)
+            snprintf(fps_text + w, sizeof fps_text - (size_t)w, " FPS  %.1f ms  %s", mean_ms, tag);
     } else {
-        snprintf(text, sizeof text, "%.0f FPS  %.1f ms\n%s", fps, mean_ms, line);
+        snprintf(fps_text, sizeof fps_text, "%.0f FPS  %.1f ms", fps, mean_ms);
+    }
+    if (have_speed) {
+        snprintf(text, sizeof text, "%s  speed %.0f%%\n%s", fps_text, speed, line);
+    } else {
+        snprintf(text, sizeof text, "%s\n%s", fps_text, line);
     }
     pthread_mutex_lock(&hud_lock);
     memcpy(hud_text, text, sizeof hud_text);

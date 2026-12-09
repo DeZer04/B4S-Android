@@ -1250,6 +1250,38 @@ void HudFrameStrip(float target_ms) {
     }
 }
 
+// B4S, 2026-12-09: frame generation (B4S_FRAMEGEN=1, shim/b4s_framegen.cpp) as Lossless Scaling shows it: "30/60" (the
+// game's frames / the frames on screen, generated ones included) and an "FG x2" tag; b4s/b4s_fg_readout.h. Shown only
+// while generated frames are presented: without them both counters are as before.
+extern "C" void b4s_framegen_totals(B4sFramegenTotals* out); // shim/b4s_framegen.cpp
+
+// The corner counter's reading: a one-second window over every real frame (Render), so a menu or a pause in between
+// does not skew it.
+B4sFramegenWindow fg_window{};
+
+void FgNoteFrame(std::chrono::steady_clock::time_point now) {
+    B4sFramegenTotals totals{};
+    b4s_framegen_totals(&totals);
+    b4s_fg_window_frame(
+        &fg_window, uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count()),
+        &totals);
+}
+
+// The tag after the FPS: smaller text on a rounded badge, on the line's baseline.
+void FgTag(const char* text) {
+    const float line = ImGui::GetFontSize(), size = line * 0.78f, pad = size * 0.3f;
+    ImFont* font = ImGui::GetFont();
+    const ImVec2 extent = font->CalcTextSizeA(size, FLT_MAX, 0.0f, text);
+    ImGui::SameLine(0.0f, line * 0.45f);
+    const ImVec2 pos = ImGui::GetCursorScreenPos();
+    ImGui::Dummy(ImVec2(extent.x + 2.0f * pad, line));
+    const float top = pos.y + (line - size) * 0.8f;
+    ImDrawList* list = ImGui::GetWindowDrawList();
+    list->AddRectFilled(ImVec2(pos.x, top - pad * 0.2f), ImVec2(pos.x + extent.x + 2.0f * pad, top + size + pad * 0.2f),
+                        IM_COL32(40, 150, 255, 85), size * 0.35f);
+    list->AddText(font, size, ImVec2(pos.x + pad, top), IM_COL32(160, 220, 255, 255), text);
+}
+
 void Hud() {
     static B4sHud v{};
     static bool have = false;
@@ -1288,9 +1320,18 @@ void Hud() {
         ImGui::PushFont(nullptr, 13.0f * ui / std::max(ImGui::GetStyle().FontScaleMain, 0.25f));
         bool first = true;
         char s[32];
-        std::snprintf(s, sizeof s, "%.0f", v.fps);
+        if (v.fg.mult) { // B4S, 2026-12-09: frame generation: "30/60", then "FG x2 3.8ms" (its GPU time when timed)
+            b4s_fg_fps_text(s, sizeof s, &v.fg);
+        } else {
+            std::snprintf(s, sizeof s, "%.0f", v.fps);
+        }
         HudItem(first, "FPS", ImVec4(0.55f, 0.95f, 0.60f, 1.0f),
                 v.fps >= target_fps * 0.9f ? kHudGood : v.fps >= target_fps * 0.66f ? kHudWarn : kHudBad, s);
+        if (v.fg.mult) {
+            char tag[32];
+            b4s_fg_tag_text(tag, sizeof tag, &v.fg, 1);
+            FgTag(tag);
+        }
         if (worst > 0.0f) {
             std::snprintf(s, sizeof s, "%.0f ms", worst);
             HudItem(first, "MAX", kHudSoft,
@@ -1352,6 +1393,15 @@ void FpsCounter() {
                      ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav |
                      ImGuiWindowFlags_NoFocusOnAppearing);
     const auto& s = BbSettings::Get();
+    if (fg_window.shown.mult) { // B4S, 2026-12-09: frame generation: "30/60 FPS  33.3 ms" and "FG x2"
+        char fps[32], tag[32];
+        b4s_fg_fps_text(fps, sizeof fps, &fg_window.shown);
+        b4s_fg_tag_text(tag, sizeof tag, &fg_window.shown, 0);
+        ImGui::Text(BbSettings::MenuText("%s FPS  %.1f ms", "%s FPS  %.1f мс"), fps, frame_ms_avg);
+        FgTag(tag);
+        ImGui::End();
+        return;
+    }
     ImGui::Text(BbSettings::MenuText("%.0f FPS  %.1f ms  %s", "%.0f FPS  %.1f мс  %s"),
                 frame_ms_avg > 0.0f ? 1000.0f / frame_ms_avg : 0.0f, frame_ms_avg,
                 s.upscaler == BbSettings::UpscalerFsr3     ? "FSR 3.1"
@@ -1726,6 +1776,7 @@ void Render(vk::CommandBuffer cmdbuf, vk::ImageView view, vk::Extent2D extent) {
         frame_ms_avg = frame_ms_avg == 0.0f ? ms : frame_ms_avg * 0.95f + ms * 0.05f;
         HudNoteFrame(ms);
     }
+    FgNoteFrame(now); // B4S, 2026-12-09: frame generation's "30/60 FPS" in the corner counter
     if (!Visible()) {
         return;
     }

@@ -14,6 +14,7 @@
 + Tombol Dukung di Saweria di Beranda (di bawah Main) dan di Tentang.
 + Orientasi launcher (Pengaturan › Lanjutan › Tampilan launcher): Ikuti HP, Landscape, atau Portrait. Landscape berguna untuk tablet atau HP dengan gamepad.
 + Tentang › Kode Sumber sekarang membuka halaman GitHub project.
++ Frame generation: overlay menampilkan fps asli dan fps tampil, seperti Lossless Scaling (contoh 30/60 FPS, FG x2).
 
 ## Diubah
 * Unduh driver untuk Adreno 8xx (8 Elite, 8 Gen 5, 8s Gen 4): Turnip Gen8 V37 sekarang paling atas di semua Adreno 8xx. V39 pernah membuat GPU berhenti di POCO F7 (Adreno 825) dan Xiaomi 15 (Adreno 830).
