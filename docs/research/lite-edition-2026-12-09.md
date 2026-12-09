@@ -461,6 +461,81 @@ bukan dari HUD.
   - Kirim Log dari keduanya;
   - pindah save.
 
+### B7. Yang sudah dibangun (2026-12-09, worktree `wt-flavor`)
+
+Keputusan owner 2026-12-09: app kedua yang terpasang berdampingan, folder data `/sdcard/B4S-Lite`, aset rilis
+`b4slite-<versi>.apk`, bawaan Super Ringan + bayangan mati + 30 fps, frame generation disembunyikan, HUD minimal nyala.
+
+**Kode:**
+
+| Bagian | Isi |
+|---|---|
+| `app/build.gradle` | dimensi `edition`, flavor `normal` (app lama) dan `lite` (`applicationIdSuffix ".lite"`, `versionNameSuffix "-lite"`). `BuildConfig`: `LITE`, `DATA_DIR` (`B4S` / `B4S-Lite`), `APK_PREFIX` (`b4s-` / `b4slite-`), `HUD_MINIMAL_DEFAULT` (false / true) |
+| `app/src/lite/res/` | nama "B4S Lite" dan ikon dengan lencana emas "LITE" (logo yang sama, sedikit naik) |
+| `AndroidManifest.xml`, `LogProvider` | authority `${applicationId}.logs` / `BuildConfig.APPLICATION_ID + ".logs"`. Tidak ada `taskAffinity`; proses `:game` dan affinity bawaan sudah per paket |
+| `AppFiles` | `dataDir()` = `/sdcard/` + `DATA_DIR` (save, boot, driver, log, `env.txt`, `basara.ini` ikut). `PRESET_DEFAULT` (Lite: Super Ringan) dan `SHADOWS_DEFAULT` (Lite: mati) hanya bila pemain belum memilih |
+| `SettingsPage`, `FrameGenSetting` | Lite: grup "Frame generation" tidak tampil, `on()` selalu false (env.txt `B4S_FRAMEGEN` tetap bisa untuk uji) |
+| `Updater` | aset `APK_PREFIX*.apk`: app biasa tetap `b4s-*`, Lite `b4slite-*`. Aset Lite tidak terhitung oleh app biasa, jadi rilis dengan dua APK tidak dilewati |
+| `LauncherActivity`, `UpdateFlow`, `LogShare` | teks yang menyebut nama app/folder memakai `app_name` / `DATA_DIR` (di Lite: "B4S Lite", `B4S-Lite`), supaya pemain mencari app yang benar di Pengaturan HP |
+| `path_util.cpp` (native) | cadangan folder cache GPU (hanya bila folder privat app gagal dibuat) = `$B4S_WORKDIR/user/gpu`, tidak lagi `/sdcard/B4S/user/gpu` tetap; tanpa env (uji adb) tetap yang lama. Selain ini native sudah mengambil semua path dari launcher (`B4S_WORKDIR`, `B4S_LOG_FILE`, `B4S_RECOMP_BOOT`, `BB_CONFIG`, `BB_GPU_USER_DIR`) |
+| `tools/app/build_apk.ps1` | `-Edition normal\|lite\|both` (bawaan `normal`): `b4s-<ver>-android-arm64.apk`, `b4slite-<ver>-android-arm64.apk`, kunci sama (`-Signing`) |
+| `tools/phone/*.sh` | `PKG` dan `D` bisa di-override env (Lite: `PKG=io.github.dezer04.b4s.lite D=/sdcard/B4S-Lite`); `am start` memakai nama kelas lengkap |
+
+**Untuk agen HUD minimal:** getter-nya membaca `BuildConfig.HUD_MINIMAL_DEFAULT` sebagai nilai bawaan pref (false di
+app biasa, true di Lite), misalnya `static final boolean LITE_HUD_DEFAULT = BuildConfig.HUD_MINIMAL_DEFAULT;` di
+`AppFiles`.
+
+**Build lokal** (kunci debug, versi 1.1 / code 108, librari native 1.1 dari `build/app-native` pohon utama):
+
+| APK | Paket | Label | versionName | SHA-256 |
+|---|---|---|---|---|
+| `build/apk/b4s-1.1-android-arm64.apk` | `io.github.dezer04.b4s` | B4S Sumeragi | 1.1 | `81cf6204…6f13` |
+| `build/apk/b4slite-1.1-android-arm64.apk` | `io.github.dezer04.b4s.lite` | B4S Lite | 1.1-lite | `c43dedd6…a0df` |
+
+- `apksigner verify`: keduanya v2, `CN=Android Debug` (`c0bebd10…`).
+- Provider: `io.github.dezer04.b4s.logs` dan `io.github.dezer04.b4s.lite.logs`.
+
+**APK biasa tetap sama perilakunya (terverifikasi):**
+
+- dump `aapt dump xmltree AndroidManifest.xml` dan `aapt dump badging`: **byte-identik** dengan rilis 1.1;
+- 55 entri APK (di luar `META-INF`): semua CRC sama dengan rilis 1.1 (aset, `resources.arsc`, ikon, 8 librari
+  native, driver Turnip), kecuali `classes.dex`;
+- `classes.dex` dibandingkan (dexdump, indeks dinormalisasi) dengan build pohon yang sama tanpa perubahan (yang juga
+  sama CRC-nya dengan rilis 1.1): hanya ada field konstanta baru (`BuildConfig.*`, `PRESET_DEFAULT`,
+  `SHADOWS_DEFAULT`, `Updater.APK_PREFIX`; javac menyisipkan nilainya, jadi `dataDir()`, `presetChoice()`,
+  `shadowsChoice()`, `FrameGenSetting.on()`, `Updater` dan authority tidak berubah satu instruksi pun) dan 5 teks
+  yang kini dirangkai dari `R.string.app_name` (= "B4S Sumeragi", teksnya sama).
+
+**libmain (build host):** pohon `~/ag/flood/src` (libmain-nya = libmain 1.1, `3bfba7c1…`; sumber `runtime/`
+sama dengan `6e133f4` kecuali file ini) + `path_util.cpp` baru, di `~/ag/flavor` (baris cmake `depth_build.sh`, kunci build bersama): `~/ag/flavor/out/libmain-flavor.so`,
+21.119.552 byte, SHA-256 `0072103fd81ce3013ae8e12ced0b0df3981146d8f22e461ec81b3dc80f41d939`, 0 peringatan baru
+dibanding build 1.1. APK lokal di atas
+masih membawa libmain 1.1; libmain baru ini dipasang saat build rilis berikutnya. Tanpa itu Lite tetap aman: cadangan
+lama hanya dipakai bila folder privat app gagal dibuat.
+
+**Rilis:**
+
+- Aset: `b4s-<versi>.apk` + `.sha256` seperti biasa, dan `b4slite-<versi>.apk` + `b4slite-<versi>.apk.sha256`, satu
+  versionCode.
+- Bila SHA-256 juga ditulis di teks rilis: satu baris per APK yang **menyebut nama asetnya**. Satu nilai saja tanpa
+  nama dipakai kedua app, dan update Lite lalu gagal di cek SHA-256.
+- Recompa: `recompa.json` tetap `(?i)^b4s-.*\.apk$` (tidak cocok dengan `b4slite-`). Listing kedua butuh manifest
+  Recompa sendiri dengan `"asset_pattern": "(?i)^b4slite-.*\\.apk$"`, nama "B4S Lite" dan petunjuk folder
+  `/sdcard/B4S-Lite`. Kalau Recompa hanya membaca satu `recompa.json` per repo (dugaan), itu berarti repo kedua (mis.
+  `PotatoRecomp/B4S-Lite`, khusus rilis, menunjuk ke rilis yang sama atau salinannya).
+
+**Yang dicek di HP:**
+
+- Pasang `b4s-…` dan `b4slite-…` berdampingan (tidak ada `INSTALL_FAILED_CONFLICTING_PROVIDER`); dua ikon, "B4S
+  Sumeragi" dan "B4S Lite" dengan lencana.
+- Izin "akses semua file" di Lite (cari "B4S Lite" di daftar). Lite membuat `/sdcard/B4S-Lite/` (`boot/`, `logs/`,
+  `user/`), `/sdcard/B4S` tidak tersentuh. "Pilih Folder Game" bisa menunjuk `/sdcard/B4S/CUSA01159` milik app biasa.
+- Lite baru: Pengaturan › Grafis menunjukkan Super Ringan, Bayangan mati, tanpa grup "Frame generation"; Performa:
+  Batas FPS 30. Baris device di `game.log`: `app 1.1-lite (108)`, `Super Ringan (…360p…)`, `shadows off`.
+- Kirim Log dari tiap app: zip `b4s-log-1.1-…` / `b4s-log-1.1-lite-…`, isinya log app itu sendiri.
+- Save: Backup Save di satu app (`/sdcard/Download/B4S-save-*.zip`), Impor Save di app lain.
+- App biasa: semua seperti 1.1 (folder `/sdcard/B4S`, setelan lama tetap).
+
 ---
 
 ## Bagian C: Paket game yang diperkecil

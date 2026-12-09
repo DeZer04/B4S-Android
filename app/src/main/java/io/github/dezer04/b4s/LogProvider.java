@@ -12,12 +12,13 @@ import java.io.File;
 import java.io.FileNotFoundException;
 
 /**
- * Hands the log zip to the share sheet (content://io.github.dezer04.b4s.logs/<name>): "Kirim log"
+ * Hands the log zip to the share sheet (content://<application id>.logs/<name>): "Kirim log"
  * (LogShare) packs the game's logs, device.txt and the last crash report into the cache's share/ folder,
  * and the receiving app (a chat, mail) reads it through this provider with a one-off read grant.
  */
 public final class LogProvider extends ContentProvider {
-    static final String AUTHORITY = "io.github.dezer04.b4s.logs";
+    /** The manifest's ${applicationId}.logs: io.github.dezer04.b4s.logs, B4S Lite's own (two apps cannot share one). */
+    static final String AUTHORITY = BuildConfig.APPLICATION_ID + ".logs";
 
     static File shareDir(android.content.Context context) {
         return new File(context.getCacheDir(), "share");

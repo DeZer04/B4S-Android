@@ -97,9 +97,11 @@ final class SettingsPage {
                 + "makin besar makin berat untuk GPU. Paling terasa di preset Ringan.", "gsr", AppFiles.imageSharpener(a)));
         card.addView(toggle("Film latar menu di resolusi game", "Menu lebih ringan.", "menu_target", AppFiles.menuTarget(a)));
         card.addView(texMemChoice());
-        group("Frame generation");
-        card.addView(frameGenToggle());
-        card.addView(button("Impor Lossless.dll", FrameGenSetting.status(a), Ui.PLAIN, this::frameGenDll));
+        if (!BuildConfig.LITE) { // B4S, 2026-12-09: B4S Lite is for weak phones: no frame generation (FrameGenSetting.on)
+            group("Frame generation");
+            card.addView(frameGenToggle());
+            card.addView(button("Impor Lossless.dll", FrameGenSetting.status(a), Ui.PLAIN, this::frameGenDll));
+        }
     }
 
     private void performanceRows() {

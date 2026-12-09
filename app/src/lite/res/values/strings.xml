@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- B4S Lite (the lite flavor, app/build.gradle): its own name in the launcher and in Android's app lists. -->
+<resources>
+    <string name="app_name">B4S Lite</string>
+</resources>

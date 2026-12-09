@@ -39,9 +39,12 @@ final class FrameGenSetting {
         return new File(new File(c.getFilesDir(), "framegen"), "Lossless.dll");
     }
 
-    /** The setting ("framegen"); it takes effect only with the dll there. Off by default. */
+    /**
+     * The setting ("framegen"); it takes effect only with the dll there. Off by default. B4S, 2026-12-09: always off in
+     * B4S Lite, which does not show it (SettingsPage); env.txt's B4S_FRAMEGEN still works there for a test.
+     */
     static boolean on(Context c) {
-        return AppFiles.prefs(c).getBoolean("framegen", false);
+        return !BuildConfig.LITE && AppFiles.prefs(c).getBoolean("framegen", false);
     }
 
     static boolean active(Context c) {

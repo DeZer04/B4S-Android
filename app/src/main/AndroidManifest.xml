@@ -58,10 +58,10 @@
             android:name=".UpdateReceiver"
             android:exported="false" />
 
-        <!-- "Share log": a copy of game.log for the share sheet (LogProvider), read with a one-off grant. -->
+        <!-- "Share log": a copy of game.log for the share sheet (LogProvider), read with a one-off grant; per app id (B4S Lite). -->
         <provider
             android:name=".LogProvider"
-            android:authorities="io.github.dezer04.b4s.logs"
+            android:authorities="${applicationId}.logs"
             android:exported="false"
             android:grantUriPermissions="true" />
 

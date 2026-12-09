@@ -149,8 +149,10 @@ This builds FEXCore and libmain.so into `$WS/build` and writes the stripped libr
 1. Copy them into `build/app-native/jniLibs/arm64-v8a/`, with `librecomp.so`, and the Turnip driver
    (`third_party/drivers/vauzi-710-v4.6/libvulkan_freedreno.so`) into `build/app-native/assets/gpu_driver/`.
 2. On Windows: `build_apk.ps1 -Mode apk ...` (packages whatever is in `build\app-native`). On Linux: Gradle 9.1
-   from the repository root, `gradle assembleRelease -Pb4sVersionCode=62 -Pb4sVersionName=0.1.4`, with
-   `sdk.dir` in `local.properties`; the APK is in `app/build/outputs/apk/release/`.
+   from the repository root, `gradle assembleNormalRelease -Pb4sVersionCode=62 -Pb4sVersionName=0.1.4`, with
+   `sdk.dir` in `local.properties`; the APK is in `app/build/outputs/apk/normal/release/`. B4S Lite (the `lite`
+   flavor, a second app with its own data folder `/sdcard/B4S-Lite`): `assembleLiteRelease`, in
+   `app/build/outputs/apk/lite/release/` (`build_apk.ps1 -Edition lite|both` on Windows).
 
 The owner's heavy builds run this script on a second PC over SSH: [tools/remote/README.md](../tools/remote/README.md).
 

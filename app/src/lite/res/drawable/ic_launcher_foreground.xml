@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- B4S Lite: the normal app's mark (main/res/drawable/ic_launcher_foreground.xml), a little higher, over a gold
+     "LITE" badge, so the two apps are told apart on the home screen. Inside the adaptive icon's 66 dp safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group android:translateY="-5">
+        <path
+            android:fillColor="#FFF5F5F5"
+            android:pathData="M30,46 C38,30 70,30 78,46 C70,38 38,38 30,46 Z" />
+        <path
+            android:fillColor="#FFDC2626"
+            android:pathData="M34,56 L74,56 L74,62 L34,62 Z" />
+        <path
+            android:fillColor="#FFF5F5F5"
+            android:pathData="M51,62 L57,62 L57,78 L51,78 Z" />
+    </group>
+    <!-- The badge, then L, I, T, E in the background's maroon. -->
+    <path
+        android:fillColor="#FFFBBF24"
+        android:pathData="M36.5,64 L71.5,64 A3.5,3.5 0 0 1 75,67.5 L75,75.5 A3.5,3.5 0 0 1 71.5,79 L36.5,79 A3.5,3.5 0 0 1 33,75.5 L33,67.5 A3.5,3.5 0 0 1 36.5,64 Z" />
+    <path
+        android:fillColor="#FF4A0E10"
+        android:pathData="M42,67 L44,67 L44,74 L47,74 L47,76 L42,76 Z
+            M49,67 L51,67 L51,76 L49,76 Z
+            M53,67 L59,67 L59,69 L57,69 L57,76 L55,76 L55,69 L53,69 Z
+            M61,67 L66,67 L66,69 L63,69 L63,70.5 L65,70.5 L65,72.5 L63,72.5 L63,74 L66,74 L66,76 L61,76 Z" />
+</vector>

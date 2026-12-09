@@ -101,6 +101,12 @@ final class AppFiles {
     static final String[] PRESET_KEYS = {"kualitas", "seimbang", "ringan", "kustom", "tinggi", "superringan", "ultraringan"};
     static final int PRESET_BALANCED = 1, PRESET_LIGHT = 2, PRESET_CUSTOM = 3, PRESET_HIGH = 4, PRESET_SUPER_LIGHT = 5,
             PRESET_ULTRA_LIGHT = 6;
+    /**
+     * B4S, 2026-12-09 (docs/research/lite-edition-2026-12-09.md, B6): the preset and "Bayangan" until the player picks
+     * one: Kualitas with shadows, and in B4S Lite (BuildConfig.LITE) Super Ringan without them.
+     */
+    static final int PRESET_DEFAULT = BuildConfig.LITE ? PRESET_SUPER_LIGHT : 0;
+    static final boolean SHADOWS_DEFAULT = !BuildConfig.LITE;
     /** The order the launcher lists the presets in (heaviest first, Kustom last): indexes into PRESET_NAMES. */
     static final int[] PRESET_ORDER = {PRESET_HIGH, 0, PRESET_BALANCED, PRESET_LIGHT, PRESET_SUPER_LIGHT, PRESET_ULTRA_LIGHT,
             PRESET_CUSTOM};
@@ -177,8 +183,9 @@ final class AppFiles {
     private AppFiles() {
     }
 
+    /** B4S, 2026-12-09: /sdcard/B4S, B4S Lite's /sdcard/B4S-Lite (BuildConfig.DATA_DIR, the edition's flavor). */
     static File dataDir() {
-        return new File(Environment.getExternalStorageDirectory(), "B4S");
+        return new File(Environment.getExternalStorageDirectory(), BuildConfig.DATA_DIR);
     }
 
     static File gameDir() {
@@ -294,7 +301,7 @@ final class AppFiles {
      */
     static int presetChoice(Context c) {
         final SharedPreferences p = prefs(c);
-        if (!p.contains("preset")) return patchChoice(c) != 0 ? PRESET_CUSTOM : 0;
+        if (!p.contains("preset")) return patchChoice(c) != 0 ? PRESET_CUSTOM : PRESET_DEFAULT;
         return clamp(p.getInt("preset", 0), PRESET_NAMES.length);
     }
 
@@ -384,7 +391,7 @@ final class AppFiles {
         final int preset = recommendedPreset(gpu);
         if (preset < 0) return false;
         final SharedPreferences p = prefs(c);
-        return presetChoice(c) == preset && p.getBoolean("shadows", true) == recommendedShadows(gpu)
+        return presetChoice(c) == preset && p.getBoolean("shadows", SHADOWS_DEFAULT) == recommendedShadows(gpu)
                 && texMemChoice(c) == 0 && fpsLimitChoice(c) == 0 && !p.getBoolean("game_fps30", false)
                 && !p.getBoolean("safe_mode", false) && p.getBoolean("low_latency", true)
                 && p.getInt("display", DISPLAY_GAME) == DISPLAY_GAME && !p.getBoolean("gsr", false)
@@ -419,9 +426,9 @@ final class AppFiles {
         return wide == null ? "" : "; wide " + wide[0] + "x" + wide[1] + " (Layar lebar" + (wideFromEnv() >= 0 ? ", env.txt B4S_WIDE" : "") + ")";
     }
 
-    /** The saved "Bayangan" choice (on by default). */
+    /** The saved "Bayangan" choice (on by default; off in B4S Lite: SHADOWS_DEFAULT). */
     static boolean shadowsChoice(Context c) {
-        return prefs(c).getBoolean("shadows", true);
+        return prefs(c).getBoolean("shadows", SHADOWS_DEFAULT);
     }
 
     /** env.txt's B4S_SHADOWS (0/off/mati, 1/on/aktif) as 0 or 1; -1 when unset or unknown. */

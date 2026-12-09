@@ -23,8 +23,8 @@ ADB=${ADB:-F:/android-sdk/platform-tools/adb.exe}
 SERIAL=${SERIAL:-6018c441}
 A="$ADB -s $SERIAL"
 B=F:/basara_work/B4S-Android
-PKG=io.github.dezer04.b4s
-D=/sdcard/B4S
+PKG=${PKG:-io.github.dezer04.b4s} # B4S Lite: PKG=io.github.dezer04.b4s.lite D=/sdcard/B4S-Lite
+D=${D:-/sdcard/B4S}
 APK=${APK:-$(ls -t "$B"/build/apk/*.apk 2>/dev/null | head -1)}
 
 cmd=${1:-}
@@ -51,7 +51,7 @@ case "$cmd" in
       $A push "$1" $D/boot/patches-540p-views.bin | tail -1
       echo "note: $D/boot/patches-540p-views.bin is now $(basename "$1") (setup restores it)"
     fi
-    $A shell am start -n $PKG/.LauncherActivity --ez autostart true
+    $A shell am start -n $PKG/io.github.dezer04.b4s.LauncherActivity --ez autostart true
     ;;
   log)
     $A shell tail -n "${1:-80}" $D/logs/game.log
@@ -62,7 +62,7 @@ case "$cmd" in
     $A shell input keyevent KEYCODE_HOME
     sleep "${1:-10}"
     # The launcher intent brings the existing task (with the game on top) back, as the app icon does.
-    $A shell am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n $PKG/.LauncherActivity
+    $A shell am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n $PKG/io.github.dezer04.b4s.LauncherActivity
     sleep 5
     $A shell grep -E "B4S: (Android surface|in the background|back in the foreground)|New Android surface|surface lost" $D/logs/game.log | tail -n 8
     ;;

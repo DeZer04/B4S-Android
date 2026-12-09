@@ -410,9 +410,10 @@ public final class LauncherActivity extends Activity {
     // --- file access ------------------------------------------------------------------------------------
 
     private void requireAccess() {
-        new Sheet(this, "Izinkan akses file", "Game menulis log, save dan file boot ke folder B4S di memori HP ("
-                + AppFiles.dataDir() + "). Tanpa izin ini game tidak bisa jalan.")
-                .step("1", "Buka Pengaturan", "Nyalakan \"Izinkan akses untuk mengelola semua file\" untuk B4S Sumeragi.")
+        new Sheet(this, "Izinkan akses file", "Game menulis log, save dan file boot ke folder " + BuildConfig.DATA_DIR
+                + " di memori HP (" + AppFiles.dataDir() + "). Tanpa izin ini game tidak bisa jalan.")
+                .step("1", "Buka Pengaturan", "Nyalakan \"Izinkan akses untuk mengelola semua file\" untuk "
+                        + getString(R.string.app_name) + ".")
                 .step("2", "Kembali ke sini", "Lanjutkan dari layar ini.")
                 .action("Buka Pengaturan", null, true, false, () -> {
                     waitingAccess = true;

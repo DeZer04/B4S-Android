@@ -26,6 +26,35 @@ android {
         ndk {
             abiFilters 'arm64-v8a'
         }
+        // B4S, 2026-12-09 (docs/research/lite-edition-2026-12-09.md, part B): what the edition decides. The normal app's
+        // values; the lite flavor below sets its own.
+        buildConfigField 'boolean', 'LITE', 'false'
+        // The data folder on /sdcard (AppFiles.dataDir): saves, boot files, drivers, logs, env.txt, basara.ini.
+        buildConfigField 'String', 'DATA_DIR', '"B4S"'
+        // The release asset the Updater takes (Updater.parse): b4s-<version>[-android-arm64].apk.
+        buildConfigField 'String', 'APK_PREFIX', '"b4s-"'
+        // "HUD minimal" (patches-litehud.bin) until the player chooses: the HUD switch's getter reads this.
+        buildConfigField 'boolean', 'HUD_MINIMAL_DEFAULT', 'false'
+    }
+
+    // B4S, 2026-12-09: two editions from one source, installable side by side. "normal" is the app as before
+    // (io.github.dezer04.b4s, /sdcard/B4S); "lite" (B4S Lite) is a second app for weak phones with its own data folder,
+    // lighter defaults (AppFiles.PRESET_DEFAULT, SHADOWS_DEFAULT), no frame generation in its settings, and its own
+    // release asset (b4slite-*.apk). Both carry the same native libraries. tools/app/build_apk.ps1 -Edition picks.
+    flavorDimensions = ['edition']
+    productFlavors {
+        normal {
+            dimension 'edition'
+        }
+        lite {
+            dimension 'edition'
+            applicationIdSuffix '.lite'
+            versionNameSuffix '-lite'
+            buildConfigField 'boolean', 'LITE', 'true'
+            buildConfigField 'String', 'DATA_DIR', '"B4S-Lite"'
+            buildConfigField 'String', 'APK_PREFIX', '"b4slite-"'
+            buildConfigField 'boolean', 'HUD_MINIMAL_DEFAULT', 'true'
+        }
     }
 
     // -Pb4sSigning=<file>: a properties file (b4s.keystore, b4s.keystorePassword, b4s.keyAlias) with a

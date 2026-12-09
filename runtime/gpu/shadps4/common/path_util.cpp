@@ -102,7 +102,11 @@ static auto UserPaths = [] {
         std::error_code ec;
         std::filesystem::create_directories(user_dir, ec);
         if (ec) {
-            user_dir = "/sdcard/B4S/user/gpu";
+            // B4S, 2026-12-09: in the data folder the launcher gives (B4S_WORKDIR: /sdcard/B4S, B4S Lite's
+            // /sdcard/B4S-Lite; set before this library loads), the adb tests' folder without it.
+            const char* work = std::getenv("B4S_WORKDIR");
+            user_dir = work && *work ? std::filesystem::path(work) / "user" / "gpu"
+                                     : std::filesystem::path("/sdcard/B4S/user/gpu");
             std::filesystem::create_directories(user_dir, ec);
         }
 #elif defined(__linux__)

@@ -22,7 +22,7 @@ A="$ADB -s $SERIAL"
 B=$(cd "$(dirname "$0")/../.." && { pwd -W 2> /dev/null || pwd; })
 APK=${APK:-$B/build/apk-test/b4s-0.1.3-dev47-bc48.apk}
 LABEL=${1:-bc48}
-PKG=io.github.dezer04.b4s
+PKG=${PKG:-io.github.dezer04.b4s} # B4S Lite: PKG=io.github.dezer04.b4s.lite
 MEASURE=${MEASURE:-90}
 
 want=$(python -I -c "import zipfile, hashlib, sys; print(hashlib.md5(zipfile.ZipFile(sys.argv[1]).read('lib/arm64-v8a/libmain.so')).hexdigest())" "$APK")

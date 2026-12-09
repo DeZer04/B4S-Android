@@ -14,6 +14,9 @@
 # -Signing names a properties file (b4s.keystore, b4s.keystorePassword, b4s.keyAlias). -Online lets
 # Gradle download what it lacks (the first build on a new PC).
 # Output: build\apk\b4s-<version>-android-arm64.apk
+# -Edition normal|lite|both (default normal): B4S, 2026-12-09, the app's flavors (app/build.gradle). lite is B4S Lite
+# (io.github.dezer04.b4s.lite, /sdcard/B4S-Lite), built from the same sources and native libraries and signed with the
+# same key: build\apk\b4slite-<version>-android-arm64.apk (docs/research/lite-edition-2026-12-09.md, part B).
 #
 # Tools: the defaults are the owner's paths; elsewhere pass -Ndk, -Cmake, -Ninja, -JavaHome, -Gradle, or put
 # cmake, ninja and gradle on PATH (JAVA_HOME from the environment). The sources outside the repository
@@ -26,6 +29,7 @@ param(
     [string]$Version = '0.1.0',
     [int]$Code = 1,
     [string]$Signing = '',
+    [ValidateSet('normal', 'lite', 'both')][string]$Edition = 'normal',
     [string]$Ndk = 'E:\Installers\andr_1\ndk\28.2.13676358',
     [string]$Driver = '',
     [string]$Recomp = '',
@@ -139,7 +143,10 @@ function Apk {
     elseif (-not $env:JAVA_HOME) { throw 'no JDK: pass -JavaHome (JDK 17 or newer) or set JAVA_HOME' }
     if (-not $gradle) { throw 'Gradle 9.1 not found (-Gradle <gradle.bat>, or gradle on PATH)' }
     $t = Get-Date
-    $gargs = @('assembleRelease', "-Pb4sVersionCode=$Code", "-Pb4sVersionName=$Version")
+    # Each edition: its gradle flavor's task and output folder, and its APK's name.
+    $editions = @{ normal = @('assembleNormalRelease', 'normal', 'b4s'); lite = @('assembleLiteRelease', 'lite', 'b4slite') }
+    $picked = if ($Edition -eq 'both') { @('normal', 'lite') } else { @($Edition) }
+    $gargs = @($picked | ForEach-Object { $editions[$_][0] }) + @("-Pb4sVersionCode=$Code", "-Pb4sVersionName=$Version")
     if (-not $Online) { $gargs = @('--offline') + $gargs }
     if ($Signing) { $gargs += "-Pb4sSigning=$(P $Signing)" }
     Push-Location (Join-Path $root 'app')
@@ -150,13 +157,17 @@ function Apk {
     Pop-Location
     Select-String -Path (Join-Path $logs 'gradle.log') -Pattern 'BUILD|error:|FAIL|went wrong' | Select-Object -First 8 | ForEach-Object { $_.Line }
     if ($rc -ne 0) { "gradle exit $rc (log build\app-logs\gradle.log)"; exit $rc }
-    $apk = Get-ChildItem (Join-Path $root 'app\build\outputs\apk\release') -Filter *.apk | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    if (-not $apk -or $apk.LastWriteTime -lt $t) { 'gradle produced no new APK'; exit 1 }
     $outDir = Join-Path $root 'build\apk'
     New-Item -ItemType Directory -Force $outDir | Out-Null
-    $out = Join-Path $outDir "b4s-$Version-android-arm64.apk"
-    Copy-Item $apk.FullName $out -Force
-    "built $out ($('{0:N1}' -f ((Get-Item $out).Length / 1MB)) MB) sha256 $((Get-FileHash $out -Algorithm SHA256).Hash)"
+    foreach ($e in $picked) {
+        $flavor = $editions[$e][1]
+        $apk = Get-ChildItem (Join-Path $root "app\build\outputs\apk\$flavor\release") -Filter *.apk -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if (-not $apk -or $apk.LastWriteTime -lt $t) { "gradle produced no new $e APK"; exit 1 }
+        $out = Join-Path $outDir "$($editions[$e][2])-$Version-android-arm64.apk"
+        Copy-Item $apk.FullName $out -Force
+        "built $out ($('{0:N1}' -f ((Get-Item $out).Length / 1MB)) MB) sha256 $((Get-FileHash $out -Algorithm SHA256).Hash)"
+    }
 }
 
 switch ($Mode) {

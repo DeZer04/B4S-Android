@@ -61,7 +61,9 @@ import java.util.regex.Pattern;
  *     else {@code (code N)} in its text. A release without one is skipped. After the download the APK's own versionCode
  *     must be higher than the installed one too (checkApk).</li>
  * <li><b>The APK:</b> the release's one asset named {@code b4s-*.apk} (with several, the one ending
- *     {@code -android-arm64.apk}). Its version for the screen comes from its name ({@code b4s-<versionName>[-android-arm64].apk}).</li>
+ *     {@code -android-arm64.apk}). Its version for the screen comes from its name ({@code b4s-<versionName>[-android-arm64].apk}).
+ *     B4S, 2026-12-09: B4S Lite takes {@code b4slite-*.apk} instead (BuildConfig.APK_PREFIX), so one release carries both
+ *     editions and each app sees only its own.</li>
  * <li><b>SHA-256:</b> from a {@code <apk>.sha256} asset (or SHA256SUMS), a "SHA-256: &lt;hex&gt;" line in the text, and
  *     GitHub's own digest of the asset; the download must match every one given. Without any, UpdateFlow asks first.</li>
  * <li><b>Where from:</b> the list only from api.github.com, the APK and its checksum only from a release download path on
@@ -92,7 +94,9 @@ final class Updater {
     private static final Set<String> DOWNLOAD_HOSTS = new HashSet<>(Arrays.asList("github.com",
             "objects.githubusercontent.com", "release-assets.githubusercontent.com"));
     private static final Pattern RELEASE_DOWNLOAD = Pattern.compile("^/[^/]+/[^/]+/releases/download/");
-    private static final Pattern APK_NAME = Pattern.compile("(?i)b4s-(.+?)(?:-android-arm64)?\\.apk");
+    /** This edition's release asset: b4s-*.apk, B4S Lite's b4slite-*.apk (BuildConfig.APK_PREFIX: letters, digits, '-'). */
+    private static final String APK_PREFIX = BuildConfig.APK_PREFIX;
+    private static final Pattern APK_NAME = Pattern.compile("(?i)" + APK_PREFIX + "(.+?)(?:-android-arm64)?\\.apk");
     private static final Pattern CODE_MARK = Pattern.compile("(?i)b4s-version-code\\s*[:=]\\s*(\\d{1,9})");
     private static final Pattern CODE_TITLE = Pattern.compile("(?i)\\(\\s*(?:code|build|versionCode)\\s*[:=]?\\s*(\\d{1,9})\\s*\\)");
     private static final Pattern CODE_BODY = Pattern.compile("(?i)\\(\\s*(?:code|versionCode)\\s*[:=]?\\s*(\\d{1,9})\\s*\\)");
@@ -280,7 +284,7 @@ final class Updater {
             if (!state.isEmpty() && !"uploaded".equals(state)) continue; // still uploading
             final String name = text(asset, "name").toLowerCase(Locale.ROOT);
             byName.put(name, asset);
-            if (name.startsWith("b4s-") && name.endsWith(".apk")) apks.add(asset);
+            if (name.startsWith(APK_PREFIX) && name.endsWith(".apk")) apks.add(asset);
         }
         JSONObject apk = apks.size() == 1 ? apks.get(0) : null;
         if (apks.size() > 1) {
@@ -292,7 +296,7 @@ final class Updater {
                 }
                 apk = a;
             }
-            if (apk == null) logOnce("release " + r.tag + ": " + apks.size() + " b4s-*.apk assets and not one " + APK_SUFFIX + ": skipped");
+            if (apk == null) logOnce("release " + r.tag + ": " + apks.size() + " " + APK_PREFIX + "*.apk assets and not one " + APK_SUFFIX + ": skipped");
         }
         if (apk == null) return null;
         r.apkName = text(apk, "name");

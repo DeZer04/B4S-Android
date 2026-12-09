@@ -231,8 +231,8 @@ final class LogShare {
                     }
                 }
             } else {
-                put(out, "note.txt", "No \"All files access\": the game logs in /sdcard/B4S/logs could not be read.\n"
-                        .getBytes(StandardCharsets.UTF_8));
+                put(out, "note.txt", ("No \"All files access\": the game logs in /sdcard/" + BuildConfig.DATA_DIR
+                        + "/logs could not be read.\n").getBytes(StandardCharsets.UTF_8));
             }
         }
         return zip;

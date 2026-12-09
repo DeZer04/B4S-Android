@@ -172,7 +172,7 @@ final class UpdateFlow {
         }
         if (!Updater.canInstall(a)) {
             new Sheet(a, "Izinkan pasang update", "Supaya bisa memasang update, Android perlu izin \"Instal aplikasi tak dikenal\" "
-                    + "untuk B4S Sumeragi. Izin ini hanya dipakai untuk update dari halaman rilis B4S-Android.")
+                    + "untuk " + a.getString(R.string.app_name) + ". Izin ini hanya dipakai untuk update dari halaman rilis B4S-Android.")
                     .step("1", "Buka Pengaturan", "Nyalakan \"Izinkan dari sumber ini\".")
                     .step("2", "Kembali ke sini", "Update lanjut sendiri.")
                     .action("Buka Pengaturan", null, true, false, () -> {
@@ -181,7 +181,7 @@ final class UpdateFlow {
                             a.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + a.getPackageName())));
                         } catch (ActivityNotFoundException e) {
                             waitingPermission = null;
-                            Toast.makeText(a, "Buka Pengaturan HP › Aplikasi › B4S Sumeragi › Instal aplikasi tak dikenal.",
+                            Toast.makeText(a, "Buka Pengaturan HP › Aplikasi › " + a.getString(R.string.app_name) + " › Instal aplikasi tak dikenal.",
                                     Toast.LENGTH_LONG).show();
                         }
                     })
@@ -278,7 +278,7 @@ final class UpdateFlow {
         bar.setIndeterminate(false);
         bar.setProgress(1000);
         label.setText("Konfirmasi pemasangan di layar Android. Setelah update terpasang aplikasi tertutup sendiri: buka lagi "
-                + "B4S Sumeragi.");
+                + a.getString(R.string.app_name) + ".");
         // Closable now: should the system's confirmation not come up, the sheet must not hold the launcher.
         stop.setText("Tutup");
         stop.setOnClickListener(v -> {
@@ -293,7 +293,7 @@ final class UpdateFlow {
     /** The release's APK is signed with another key: what that means, and the release page to install it by hand. */
     private void wrongKey(Updater.Release r, String message) {
         final Sheet s = new Sheet(a, "Update tidak bisa dipasang di atas versi ini", message)
-                .paragraph("Untuk memakai versi ini: uninstall B4S Sumeragi, lalu pasang APK dari halaman rilis. File di "
+                .paragraph("Untuk memakai versi ini: uninstall " + a.getString(R.string.app_name) + ", lalu pasang APK dari halaman rilis. File di "
                         + AppFiles.dataDir() + " (termasuk save) tetap ada; setelan dan cache shader di dalam aplikasi hilang.");
         final String page = !r.pageUrl.isEmpty() ? r.pageUrl : Updater.RELEASES_PAGE;
         s.action("Buka Halaman Rilis", null, true, false, () -> {

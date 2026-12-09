@@ -16,8 +16,8 @@ ADB=${ADB:-F:/android-sdk/platform-tools/adb.exe}
 SERIAL=${SERIAL:-6018c441}
 A="$ADB -s $SERIAL"
 B=F:/basara_work/B4S-Android
-PKG=io.github.dezer04.b4s
-D=/sdcard/B4S
+PKG=${PKG:-io.github.dezer04.b4s} # B4S Lite: PKG=io.github.dezer04.b4s.lite D=/sdcard/B4S-Lite
+D=${D:-/sdcard/B4S}
 LOG=$D/logs/game.log
 LABEL=${1:?label}
 MEASURE=${2:-60}
@@ -80,7 +80,7 @@ if [ -n "${PATCH:-}" ]; then
 fi
 # The app keeps one previous log (game-prev.log); moving it away first makes "the title is up" unambiguous.
 $A shell "mv $LOG $D/logs/game-before-$LABEL.log 2>/dev/null"
-$A shell am start -n $PKG/.LauncherActivity --ez autostart true > /dev/null
+$A shell am start -n $PKG/io.github.dezer04.b4s.LauncherActivity --ez autostart true > /dev/null
 for _ in $(seq 120); do
   $A shell "grep -q 'op_01.mp4: start' $LOG 2>/dev/null" && break
   sleep 1
