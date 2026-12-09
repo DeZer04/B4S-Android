@@ -768,20 +768,24 @@ luar repo dan APK.
 
 | Langkah | Alamat | Kalau film hilang / rusak |
 |---|---|---|
-| Manajer film minta resource `rMovieOnDisk` (file dibuka, hanya path-nya disimpan, ditutup; log HP: open + close, tanpa read) | 0x986f90, 0xd4d6e0 | file **hilang**: resource gagal (flag 0x10), manajer menunggu di state 1 **selamanya** |
+| Manajer film minta resource `rMovieOnDisk` (file dibuka, ukurannya diambil, hanya path-nya disimpan, ditutup; log HP: open + fstat + close, tanpa read) | 0x986f90, 0xdc830d, 0xd4d6e0 | file **hilang** atau **0 byte** (koreksi 2026-12-09: pemuat `0xdc8316`): resource gagal (flag 0x10), manajer menunggu di state 1 **selamanya** |
 | uMovie: `sceAvPlayerAddSource` | 0xb3add0 | gagal → state 9 → tutup → diam (0); sama dengan akhir film normal |
 | uMovie: prefill 17 gambar ke ring 20 slot (satu per update) atau voice film penuh, baru "siap" | 0xb3d6b0 | player berhenti sebelum itu → state 9 juga |
 | Manajer: tunggu uMovie "siap"/"main", tanpa batas waktu; tombol skip baru dibaca sesudahnya | 0x9879a0, 0x987b10 | uMovie diam → manajer menunggu di state 5 **selamanya** |
 
-Jadi tanpa bantuan runtime: file hilang = macet (resource), file 0 byte = macet (AddSource gagal), stub mp4 1 frame =
+Jadi tanpa bantuan runtime: file hilang = macet (resource), file 0 byte = macet (resource; dulu ditulis "AddSource
+gagal", salah: `lite-white-screen-2026-12-09.md` bagian 0), stub mp4 1 frame =
 macet (prefill tidak pernah penuh). Ini cocok dengan catatan lama: tanpa frame film, layar hitam setelah logo Capcom
 (`phase3-renderer.md`, juga di rilis PC). Stub yang aman tanpa runtime harus ≥ 17 frame (≥ 0,6 s).
 
 **Runtime, `B4S_MOVIE_MISSING=skip|off`** (bawaan `skip`):
 
-- `pcport/runtime_file.c`: `nativePS4/movie/<nama>.mp4` yang **tidak ada** dibuka, di-stat dan lolos `access()` sebagai
-  file kosong baca-saja (`<user>/b4s-missing-movie.empty`). Resource game jadi termuat. File lain yang hilang tetap
-  `ENOENT`; tulis ke game tetap `EROFS`.
+- `pcport/runtime_file.c`: `nativePS4/movie/<nama>.mp4` yang **tidak ada** (atau 0 byte) dibuka, di-stat dan lolos
+  `access()` sebagai file pengganti kecil baca-saja (`<user>/b4s-missing-movie.stand-in`, 94 byte teks). Resource game
+  jadi termuat. File lain yang hilang tetap `ENOENT`; tulis ke game tetap `EROFS`.
+  - **Koreksi 2026-12-09:** versi pertama memakai file **kosong**. Pemuat game menolak file 0 byte, jadi di HP mode
+    cerita macet di intro panggung `evp` pertama (layar putih/hitam) dan klip tidak pernah diputar. Lihat
+    `lite-white-screen-2026-12-09.md` bagian 0.
 - `gpu/compat/avplayer_android.cpp`: film yang hilang, 0 byte, tidak bisa dibuka MediaExtractor, tanpa gambar, atau
   gambarnya < 1 s diputar sebagai **klip pengganti**: 18 gambar hitam 1920x1080 (jarak 1001/30 ms) + 600 ms senyap
   stereo 48 kHz, lewat antrean dan event yang sama dengan film biasa. Game mem-prefill, memutar, lalu lanjut ±1,2-1,5 s
@@ -810,7 +814,9 @@ profil; film dibuang (atau `--movies empty` = file 0 byte). Profil `cutscenes`: 
 (NDK palsu) + model mesin state uMovie/manajer dari disassembly di atas. `skip`: film hilang / 0 byte / rusak /
 1 frame / 1 frame + 5 s suara selesai dalam 1,43-1,48 s, dengan dan tanpa suara (18 gambar, 4 potong senyap); klip
 menu berulang (68 gambar dalam 2,6 s) sampai ditutup; film normal tetap dengan stream-nya sendiri. `off`: model macet
-di state 1 (hilang) dan 5 (0 byte, 1 frame). Model = bacaan kita atas kode game, bukan game-nya.
+di state 1 (hilang) dan 5 (0 byte, 1 frame). Model = bacaan kita atas kode game, bukan game-nya. **Koreksi
+2026-12-09:** model itu belum punya cek ukuran pemuat. Model sekarang punya, dan `off` macet di state 1 juga untuk file
+0 byte.
 
 **Build:** libmain dari pohon 1.1 di rn4qsla (`~/ag/flood/src`, `runtime/` sama md5 dengan 6e133f4, 1.722 file) + 3 file
 ini, di `~/ag/reduce`: `build/reduce/libmain.so` (stripped, 21.125.120 byte, sha256 `0cd88b8b…ea7f94`), 280 warning
@@ -1066,8 +1072,9 @@ yang sudah ada. Belum dipasang di APK.
 7. A/B: `B4S_DEDUP=shared` di env.txt (bandingkan waktu muat); `B4S_DEDUP=off` harus gagal memuat (membuktikan jalurnya).
 8. Persiapan shader (`sa/` tetap file biasa) dan menu RT mod (`movie/`) tetap jalan.
 
-**Hasil HP pertama (2026-12-09):** layar putih (auto) / hitam (shared); diagnostik dan langkah berikutnya di
-`lite-white-screen-2026-12-09.md`.
+**Hasil HP pertama (2026-12-09):** layar putih (auto) / hitam (shared) sesudah memilih karakter di mode cerita.
+Penyebabnya bukan dedup (VERIFY bersih), tapi pengganti film `evp` yang kosong (koreksi di C6). Diagnostik dan
+perbaikannya ada di `lite-white-screen-2026-12-09.md`.
 
 ---
 

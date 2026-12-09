@@ -1,7 +1,8 @@
 /* B4S-Android (GPL-2.0-or-later): runtime/pcport/runtime_file.c on a Linux PC for tools/app/movietest, with the
  * runtime's helpers it calls as stubs, and the file layer's part of the missing-movie test (B4S_MOVIE_MISSING):
- * a missing nativePS4/movie/<name>.mp4 opens, stats and passes access() as an empty read-only file with
- * B4S_MOVIE_MISSING=skip (the default) and is not found with =off; nothing else changes. No game data. */
+ * a missing nativePS4/movie/<name>.mp4 opens, stats and passes access() as a small read-only stand-in with
+ * B4S_MOVIE_MISSING=skip (the default; B4S, 2026-12-09: not empty, the game's loader fails a 0-byte file, and an
+ * empty movie file gets the stand-in too) and is not found with =off; nothing else changes. No game data. */
 #include "runtime_file.c"
 #include "dedupfs.c" /* B4S_DEDUP, which runtime_file.c calls (no index in this test's folder) */
 
@@ -56,14 +57,15 @@ int movie_file_test(const char *app0, const char *user) {
         FCHECK(fd >= 3, "skip: open(missing movie) -> %lld, not a descriptor", (long long)fd);
         if (fd >= 3) {
             memset(&st, 0xff, sizeof st);
-            FCHECK(do_fstat((int)fd, &st) == 0 && st.size == 0 && (st.mode & 0170000) == 0100000,
-                   "skip: fstat(missing movie): size %lld mode %o", (long long)st.size, st.mode);
-            FCHECK(do_read((int)fd, buffer, sizeof buffer) == 0, "skip: read(missing movie) is not 0 bytes");
-            FCHECK(do_lseek((int)fd, 0, 2) == 0, "skip: lseek(missing movie, end)");
+            FCHECK(do_fstat((int)fd, &st) == 0 && st.size == (int64_t)sizeof(stand_in_text) - 1 &&
+                   (st.mode & 0170000) == 0100000, "skip: fstat(missing movie): size %lld mode %o", (long long)st.size,
+                   st.mode);
+            FCHECK(do_read((int)fd, buffer, sizeof buffer) > 0, "skip: read(missing movie) gives nothing");
+            FCHECK(do_lseek((int)fd, 0, 2) == st.size, "skip: lseek(missing movie, end)");
             FCHECK(do_close((int)fd) == 0, "skip: close(missing movie)");
         }
         memset(&st, 0xff, sizeof st);
-        FCHECK(do_stat(gone, &st) == 0 && st.size == 0 && (st.mode & 0170000) == 0100000, "skip: stat(missing movie)");
+        FCHECK(do_stat(gone, &st) == 0 && st.size > 0 && (st.mode & 0170000) == 0100000, "skip: stat(missing movie)");
         FCHECK(do_access(gone, 4) == 0, "skip: access(missing movie, R_OK)");
         FCHECK(do_access(gone, 2) == -ENOENT, "skip: access(missing movie, W_OK) is not ENOENT");
         FCHECK(movies_missing >= 1, "skip: not counted");
@@ -72,6 +74,20 @@ int movie_file_test(const char *app0, const char *user) {
         FCHECK(do_stat(gone, &st) == -ENOENT, "off: stat(missing movie)");
         FCHECK(do_access(gone, 4) == -ENOENT, "off: access(missing movie)");
     }
+    /* B4S, 2026-12-09: an empty movie file in the game folder (the reduce tool's --movies empty): the stand-in with
+     * skip, its own 0 bytes with off. */
+    const char *empty = "/app0/nativePS4/movie/empty.mp4";
+    fd = do_open(empty, 0, 0);
+    FCHECK(fd >= 3, "open(empty movie) -> %lld", (long long)fd);
+    if (fd >= 3) {
+        memset(&st, 0xff, sizeof st);
+        FCHECK(do_fstat((int)fd, &st) == 0 && (skip ? st.size > 0 : st.size == 0), "fstat(empty movie): size %lld",
+               (long long)st.size);
+        do_close((int)fd);
+    }
+    memset(&st, 0xff, sizeof st);
+    FCHECK(do_stat(empty, &st) == 0 && (skip ? st.size > 0 : st.size == 0), "stat(empty movie): size %lld",
+           (long long)st.size);
     /* Writes to the game stay refused; other missing files stay missing. */
     FCHECK(do_open(gone, 2, 0) == -EROFS, "open(missing movie, O_RDWR) is not EROFS");
     FCHECK(do_open("/app0/nativePS4/rom/st/missing.arc", 0, 0) == -ENOENT, "missing .arc is not ENOENT");

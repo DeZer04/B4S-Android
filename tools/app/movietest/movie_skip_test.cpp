@@ -5,7 +5,10 @@
 // 5 play 0xb3b160, 8/9 close 0xb3ab00, 10 idle), its 20-slot ring and draw (0xb3c800), its sound thread (0xb3da40:
 // sound up to 165 ms past the last picture), and the movie manager's (0x9874e0: 0 resource request 0x986f90, 1 wait
 // for the rMovieOnDisk resource, 2 make uMovie 0x9873a0, 3 -> 5, 5 wait for uMovie ready/playing 0x9879a0, 6 wait
-// for its end 0x987b10, 7 done). The model is our reading of the code, not the game; the phone has the last word.
+// for its end 0x987b10, 7 done). B4S, 2026-12-09: the resource also fails when the opened file has 0 bytes (the
+// resource loader thread 0xdc7ea0 takes its size at 0xdc830d and gives up at 0xdc8316), as the phone showed at a
+// removed stage intro (docs/research/lite-white-screen-2026-12-09.md). The model is our reading of the code, not the
+// game; the phone has the last word.
 //
 //   tools/app/movietest/run.sh   (builds this, runs it with B4S_MOVIE_MISSING unset and =off, and with
 //                                 B4S_MOVIE_WATCHDOG=off)
@@ -22,9 +25,8 @@
 //         given twice; with the software decoder stuck too (or missing) the skip clip plays (18 black pictures) and the
 //         game moves on, a looping one loops it; b4s_avplayer_shutdown gives every decoder back. No decoder is left open
 //         after any movie.
-//   off:  AddSource fails as before, and the model shows the hangs: a missing file stops the manager in state 1 (the
-//         resource), an empty file in state 5 (uMovie never ready), a playable movie too short to fill the prefill
-//         in state 5 as well.
+//   off:  AddSource fails as before, and the model shows the hangs: a missing or empty file stops the manager in
+//         state 1 (the resource), a playable movie too short to fill the prefill in state 5 (uMovie never ready).
 //   B4S_MOVIE_WATCHDOG=off: a stuck or failing decoder hangs the model in state 5 as before (no crash on the error code).
 // No game data: the "movies" are small text files the fake extractor understands ("FAKEMP4 <kind> <ms> ...").
 #define B4S_AVPLAYER_STANDALONE 1
@@ -43,6 +45,7 @@ extern "C" {
 int movie_file_test(const char* app0, const char* user);
 int64_t runtime_file_open(const char* path, int flags, int mode);
 int64_t runtime_file_close(int fd);
+int64_t runtime_file_fstat(int fd, void* guest_stat);
 uint64_t b4s_guest_call(uint64_t fn, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
     using F = uint64_t (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t);
     return reinterpret_cast<F>(fn)(a0, a1, a2, a3, a4, a5);
@@ -640,6 +643,10 @@ Result Manager(const std::string& guest, bool sound, bool loop, u64 limit_ms, u6
             const int64_t fd = runtime_file_open(guest.c_str(), 0, 0);
             resource = fd >= 0;
             if (resource) {
+                // B4S, 2026-12-09: the loader thread takes the file's size and fails an empty file (0xdc830d, 0xdc8316).
+                alignas(8) unsigned char st[120] = {}; // pcport's GuestStat (FreeBSD layout): the size at +72
+                int64_t size = 0;
+                resource = runtime_file_fstat(int(fd), st) == 0 && (std::memcpy(&size, st + 72, 8), size > 0);
                 runtime_file_close(int(fd));
             }
             state = 1;
@@ -937,12 +944,12 @@ int main(int argc, char** argv) {
         Result r = Manager(base + "evs000_001_50.mp4", true, false, 2500);
         CHECK(!r.done && r.manager == 1, "off: missing movie: manager state %d (the model expects a hang in 1)",
               r.manager);
-        for (const char* name : {"empty.mp4", "oneframe.mp4"}) {
-            r = Manager(base + name, true, false, 2500);
-            CHECK(!r.done && r.manager == 5 && r.movie_state == 0,
-                  "off: %s: manager state %d, uMovie %d (the model expects a hang in 5 with uMovie idle)", name,
-                  r.manager, r.movie_state);
-        }
+        r = Manager(base + "empty.mp4", true, false, 2500); // B4S, 2026-12-09: the loader fails it (0xdc8316)
+        CHECK(!r.done && r.manager == 1, "off: empty.mp4: manager state %d (the model expects a hang in 1)", r.manager);
+        r = Manager(base + "oneframe.mp4", true, false, 2500);
+        CHECK(!r.done && r.manager == 5 && r.movie_state == 0,
+              "off: oneframe.mp4: manager state %d, uMovie %d (the model expects a hang in 5 with uMovie idle)", r.manager,
+              r.movie_state);
     }
     std::printf("%s: %d failure(s)\n", failures ? "FAILED" : "PASSED", failures);
     return failures ? 1 : 0;

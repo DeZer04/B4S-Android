@@ -7,20 +7,113 @@ Lanjutan `lite-edition-2026-12-09.md` C8. Folder `CUSA01159-lite2` (9,36 GB; 5.3
 
 ## Ringkasan
 
-- **Akar masalah belum terbukti.** Dari kode, jalur baca dedup memberi byte yang sama dan semantik yang sama dengan
-  file biasa (open, fstat, read, pread, lseek, getdents). Uji PC lama (C8) dan uji baru di bawah lulus. Tidak ada
-  pembaca path host yang membaca file yang ada di index.
-- **Fakta baru dari HP:** `B4S_DEDUP=auto` → layar putih; `B4S_DEDUP=shared` → layar hitam. Selain itu kedua sesi
-  sama. Dua mode itu hanya berbeda di **waktu** (auto membuka pack sendiri per file saat baca pertama, di FUSE
-  `/sdcard`). Datanya sama. Jadi dugaan terkuat sekarang: **race yang bergantung waktu**, bukan byte yang salah. Tapi
-  ini belum terbukti.
-- **Dibangun: diagnostik** (semua mati bawaan): `B4S_DEDUP_LOG`, `B4S_DEDUP_VERIFY`, `B4S_DEDUP_DELAY_US`. Satu sesi HP
-  dengan baris env di akhir dokumen menjawab: byte yang diterima game benar atau tidak, file apa yang dibuka game
-  sebelum macet, ada baca yang tidak pernah selesai atau tidak, folder hilang atau tidak.
-- **Tidak ada perubahan perilaku** tanpa switch, kecuali satu baris peringatan bila pembaca path host meminta file index
-  (tidak pernah terjadi sekarang).
-- **Masalah terpisah (stage 1, bukan dedup):** sesudah film `evp` yang dibuang (`evp038_20`, `evp015_20`), game tidak
-  pernah memanggil `sceAvPlayerAddSource`, dan panggung tidak dimuat. Lihat bagian 5.
+- **Akar masalah (terverifikasi, run A di HP + eboot): film yang dibuang, bukan dedup.**
+  - Layar putih/hitam muncul sesudah memilih karakter di mode cerita. Saat itu game meminta intro panggung `evp…`,
+    yang dibuang profil Lite.
+  - Runtime menyajikan film yang hilang sebagai file pengganti **kosong**. Thread pemuat resource game mengambil ukuran
+    file sesudah membukanya, lalu **menggagalkan resource kalau ukurannya 0** (`0xdc8316`). Manajer film menunggu
+    resource itu selamanya. AvPlayer tidak pernah dipanggil, jadi klip pengganti kita tidak pernah diputar, dan panggung
+    tidak dimuat.
+  - Warna putih atau hitam hanya keadaan fade saat game berhenti.
+  - Bagian 0.
+- **Diperbaiki:** pengganti film yang hilang sekarang file kecil yang tidak kosong (94 byte teks). File film 0 byte di
+  folder game juga mendapat pengganti itu. Lalu game memanggil AvPlayer dengan path film itu sendiri, dan AvPlayer
+  memutar klip hitam 600 ms seperti dirancang di C6. `B4S_MOVIE_MISSING=off` tetap seperti dulu. Data lengkap tidak
+  berubah, karena film yang ada tidak disentuh.
+- **Dedup bersih:**
+  - run A: VERIFY 7 file sama dengan index, 0 tidak; 1.240 baca dicek ulang, 0 beda; 0 short, 0 failed;
+  - PC: 5.352 file dan 164.472 baca, 0 beda.
+- **Analisis dan hipotesis lama** (bagian 1-4: race waktu, cache pipeline, folder kosong) ditulis sebelum run A dan
+  tetap di sini sebagai catatan. Diagnostik dedup (bagian 6) tetap ada, mati bawaan.
+
+## 0. Akar masalah: film `evp` yang dibuang (run A, 2026-12-09)
+
+**Log run A** (`build/phone-logs/20261209-lite-runA/game.log`: app 1.1.1-dev3-lite, lite2, auto, LOG + VERIFY;
+terverifikasi):
+
+- 553: `/app0/nativePS4/movie/evp015_20.mp4 is missing: opened as an empty file`.
+- 554-556: `do_open` → `do_fstat -> size=0` → `do_close`.
+- Sesudahnya tidak ada `Runtime: AvPlayer …evp015_20…`, tidak ada klip pengganti, dan tidak ada muat panggung. Open
+  terakhir game: `bgm_system.sspr <- evp015_20.mp4`. Pemilik: layar putih/hitam mulai sesudah memilih karakter di mode
+  cerita.
+- Film yang ada (`op_01`, `cs-bg_00`) memakai pola yang sama (open, fstat dengan ukuran asli, close), lalu langsung
+  AddSource.
+- Dengan data lengkap, `evp037_20` (log `20261208-audio46-A`) dan `op_02` (`20261208-x7-lat-a1`) juga open → close →
+  AddSource.
+
+**Kode game** (eboot v1.02, disassembly; terverifikasi):
+
+- Manajer film meminta resource (`0x986f90`, path `movie\%s`) bertipe **rMovieOnDisk**. Objek DTI `0x1520558` dibuat
+  di `0xd4db49` dengan nama `rMovieOnDisk`; `0x98709c` adalah `sResource` create.
+- Tabel film manajer (`0x13c2050`, 164 entri) berisi 61 `evs`, 43 `evm`, `op_01`, `op_02` dan `end_02`.
+- Thread "Resource Loader" (`0xdc7ea0`) untuk setiap resource dari file:
+  - buka stream (`0xdc82f6`), cek terbuka (`0xdc82fe`);
+  - **ukuran file** `0xdc830d` (`fstat` di log) → `[res+0x5c]`;
+  - `0xdc8316 test eax,eax / je` → **ukuran 0 = gagal** (`[res+0x54] |= 0x10`), tanpa memanggil `load`;
+  - kalau tidak 0: `load` (vtable `+0x58`), lalu tutup.
+- `rMovieOnDisk::load` (`0xd4d6e0`) hanya menyalin path dari stream dan tidak membaca isi file. Log juga tidak pernah
+  menunjukkan read untuk mp4.
+- Resource gagal = manajer menunggu di state 1 selamanya. Ini sama dengan film yang benar-benar hilang (C6). Jadi file
+  pengganti kosong sama buruknya dengan tidak ada file.
+- **Koreksi untuk C6:** model `tools/app/movietest` dulu menganggap file 0 byte lolos sampai AddSource. Itu salah. File
+  0 byte gagal di pemuat.
+
+**Kenapa putih/hitam:** game terus 30 fps dalam fade menuju panggung yang tidak pernah dimuat. Warnanya bergantung pada
+saat berhenti, bukan pada mode dedup.
+
+**Perbaikan** (`pcport/runtime_file.c`, `B4S_MOVIE_MISSING=skip`, bawaan):
+
+- **Film yang hilang** dibuka, di-stat dan lolos `access()` sebagai `<user>/b4s-missing-movie.stand-in`: 94 byte teks,
+  baca-saja, dibuat ulang tiap start. File lama `b4s-missing-movie.empty` dihapus.
+  - Pemuat melihat ukuran > 0 dan memanggil `rMovieOnDisk::load`, yang hanya menyimpan path.
+  - Manajer membuat uMovie, dan uMovie memanggil `sceAvPlayerAddSource` dengan path film itu sendiri.
+  - AvPlayer membuka path host film itu, yang tidak ada → "missing" → klip hitam senyap 600 ms (18 gambar). Game
+    lanjut.
+  - Isi pengganti tidak pernah dibaca oleh siapa pun.
+- **File film 0 byte** yang ada di folder game (`reduce.py --movies empty`) mendapat pengganti yang sama, lewat `open`
+  dan `stat`. AvPlayer memutar klip untuk file kosong ("an empty file"), jadi jalurnya sama.
+- `B4S_MOVIE_MISSING=off`: film hilang = `ENOENT` dan file kosong tetap kosong, seperti dulu.
+- **Data lengkap tidak berubah:** film yang ada dan tidak kosong tidak pernah disentuh. Kode baru hanya berjalan
+  untuk film yang hilang atau 0 byte, dan semua film game ≥ 4,8 MB.
+
+**Jenis film yang dibuang profil `cutscenes`:**
+
+| Jenis | Jalur sampai AddSource | Status |
+|---|---|---|
+| `evp` (intro panggung, 40) | manajer → rMovieOnDisk → pemuat (cek ukuran) | **terverifikasi di HP**: macet dengan pengganti kosong (run A); open → close → AddSource dengan data lengkap |
+| `evs` (cutscene cerita, 61), `evm` (event, 43) | tabel manajer `0x13c2050` → rMovieOnDisk → pemuat | terverifikasi di kode; belum pernah terlihat di log HP |
+| `op_02`, `end_02` | tabel manajer → rMovieOnDisk → pemuat | kode terverifikasi; `op_02` dengan data lengkap terlihat di HP (open → close → AddSource) |
+| sesudah AddSource: klip 600 ms sampai game lanjut | AvPlayer C6 + model uMovie | **dugaan**: hanya model PC; belum pernah berjalan di HP |
+
+**Uji PC:**
+
+- `tools/app/movietest/run.sh`: gcc dan clang, ASan + UBSan.
+- Model manajer sekarang memakai cek ukuran pemuat: open, fstat, ukuran 0 = resource gagal, lalu close.
+- `skip`:
+  - film hilang (`evs000_001_50`), file 0 byte (`empty.mp4`), file rusak, 1 gambar, dan 1 gambar + 5 s suara: semua
+    selesai sebagai klip (18 gambar) dalam 0,9-3 s, dengan dan tanpa suara;
+  - latar menu yang hilang berulang.
+- `off`: film hilang dan file 0 byte macet di state 1; film 1 gambar macet di state 5.
+- Lapisan file: film hilang di-stat, di-fstat dan dibaca sebagai pengganti 94 byte; file 0 byte mendapat pengganti
+  dengan `skip`, dan tetap 0 byte dengan `off`.
+- Semua lulus.
+- **Dengan `runtime_file.c` lama** (pengganti kosong), model yang sama gagal di mode `skip` (0 gambar, tidak selesai),
+  seperti di HP.
+- `tools/app/deduptest/run.sh` (7 mode) tetap lulus.
+
+**Uji HP** (folder lite2, env.txt tanpa baris khusus; `B4S_DEDUP_LOG=1` boleh untuk log yang lebih jelas):
+
+1. Mode cerita, pilih karakter. Intro panggung dilewati: ±1-2 s hitam, lalu panggung dimuat dan battle mulai.
+2. Di log, harus ada:
+   - `Runtime: /app0/nativePS4/movie/evp0xx_20.mp4 is missing: opened as a 94-byte stand-in …`;
+   - `[MovieIO] do_fstat … -> size=94` (dengan LOG);
+   - `[AvPlayer] cannot open /app0/nativePS4/movie/evp0xx_20.mp4 …`;
+   - `Runtime: AvPlayer /app0/nativePS4/movie/evp0xx_20.mp4: missing; played as a 600 ms black, silent clip
+     (B4S_MOVIE_MISSING=skip)`;
+   - lalu open arsip panggung dan probe `sa/PS4/m0xx_ex.arc -> not found` seperti sesi biasa.
+3. Lanjutkan cerita sampai cutscene `evs`/`evm` pertama, dan sampai ending kalau bisa. Masing-masing harus berupa ±1-2
+   s hitam lalu lanjut.
+4. Free Battle tetap jalan, dan folder lengkap tetap memutar film seperti biasa (tidak ada baris "stand-in").
 
 ## 1. Sesi HP (terverifikasi dari log)
 
@@ -112,7 +205,7 @@ menghilangkan folder itu di HP. File-filenya tetap disajikan (index dicek dulu).
 itu yang gagal, dan tanpa log (`stat` tidak mencetak `not found`). Pemilik baru mengecek ukuran file, belum folder.
 `B4S_DEDUP_LOG` menghitung folder ini saat start.
 
-## 4. Hipotesis, diurutkan
+## 4. Hipotesis sebelum run A (selesai: nomor 1-5 bukan penyebab, lihat bagian 0)
 
 1. **Race di game karena waktu yang berbeda** (dugaan; didukung putih vs hitam menurut mode). Open/stat file index
    dijawab seketika dari memori, sedangkan file biasa di `/sdcard` butuh syscall FUSE. Baca pertama di mode auto lebih
@@ -125,16 +218,11 @@ itu yang gagal, dan tanpa log (`stat` tidak mencetak `not found`). Pemilik baru 
    ulang dengan folder kosong.
 5. **Close di tengah baca** (mode auto, bagian 3). Run A mencetaknya kalau terjadi.
 
-## 5. Terpisah: macet sesudah film `evp` yang dibuang (C6, bukan dedup)
+## 5. Macet sesudah film `evp` yang dibuang (catatan sebelum run A)
 
-- Terverifikasi: di user2/3/5, `nativePS4/movie/evp0xx_20.mp4` dibuka sebagai file kosong pengganti (open + close),
-  `cs-bg_00` ditutup, lalu **tidak ada `sceAvPlayerAddSource`** (tidak ada baris `Runtime: AvPlayer …evp…`). Tidak ada
-  probe panggung (`sa/PS4/m0xx_ex.arc not found`) seperti di sesi baik. Layar diam, 30 fps.
-- Terverifikasi (disassembly v1.02): `rMovieOnDisk::load` (`0xd4d6e0`) hanya menyalin path dari stream. Ukuran file
-  tidak dicek di situ, jadi tunggu itu ada di tempat lain (manajer film atau muat panggung). Model C6 di
-  `tools/app/movietest` (AddSource dipanggil untuk file 0 byte) tidak cocok dengan HP untuk film `evp`.
-- Diagnostik: dengan `B4S_DEDUP_LOG=1`, `fstat`/`stat` file film tercatat (`[MovieIO] do_fstat … size=0`), dan open
-  sesudah film (file index) terlihat. Run A juga menunjukkan apakah panggung mulai dimuat.
+Sebelum run A, sesi user2/3/5 sudah menunjukkan open + close film `evp` pengganti, lalu tidak ada AddSource dan tidak
+ada muat panggung. `rMovieOnDisk::load` sendiri tidak mengecek ukuran. Run A menunjukkan `fstat -> size=0`, dan pemuat
+resource (`0xdc8316`) ternyata yang menolak file 0 byte. Inilah akar masalahnya: bagian 0.
 
 ## 6. Diagnostik yang dibangun (`runtime/b4s/dedupfs.[ch]`, `runtime/pcport/runtime_file.c`)
 
@@ -192,7 +280,7 @@ di FUSE.
 **Selalu (bukan switch):** `dedup: <guest> was asked for by its host path …` kalau `runtime_file_translate` (pembaca
 path host) meminta file index. Maksimal 16 baris. Sekarang tidak pernah terjadi.
 
-## 7. Baris `env.txt` untuk HP
+## 7. Baris `env.txt` untuk HP (rencana sebelum run A; run A sudah dijalankan, run B/C tidak perlu lagi)
 
 Run A (satu sesi menjawab bagian 4 nomor 2, 4, 5 dan memberi urutan muat). Folder lite2, mode bawaan auto. Lewati film
 pembuka, masuk menu, lalu mode cerita sampai film `evp`; tunggu 1 menit. Kirim log walau app dibunuh, karena ringkasan
@@ -251,7 +339,8 @@ Catat di tiap run: warna layar di **layar mana** (judul, menu utama, pilih karak
 - Ditambah 3 file ini, di `~/ag/dedupwhite`, di bawah lock build bersama.
 - Build penuh: 280 warning, sama dengan build sebelumnya. Di file yang disentuh hanya `_GNU_SOURCE` redefined yang sudah
   lama. Build akhir inkremental.
-- Hasil: `libmain.so` stripped, 21.179.328 byte, sha256
-  `ccb480de2b9c957b3e11cecd04ca5cf4435594fd0cd26fe8df34223af76ccdb6`. Tanpa switch, perilakunya sama dengan
-  `3e42cd31…`.
+- Build pertama (diagnostik saja, commit `adc8893`): sha256 `ccb480de…ccdb6`, 21.179.328 byte.
+- **Build dengan perbaikan film** (diagnostik tetap ada, mati bawaan): `libmain.so` stripped, 21.180.032 byte, sha256
+  `4514f960aba7dc0f816264960847936b8c0041806914bd22feab6d03526c173e`. Isinya `3e42cd31…` + diagnostik dedup + pengganti
+  film yang tidak kosong.
 - File itu ada di `out/libmain.so` di worktree `wt-dedupwhite`, tidak di-commit.

@@ -561,9 +561,15 @@ static int commit_file(const File *f) {
  * an rMovieOnDisk resource opens the file and keeps only its path (eboot v1.02 0xd4d6e0; the logs show an open and
  * a close, no read), and a file that cannot be opened leaves the resource failed (flag 0x10, 0xdc8600), which the
  * movie manager (0x9874e0, state 1) waits on for ever: the game would hang. With B4S_MOVIE_MISSING=skip (the
- * default) a missing movie opens, stats and passes access() as an empty read-only file (one empty file in the user
+ * default) a missing movie opens, stats and passes access() as a small read-only stand-in file (one file in the user
  * folder); the AvPlayer (gpu/compat/avplayer_android.cpp) then plays a short black, silent clip in its place.
- * B4S_MOVIE_MISSING=off: not found, as before. Files that are there are never touched. */
+ * B4S_MOVIE_MISSING=off: not found, as before. Files that are there are never touched, but for empty ones.
+ * B4S, 2026-12-09 (docs/research/lite-white-screen-2026-12-09.md): the stand-in must not be empty. The resource
+ * loader thread (0xdc7ea0) takes the opened file's size (0xdc830d, the fstat) and fails the resource when it is 0
+ * (0xdc8316: flag 0x10, the same hang in state 1) before rMovieOnDisk sees it; the phone stopped there at every
+ * removed stage intro (evp*) with the old empty stand-in, the AvPlayer never asked. Nothing reads the stand-in (the
+ * AvPlayer opens the movie's own path, which is missing), so its bytes only need to be there; an empty movie file in
+ * the game folder gets the stand-in too. */
 static size_t movies_missing;
 int runtime_file_movie_skip(void) {
     static int skip=-1;
@@ -581,34 +587,43 @@ int runtime_file_is_movie(const char *guest) {
     const size_t n=strlen(name);
     return n>4 && !strchr(name,'/') && !strchr(name,'\\') && !strcasecmp(name+n-4,".mp4");
 }
-static char empty_movie[600];
-static void make_empty_movie(void) {
-    char path[sizeof(empty_movie)];
-    if ((size_t)snprintf(path,sizeof(path),"%s/b4s-missing-movie.empty",user_root)>=sizeof(path)) return;
+static char stand_in_movie[600];
+static const char stand_in_text[]="B4S: a movie the game folder lacks; a short black clip plays in its place (B4S_MOVIE_MISSING)\n";
+static void make_stand_in_movie(void) {
+    char path[sizeof(stand_in_movie)];
+    if ((size_t)snprintf(path,sizeof(path),"%s/b4s-missing-movie.empty",user_root)<sizeof(path)) unlink(path); /* the old, empty one */
+    if ((size_t)snprintf(path,sizeof(path),"%s/b4s-missing-movie.stand-in",user_root)>=sizeof(path)) return;
     int h=open(path,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC|O_BINARY,0644);
     if (h<0) { printf("Runtime: %s cannot be made (%s): missing movies stay missing\n",path,strerror(errno)); return; }
+    const ssize_t n=write(h,stand_in_text,sizeof(stand_in_text)-1);
     close(h);
-    memcpy(empty_movie,path,sizeof(path));
+    if (n!=(ssize_t)sizeof(stand_in_text)-1) { printf("Runtime: %s cannot be written: missing movies stay missing\n",path); return; }
+    memcpy(stand_in_movie,path,sizeof(path));
 }
-/* The empty file a missing movie opens as ("" when it cannot be made). */
-static const char *empty_movie_path(void) {
+/* The file a missing movie opens as ("" when it cannot be made). */
+static const char *stand_in_movie_path(void) {
     static pthread_once_t once=PTHREAD_ONCE_INIT;
-    pthread_once(&once,make_empty_movie);
-    return empty_movie;
+    pthread_once(&once,make_stand_in_movie);
+    return stand_in_movie;
 }
-/* A read of a missing movie (`flags`: the guest's open flags) is served the empty file: its host descriptor, or -1. */
-static int open_missing_movie(const char *guest,int flags) {
-    if ((flags&3) || !runtime_file_movie_skip() || !runtime_file_is_movie(guest) || !*empty_movie_path()) return -1;
-    int h=open(empty_movie_path(),O_RDONLY|O_CLOEXEC|O_BINARY);
+/* A read of a missing (or empty: `why`) movie (`flags`: the guest's open flags) is served the stand-in: its host
+ * descriptor, or -1. */
+static int open_missing_movie(const char *guest,int flags,const char *why) {
+    if ((flags&3) || !runtime_file_movie_skip() || !runtime_file_is_movie(guest) || !*stand_in_movie_path()) return -1;
+    int h=open(stand_in_movie_path(),O_RDONLY|O_CLOEXEC|O_BINARY);
     if (h<0) return -1;
     __atomic_add_fetch(&movies_missing,1,__ATOMIC_RELAXED);
-    printf("Runtime: %s is missing: opened as an empty file (B4S_MOVIE_MISSING=skip: the movie is skipped)\n",guest);
+    printf("Runtime: %s is %s: opened as a %zu-byte stand-in (B4S_MOVIE_MISSING=skip: the movie is skipped)\n",guest,why,
+           sizeof(stand_in_text)-1);
     return h;
 }
-/* stat() of a missing movie: the empty file's (0 when served). */
+/* stat() of a missing or empty movie: the stand-in's (0 when served; *s is left alone otherwise). */
 static int stat_missing_movie(const char *guest,HostStat *s) {
-    if (!runtime_file_movie_skip() || !runtime_file_is_movie(guest) || !*empty_movie_path()) return -1;
-    return host_stat(empty_movie_path(),s) ? -1 : 0;
+    HostStat st;
+    if (!runtime_file_movie_skip() || !runtime_file_is_movie(guest) || !*stand_in_movie_path() ||
+        host_stat(stand_in_movie_path(),&st)) return -1;
+    *s=st;
+    return 0;
 }
 
 /* All operations return >=0 or -(host errno); wrappers adapt the convention. */
@@ -680,7 +695,7 @@ static int64_t do_open(const char *guest,int flags,int mode) {
         }
         if (save_trace() && save_path(guest))
             printf("Save trace: open(%s, flags 0x%x) -> host %d%s%s\n",guest,flags,host,temp ? ", copy " : "",temp ? temp : "");
-        if (host<0 && errno==ENOENT) { host=open_missing_movie(guest,flags); if (host<0) errno=ENOENT; } /* B4S */
+        if (host<0 && errno==ENOENT) { host=open_missing_movie(guest,flags,"missing"); if (host<0) errno=ENOENT; } /* B4S */
         if (host<0) {
             e=errno;
             if (save_path(guest)) {
@@ -710,7 +725,7 @@ static int64_t do_open(const char *guest,int flags,int mode) {
     }
     if (save_trace() && save_path(guest))
         printf("Save trace: open(%s, flags 0x%x) -> host %d%s%s\n",guest,flags,host,temp ? ", copy " : "",temp ? temp : "");
-    if (host<0 && errno==ENOENT) { host=open_missing_movie(guest,flags); if (host<0) errno=ENOENT; } /* B4S */
+    if (host<0 && errno==ENOENT) { host=open_missing_movie(guest,flags,"missing"); if (host<0) errno=ENOENT; } /* B4S */
     if (host<0) {
         e=errno;
         if (e==ENOENT) { ++missing; printf("Runtime: open(%s) -> not found\n",guest); }
@@ -722,6 +737,11 @@ static int64_t do_open(const char *guest,int flags,int mode) {
     struct stat s;
     Listing *dir=NULL;
     if (!fstat(host,&s) && S_ISDIR(s.st_mode)) dir=list_directory(path);
+    else if (runtime_file_is_movie(guest) && !fstat(host,&s) && S_ISREG(s.st_mode) && !s.st_size) {
+        /* B4S, 2026-12-09: an empty movie, as a missing one (B4S_MOVIE_MISSING) */
+        const int stand_in=open_missing_movie(guest,flags,"empty");
+        if (stand_in>=0) { close(host); host=stand_in; if (fstat(host,&s)) memset(&s,0,sizeof(s)); }
+    }
 #ifdef B4S_DEDUP
     if (dir) dedup_list_into(guest,dir);
 #endif
@@ -1082,6 +1102,7 @@ static int64_t do_stat(const char *guest,GuestStat *out) {
     int r=host_stat(path,&s) ? -errno : 0;
     if (r==-ENOENT && !save_path(guest) && fix_case(path)) r=host_stat(path,&s) ? -errno : 0;
     if (r==-ENOENT && !stat_missing_movie(guest,&s)) r=0; /* B4S: B4S_MOVIE_MISSING */
+    else if (!r && S_ISREG(s.st_mode) && !s.st_size) stat_missing_movie(guest,&s); /* B4S, 2026-12-09: an empty movie */
 #ifdef B4S_DEDUP
     if (r==-ENOENT) dedup_folder_note(guest,"stat"); /* B4S, 2026-12-09: B4S_DEDUP_LOG */
     if (b4s_dedup_log_on() && runtime_file_is_movie(guest)) {
