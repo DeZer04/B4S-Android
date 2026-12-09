@@ -375,7 +375,8 @@ final class PauseMenu {
             value.setText(lock + " FPS");
             String text = FpsLock.lockLine(rates, lock);
             if (now > 0 && now < lock) {
-                text += "\nSekarang " + now + " FPS: diturunkan sementara karena HP panas (Turunkan FPS saat HP panas).";
+                text += "\nSekarang " + now + " FPS: diturunkan sementara karena " + a.capLoweredBy()
+                        + " (Turunkan FPS saat HP panas).";
             }
             line.setText(text + "\nLangsung berlaku dan dipakai lagi saat game dimulai berikutnya.");
             final View focused = pills.findFocus();
@@ -484,7 +485,7 @@ final class PauseMenu {
         // B4S, 2026-12-09 (custom FPS lock): the lock in force (changed in Performa), and the governor's step under it.
         final int capNow = a.frameCapNow();
         infoRow("Batas FPS", (a.startedInFps30() ? "30 FPS (mode 30 fps bawaan game)" : a.lockInForce() + " FPS")
-                + (capNow > 0 && capNow < a.lockInForce() ? ", sekarang " + capNow + " karena HP panas" : ""));
+                + (capNow > 0 && capNow < a.lockInForce() ? ", sekarang " + capNow + " karena " + a.capLoweredBy() : ""));
         infoRow("Driver GPU", a.driverName());
         // B4S, 2026-12-08 (quick win 4): the guide to the Japanese menus, over this menu (TextPage).
         actionRow("Panduan game", "Arti istilah menu Jepang, layar judul, Pemain 2, gauge BASARA dan Sengoku Drive.",

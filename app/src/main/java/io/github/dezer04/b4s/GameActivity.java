@@ -85,6 +85,8 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
      * env.txt B4S_FRAME_RATE).
      */
     private boolean startFps30, surfaceRateFixed;
+    /** B4S, 2026-12-10: env.txt's B4S_FPS_AUTO=1 (b4s/perf_android.c): a cap under the lock may be its step, not heat. */
+    private boolean fpsAuto;
     /** The player's lock in force: B4S_FRAME_CAP as the game started (env.txt's line included), then the in-game menu's. */
     private int lockInForce = FpsLock.DEFAULT;
     private static final int REQUEST_TOUCH_LAYOUT = 1;
@@ -259,6 +261,11 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         final float panel = FpsLock.panelMode(rates, cap);
         final float panelHz = panel > 0f ? panel : AppFiles.panelRateNow(this);
         if (panelHz > 0f) setenv("B4S_PANEL_HZ", FpsLock.hzValue(panelHz));
+        // B4S, 2026-12-10 (B4S_FPS_AUTO, docs/research/fps-auto-2026-12-10.md): every refresh rate, so the automatic step
+        // under a 60 lock can ask for a mode it divides (40 -> 120 Hz) while the panel runs at 60 Hz.
+        final String modes = FpsLock.modesValue(rates);
+        if (!modes.isEmpty()) setenv("B4S_PANEL_MODES", modes);
+        fpsAuto = "1".equals(envFile.get("B4S_FPS_AUTO"));
         if (AppFiles.thermalGovernor(this)) setenv("B4S_THERMAL_GOV", "1");
         // B4S FRAMEGEN (FrameGenSetting, docs/research/frame-generation.md): the player's Lossless.dll and the switch;
         // libbloodframe.so is loaded only then (runtime/gpu/shim/b4s_framegen.cpp). The surface asks for 60 Hz
@@ -835,6 +842,11 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
     /** The player's lock in force (B4S_FRAME_CAP at the start, then the in-game menu's): the menu's active choice. */
     int lockInForce() {
         return lockInForce;
+    }
+
+    /** B4S, 2026-12-10: why the cap in force is under the lock, for the in-game menu. */
+    String capLoweredBy() {
+        return fpsAuto ? "batas otomatis (B4S_FPS_AUTO) atau HP panas" : "HP panas";
     }
 
     /**

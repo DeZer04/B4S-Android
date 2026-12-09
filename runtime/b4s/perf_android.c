@@ -34,7 +34,10 @@
  *    90 Hz 45 -> 30, then the floor 20 (not whole there, but no rung is left above it; gov_down); before, none or
  *    above 30 -> 30 -> 25. The cap is the renderer's
  *    (bbgpu_set_frame_cap: flips held to that rate, presents paced); the game keeps its speed through its
- *    variable time step and frame-step limit (b4s/loader.c). */
+ *    variable time step and frame-step limit (b4s/loader.c).
+ *  - B4S_FPS_AUTO=1 (B4S, 2026-12-10; off by default until the phone A/B): a 60 fps lock the battle does not hold
+ *    steps down to an even rate it holds (40 with a 120 Hz mode, else 30) until the next loading screen
+ *    (fps_auto_tick). */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
@@ -997,6 +1000,215 @@ static void gov_ladder(double hz, unsigned user, unsigned floor, char *out, size
     }
 }
 
+/* B4S, 2026-12-10 (optimize-plan-2026-12-09.md Q2, docs/research/fps-auto-2026-12-10.md): B4S_FPS_AUTO=1, a 60 fps lock
+ * that steps down by itself when the battle does not hold it. Under 60 the frames last 2 and 3 refresh periods by turns
+ * (X7 Pro 42/39 fps, G610 46-51/36-43: no even 5 s window at all); a lock the phone holds is even. In battle (600 draws a
+ * frame or more, the game's 60 fps mode, the first 5 s of a stretch left out) a 10 s median under 55 fps moves the cap
+ * to the largest rate from 30 up to 55 that a panel mode divides into 2 or more whole refresh periods and those 10 s
+ * held with room: p10 at most 1.5 under it (the plan's "held"), median at least 1.5 over it (the X7's 44.5/44 is 40,
+ * not a 45 it would lose again); 40 with a 120 Hz mode, 45 with 90 Hz, else 30. The surface asks for that mode when
+ * the display is not in one (40: 120 Hz). A step not held either (10 s median under it - 1.5) steps on the same way,
+ * down to 30 (under it is the thermal governor's), and so does a step the display shows unevenly (it kept 60 Hz for
+ * 40). Back to the lock only at the next loading screen (3 s in a row under 300 draws a frame), never within a battle.
+ * Never above the player's lock, and the thermal governor keeps its say: the step only measures while the cap in force
+ * is its own (or the lock), the governor steps up to the step at most (monitor_main's `top`), and a cap the governor
+ * holds lower is left to it at the loading screen.
+ * B4S_PANEL_MODES (the launcher: the panel's refresh rates) names the modes; without it, the display's refresh now. */
+extern unsigned long long bbgpu_draws_total(void) __attribute__((weak));    /* gpu/.../videoout/driver.cpp */
+extern void bbgpu_set_surface_frame_rate(float fps) __attribute__((weak)); /* gpu/shim/window.cpp */
+#define AUTO_WINDOW 10 /* battle seconds a step reads */
+static struct {
+    int on, mode_count, surface_moved;
+    unsigned cap; /* the step's cap; 0: none, the player's lock is the top */
+    unsigned battle_run, loading_run, filled, window_cap;
+    unsigned long long draws_seen;
+    float fps[AUTO_WINDOW];
+    float surface_start; /* B4S_FRAME_RATE at the start: what the surface asks for again after a step that moved it */
+    double modes[8];     /* ascending */
+} fps_auto;
+
+static int cmp_float(const void *a, const void *b) {
+    const float x = *(const float *)a, y = *(const float *)b;
+    return (x > y) - (x < y);
+}
+
+/* Whole refresh periods a frame of `fps` lasts at `hz` (the pacing's test, gov_rung), or 0. */
+static unsigned whole_periods(double hz, unsigned fps) {
+    const unsigned n = (unsigned)(hz / fps + 0.5);
+    return n && gov_rung(hz, n) == fps ? n : 0;
+}
+
+static void fps_auto_init(void) {
+    const char *rate = getenv("B4S_FRAME_RATE");
+    fps_auto.surface_start = rate && atof(rate) > 0.0 && atof(rate) <= 240.0 ? (float)atof(rate) : 0.0f;
+    for (const char *p = getenv("B4S_PANEL_MODES"); p && *p && fps_auto.mode_count < 8;) {
+        const double hz = atof(p);
+        if (hz >= 20.0 && hz <= 500.0) fps_auto.modes[fps_auto.mode_count++] = hz;
+        p = strchr(p, ',');
+        if (p) ++p;
+    }
+    for (int i = 1; i < fps_auto.mode_count; ++i) /* ascending, whatever order the launcher gave */
+        for (int j = i; j > 0 && fps_auto.modes[j] < fps_auto.modes[j - 1]; --j) {
+            const double t = fps_auto.modes[j];
+            fps_auto.modes[j] = fps_auto.modes[j - 1];
+            fps_auto.modes[j - 1] = t;
+        }
+    const char *env = getenv("B4S_FPS_AUTO");
+    fps_auto.on = env_on("B4S_FPS_AUTO", 0) && bbgpu_frame_cap && bbgpu_set_frame_cap && bbgpu_draws_total &&
+                  !env_on("B4S_FRAMEGEN", 0);
+    if (!env) return; /* default off: no line */
+    char modes[64] = "the display's refresh now (no B4S_PANEL_MODES)";
+    if (fps_auto.mode_count) {
+        size_t used = 0;
+        for (int i = 0; i < fps_auto.mode_count && used < sizeof modes; ++i) {
+            const int w = snprintf(modes + used, sizeof modes - used, "%s%.0f", i ? "/" : "", fps_auto.modes[i]);
+            if (w < 0) break;
+            used += (size_t)w;
+        }
+        if (used < sizeof modes) snprintf(modes + used, sizeof modes - used, " Hz");
+    }
+    if (fps_auto.on)
+        LOG_INFO("perf", "fps auto: on (B4S_FPS_AUTO=1): a 60 fps lock the battle does not hold (10 s median under 55) "
+                 "steps to the largest even rate of 30 or more those 10 s hold, panel modes %s; back to the lock at "
+                 "the next loading screen", modes);
+    else
+        LOG_INFO("perf", "fps auto: off (B4S_FPS_AUTO=%s%s)", env,
+                 env_on("B4S_FPS_AUTO", 0) ? env_on("B4S_FRAMEGEN", 0) ? "; not with frame generation" : "; no renderer"
+                                           : "");
+}
+
+/* The step under `below`: the largest rate from 30 up to 55, under `below`, that a panel mode divides into 2 or more
+ * whole refresh periods and 10 s at `median` / `p10` hold with room, with that mode (the lowest such); else 30 with the
+ * lowest mode it divides (0: none). 0 when `below` is 30 or less. */
+static unsigned fps_auto_step(unsigned below, double median, double p10, double *mode) {
+    double now_hz_modes[1];
+    const char *source;
+    const double *modes = fps_auto.modes;
+    int count = fps_auto.mode_count;
+    if (!count) {
+        now_hz_modes[0] = gov_refresh_hz(&source);
+        modes = now_hz_modes;
+        count = 1;
+    }
+    unsigned best = 0;
+    *mode = 0.0;
+    if (below <= 30) return 0;
+    for (int i = 0; i < count; ++i)
+        for (unsigned n = 2; n <= 8; ++n) {
+            const unsigned r = gov_rung(modes[i], n);
+            if (r >= 30 && r < 55 && r < below && median >= r + 1.5 && p10 >= r - 1.5 && r > best) {
+                best = r;
+                *mode = modes[i];
+            }
+        }
+    if (best) return best;
+    for (int i = 0; i < count && *mode == 0.0; ++i)
+        if (whole_periods(modes[i], 30) >= 2) *mode = modes[i];
+    return 30;
+}
+
+/* The step moves the cap from `cap` to `next` (`why`: what the 10 battle seconds showed), and asks the panel for `mode`
+ * when the display is not in a mode `next` divides. */
+static void fps_auto_apply(unsigned cap, unsigned next, double mode, const char *why) {
+    const char *source;
+    const double hz = gov_refresh_hz(&source);
+    char how[128];
+    if (whole_periods(hz, next)) {
+        snprintf(how, sizeof how, "%u refresh periods at %.2f Hz (%s)", whole_periods(hz, next), hz, source);
+    } else if (mode > 0.0 && bbgpu_set_surface_frame_rate) {
+        /* The rate itself when the system's own pick for it (the lowest mode it divides) is that mode, as the launcher
+         * asks (FpsLock.surfaceRate): 40 -> 120 Hz. */
+        double lowest = 0.0;
+        for (int i = 0; i < fps_auto.mode_count && lowest == 0.0; ++i)
+            if (whole_periods(fps_auto.modes[i], next)) lowest = fps_auto.modes[i];
+        const float ask = fabs(lowest - mode) < 0.5 ? (float)next : (float)mode;
+        bbgpu_set_surface_frame_rate(ask);
+        fps_auto.surface_moved = 1;
+        snprintf(how, sizeof how, "%u refresh periods at %.0f Hz: the surface asks for %.0f (display %.2f Hz now)",
+                 whole_periods(mode, next), mode, (double)ask, hz);
+    } else {
+        snprintf(how, sizeof how, "no mode it divides: paced at 1/fps (display %.2f Hz)", hz);
+    }
+    bbgpu_set_frame_cap(next);
+    fps_auto.cap = next;
+    fps_auto.filled = 0;
+    LOG_INFO("perf", "fps auto: %s: frame cap %u -> %u fps, %s; until the next loading screen", why, cap, next, how);
+}
+
+/* The step ends (a loading screen, the in-game menu's lock): the cap back to the lock unless the thermal governor holds
+ * it lower (it steps up itself), the surface's rate as at the start when the step moved it. */
+static void fps_auto_end(unsigned user_cap, const char *why, int restore_cap) {
+    const unsigned cap = bbgpu_frame_cap();
+    char surface[64] = "";
+    if (restore_cap && fps_auto.surface_moved && bbgpu_set_surface_frame_rate) {
+        bbgpu_set_surface_frame_rate(fps_auto.surface_start);
+        if (fps_auto.surface_start > 0.0f)
+            snprintf(surface, sizeof surface, "; the surface asks for %.0f again", (double)fps_auto.surface_start);
+        else
+            snprintf(surface, sizeof surface, "; the surface rate is the system's again");
+    }
+    if (!restore_cap)
+        LOG_INFO("perf", "fps auto: %s: the %u fps step ends (the menu set the cap, %u fps)", why, fps_auto.cap, cap);
+    else if (cap == fps_auto.cap) {
+        bbgpu_set_frame_cap(user_cap);
+        LOG_INFO("perf", "fps auto: %s: frame cap %u -> %u fps, the player's lock%s", why, cap, user_cap, surface);
+    } else
+        LOG_INFO("perf", "fps auto: %s: the %u fps step ends; the thermal governor holds %u fps and steps up to the "
+                 "lock, %u fps%s", why, fps_auto.cap, cap, user_cap, surface);
+    fps_auto.cap = 0;
+    fps_auto.surface_moved = 0;
+    fps_auto.filled = 0;
+}
+
+/* One monitor second: `n` frames presented, `mode60` the game's 60 fps mode (or no game clock), `user_cap` the lock. */
+static void fps_auto_tick(uint64_t n, int mode60, unsigned user_cap) {
+    const unsigned long long draws = bbgpu_draws_total();
+    const double per_frame = n ? (double)(draws - fps_auto.draws_seen) / (double)n : 0.0;
+    fps_auto.draws_seen = draws;
+    if (n && per_frame < 300.0) {
+        if (++fps_auto.loading_run >= 3 && fps_auto.cap)
+            fps_auto_end(user_cap, "loading screen (3 s under 300 draws a frame)", 1);
+    } else if (n) {
+        fps_auto.loading_run = 0;
+    }
+    if (!n || per_frame < 600.0 || !mode60) {
+        fps_auto.battle_run = fps_auto.filled = 0;
+        return;
+    }
+    const unsigned cap = bbgpu_frame_cap();
+    /* The first 5 s of a battle stretch, a lock other than 60, or a cap the thermal governor holds under the top. */
+    if (++fps_auto.battle_run <= 5 || user_cap != 60 || cap != (fps_auto.cap ? fps_auto.cap : user_cap)) {
+        fps_auto.filled = 0;
+        return;
+    }
+    if (fps_auto.filled && fps_auto.window_cap != cap) fps_auto.filled = 0;
+    fps_auto.window_cap = cap;
+    fps_auto.fps[fps_auto.filled++ % AUTO_WINDOW] = (float)n;
+    if (fps_auto.filled < AUTO_WINDOW) return;
+    float sorted[AUTO_WINDOW];
+    memcpy(sorted, fps_auto.fps, sizeof sorted);
+    qsort(sorted, AUTO_WINDOW, sizeof sorted[0], cmp_float);
+    const double median = (sorted[AUTO_WINDOW / 2 - 1] + sorted[AUTO_WINDOW / 2]) / 2.0, p10 = sorted[AUTO_WINDOW / 10];
+    const double held = cap == user_cap ? 55.0 : cap - 1.5;
+    /* A step the display does not show evenly counts as not held either, once the display reports its refresh: HyperOS
+     * can keep 60 Hz when the surface asks for 40 (optimize-plan-2026-12-09.md Q2's risk). */
+    const char *source;
+    const double hz = gov_refresh_hz(&source);
+    const int uneven = fps_auto.cap && !strcmp(source, "display") && !whole_periods(hz, cap);
+    if (median >= held && !uneven) return;
+    double mode;
+    const unsigned next = fps_auto_step(cap, median, p10, &mode);
+    if (!next) return;
+    char why[160];
+    if (uneven)
+        snprintf(why, sizeof why, "%u fps is not even on the display at %.2f Hz (it kept a mode %u does not divide)", cap,
+                 hz, cap);
+    else
+        snprintf(why, sizeof why, "battle at %u fps not held, 10 s median %.1f, p10 %.1f fps (under %.1f)", cap, median,
+                 p10, held);
+    fps_auto_apply(cap, next, mode, why);
+}
+
 static void *monitor_main(void *arg) {
     (void)arg;
     pthread_setname_np(pthread_self(), "b4s:perf");
@@ -1061,6 +1273,7 @@ static void *monitor_main(void *arg) {
              "%.2f for %u s, floor %u fps; steps of whole refresh periods from the player's lock, %u fps)",
              cpu, thermal && api.thermal_headroom ? "yes" : "no", thresholds, governor ? "on" : "off", hot, cool, cool_s,
              min_fps, user_cap);
+    fps_auto_init(); /* B4S, 2026-12-10: B4S_FPS_AUTO */
     if (!adpf_enabled) LOG_INFO("perf", "ADPF (Android API %d): off (B4S_ADPF=0)", api_level);
     /* B4S, 2026-12-01: HyperOS on the Poco X6 answers the headroom with NaN every time (and refuses an
      * ADPF session). Without a headroom the governor reads the big cores' clock limit instead: the
@@ -1152,29 +1365,33 @@ static void *monitor_main(void *arg) {
                 watch_busy_max = -1;
             }
         }
+        /* B4S, 2026-12-09 (custom FPS lock): a lock changed in the in-game menu (which set the cap itself) is the
+         * new top; cooling starts over from it. B4S, 2026-12-10: read for B4S_FPS_AUTO too, whose step it ends. */
+        const unsigned request = governor || fps_auto.on ? atomic_exchange(&user_cap_request, 0) : 0;
+        if (request) {
+            user_cap = request - 1;
+            cool_since = 0;
+            cool_reads = 0;
+            LOG_INFO("perf", "%s: the player's lock is now %u fps (in-game menu)", governor ? "governor" : "fps auto",
+                     user_cap);
+            if (fps_auto.cap) fps_auto_end(user_cap, "the player's lock changed in the in-game menu", 0);
+        }
         if (governor) {
-            /* B4S, 2026-12-09 (custom FPS lock): a lock changed in the in-game menu (which set the cap itself) is the
-             * new top; cooling starts over from it. */
-            const unsigned request = atomic_exchange(&user_cap_request, 0);
-            if (request) {
-                user_cap = request - 1;
-                cool_since = 0;
-                cool_reads = 0;
-                LOG_INFO("perf", "governor: the player's lock is now %u fps (in-game menu)", user_cap);
-            }
             const unsigned cap = bbgpu_frame_cap();
-            /* One rung of the ladder down or up (gov_down, gov_up: whole refresh periods, never above the lock). */
+            /* One rung of the ladder down or up (gov_down, gov_up: whole refresh periods, never above the lock).
+             * B4S, 2026-12-10: nor above B4S_FPS_AUTO's step while it is in force. */
+            const unsigned top = fps_auto.cap ? fps_auto.cap : user_cap;
             const char *hz_source = "assumed";
             const double hz = gov_refresh_hz(&hz_source);
             const unsigned down = gov_down(hz, cap, min_fps);
-            const unsigned up = cap == user_cap ? cap : gov_up(hz, cap, user_cap);
+            const unsigned up = cap == top ? cap : gov_up(hz, cap, top);
             static double ladder_hz;
             static unsigned ladder_user;
-            if ((down != cap || up != cap) && (fabs(hz - ladder_hz) > 0.5 || ladder_user != user_cap)) {
+            if ((down != cap || up != cap) && (fabs(hz - ladder_hz) > 0.5 || ladder_user != top)) {
                 char ladder[96];
-                gov_ladder(hz, user_cap, min_fps, ladder, sizeof ladder);
+                gov_ladder(hz, top, min_fps, ladder, sizeof ladder);
                 ladder_hz = hz;
-                ladder_user = user_cap;
+                ladder_user = top;
                 LOG_INFO("perf", "governor: panel %.2f Hz (%s): steps %s fps (B4S_GOV_MIN_FPS floor %u)", hz, hz_source,
                          ladder, min_fps);
             }
@@ -1221,6 +1438,11 @@ static void *monitor_main(void *arg) {
                     cool_reads = 0;
                 }
             }
+        }
+        if (fps_auto.on) { /* B4S, 2026-12-10: after the governor, which has the first say on this second's cap */
+            const uintptr_t object = game_timer_object();
+            GameTimer t;
+            fps_auto_tick(n, !object || !read_game_timer(object, &t) || t.fps > 50.0f, user_cap);
         }
         if (tick % 10 == 0) window_min_khz = 0;
         if (log_enabled) {

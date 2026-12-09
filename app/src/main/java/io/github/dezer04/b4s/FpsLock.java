@@ -261,6 +261,16 @@ final class FpsLock {
         return s.toString();
     }
 
+    /** B4S, 2026-12-10: B4S_PANEL_MODES, "60,90,120" (every rate once, ascending), or "" when unknown. */
+    static String modesValue(float[] rates) {
+        final StringBuilder s = new StringBuilder();
+        for (float r : distinct(rates)) {
+            if (s.length() > 0) s.append(',');
+            s.append(hzValue(r));
+        }
+        return s.toString();
+    }
+
     /** "%.0f" without the locale's separators, for env values. */
     static String hzValue(float hz) {
         return String.format(Locale.ROOT, "%.0f", hz);

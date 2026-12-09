@@ -69,6 +69,11 @@ extern "C" unsigned bbgpu_frame_cap(void) {
 extern "C" void bbgpu_set_frame_cap(unsigned fps) {
     g_b4s_frame_cap.store(std::min(fps, 120u), std::memory_order_relaxed);
 }
+// B4S, 2026-12-10 (B4S_FPS_AUTO, b4s/perf_android.c): every draw so far, counted with or without the stats lines; a
+// second's draws a frame tell a battle (600 or more) from a loading screen (under 300).
+extern "C" unsigned long long bbgpu_draws_total(void) {
+    return BbStats::draws.load(std::memory_order_relaxed);
+}
 
 // B4S PRESENT, 2026-12-06 (b4s_pacing.h, docs/research/present-gsr2-pacing.md): flips queued and not yet
 // presented, for B4S_LOW_LATENCY's hold and the "Latency:" line, and when each request was queued (in step with
