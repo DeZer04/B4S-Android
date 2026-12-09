@@ -7,7 +7,6 @@ import android.content.pm.ActivityInfo;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.database.Cursor;
-import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
@@ -218,7 +217,8 @@ public final class LauncherActivity extends Activity {
         String button;
         switch (st) {
             case NO_ACCESS:
-                line = "Izinkan akses file dulu: log, save dan file boot disimpan di folder B4S.";
+                // B4S, 2026-12-09: the edition's folder (B4S-Lite in B4S Lite).
+                line = "Izinkan akses file dulu: log, save dan file boot disimpan di folder " + BuildConfig.DATA_DIR + ".";
                 button = "Izinkan Akses File";
                 break;
             case NO_GAME:
@@ -293,7 +293,7 @@ public final class LauncherActivity extends Activity {
         nav = new LinearLayout(this);
         body = new FrameLayout(this);
         root = new FrameLayout(this);
-        root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[] {0xFF2A1114, Ui.BG, Ui.BG}));
+        root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[] {Ui.BG_TOP, Ui.BG, Ui.BG}));
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             final android.graphics.Insets bars = insets.getInsets(android.view.WindowInsets.Type.systemBars()
                     | android.view.WindowInsets.Type.displayCutout());
@@ -374,6 +374,12 @@ public final class LauncherActivity extends Activity {
         settingsMenu.show(section);
     }
 
+    /** B4S, 2026-12-09: Pengaturan › Driver GPU with "Unduh driver" open over it (B4S Lite's tips card, LiteEdition). */
+    void openDriverDownloads() {
+        openSettings(SettingsMenu.DRIVER);
+        settingsPage.showDriverDownloads();
+    }
+
     /** The pages' buttons: portrait a rounded bar (icon and name side by side), landscape a rail (icon over name). */
     private void drawNav() {
         nav.removeAllViews();
@@ -385,7 +391,7 @@ public final class LauncherActivity extends Activity {
             item.setGravity(Gravity.CENTER);
             final float radius = landscapeLayout ? Ui.RADIUS_CARD : Ui.RADIUS_PILL;
             item.setBackground(open ? Ui.box(this, Ui.ACCENT, 0, radius) : Ui.touchBox(this, 0, 0, radius));
-            final int color = open ? Color.WHITE : Ui.SECONDARY;
+            final int color = open ? Ui.ON_ACCENT : Ui.SECONDARY;
             item.addView(Ui.icon(this, TAB_ICONS[i], color, 18));
             final TextView name = Ui.text(this, TAB_NAMES[i], landscapeLayout ? 11 : 13, color);
             name.setTypeface(open ? Typeface.DEFAULT_BOLD : Ui.MEDIUM);

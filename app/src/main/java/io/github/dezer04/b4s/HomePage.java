@@ -26,6 +26,8 @@ import io.github.dezer04.b4s.pkg.GamePreparer;
  *
  * The views are made once and only moved between the portrait and landscape layouts (view), so the state
  * LauncherActivity keeps in them survives a turn of the phone.
+ * B4S, 2026-12-09: in B4S Lite (BuildConfig.LITE) LiteEdition lays them out instead: a LITE pill on the header, a short
+ * status, the update notice and a tips card for weak phones; the status block's details are in Pengaturan.
  */
 final class HomePage {
     private final LauncherActivity a;
@@ -41,6 +43,8 @@ final class HomePage {
     /** What the pictures were last looked for with (the chosen files, file access); null: not yet. */
     private String artKey;
     private boolean artBusy;
+    /** B4S, 2026-12-09: B4S Lite's Beranda (LiteEdition: compact status, tips), only in the lite flavor. */
+    private LiteEdition lite;
 
     HomePage(LauncherActivity activity) {
         a = activity;
@@ -79,8 +83,10 @@ final class HomePage {
         final TextView name = Ui.text(a, "Sengoku Basara 4 Sumeragi", 19, Ui.TEXT);
         name.setTypeface(Typeface.DEFAULT_BOLD);
         name.setShadowLayer(a.dp(4), 0, 0, 0xCC000000);
+        if (BuildConfig.LITE) names.addView(LiteEdition.badge(a)); // B4S, 2026-12-09: B4S Lite's gold LITE pill over the name
         names.addView(name);
-        final TextView sub = Ui.text(a, "戦国BASARA4 皇  ·  PS4 " + AppFiles.TITLE_ID + "  ·  update 01.02", 12, Ui.SECONDARY);
+        final TextView sub = Ui.text(a, (BuildConfig.LITE ? "B4S Lite" : "戦国BASARA4 皇") + "  ·  PS4 " + AppFiles.TITLE_ID
+                + "  ·  update 01.02", 12, Ui.SECONDARY);
         sub.setShadowLayer(a.dp(3), 0, 0, 0xCC000000);
         names.addView(sub);
         final LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
@@ -115,6 +121,7 @@ final class HomePage {
         log.setGravity(Gravity.CENTER);
         log.setPadding(0, a.dp(10), 0, a.dp(4));
         log.setOnClickListener(v -> LogShare.share(a));
+        if (BuildConfig.LITE) lite = new LiteEdition(a, art, author, primary, restart, support, status, log);
     }
 
     /**
@@ -123,6 +130,7 @@ final class HomePage {
      */
     View view(boolean landscape) {
         for (View v : new View[] {art, author, primary, restart, support, status, info, log}) detach(v);
+        if (BuildConfig.LITE) return lite.view(landscape); // B4S, 2026-12-09: no status block in B4S Lite (LiteEdition)
         final int width = a.getResources().getDisplayMetrics().widthPixels;
         if (!landscape) {
             final LinearLayout column = column();
@@ -174,6 +182,10 @@ final class HomePage {
         // Main's icon follows what it does now (its label is LauncherActivity.refresh's): play, choose files, prepare.
         ((ImageView) primary.getChildAt(0)).setImageResource(st == LauncherActivity.State.READY ? R.drawable.ic_play
                 : st == LauncherActivity.State.NEEDS_PREPARE ? R.drawable.ic_tool : R.drawable.ic_folder);
+        if (BuildConfig.LITE) { // B4S, 2026-12-09: B4S Lite's short status and tips instead of the block (LiteEdition)
+            lite.refresh();
+            return;
+        }
         infoRows.removeAllViews();
         updateRow();
         gameRow(st);
@@ -378,7 +390,8 @@ final class HomePage {
     /** The app's own mark in the icon's place (no game icon yet). */
     private void showMark() {
         icon.setImageResource(R.drawable.ic_launcher_foreground);
-        icon.setImageTintList(android.content.res.ColorStateList.valueOf(Ui.ACCENT));
+        // B4S, 2026-12-09: B4S Lite's mark in its own colours (a tint would fill its gold LITE badge solid).
+        icon.setImageTintList(BuildConfig.LITE ? null : android.content.res.ColorStateList.valueOf(Ui.ACCENT));
         icon.setPadding(0, 0, 0, 0);
     }
 

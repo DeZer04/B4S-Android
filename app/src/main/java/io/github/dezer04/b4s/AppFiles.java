@@ -83,14 +83,17 @@ final class AppFiles {
     static final String[] PRESET_ABOUT = {
             "540p, bayangan 512, semua efek. Untuk HP kelas atas (Snapdragon 8 Gen 1 ke atas).",
             "Kualitas dengan motion blur sederhana dan pantulan air lebih ringan (¼ layar). Untuk Snapdragon 7s Gen 2 (Poco X6) dan sekelasnya.",
-            "Seimbang di 480p, tanpa motion blur, depth of field, bloom dan god rays. Untuk HP yang lebih lemah atau cepat panas. "
-                    + "Nyalakan Penajam gambar (GSR) supaya 480p tidak terlalu buram; biayanya kecil.",
+            "Seimbang di 480p, tanpa motion blur, depth of field, bloom dan god rays. Untuk HP yang lebih lemah atau cepat panas."
+                    + (BuildConfig.LITE ? "" : " Nyalakan Penajam gambar (GSR) supaya 480p tidak terlalu buram; biayanya kecil."),
             "Pilih sendiri resolusi game dan patch-nya (untuk penguji).",
             "720p, bayangan penuh 2048 seperti di PS4, semua efek. Untuk HP paling kuat (Snapdragon 8 Gen 2 ke atas).",
             "Ringan di 360p: gambar lebih lembut (kurang tajam), tapi GPU jauh lebih ringan. Untuk HP kelas Snapdragon 7xx "
-                    + "lama (mis. 732G) / Helio G99. Penajam gambar (GSR) membantu supaya tidak terlalu buram.",
+                    + "lama (mis. 732G) / Helio G99."
+                    + (BuildConfig.LITE ? "" : " Penajam gambar (GSR) membantu supaya tidak terlalu buram."),
             "Super Ringan di 270p (500x280): gambar paling lembut, GPU paling ringan. Untuk HP di bawah Helio G99 "
-                    + "(Mali-G52, G76) atau yang masih patah-patah di Super Ringan. Nyalakan Penajam gambar (GSR)."};
+                    + "(Mali-G52, G76) atau yang masih patah-patah di Super Ringan."
+                    + (BuildConfig.LITE ? "" : " Nyalakan Penajam gambar (GSR).")};
+    // B4S, 2026-12-09: B4S Lite has no "Penajam gambar" (imageSharpener), so its texts above do not point at it.
     // B4S, 2026-12-08 (1.0): the presets below Kualitas keep the water's live reflection at a quarter of the screen
     // (--water-reflection-quarter) instead of none: without it the stages whose water has no static map drew it black
     // (testers, Seimbang and lighter since dev21; Kualitas in dev48). Kualitas is back to the half-screen reflection.
@@ -107,9 +110,19 @@ final class AppFiles {
      */
     static final int PRESET_DEFAULT = BuildConfig.LITE ? PRESET_SUPER_LIGHT : 0;
     static final boolean SHADOWS_DEFAULT = !BuildConfig.LITE;
-    /** The order the launcher lists the presets in (heaviest first, Kustom last): indexes into PRESET_NAMES. */
-    static final int[] PRESET_ORDER = {PRESET_HIGH, 0, PRESET_BALANCED, PRESET_LIGHT, PRESET_SUPER_LIGHT, PRESET_ULTRA_LIGHT,
+    /**
+     * The order the launcher lists the presets in (heaviest first, Kustom last): indexes into PRESET_NAMES.
+     * B4S, 2026-12-09: B4S Lite lists only the four light ones (litePresetShown); a saved Tinggi, Kualitas or Kustom reads
+     * as PRESET_DEFAULT there (presetChoice).
+     */
+    static final int[] PRESET_ORDER = BuildConfig.LITE ? new int[] {PRESET_BALANCED, PRESET_LIGHT, PRESET_SUPER_LIGHT,
+            PRESET_ULTRA_LIGHT} : new int[] {PRESET_HIGH, 0, PRESET_BALANCED, PRESET_LIGHT, PRESET_SUPER_LIGHT, PRESET_ULTRA_LIGHT,
             PRESET_CUSTOM};
+
+    /** B4S, 2026-12-09: whether B4S Lite offers `preset` (Seimbang, Ringan, Super Ringan, Ultra Ringan). */
+    static boolean litePresetShown(int preset) {
+        return preset == PRESET_BALANCED || preset == PRESET_LIGHT || preset == PRESET_SUPER_LIGHT || preset == PRESET_ULTRA_LIGHT;
+    }
 
     /**
      * B4S, 2026-12-07 (agent SHADOW, docs/research/shadows-60fps-720p.md): "Bayangan" ("shadows", on by default).
@@ -317,6 +330,11 @@ final class AppFiles {
      */
     static int presetChoice(Context c) {
         final SharedPreferences p = prefs(c);
+        // B4S, 2026-12-09: B4S Lite: a preset it does not show (Tinggi, Kualitas, Kustom; none saved) is its default.
+        if (BuildConfig.LITE) {
+            final int saved = p.getInt("preset", -1);
+            return litePresetShown(saved) ? saved : PRESET_DEFAULT;
+        }
         if (!p.contains("preset")) return patchChoice(c) != 0 ? PRESET_CUSTOM : PRESET_DEFAULT;
         return clamp(p.getInt("preset", 0), PRESET_NAMES.length);
     }
@@ -358,8 +376,42 @@ final class AppFiles {
      * - the Adreno 730 (Snapdragon 8 Gen 1: a tester's phone throttled to 1.0-1.4 GHz): Seimbang;
      * - Adreno 740 and newer: Kualitas.
      * Other GPUs and an unknown name: none.
+     * B4S, 2026-12-09: B4S Lite suggests one step lighter (litePreset).
      */
     static int recommendedPreset(String gpu) {
+        final int preset = normalRecommendedPreset(gpu);
+        return BuildConfig.LITE ? litePreset(preset) : preset;
+    }
+
+    /**
+     * B4S, 2026-12-09 (owner): B4S Lite's suggestion from the normal app's (normalRecommendedPreset), one step lighter and
+     * only among the presets Lite shows (PRESET_ORDER):
+     *   normal Tinggi, Kualitas  -> Seimbang      (Kualitas is hidden in Lite; Tinggi is never suggested)
+     *   normal Seimbang          -> Ringan        (Adreno 730; Mali-G720/G925 with 6+ cores)
+     *   normal Ringan            -> Super Ringan  (Adreno 630-729; Mali-G610/G615/G710 and other big Malis)
+     *   normal Super Ringan      -> Ultra Ringan  (Adreno below 630; small Malis such as the G57 MC2)
+     *   normal Ultra Ringan      -> Ultra Ringan  (Bifrost Malis: G52, G76)
+     *   none (-1)                -> none          (Xclipse, other GPUs, an unknown name)
+     */
+    static int litePreset(int normal) {
+        switch (normal) {
+            case PRESET_HIGH:
+            case 0: // Kualitas
+                return PRESET_BALANCED;
+            case PRESET_BALANCED:
+                return PRESET_LIGHT;
+            case PRESET_LIGHT:
+                return PRESET_SUPER_LIGHT;
+            case PRESET_SUPER_LIGHT:
+            case PRESET_ULTRA_LIGHT:
+                return PRESET_ULTRA_LIGHT;
+            default:
+                return -1;
+        }
+    }
+
+    /** The normal app's suggestion for this GPU (recommendedPreset's notes), or -1. */
+    private static int normalRecommendedPreset(String gpu) {
         if (DeviceInfo.isMali(gpu)) {
             // B4S, 2026-12-08: a Bifrost Mali (G52, G76: 3-10 fps on Super Ringan) gets Ultra Ringan (270p).
             if (DeviceInfo.bifrostMali(gpu)) return PRESET_ULTRA_LIGHT;
@@ -382,6 +434,7 @@ final class AppFiles {
 
     /** Shadows in the suggested settings (recommendedPreset's notes): off on (Ultra/Super) Ringan's lightest and on a Mali older than bigNewMali. */
     static boolean recommendedShadows(String gpu) {
+        if (BuildConfig.LITE) return false; // B4S, 2026-12-09: B4S Lite suggests no shadows on any GPU
         final int preset = recommendedPreset(gpu);
         return preset != PRESET_SUPER_LIGHT && preset != PRESET_ULTRA_LIGHT && (!DeviceInfo.isMali(gpu) || DeviceInfo.bigNewMali(gpu));
     }
@@ -392,10 +445,13 @@ final class AppFiles {
      * off (it plays slow below 30), Mode aman off, low latency on, the picture at the game's size, no GSR and no
      * frame generation. The Helio G99 tester's logs showed what costs most when set otherwise: Mode aman (every
      * function under FEX), a 60 fps limit, the game's 30 fps mode (slow motion).
+     * B4S, 2026-12-09: in B4S Lite the same with its own preset (litePreset), no shadows, and HUD minimal on; nothing it
+     * hides is turned on (no GSR, no frame generation, the surface at the game's size).
      */
     static void applyRecommended(Context c, String gpu) {
         final int preset = recommendedPreset(gpu);
         if (preset < 0) return;
+        if (BuildConfig.LITE) prefs(c).edit().putBoolean(LITE_HUD_KEY, true).apply();
         prefs(c).edit().putInt("preset", preset).putBoolean("shadows", recommendedShadows(gpu)).putInt("tex_mem", 0)
                 .putInt("fps", FPS_SAVED_30).putBoolean("game_fps30", false).putBoolean("safe_mode", false)
                 .putBoolean("low_latency", true).putInt("display", DISPLAY_GAME).putBoolean("gsr", false)
@@ -406,6 +462,7 @@ final class AppFiles {
     static boolean recommendedApplied(Context c, String gpu) {
         final int preset = recommendedPreset(gpu);
         if (preset < 0) return false;
+        if (BuildConfig.LITE && !liteHud(c)) return false; // B4S, 2026-12-09: Lite's suggestion has HUD minimal on
         final SharedPreferences p = prefs(c);
         return presetChoice(c) == preset && p.getBoolean("shadows", SHADOWS_DEFAULT) == recommendedShadows(gpu)
                 && texMemChoice(c) == 0 && fpsLimitChoice(c) == 0 && !p.getBoolean("game_fps30", false)
@@ -604,7 +661,17 @@ final class AppFiles {
     }
 
     static int displayChoice(Context c) {
+        // B4S, 2026-12-09: B4S Lite: a saved surface it does not show (1080p, Resolusi layar HP) is "Sama dengan game".
+        if (BuildConfig.LITE) {
+            final int saved = prefs(c).getInt("display", DISPLAY_GAME);
+            return liteDisplayShown(saved) ? saved : DISPLAY_GAME;
+        }
         return clamp(prefs(c).getInt("display", DISPLAY_GAME), DISPLAY_LINES.length);
+    }
+
+    /** B4S, 2026-12-09: whether B4S Lite lists this "Resolusi layar" choice (LiteEdition.DISPLAY_ORDER: no 1080p, no screen's own). */
+    static boolean liteDisplayShown(int display) {
+        return display == DISPLAY_GAME || display == 1 || display == 0;
     }
 
     /** B4S, 2026-12-09: Orientasi launcher (LauncherActivity.applyOrientation); the index is saved. The game is always landscape. */
@@ -714,6 +781,7 @@ final class AppFiles {
      * surface (1080p, the screen's own). Off by default.
      */
     static boolean imageSharpener(Context c) {
+        if (BuildConfig.LITE) return false; // B4S, 2026-12-09: B4S Lite has no GSR (env.txt's B4S_UPSCALE still works for tests)
         return prefs(c).getBoolean("gsr", false);
     }
 

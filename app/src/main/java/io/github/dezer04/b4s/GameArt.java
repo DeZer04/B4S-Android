@@ -104,18 +104,18 @@ final class GameArt {
 
     /**
      * The stand-in drawn in code (no game art): a dark crimson glow from the top left over the page's
-     * background, with a thin ring at the right, in the launcher's colours.
+     * background, with a thin ring at the right, in the launcher's colours (B4S, 2026-12-09: gold in B4S Lite, Ui.GLOW).
      */
     static Drawable placeholder(Context c) {
         final GradientDrawable glow = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                new int[] {0xFF4A1418, 0xFF22100F, Ui.BG});
+                new int[] {Ui.GLOW, Ui.GLOW_DEEP, Ui.BG});
         final GradientDrawable ring = new GradientDrawable();
         ring.setShape(GradientDrawable.OVAL);
         ring.setColor(0);
         ring.setStroke(Ui.dp(c, 2), Ui.ACCENT_SUBTLE);
         final GradientDrawable inner = new GradientDrawable();
         inner.setShape(GradientDrawable.OVAL);
-        inner.setColor(0x14E5484D);
+        inner.setColor(Ui.ACCENT & 0x00FFFFFF | 0x14000000); // the accent, faint
         final LayerDrawable layers = new LayerDrawable(new Drawable[] {glow, ring, inner});
         // The ring's box: a square near the right edge (layer gravity keeps it square at any width), the
         // smaller disc in its middle.

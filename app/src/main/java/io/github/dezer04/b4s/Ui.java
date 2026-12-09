@@ -21,6 +21,10 @@ import android.widget.TextView;
  * The launcher's look: dark rounded cards, pill buttons and switches with Basara's crimson as the accent,
  * the same tokens as the sibling port's start screen (U3Wii-Android, Ui.java, by the same author). Every view
  * is built in code from these pieces.
+ * B4S, 2026-12-09 (B4S Lite, BuildConfig.LITE): the lite flavor takes the gold of its icon's LITE badge (#FBBF24) as the
+ * accent, with dark text on it (ON_ACCENT: white on gold does not read), its tints, and an orange for PENDING so a
+ * warning still stands apart from the gold. The normal app's values are the ones before; javac puts the constants in
+ * place, so its code is the same.
  */
 final class Ui {
     private Ui() {}
@@ -32,16 +36,25 @@ final class Ui {
     static final int HOVER = 0xFF2E3240;
     static final int BORDER = 0xFF2C2F3A;
     static final int BORDER_STRONG = 0xFF3A3E4C;
-    static final int ACCENT = 0xFFE5484D;
-    static final int ACCENT_PRESSED = 0xFFFF6369;
-    static final int ACCENT_SUBTLE = 0x33E5484D;
+    static final int ACCENT = BuildConfig.LITE ? 0xFFFBBF24 : 0xFFE5484D;
+    static final int ACCENT_PRESSED = BuildConfig.LITE ? 0xFFFCD34D : 0xFFFF6369;
+    static final int ACCENT_SUBTLE = BuildConfig.LITE ? 0x33FBBF24 : 0x33E5484D;
+    /** Text and marks on an ACCENT fill (buttons, the open tab, a switch's knob); a softer one for a line under a name. */
+    static final int ON_ACCENT = BuildConfig.LITE ? 0xFF1F1405 : Color.WHITE;
+    static final int ON_ACCENT_SOFT = BuildConfig.LITE ? 0xD21F1405 : 0xD2FFFFFF;
+    /** A tap's ripple, the accent at 70/255. */
+    static final int RIPPLE = BuildConfig.LITE ? 0x46FBBF24 : 0x46FF6369;
+    /** The launcher's backdrop (top of its gradient) and the stand-in art's glow (GameArt): crimson, gold in B4S Lite. */
+    static final int BG_TOP = BuildConfig.LITE ? 0xFF281E0A : 0xFF2A1114;
+    static final int GLOW = BuildConfig.LITE ? 0xFF4A360E : 0xFF4A1418;
+    static final int GLOW_DEEP = BuildConfig.LITE ? 0xFF221A0A : 0xFF22100F;
     static final int TEXT = 0xFFF2F3F5;
     static final int SECONDARY = 0xFFB4B8C2;
     static final int MUTED = 0xFF7D8290;
     static final int SUCCESS = 0xFF46C37B;
-    static final int PENDING = 0xFFF5B942;
+    static final int PENDING = BuildConfig.LITE ? 0xFFFB923C : 0xFFF5B942;
     static final int DANGER_TEXT = 0xFFFF7A7F;
-    static final int PENDING_BG = 0x26F5B942;
+    static final int PENDING_BG = BuildConfig.LITE ? 0x26FB923C : 0x26F5B942;
 
     static final float RADIUS_WINDOW = 18, RADIUS_CARD = 12, RADIUS_CONTROL = 10, RADIUS_PILL = 999;
     static final Typeface MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
@@ -60,7 +73,7 @@ final class Ui {
     }
 
     static Drawable touchBox(Context c, int fill, int border, float radiusDp) {
-        return new RippleDrawable(ColorStateList.valueOf(Color.argb(70, 255, 99, 105)), box(c, fill, border, radiusDp),
+        return new RippleDrawable(ColorStateList.valueOf(RIPPLE), box(c, fill, border, radiusDp),
                 box(c, Color.WHITE, 0, radiusDp));
     }
 
@@ -102,7 +115,7 @@ final class Ui {
         row.setPadding(dp(c, 18), dp(c, 10), dp(c, 18), dp(c, 10));
         row.setMinimumHeight(dp(c, 46));
         row.setBackground(touchBox(c, style == PRIMARY ? ACCENT : RAISED, style == PRIMARY ? 0 : BORDER, RADIUS_CONTROL + 2));
-        final int color = style == DANGER ? DANGER_TEXT : style == PRIMARY ? Color.WHITE : TEXT;
+        final int color = style == DANGER ? DANGER_TEXT : style == PRIMARY ? ON_ACCENT : TEXT;
         if (iconRes != 0) row.addView(icon(c, iconRes, color, 18));
         final TextView name = text(c, label, 14.5f, color);
         name.setTypeface(MEDIUM);
@@ -151,7 +164,7 @@ final class Ui {
                     canvas.drawRoundRect(0.5f, 0.5f, w - 0.5f, h - 0.5f, r, r, paint);
                     paint.setStyle(Paint.Style.FILL);
                 }
-                paint.setColor(on ? Color.WHITE : SECONDARY);
+                paint.setColor(on ? ON_ACCENT : SECONDARY);
                 canvas.drawCircle(on ? w - r : r, r, r - dp(c, 3), paint);
             }
         };
@@ -166,7 +179,7 @@ final class Ui {
         bar.setPadding(dp(c, 3), dp(c, 3), dp(c, 3), dp(c, 3));
         for (int i = 0; i < labels.length; ++i) {
             final int index = i;
-            final TextView item = text(c, labels[i], 13, i == active ? Color.WHITE : SECONDARY);
+            final TextView item = text(c, labels[i], 13, i == active ? ON_ACCENT : SECONDARY);
             item.setGravity(Gravity.CENTER);
             item.setSingleLine(true);
             item.setTypeface(i == active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
@@ -224,12 +237,12 @@ final class Ui {
         final android.graphics.drawable.StateListDrawable states = new android.graphics.drawable.StateListDrawable();
         states.addState(new int[] {android.R.attr.state_focused}, ring);
         states.addState(new int[0], box(c, fill, border, radiusDp));
-        return new RippleDrawable(ColorStateList.valueOf(Color.argb(70, 255, 99, 105)), states, box(c, Color.WHITE, 0, radiusDp));
+        return new RippleDrawable(ColorStateList.valueOf(RIPPLE), states, box(c, Color.WHITE, 0, radiusDp));
     }
 
     /** B4S, 2026-12-07: a pill button (the sibling port's chip): the primary one filled in the accent, the others raised. */
     static TextView chip(Context c, String label, boolean primary, View.OnClickListener onClick) {
-        final TextView chip = text(c, label, 13, primary ? Color.WHITE : TEXT);
+        final TextView chip = text(c, label, 13, primary ? ON_ACCENT : TEXT);
         chip.setGravity(Gravity.CENTER);
         chip.setSingleLine(true);
         chip.setTypeface(MEDIUM);

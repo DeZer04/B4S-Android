@@ -81,6 +81,8 @@ final class SettingsPage {
     private void graphicsRows() {
         group("Preset");
         card.addView(presetChoice());
+        // B4S, 2026-12-09: B4S Lite's suggested settings for this GPU (LiteEdition; Beranda has them in its tips card).
+        if (BuildConfig.LITE) liteSuggestionRow();
         if (AppFiles.presetChoice(a) == AppFiles.PRESET_CUSTOM) {
             card.addView(choice("Resolusi game", "Patch resolusi game untuk preset Kustom; makin kecil makin ringan.",
                     AppFiles.PATCH_NAMES, "patch", AppFiles.patchChoice(a)));
@@ -92,12 +94,22 @@ final class SettingsPage {
         card.addView(toggle("HUD minimal", AppFiles.LITE_HUD_ABOUT
                 + "\nBisa diubah langsung saat main: tombol ≡ MENU (atau L3+R3) › Umum.", AppFiles.LITE_HUD_KEY, AppFiles.liteHud(a)));
         group("Gambar");
-        card.addView(choice("Resolusi layar", "Ukuran gambar yang dikirim ke layar." + envLine("B4S_DISPLAY",
-                AppFiles.DISPLAY_NAMES[AppFiles.display(a)]), AppFiles.DISPLAY_NAMES, "display", AppFiles.displayChoice(a)));
+        if (BuildConfig.LITE) { // B4S, 2026-12-09: B4S Lite lists no 1080p and no screen-sized surface (LiteEdition.displaySheet)
+            final String about = "Ukuran gambar yang dikirim ke layar."
+                    + envLine("B4S_DISPLAY", AppFiles.DISPLAY_NAMES[AppFiles.display(a)]);
+            final LinearLayout display = row("Resolusi layar", AppFiles.DISPLAY_NAMES[AppFiles.displayChoice(a)], about);
+            display.setOnClickListener(LiteEdition.displaySheet(a, about));
+            card.addView(display);
+        } else {
+            card.addView(choice("Resolusi layar", "Ukuran gambar yang dikirim ke layar." + envLine("B4S_DISPLAY",
+                    AppFiles.DISPLAY_NAMES[AppFiles.display(a)]), AppFiles.DISPLAY_NAMES, "display", AppFiles.displayChoice(a)));
+        }
         // B4S, 2026-12-06: Snapdragon GSR 1 as the last step (B4S_UPSCALE=gsr; docs/research/present-gsr2-pacing.md).
-        card.addView(toggle("Penajam gambar (Snapdragon GSR)", "Tepi gambar game lebih tajam. Dengan Resolusi layar \"Sama dengan "
-                + "game\" hanya menajamkan (paling ringan); dengan 1080p atau Resolusi layar HP gambar juga diperbesar lebih tajam, "
-                + "makin besar makin berat untuk GPU. Paling terasa di preset Ringan.", "gsr", AppFiles.imageSharpener(a)));
+        if (!BuildConfig.LITE) { // B4S, 2026-12-09: not in B4S Lite (AppFiles.imageSharpener)
+            card.addView(toggle("Penajam gambar (Snapdragon GSR)", "Tepi gambar game lebih tajam. Dengan Resolusi layar \"Sama dengan "
+                    + "game\" hanya menajamkan (paling ringan); dengan 1080p atau Resolusi layar HP gambar juga diperbesar lebih tajam, "
+                    + "makin besar makin berat untuk GPU. Paling terasa di preset Ringan.", "gsr", AppFiles.imageSharpener(a)));
+        }
         card.addView(toggle("Film latar menu di resolusi game", "Menu lebih ringan.", "menu_target", AppFiles.menuTarget(a)));
         card.addView(texMemChoice());
         if (!BuildConfig.LITE) { // B4S, 2026-12-09: B4S Lite is for weak phones: no frame generation (FrameGenSetting.on)
@@ -326,6 +338,11 @@ final class SettingsPage {
         card.addView(choice("Orientasi launcher", "Posisi layar launcher. Ikuti HP: berputar sesuai HP (kunci rotasi sistem tetap "
                 + "berlaku). Landscape: selalu mendatar, berguna untuk tablet atau HP dengan gamepad. Game sendiri selalu "
                 + "landscape.", AppFiles.LAUNCHER_ORIENTATION_NAMES, "launcher_orientation", AppFiles.launcherOrientation(a)));
+        // B4S, 2026-12-09: B4S Lite's tips card on Beranda (LiteEdition), hidden there with its ×, shown again here.
+        if (BuildConfig.LITE) {
+            card.addView(toggle("Tips HP lemah di Beranda", "Driver yang disarankan untuk GPU ini, setelan disarankan, menutup "
+                    + "aplikasi lain dan batas 30 FPS.", LiteEdition.TIPS_KEY, LiteEdition.tipsShown(a)));
+        }
         // B4S, 2026-12-08 (Updater, UpdateFlow): the quiet check when the launcher opens, and a check now.
         group("Update aplikasi");
         card.addView(toggle("Cek update otomatis", "Saat launcher dibuka, paling sering 12 jam sekali, memeriksa rilis baru di "
@@ -424,7 +441,8 @@ final class SettingsPage {
         final String about = "Gambar memenuhi layar tanpa gepeng: dunia 3D terlihat lebih luas di kiri-kanan, HUD battle tetap "
                 + "proporsional di pojok. Masih eksperimen: sebagian menu (persiapan battle, menu utama) tetap di area 16:9 kiri, "
                 + "film menu ikut melebar, dan GPU bekerja ±20-25 % lebih berat."
-                + (wide != null ? "\nUkuran game di HP ini: " + wide[0] + "x" + wide[1] + "." : on ? "\nTidak berlaku di layar ini / preset Kustom." : "")
+                + (wide != null ? "\nUkuran game di HP ini: " + wide[0] + "x" + wide[1] + "." : on ? (BuildConfig.LITE
+                        ? "\nTidak berlaku di layar ini." : "\nTidak berlaku di layar ini / preset Kustom.") : "")
                 + (forced >= 0 ? "\nenv.txt (B4S_WIDE) memakai " + (forced == 1 ? "Aktif" : "Mati") + "." : "");
         final View row = toggle("Layar lebar (eksperimen)", about, "widescreen", on);
         row.setOnClickListener(v -> {
@@ -689,6 +707,11 @@ final class SettingsPage {
                 s.action("Tutup", null, false, false, null).show();
             });
         }, "b4s:driver-list").start();
+    }
+
+    /** B4S, 2026-12-09: "Unduh driver" from elsewhere (B4S Lite's tips card on Beranda: LauncherActivity.openDriverDownloads). */
+    void showDriverDownloads() {
+        showDownloads(false);
     }
 
     /** B4S, 2026-12-08: the first recommended driver for this GPU (crash notice after a device lost), as a tap on it. */
@@ -1011,5 +1034,17 @@ final class SettingsPage {
                 })
                 .action("Batal", null, false, false, null)
                 .show();
+    }
+
+    /**
+     * B4S, 2026-12-09: B4S Lite's "Setelan disarankan" under its preset: what LiteEdition suggests for this GPU; a tap shows
+     * it and applies it (the same sheet as Beranda's tips card). None while the GPU is not known or has no suggestion.
+     */
+    private void liteSuggestionRow() {
+        final String line = LiteEdition.suggestionLine(a);
+        if (line == null) return;
+        final boolean applied = LiteEdition.suggestionApplied(a);
+        card.addView(button("Setelan disarankan", "Untuk " + AppFiles.prefs(a).getString("gpu_name", "") + ": " + line
+                + (applied ? " (sudah dipakai)" : ""), applied ? Ui.PLAIN : Ui.PRIMARY, LiteEdition.suggestionSheet(a)));
     }
 }

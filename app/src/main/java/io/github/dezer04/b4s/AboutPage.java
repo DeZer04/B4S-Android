@@ -31,7 +31,7 @@ final class AboutPage {
         card = Ui.card(a);
         final File recomp = new File(a.getApplicationInfo().nativeLibraryDir, "librecomp.so");
         // B4S, 2026-12-06 (docs/research/launcher-relayout.md): the version as the page's header, as the sibling port's.
-        final TextView app = Ui.text(a, "B4S-Android", 20, Ui.TEXT);
+        final TextView app = Ui.text(a, BuildConfig.LITE ? "B4S Lite" : "B4S-Android", 20, Ui.TEXT); // B4S, 2026-12-09: the edition
         app.setTypeface(Typeface.DEFAULT_BOLD);
         card.addView(app);
         card.addView(Ui.text(a, "Sengoku Basara 4 Sumeragi untuk Android  ·  v" + BuildConfig.VERSION_NAME + " (build "

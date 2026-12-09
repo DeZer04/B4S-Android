@@ -1,7 +1,6 @@
 package io.github.dezer04.b4s;
 
 import android.app.Activity;
-import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.text.TextUtils;
@@ -201,7 +200,7 @@ public final class LayoutEditorActivity extends Activity implements TouchControl
 
     /** A compact button as the sheets' (Sheet.button): Ui.PRIMARY in the accent, Ui.DANGER in red text. */
     private TextView tool(LinearLayout row, String label, int style, int minWidth, View.OnClickListener onClick) {
-        final TextView b = Ui.text(this, label, 13.5f, style == Ui.DANGER ? Ui.DANGER_TEXT : style == Ui.PRIMARY ? Color.WHITE : Ui.TEXT);
+        final TextView b = Ui.text(this, label, 13.5f, style == Ui.DANGER ? Ui.DANGER_TEXT : style == Ui.PRIMARY ? Ui.ON_ACCENT : Ui.TEXT);
         b.setTypeface(Ui.MEDIUM);
         b.setGravity(Gravity.CENTER);
         b.setSingleLine(true);

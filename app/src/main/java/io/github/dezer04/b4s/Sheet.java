@@ -138,8 +138,8 @@ final class Sheet {
         button.setBackground(Ui.touchBox(activity, primary ? Ui.ACCENT : Ui.HOVER, 0, Ui.RADIUS_CONTROL));
         button.setClickable(true);
         button.setOnClickListener(click);
-        button.addView(Ui.text(activity, label, 14, danger ? Ui.DANGER_TEXT : primary ? Color.WHITE : Ui.TEXT));
-        button.addView(Ui.text(activity, about, 11.5f, primary ? Color.argb(210, 255, 255, 255) : Ui.SECONDARY));
+        button.addView(Ui.text(activity, label, 14, danger ? Ui.DANGER_TEXT : primary ? Ui.ON_ACCENT : Ui.TEXT));
+        button.addView(Ui.text(activity, about, 11.5f, primary ? Ui.ON_ACCENT_SOFT : Ui.SECONDARY));
         actions.addView(button, bar == null ? actions.getChildCount() : actions.indexOfChild(bar), Ui.matchWidth(dp(6)));
         return this;
     }
@@ -268,7 +268,7 @@ final class Sheet {
     }
 
     private TextView button(String label, boolean primary, boolean danger) {
-        final TextView b = Ui.text(activity, label, 13.5f, danger ? Ui.DANGER_TEXT : primary ? Color.WHITE : Ui.TEXT);
+        final TextView b = Ui.text(activity, label, 13.5f, danger ? Ui.DANGER_TEXT : primary ? Ui.ON_ACCENT : Ui.TEXT);
         b.setTypeface(Ui.MEDIUM);
         b.setGravity(Gravity.CENTER);
         b.setSingleLine(true);
