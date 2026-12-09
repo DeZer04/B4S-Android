@@ -709,11 +709,19 @@ final class AppFiles {
      * mati) lets a Mali's surface take the screen's own size again, as before (the A/B; JimVulkan r10 lost the device with
      * kbase 0x88 in every such session). Unset or anything else: a fixed surface of at most 1080 lines on a Mali.
      */
-    static boolean maliNativeSurface() {
+    static boolean maliNativeSurface(Context c) {
         final String value = readEnvFile().get("B4S_MALI_SURFACE");
-        if (value == null) return false;
+        if (value == null) return maliSurfaceSafeDriver(effectiveDriver(c));
         final String v = value.toLowerCase(Locale.ROOT);
         return v.equals("native") || v.equals("off") || v.equals("0") || v.equals("mati");
+    }
+
+    /**
+     * B4S, 2026-12-09: adesyaefull's PanVK G925 build keeps the screen's size without env.txt: a Dimensity 9500 tester ran it
+     * 74 and 63 minutes at "Resolusi layar HP" with no kbase 0x88 (that loss is JimVulkan r10's).
+     */
+    static boolean maliSurfaceSafeDriver(String driver) {
+        return driver != null && driver.toLowerCase(Locale.ROOT).contains("g925");
     }
 
     static int fpsChoice(Context c) {

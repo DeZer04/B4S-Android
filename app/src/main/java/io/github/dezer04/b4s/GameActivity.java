@@ -149,6 +149,9 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         // B4S, 2026-12-02: the phone's own driver gets caches of its own (gpu-system): a pipeline cache made by
         // Turnip is no use to it, and a tester's Qualcomm driver was the first to see one. Turnip keeps "gpu".
         driverInUse = AppFiles.effectiveDriver(this);
+        // B4S, 2026-12-09: the G925 build keeps the screen's size in the renderer's backstop too (b4s_mali_surface.h;
+        // AppFiles.maliSurfaceSafeDriver). env.txt's B4S_MALI_SURFACE comes later and wins.
+        if (mali() && AppFiles.maliSurfaceSafeDriver(driverInUse)) setenv("B4S_MALI_SURFACE", "native");
         final boolean systemDriver = AppFiles.DRIVER_SYSTEM.equals(driverInUse);
         final File gpuDir = new File(getFilesDir(), systemDriver ? "gpu-system" : "gpu");
         if (!gpuDir.isDirectory() && !gpuDir.mkdirs()) Log.w(TAG, "cannot create the GPU cache folder");
@@ -528,7 +531,7 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
      * screen (it is fixed already). At most 1080 lines, the screen's shape, width rounded to a multiple of 16.
      */
     private int[] maliFixedSurface(int lines, int longSide, int shortSide) {
-        if (!mali() || AppFiles.maliNativeSurface() || shortSide <= 0 || lines < 0) return null;
+        if (!mali() || AppFiles.maliNativeSurface(this) || shortSide <= 0 || lines < 0) return null;
         if (lines > 0 && lines < shortSide * 0.95f) return null;
         final int fixedLines = Math.min(shortSide, AppFiles.MALI_SURFACE_MAX_LINES) & ~1;
         final int fixedWidth = Math.max(16, (Math.round(longSide * (float) fixedLines / shortSide) + 8) / 16 * 16);
@@ -546,7 +549,7 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
                 return " (Mali: fixed " + fixed[0] + "x" + fixed[1] + ", at most " + AppFiles.MALI_SURFACE_MAX_LINES
                         + " lines; B4S_MALI_SURFACE=native for the screen's size)";
             }
-            if (mali() && AppFiles.maliNativeSurface()) return " (B4S_MALI_SURFACE=native)";
+            if (mali() && AppFiles.maliNativeSurface(this)) return AppFiles.readEnvFile().containsKey("B4S_MALI_SURFACE") ? " (B4S_MALI_SURFACE=native)" : " (Mali: the screen's size, PanVK G925 driver)";
         } catch (RuntimeException e) {
             Log.w(TAG, "Mali surface note", e);
         }

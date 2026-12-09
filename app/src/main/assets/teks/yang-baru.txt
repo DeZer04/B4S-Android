@@ -8,6 +8,7 @@
 * Mali: layar tidak lagi banjir biru/magenta/putih beberapa detik saat serangan spesial (misalnya Basara Nobunaga) atau "area pink" sesaat. Efek itu menghasilkan nilai warna tidak valid yang di PS4 dan Adreno menjadi 0 (merah gelap), tapi di Mali tampil terang; sekarang dibuat 0 seperti di PS4. Shader dibuat ulang sekali setelah update, jadi beberapa adegan pertama bisa sedikit patah-patah.
 * Xclipse dengan driver bawaan Samsung (misalnya Galaxy A56): latar 3D yang gelap/hitam karena driver tidak punya format tekstur BC4/BC5/BC7. Tekstur itu sekarang dikonversi ke EAC/ETC2 seperti di Mali.
 * Xclipse dengan radv-xclipse (misalnya Galaxy S26): ratusan error tekstur BC hilang, dan cutscene tidak lagi hitam 1-2 fps (tekstur kedalaman diminta dengan level lebih banyak dari yang ada; sekarang dibatasi).
+* Mali dengan driver JimVulkan r10: GPU tidak lagi berhenti (kode 23) beberapa menit setelah mulai saat Resolusi layar "Resolusi layar HP". Di Mali ukuran layar sekarang dibatasi 1080 baris (misalnya 2400x1080); dengan driver PanVK G925 tetap ukuran layar penuh karena terbukti aman. Baris B4S_MALI_SURFACE=native di env.txt mengembalikan cara lama.
 * Layar hitam di film pembuka (decoder video HP tidak mengeluarkan gambar, misalnya POCO F4): sekarang dicoba ulang dengan decoder lain, lalu film dilewati, jadi game tetap lanjut. Decoder film juga dilepas saat keluar game.
 
 ## Ditambah
