@@ -479,6 +479,7 @@ final class SettingsPage {
      * B4S, 2026-12-07 (agent CHEAT, docs/research/cheats.md): "Cheat", off by default. On, AppFiles.CHEAT_PATCH is laid over
      * the preset at the next start and the three cheats show under it, each its own switch (AppFiles.CHEAT_KEYS: the flag
      * it starts with); the in-game menu (Insert or L3+R3) switches them while playing. Each change applies at the next start.
+     * B4S, 2026-12-09: BASARA and Sengoku Drive are a row with a sheet, Mati / Unlimited / Trigger (AppFiles.cheatMode).
      */
     private void cheatRows() {
         group("Cheat");
@@ -497,14 +498,35 @@ final class SettingsPage {
         card.addView(row);
         if (!on) return;
         for (int k = 0; k < AppFiles.CHEAT_KEYS.length; k++) {
+            final int which = k;
             final String key = "cheat_" + AppFiles.CHEAT_KEYS[k], name = AppFiles.CHEAT_NAMES[k];
-            final boolean picked = AppFiles.cheat(a, k);
-            final View cheat = toggle(name, AppFiles.CHEAT_ABOUT[k], key, picked);
+            final int mode = AppFiles.cheatMode(a, k);
+            if (!AppFiles.CHEAT_HAS_MODES[k]) {
+                final View cheat = toggle(name, AppFiles.CHEAT_ABOUT[k], key, mode != AppFiles.CHEAT_OFF);
+                cheat.setOnClickListener(v -> {
+                    AppFiles.setCheatMode(a, which,
+                            mode != AppFiles.CHEAT_OFF ? AppFiles.CHEAT_OFF : AppFiles.CHEAT_UNLIMITED);
+                    a.refresh();
+                    refresh();
+                    a.settingChangedNeedsRestart(name);
+                });
+                card.addView(cheat);
+                continue;
+            }
+            // B4S, 2026-12-09 (docs/research/cheats.md "Trigger"): BASARA and Sengoku Drive: Mati / Unlimited / Trigger.
+            final LinearLayout cheat = row(name, AppFiles.CHEAT_MODES[mode], AppFiles.CHEAT_ABOUT[k]);
             cheat.setOnClickListener(v -> {
-                AppFiles.prefs(a).edit().putBoolean(key, !picked).apply();
-                a.refresh();
-                refresh();
-                a.settingChangedNeedsRestart(name);
+                final Sheet s = new Sheet(a, name, "Mode saat game dimulai. Saat main, bisa diganti di ≡ MENU › Cheat.");
+                for (int i = 0; i < AppFiles.CHEAT_MODES.length; i++) {
+                    final int pick = i;
+                    s.option(AppFiles.CHEAT_MODES[i], AppFiles.CHEAT_MODE_ABOUT[which][i], i == mode, () -> {
+                        AppFiles.setCheatMode(a, which, pick);
+                        a.refresh();
+                        refresh();
+                        if (pick != mode) a.settingChangedNeedsRestart(name);
+                    });
+                }
+                s.action("Tutup", null, false, false, null).show();
             });
             card.addView(cheat);
         }

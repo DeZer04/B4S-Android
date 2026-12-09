@@ -41,12 +41,13 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
     /** The on-screen controls (b4s/app_android.c -> pcport/runtime_pad.c): PS4 bits, sticks 0..255 or -1. */
     static native void nativeSetTouchState(int buttons, int lx, int ly, int rx, int ry);
     // B4S, 2026-12-07: the in-game menu (PauseMenu, b4s/app_android.c): whether L3+R3 or Insert asked for it, the game held
-    // at its flip while it is open, the cheats' flag bytes (bits 1 onehit, 2 basara, 4 drive; -1 without the cheat file),
-    // the performance overlay, a controller rescan.
+    // at its flip while it is open, the cheats' flag bytes (two bits each, onehit, basara, drive: 0 off, 1 on / Unlimited,
+    // 2 Trigger; bit 8 when the file has Trigger; -1 without the cheat file; B4S, 2026-12-09: modes), the performance
+    // overlay, a controller rescan.
     static native boolean nativeTakeMenuRequest();
     static native void nativeSetMenuPause(boolean paused);
     static native int nativeCheats();
-    static native void nativeSetCheat(int which, boolean on);
+    static native void nativeSetCheat(int which, int mode);
     // B4S, 2026-12-09: "HUD minimal" (AppFiles.LITE_HUD_PATCH): its flag's bits (-1 without the file), one switch.
     static native int nativeLiteHud();
     static native void nativeSetLiteHud(boolean on);
@@ -623,7 +624,10 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         }
     };
 
-    /** The cheats switched on (bits in AppFiles.CHEAT_KEYS' order), or -1 when their file is not in force. */
+    /**
+     * The cheats' modes, two bits each in AppFiles.CHEAT_KEYS' order (cheatMode reads one), bit CHEATS_TRIGGER when the
+     * file has the Trigger mode, or -1 when their file is not in force.
+     */
     int cheats() {
         if (!nativeReady) return -1;
         try {
@@ -633,10 +637,18 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         }
     }
 
-    void setCheat(int which, boolean on) {
+    static final int CHEATS_TRIGGER = 1 << 8;
+
+    /** One cheat's mode in cheats()' value (AppFiles.CHEAT_OFF, CHEAT_UNLIMITED, CHEAT_TRIGGER). */
+    static int cheatMode(int cheats, int which) {
+        return cheats < 0 ? AppFiles.CHEAT_OFF : cheats >> (2 * which) & 3;
+    }
+
+    /** B4S, 2026-12-09: sets one cheat's mode (the runtime clamps it to what the cheat and its file have). */
+    void setCheat(int which, int mode) {
         if (!nativeReady) return;
         try {
-            nativeSetCheat(which, on);
+            nativeSetCheat(which, mode);
         } catch (UnsatisfiedLinkError e) {
             Log.e(TAG, "cheat switch missing from libmain.so", e);
         }

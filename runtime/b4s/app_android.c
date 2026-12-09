@@ -84,6 +84,8 @@ void bbgpu_android_set_menu_pause(int paused);                 /* gpu/shim/windo
 int b4s_overlay_take_menu_request(void) __attribute__((weak));  /* gpu/shim/bbport_overlay.cpp */
 void b4s_overlay_request_pad_rescan(void) __attribute__((weak)); /* gpu/shim/bbport_overlay.cpp */
 unsigned char *b4s_cheat_flags(void) __attribute__((weak));     /* b4s/loader.c: NULL without patches-cheats.bin */
+int b4s_cheat_set(int which, int mode) __attribute__((weak));   /* b4s/loader.c: the mode in force, -1 without it */
+int b4s_cheat_trigger(void) __attribute__((weak));              /* b4s/loader.c: 1 with the trigger cave */
 unsigned char *b4s_lite_hud_flag(void) __attribute__((weak));   /* b4s/loader.c: NULL without patches-litehud.bin */
 int b4s_lite_hud_parts(void) __attribute__((weak));
 void b4s_hud_set(int on) __attribute__((weak));                 /* b4s/perf_android.c */
@@ -117,27 +119,30 @@ JNIEXPORT void JNICALL Java_io_github_dezer04_b4s_GameActivity_nativeSetMenuPaus
     bbgpu_android_set_menu_pause(paused ? 1 : 0);
 }
 
-/* The cheats switched on as bits (1 onehit, 2 basara, 4 drive), or -1 when the cheat file is not in force. */
+/* The cheats' modes, two bits each (onehit bits 0-1, basara 2-3, drive 4-5: 0 off, 1 on / Unlimited, 2 Trigger), bit 8
+ * when the cheat file has the trigger modes (B4S, 2026-12-09), or -1 when the cheat file is not in force. */
 JNIEXPORT jint JNICALL Java_io_github_dezer04_b4s_GameActivity_nativeCheats(JNIEnv *env, jclass cls) {
     (void)env;
     (void)cls;
     unsigned char *flags = b4s_cheat_flags ? b4s_cheat_flags() : NULL;
     if (!flags) return -1;
-    jint bits = 0;
-    for (int k = 0; k < MENU_CHEATS; ++k)
-        if (__atomic_load_n(&flags[k], __ATOMIC_RELAXED)) bits |= 1 << k;
+    jint bits = b4s_cheat_trigger && b4s_cheat_trigger() ? 1 << 8 : 0;
+    for (int k = 0; k < MENU_CHEATS; ++k) bits |= (jint)(__atomic_load_n(&flags[k], __ATOMIC_RELAXED) & 3) << (2 * k);
     return bits;
 }
 
+/* Sets one cheat's mode (0 off, 1 on / Unlimited, 2 Trigger; clamped to what the cheat and the file have). */
 JNIEXPORT void JNICALL Java_io_github_dezer04_b4s_GameActivity_nativeSetCheat(JNIEnv *env, jclass cls, jint which,
-                                                                              jboolean on) {
+                                                                              jint mode) {
     (void)env;
     (void)cls;
-    unsigned char *flags = b4s_cheat_flags ? b4s_cheat_flags() : NULL;
-    if (!flags || which < 0 || which >= MENU_CHEATS) return;
-    __atomic_store_n(&flags[which], (unsigned char)(on ? 1 : 0), __ATOMIC_RELAXED);
+    if (!b4s_cheat_set || which < 0 || which >= MENU_CHEATS) return;
+    const int now = b4s_cheat_set(which, mode);
+    if (now < 0) return;
+    static const char *const mode_names[3] = {"off", "unlimited", "trigger"};
     char line[96];
-    snprintf(line, sizeof line, "Menu: cheat %s = %d (live)", menu_cheat_keys[which], on ? 1 : 0);
+    snprintf(line, sizeof line, "Menu: cheat %s = %d (%s, live)", menu_cheat_keys[which], now,
+             which ? mode_names[now] : now ? "on" : "off");
     menu_log(line);
 }
 

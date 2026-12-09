@@ -14,11 +14,25 @@ the instruction(s) the hook replaced:
   - drive (flag 2): "Ulti / Sengoku Drive Unlimited", krixsan's infinite_basara 7c and his timer write: sPlCtrl's
     voltage update (0x74bf0) fills each player's Boost (Iki / Sengoku Drive) gauge ([sPlCtrl+0x654+4p] = [+0x65c]) at
     0x74d81 and keeps the active Boost timer ([+0x5ec]) at 0 at 0x750fd.
+B4S, 2026-12-09 (the owner's trigger modes; docs/research/cheats.md "Trigger"): the basara and drive flags take a mode,
+0 off, 1 Unlimited (the caves above, unchanged), 2 Trigger. Trigger lets each gauge drain as the game does and fills it
+on an event, seen by a cave on the voltage update's per-player step (the drive gauge hook) that compares the game's own
+counters with the values it kept from the frame before (TRIGGER_STATE, beside the flags):
+  - drive: the player's combo hits went up (the player hit an enemy) or the player's life went down (an enemy hit the
+    player), while Sengoku Drive is not running ([sPlCtrl+0x651] = 0): the gauge's pending gain becomes its maximum,
+    so the game's own step fills the gauge and plays its "gauge full" cue;
+  - basara: the player's kill count went up (the HUD's kill count: soldiers, officers, generals), except during the
+    BASARA art that emptied the gauge (the player's action 0x64): SetBasaraGauge(status, maximum), the game's own
+    setter.
+Below mode 2 the drive gauge cave now goes through the trigger cave's flag test (one word, two bits) on its way to the
+replaced instruction. Every v1.02 fact the trigger reads is checked below (TRIGGER_FACTS). The caves keep their entries
+(the recompiled module's variants of the hooked functions jump to them); the trigger code lives in the zero run before
+CAVE_BASE, after the HUD minimal cave (patches-litehud.bin) and in the SetLife cave's padding.
 The flag bytes are guest data at FLAGS (0x153df00): the eboot's data segment (read/write, 0x12c0000 + 0x27de50) ends
 at 0x153de50, and FLAGS lies after that end on the same page, which the loader maps read/write with the segment and
 no code or data of the game reaches (the next module starts at 0x1540000). The runtime writes them once the image is
-mapped (b4s/loader.c, B4S_CHEATS=onehit,basara,drive) and the overlay menu (Insert or L3+R3) flips them; a page the
-game never executes, so FEX sees no code change.
+mapped (b4s/loader.c, B4S_CHEATS=onehit,basara,drive; basara_trigger, drive_trigger) and the overlay menu (Insert or
+L3+R3) flips them; a page the game never executes, so FEX sees no code change.
 The caves live in the zero run 0x1063e11..0x1064220 of the read-only text segment, after krixsan's font canary
 trampoline and the model LOD slots (make_patches.py; docs/research/model-lod-patch.md), from CAVE_BASE on. krixsan's own
 cave region (0x106f600..0x106f7c8) is fully allocated by basara4_cheats.py and is not touched.
@@ -47,7 +61,23 @@ LOD_SLOTS_END = make_patches.MODEL_LOD_SLOTS + 24  # what make_patches keeps zer
 FLAGS = 0x153df00                      # three flag bytes after the eboot data segment's end, same page
 FLAG_ONEHIT, FLAG_BASARA, FLAG_DRIVE = 0, 1, 2
 CHEAT_NAMES = ('onehit', 'basara', 'drive')
+MODE_UNLIMITED, MODE_TRIGGER = 1, 2    # the basara and drive flags' values (onehit: 0 / 1)
 PAGE = 0x1000
+# B4S, 2026-12-09: the caves' entries, as in the file of 2026-12-08 (the module's variants of the hooked functions jump
+# to them, so they never move), and the end of that write.
+ENTRIES = {'onehit': 0x1063f00, 'basara set': 0x1063f90, 'basara add': 0x1063fc0, 'drive gauge': 0x1063ff0,
+           'drive timer': 0x1064030, 'onehit (SetLife)': 0x1064050}
+CAVE_END = 0x10640e0                   # patches-litehud.bin's cave starts here (make_patches.LITE_HUD_CAVE)
+# The trigger code: TRIGGER_CAVE in the zero run between the model LOD slots and CAVE_BASE; TRIGGER_BASARA after the HUD
+# minimal cave (0x10640e0..0x1064204) up to the run's end; the shared exit in the SetLife cave's padding (before
+# CAVE_END).
+TRIGGER_CAVE = LOD_SLOTS_END           # 0x1063e58..CAVE_BASE
+TRIGGER_BASARA = 0x1064204             # ..CAVE_RUN_END
+# Per player slot of the voltage update (r14 = 0, 1), 16 bytes: the life maximum, kills, combo hits and life seen at the
+# last step. A maximum other than the player's now (0 at the start; the runtime writes 0 when a trigger is switched on)
+# takes the player's values without an event, so a new battle, character or level never fires.
+TRIGGER_STATE = FLAGS + 0xa0           # 0x153dfa0..0x153dfc0: after the --trace counters (FLAGS + 0x10..0x90)
+TRIGGER_SLOT = 16
 KRIXSAN_CAVES = (0x106F600, 0x106F7C8)  # basara4_cheats._CAVE_START.._CAVE_LIMIT
 
 # The hooks: image offset -> (bytes replaced, original bytes and what follows, for the check). v1.02.
@@ -77,6 +107,45 @@ IS_FRIEND = ('55 4889e5 b001 39d6 742b 31c0 83fe05 7424 83fa05 741f 83fe04 7f1a 
              '4885ff 7409 89d6 e8')
 FRIEND_MASK = '83fe04 7e03 31c0 c3 8b4718 0fa3f0 0f92c0 c3'  # 0x91c2f0: bt [obj+0x18], b
 FAF = 0x3e0
+
+# B4S, 2026-12-09: what the trigger cave reads and writes, each checked against v1.02 (disassembly notes in
+# docs/research/cheats.md "Trigger"). sPlCtrl (the global at 0x13fe4a8; r15 in the voltage update) keeps per player
+# index i (uPlayer +0x181c: sPlCtrl +0xb1 ? the player's number : 0, the same as +0x1820 then) the kills (+0x380 + 4i),
+# the combo's hits (+0x3d0 + 4i), the Sengoku Drive gauge (+0x654 + 4i, maximum +0x65c) and its gain pending for the
+# next step (+0x5e4 + 4i); +0x651 is set while Sengoku Drive runs.
+SET_BASARA_GAUGE = SET_BASARA          # called by the trigger with (status, the gauge's maximum)
+TRIGGER_FACTS = (
+    # the voltage update's per-player step: r12 = sPlCtrl + 0xd0 + 0x20 r14, r14 = 0, 1; rbx = that player (uPlayer)
+    (0x74c1b, '4d8da7d0000000 4531f6', 'lea r12, [r15+0xd0]; xor r14d, r14d'),
+    (0x74c42, 'e819831300 4889c3', 'call 0x1acf60 (the slot\'s uPlayer); mov rbx, rax'),
+    (0x74c7e, '4180bf5106000000', 'cmp byte [r15+0x651], 0: no passive gain while Sengoku Drive runs'),
+    # after the hook: the pending gain is added and the gauge kept at its maximum, the "full" cue (0xba) when it
+    # reaches it from below, the pending gain cleared; rbx and the caller-saved registers are not read again before the
+    # next step sets them (the trigger may use them)
+    (0x74d89, '438b8cb7e4050000 01c1 43898cb754060000 418b975c060000 39d1 7d12 85c9 794c 43c784b75406000000000000 eb3e '
+              'c5f857c0 c5fa2ac0 438994b754060000 c5fa2aca c5f82ec8 7624 488d0547d54a01 488b38 488bb7b0050300 '
+              'baba000000',
+     'gauge += pending; clamp to [+0x65c]; vucomiss max, old; the 0xba cue'),
+    (0x72180, '80bf5106000000 410f95c0 85f6 0f9fc0 4484c0', 'AddVoltage: no positive gain while [+0x651]'),
+    (0x72273, 'f04201b487e4050000', 'AddVoltage: lock add [rdi+r8*4+0x5e4], esi (the pending gain)'),
+    (0x789e0, '89f0 c68407e003000001 31c9 80bfb100000000 7403 4889c1 f001948fd8030000 c3',
+     'AddHit(sPlCtrl, player, n): hits this frame [+0x3d8 + 4i], i = +0xb1 ? player : 0'),
+    (0x715f0, '418b949ed0030000 4103949ed8030000 81fa9f860100 b89f860100 0f47d0 4189949ed0030000',
+     'sPlCtrl update: combo [+0x3d0 + 4i] += hits this frame (before it calls the voltage update at 0x719ea)'),
+    (0x719ea, 'e801320000', 'sPlCtrl update: call 0x74bf0 (the voltage update)'),
+    (0x1b3361, '448bb31c180000', 'kill credit: mov r14d, [attacker+0x181c]'),
+    (0x1b3389, '488b00 f042ff84b080030000', 'kill credit: lock inc [sPlCtrl+r14*4+0x380]'),
+    (0x46c283, '4c8d351e22f900 498b06 418b8fbc0b0000 8b848880030000', 'uGUIHud: the kill count [sPlCtrl+4i+0x380]'),
+    (0x1b19c0, '80b9b100000000 8b4dd4 7403 4489e0 4189871c180000 4589a720180000',
+     'uPlayer +0x181c = +0xb1 ? player : 0; +0x1820 = player'),
+    (0x19fd70, '488b87981c0000 c3', 'uPlayer vtable +0x230: the cCharaStatus at +0x1c98'),
+    (0x19fd80, '488b8f981c0000 b801000000 4885c9 7406 8b81b0030000', 'uPlayer vtable +0x238: life [status+0x3b0]'),
+    (0x8142bd, '31f6 ba64000000 4889df e8', 'the BASARA art: action 0x64 (0x177ec0 -> vtable +0x228)'),
+    (0x8142f2, '488bbb981c0000 31f6 e8e0e799ff', 'the BASARA art empties the gauge: SetBasaraGauge(status, 0)'),
+    (0x19ff69, '8b831c160000 898320160000 4489b31c160000', 'SetAction: the action at uPlayer +0x161c'),
+    (0x1b2b48, '418b86dc030000 39c3 0f4fd8 41899ed8030000', 'SetBasaraGauge: [+0x3d8] = min(value, [+0x3dc])'),
+)
+ART_ACTION = 0x64                      # the player's action while the BASARA art that emptied the gauge runs
 
 
 class Asm:
@@ -132,6 +201,12 @@ def flag_test(a, flag, jump=None):
     """cmp byte [rip+FLAGS+flag], 0; je orig."""
     a.rip('80 3d', FLAGS + flag, '00')
     (jump or a.j8)(JE, 'orig')
+
+
+def unlimited_test(a, flag):
+    """B4S, 2026-12-09: cmp byte [rip+FLAGS+flag], 1; jne orig: the Unlimited caves act on mode 1 only (2 = Trigger)."""
+    a.rip('80 3d', FLAGS + flag, f'{MODE_UNLIMITED:02x}')
+    a.j8(JNE, 'orig')
 
 
 # B4S, 2026-12-07 (--trace, a test build only): the onehit cave counts what it sees in dwords on the flags' page, which
@@ -279,9 +354,9 @@ def set_life_cave(at, mgr, table, mask, trace=False):
 
 
 def basara_set_cave(at):
-    """SetBasaraGauge: value esi = max ([+0x3dc]) for a player (krixsan's 7a)."""
+    """SetBasaraGauge: value esi = max ([+0x3dc]) for a player (krixsan's 7a). Mode 1 only."""
     a = Asm(at)
-    flag_test(a, FLAG_BASARA)
+    unlimited_test(a, FLAG_BASARA)
     a.raw('f6 87 48 01 00 00 03')        # test byte [rdi+0x148], 3
     a.j8(JE, 'orig')
     a.raw('8b 87 dc 03 00 00')           # mov eax, [rdi+0x3dc]
@@ -295,9 +370,9 @@ def basara_set_cave(at):
 
 
 def basara_add_cave(at):
-    """AddBasaraGauge: gauge [+0x3d8] = max, delta 0, for a player (krixsan's 7b)."""
+    """AddBasaraGauge: gauge [+0x3d8] = max, delta 0, for a player (krixsan's 7b). Mode 1 only."""
     a = Asm(at)
-    flag_test(a, FLAG_BASARA)
+    unlimited_test(a, FLAG_BASARA)
     a.raw('f6 87 48 01 00 00 03')        # test byte [rdi+0x148], 3
     a.j8(JE, 'orig')
     a.raw('8b 87 dc 03 00 00')           # mov eax, [rdi+0x3dc]
@@ -311,10 +386,11 @@ def basara_add_cave(at):
     return a.bytes()
 
 
-def drive_gauge_cave(at):
-    """Voltage update: player r14's Boost gauge = max and no negative add pending (krixsan's 7c)."""
+def drive_gauge_cave(at, trigger):
+    """Voltage update: player r14's Boost gauge = max and no negative add pending (krixsan's 7c), with the drive flag at
+    mode 1. B4S, 2026-12-09: then on to the trigger cave (every mode: it leaves at once unless a flag is at mode 2)."""
     a = Asm(at)
-    flag_test(a, FLAG_DRIVE)
+    unlimited_test(a, FLAG_DRIVE)
     a.raw('41 8b 87 5c 06 00 00')        # mov eax, [r15+0x65c]: the gauge's maximum
     a.raw('85 c0')                       # test eax, eax
     a.j8(JLE, 'orig')
@@ -323,20 +399,100 @@ def drive_gauge_cave(at):
     a.j8(JGE, 'orig')
     a.raw('43 c7 84 b7 e4 05 00 00 00 00 00 00')  # mov dword [r15+r14*4+0x5e4], 0
     a.label('orig')
-    a.raw('43 8b 84 b7 54 06 00 00')     # mov eax, [r15+r14*4+0x654] (the replaced instruction)
-    a.jmp(VOLT_GAUGE + 8)
+    a.jmp(trigger)                       # the trigger cave, which runs the replaced instruction on its way out
     return a.bytes()
 
 
 def drive_timer_cave(at):
-    """Voltage update: the active Boost timer stays 0 (krixsan's vxorps in place of the add)."""
+    """Voltage update: the active Boost timer stays 0 (krixsan's vxorps in place of the add). Mode 1 only."""
     a = Asm(at)
-    flag_test(a, FLAG_DRIVE)
+    unlimited_test(a, FLAG_DRIVE)
     a.raw('c5 f8 57 c0')                 # vxorps xmm0, xmm0, xmm0
     a.jmp(VOLT_TIMER + 9)
     a.label('orig')
     a.raw('c4 c1 7a 58 87 ec 05 00 00')  # vaddss xmm0, xmm0, [r15+0x5ec] (the replaced instruction)
     a.jmp(VOLT_TIMER + 9)
+    return a.bytes()
+
+
+JBE = 0x76
+
+
+def trigger_cave(at, basara, leave):
+    """B4S, 2026-12-09: the trigger modes (module docstring), at the voltage update's per-player step (VOLT_GAUGE):
+    r15 sPlCtrl, r14 the slot (0, 1), rbx that slot's uPlayer (TRIGGER_FACTS). rax, rcx, rdx, rsi, rdi and r8-r11 are
+    free here (the game's next instructions set them before reading them), and so is rbx after the step; the stack is
+    16-byte aligned (the function calls at this depth). Leaves through `leave` (the replaced instruction and the jump
+    back) or, for a kill with basara at mode 2, through `basara` (trigger_basara_cave)."""
+    a = Asm(at)
+    a.rip('0f b7 0d', FLAGS + FLAG_BASARA)  # movzx ecx, word [rip+basara flag]: cl basara, ch drive
+    a.raw('66 f7 c1 02 02')              # test cx, 0x202: a flag at mode 2 (Trigger)
+    a.j8(JE, 'orig')
+    a.raw('48 8b b3 98 1c 00 00')        # mov rsi, [rbx+0x1c98]: the player's cCharaStatus
+    a.raw('48 85 f6')                    # test rsi, rsi
+    a.j8(JE, 'orig')
+    a.raw('8b 83 1c 18 00 00')           # mov eax, [rbx+0x181c]: the player's index i (kills, combo, gauge)
+    a.raw('83 f8 01')                    # cmp eax, 1
+    a.j8(JA, 'orig')
+    a.raw('45 8b 84 87 80 03 00 00')     # mov r8d, [r15+rax*4+0x380]: kills
+    a.raw('45 8b 8c 87 d0 03 00 00')     # mov r9d, [r15+rax*4+0x3d0]: the combo's hits
+    a.raw('44 8b 9e b0 03 00 00')        # mov r11d, [rsi+0x3b0]: life
+    a.rip('48 8d 3d', TRIGGER_STATE)     # lea rdi, [rip+state]
+    a.raw('4a 8d 3c f7')                 # lea rdi, [rdi+r14*8]
+    a.raw('4a 8d 3c f7')                 # lea rdi, [rdi+r14*8]: slot r14 (TRIGGER_SLOT = 16)
+    a.raw('8b 96 b4 03 00 00')           # mov edx, [rsi+0x3b4]: the life maximum
+    a.raw('3b 17')                       # cmp edx, [rdi]
+    a.j8(JE, 'drive')
+    a.raw('89 17')                       # mov [rdi], edx: another player, battle or level (or the runtime's 0):
+    a.raw('31 d2')                       # xor edx, edx    take its values, no event (ZF: "not above" below)
+    a.j8(JMP8, 'saves')
+    a.label('orig')
+    a.jmp(leave)
+    a.label('drive')
+    a.raw('f6 c5 02')                    # test ch, 2: drive at mode 2
+    a.j8(JE, 'basara')
+    a.raw('41 80 bf 51 06 00 00 00')     # cmp byte [r15+0x651], 0: Sengoku Drive runs (it drains its own gauge)
+    a.j8(JNE, 'basara')
+    a.raw('44 3b 4f 08')                 # cmp r9d, [rdi+8]: hits up, the player hit an enemy
+    a.j8(JA, 'fill')
+    a.raw('44 3b 5f 0c')                 # cmp r11d, [rdi+12]: life down, an enemy hit the player
+    a.j8(JGE, 'basara')
+    a.label('fill')
+    a.raw('41 8b 97 5c 06 00 00')        # mov edx, [r15+0x65c]: the gauge's maximum
+    a.raw('41 89 94 87 e4 05 00 00')     # mov [r15+rax*4+0x5e4], edx: as pending gain (the game fills and cues)
+    a.label('basara')
+    a.raw('44 3b 47 04')                 # cmp r8d, [rdi+4]: kills up
+    a.label('saves')
+    a.raw('44 89 47 04')                 # mov [rdi+4], r8d
+    a.raw('44 89 4f 08')                 # mov [rdi+8], r9d
+    a.raw('44 89 5f 0c')                 # mov [rdi+12], r11d
+    a.j8(JBE, 'orig')
+    a.raw('f6 c1 02')                    # test cl, 2: basara at mode 2
+    a.j8(JE, 'orig')
+    a.jmp(basara)
+    return a.bytes()
+
+
+def trigger_basara_cave(at, leave):
+    """B4S, 2026-12-09: a kill with basara at mode 2 (trigger_cave; rbx the uPlayer, rsi its status): the BASARA gauge
+    to its maximum through the game's own SetBasaraGauge, unless the player is in the BASARA art that emptied it."""
+    a = Asm(at)
+    a.raw(f'83 bb 1c 16 00 00 {ART_ACTION:02x}')  # cmp dword [rbx+0x161c], 0x64: the BASARA art
+    a.j8(JE, 'out')
+    a.raw('48 89 f7')                    # mov rdi, rsi
+    a.raw('8b b6 dc 03 00 00')           # mov esi, [rsi+0x3dc]: the gauge's maximum
+    a.raw('e8')                          # call SetBasaraGauge (it keeps r14, r15)
+    a.b += struct.pack('<i', SET_BASARA_GAUGE - (a.here() + 4))
+    a.label('out')
+    a.jmp(leave)
+    return a.bytes()
+
+
+def trigger_leave(at):
+    """B4S, 2026-12-09: the trigger caves' way out: the instruction the drive gauge hook replaced, and back."""
+    a = Asm(at)
+    a.raw('43 8b 84 b7 54 06 00 00')     # mov eax, [r15+r14*4+0x654] (the replaced instruction)
+    a.jmp(VOLT_GAUGE + 8)
     return a.bytes()
 
 
@@ -407,56 +563,77 @@ def main():
         want = bytes.fromhex(original.replace(' ', ''))
         if image[at:at + len(want)] != want:
             raise SystemExit(f'hook {at:#x}: the v1.02 bytes differ ({image[at:at + len(want)].hex()})')
+    for at, original, what in TRIGGER_FACTS:
+        want = bytes.fromhex(original.replace(' ', ''))
+        if image[at:at + len(want)] != want:
+            raise SystemExit(f'trigger: {what} at {at:#x}: the v1.02 bytes differ ({image[at:at + len(want)].hex()})')
     mgr, table, mask, is_friend, leaf = relation(bp, image)
 
-    # The flags: after the data segment's end, on its last page (mapped read/write with it, unused by the game).
+    # The flags and the trigger's state: after the data segment's end, on its last page (mapped read/write with it,
+    # unused by the game).
     segs = segments(a.game)
     data = [p for p in segs if p['flags'] & 2]
     end = data[0]['vaddr'] + data[0]['memsz'] if len(data) == 1 else None
-    if end is None or not end <= FLAGS < FLAGS + len(CHEAT_NAMES) <= (end + PAGE - 1) // PAGE * PAGE:
+    state_end = TRIGGER_STATE + 2 * TRIGGER_SLOT
+    if end is None or not end <= FLAGS < FLAGS + len(CHEAT_NAMES) <= TRIGGER_STATE < state_end <= \
+            (end + PAGE - 1) // PAGE * PAGE:
         raise SystemExit(f'flags at {FLAGS:#x}: not after the data segment\'s end on its last page ({end})')
-    if any(p['vaddr'] <= FLAGS < p['vaddr'] + p['memsz'] for p in segs):
+    if any(p['vaddr'] <= x < p['vaddr'] + p['memsz'] for p in segs for x in (FLAGS, TRIGGER_STATE, state_end - 1)):
         raise SystemExit(f'flags at {FLAGS:#x}: inside a segment')
 
-    caves, writes, at = [], [], CAVE_BASE
-    for name, build, hook_at, length in (
-            ('onehit', lambda c: onehit_cave(c, mgr, table, mask), ADD_LIFE, 6),
-            ('basara set', basara_set_cave, SET_BASARA, 6),
-            ('basara add', basara_add_cave, ADD_BASARA, 6),
-            ('drive gauge', drive_gauge_cave, VOLT_GAUGE, 8),
-            ('drive timer', drive_timer_cave, VOLT_TIMER, 9),
-            ('onehit (SetLife)', lambda c: set_life_cave(c, mgr, table, mask, a.trace), SET_LIFE, 6)):
-        code = build(at)
-        caves.append((name, at, code, hook_at))
-        writes.append((hook_at, hook(hook_at, at, length)))
-        at += (len(code) + 15) // 16 * 16
+    # The caves at their entries (ENTRIES never move), the trigger's code before them and in the SetLife cave's padding,
+    # then its BASARA part after the HUD minimal cave.
+    setlife = set_life_cave(ENTRIES['onehit (SetLife)'], mgr, table, mask, a.trace)
+    leave = ENTRIES['onehit (SetLife)'] + len(setlife)
+    caves = [  # (name, cave, code, hook site or None, replaced bytes)
+        ('trigger', TRIGGER_CAVE, trigger_cave(TRIGGER_CAVE, TRIGGER_BASARA, leave), None, 0),
+        ('onehit', ENTRIES['onehit'], onehit_cave(ENTRIES['onehit'], mgr, table, mask), ADD_LIFE, 6),
+        ('basara set', ENTRIES['basara set'], basara_set_cave(ENTRIES['basara set']), SET_BASARA, 6),
+        ('basara add', ENTRIES['basara add'], basara_add_cave(ENTRIES['basara add']), ADD_BASARA, 6),
+        ('drive gauge', ENTRIES['drive gauge'], drive_gauge_cave(ENTRIES['drive gauge'], TRIGGER_CAVE), VOLT_GAUGE, 8),
+        ('drive timer', ENTRIES['drive timer'], drive_timer_cave(ENTRIES['drive timer']), VOLT_TIMER, 9),
+        ('onehit (SetLife)', ENTRIES['onehit (SetLife)'], setlife, SET_LIFE, 6),
+        ('trigger leave', leave, trigger_leave(leave), None, 0),
+    ]
+    main_end = CAVE_END
     if a.any_side or a.trace_addlife:
         # B4S, 2026-12-07 (test builds): every hook and cave stays where the bundled file has it (the module's
         # variants of the hooked functions jump to those addresses); the onehit cave's place holds a jmp to the test
-        # cave, after the others.
-        test = onehit_cave(at, mgr, table, mask, a.trace_addlife, a.any_side)
-        name, place, code, hook_at = caves[0]
+        # cave, after the others (past CAVE_END: such a build cannot have patches-litehud.bin beside it, --against).
+        test = onehit_cave(CAVE_END, mgr, table, mask, a.trace_addlife, a.any_side)
+        name, place, code, hook_at, length = caves[1]
         jump = Asm(place)
-        jump.jmp(at)
-        caves[0] = (name, place, jump.bytes() + b'\xcc' * (len(code) - 5), hook_at)
-        caves.append(('onehit (test)', at, test, None))
-        at += (len(test) + 15) // 16 * 16
-    blob = b''.join(code + b'\xcc' * (((len(code) + 15) // 16 * 16) - len(code)) for _, _, code, _ in caves)
-    cave_end = CAVE_BASE + len(blob)
+        jump.jmp(CAVE_END)
+        caves[1] = (name, place, jump.bytes() + b'\xcc' * (len(code) - 5), hook_at, length)
+        caves.append(('onehit (test)', CAVE_END, test, None, 0))
+        main_end = CAVE_END + (len(test) + 15) // 16 * 16
+    blob = bytearray(b'\xcc' * (main_end - TRIGGER_CAVE))
+    limit = TRIGGER_CAVE
+    for name, at, code, _, _ in sorted(caves, key=lambda c: c[1]):
+        nxt = min([c[1] for c in caves if c[1] > at] + [CAVE_BASE if at < CAVE_BASE else main_end])
+        if at < limit or at + len(code) > nxt:
+            raise SystemExit(f'cave {name} at {at:#x} ({len(code)} B): does not fit before {nxt:#x}')
+        blob[at - TRIGGER_CAVE:at - TRIGGER_CAVE + len(code)] = code
+        limit = at + len(code)
+    basara = trigger_basara_cave(TRIGGER_BASARA, leave)
+    caves.append(('trigger basara', TRIGGER_BASARA, basara, None, 0))
+    writes = [(TRIGGER_CAVE, bytes(blob)), (TRIGGER_BASARA, basara)]
+    writes += [(hook_at, hook(hook_at, at, length)) for _, at, _, hook_at, length in caves if hook_at is not None]
 
     # The cave region: zero in the image, in the read-only text segment, after the LOD slots, before the run's end,
     # under no relocation and pointed at by none.
-    seg0 = [p for p in segs if p['vaddr'] <= CAVE_BASE and cave_end <= p['vaddr'] + p['filesz']]
-    if len(seg0) != 1 or seg0[0]['flags'] & 2 or not seg0[0]['flags'] & 1:
-        raise SystemExit('caves: not in the read-only, executable segment')
-    if not LOD_SLOTS_END <= CAVE_BASE or cave_end > CAVE_RUN_END or any(image[LOD_SLOTS_END:CAVE_RUN_END]):
-        raise SystemExit(f'caves {CAVE_BASE:#x}..{cave_end:#x}: not inside the zero run after the LOD slots')
     slots = make_patches.pointer_slots(a.game)
-    if any(CAVE_BASE - 8 < s < cave_end for s in slots) or any(CAVE_BASE <= t < cave_end for t in slots.values()):
-        raise SystemExit('caves: a relocation slot covers or points into them')
-    writes.insert(0, (CAVE_BASE, blob))
+    for o, b in writes[:2]:
+        seg0 = [p for p in segs if p['vaddr'] <= o and o + len(b) <= p['vaddr'] + p['filesz']]
+        if len(seg0) != 1 or seg0[0]['flags'] & 2 or not seg0[0]['flags'] & 1:
+            raise SystemExit(f'caves at {o:#x}: not in the read-only, executable segment')
+        if o < LOD_SLOTS_END or o + len(b) > CAVE_RUN_END or any(image[o:o + len(b)]):
+            raise SystemExit(f'caves {o:#x}..{o + len(b):#x}: not inside the zero run after the LOD slots')
+        if any(o - 8 < s < o + len(b) for s in slots) or any(o <= t < o + len(b) for t in slots.values()):
+            raise SystemExit(f'caves at {o:#x}: a relocation slot covers or points into them')
 
-    # No overlap with krixsan's caves or with any write of the files the launcher lays this one over (or lifts with).
+    # No overlap with krixsan's caves or with any write of the files the launcher lays this one over or beside (the
+    # bundled ones, patches-litehud.bin among them, and the app's "Layar lebar" layer), or lifts with.
     against = a.against
     if against is None:
         root = Path(__file__).resolve().parents[2]
@@ -469,18 +646,23 @@ def main():
         if base != bp.EBOOT_BASE:
             raise SystemExit(f'{p}: base {base:#x}, not {bp.EBOOT_BASE:#x}')
         spans += [(o, o + len(b), Path(p).name) for o, b in other]
+    bp.RESOLUTION_SIZES.setdefault('1060x480', make_patches.render_size(1060, 480))
+    spans += [(o, o + len(b), 'the "Layar lebar" layer')
+              for o, b in make_patches.wide_layer(bp, image, a.game, '1060x480')]
     for o, b in writes:
         for s, e, what in spans:
             if o < e and s < o + len(b):
                 raise SystemExit(f'write {o:#x}+{len(b)} overlaps {what} ({s:#x}..{e:#x})')
 
     bp.write_patches(a.out, writes)
-    print(f'{a.out}: {len(writes)} writes, {sum(len(b) for _, b in writes)} B; caves {CAVE_BASE:#x}..{cave_end:#x}, '
-          f'flags {FLAGS:#x} ({", ".join(f"+{i} {n}" for i, n in enumerate(CHEAT_NAMES))}); side relation: manager '
-          f'pointer {mgr:#x}, IsFriend {is_friend:#x} (entries +{table:#x}, mask +{mask:#x} at {leaf:#x}); checked '
-          f'against {len(against)} patch files')
-    for name, at, code, hook_at in caves:
-        print(f'  {name}: ' + (f'hook {hook_at:#x} -> ' if hook_at is not None else 'from the onehit cave: ')
+    print(f'{a.out}: {len(writes)} writes, {sum(len(b) for _, b in writes)} B; caves {TRIGGER_CAVE:#x}..{main_end:#x} '
+          f'and {TRIGGER_BASARA:#x}..{TRIGGER_BASARA + len(basara):#x}, flags {FLAGS:#x} '
+          f'({", ".join(f"+{i} {n}" for i, n in enumerate(CHEAT_NAMES))}; basara and drive: 1 Unlimited, 2 Trigger), '
+          f'trigger state {TRIGGER_STATE:#x}..{state_end:#x}; side relation: manager pointer {mgr:#x}, IsFriend '
+          f'{is_friend:#x} (entries +{table:#x}, mask +{mask:#x} at {leaf:#x}); {len(TRIGGER_FACTS)} trigger facts '
+          f'checked; checked against {len(against)} patch files and the "Layar lebar" layer')
+    for name, at, code, hook_at, _ in caves:
+        print(f'  {name}: ' + (f'hook {hook_at:#x} -> ' if hook_at is not None else '')
               + f'cave {at:#x} ({len(code)} B)')
     if a.list:
         try:
@@ -489,11 +671,11 @@ def main():
             print('  (no capstone: no listing)')
             return
         md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64)
-        for name, at, code, _ in caves:
+        for name, at, code, _, _ in caves:
             print(f'  -- {name}')
             for i in md.disasm(code, at):
                 print(f'  {i.address:#x}: {i.bytes.hex():<26} {i.mnemonic} {i.op_str}')
-        for o, b in writes[1:]:
+        for o, b in writes[2:]:
             i = next(md.disasm(b, o))
             print(f'  hook {o:#x}: {b.hex()}  {i.mnemonic} {i.op_str}')
 

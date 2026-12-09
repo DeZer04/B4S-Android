@@ -144,11 +144,33 @@ final class AppFiles {
      */
     static final String CHEAT_PATCH = "patches-cheats.bin";
     static final String[] CHEAT_KEYS = {"onehit", "basara", "drive"};
-    static final String[] CHEAT_NAMES = {"1 Hit Kill", "Basara Unlimited", "Ulti / Sengoku Drive Unlimited"};
+    /**
+     * B4S, 2026-12-09 (docs/research/cheats.md "Trigger"): the BASARA and Sengoku Drive cheats take a mode, CHEAT_MODES:
+     * Mati, Unlimited (the gauge always full, as before) or Trigger (the gauge drains as the game does and fills again on
+     * an event: a defeated enemy for BASARA, a hit given or taken for Sengoku Drive). 1 Hit Kill stays one switch.
+     */
+    static final String[] CHEAT_NAMES = {"1 Hit Kill", "Gauge BASARA", "Ulti / Sengoku Drive"};
+    static final boolean[] CHEAT_HAS_MODES = {false, true, true};
+    static final int CHEAT_OFF = 0, CHEAT_UNLIMITED = 1, CHEAT_TRIGGER = 2;
+    static final String[] CHEAT_MODES = {"Mati", "Unlimited", "Trigger"};
     static final String[] CHEAT_ABOUT = {
             "Musuh mati sekali pukul. Pemain, pasukan sekutu dan unit yang dilindungi cerita tidak terpengaruh.",
-            "Gauge BASARA pemain (1P dan 2P) selalu penuh.",
-            "Gauge Boost (Iki / Sengoku Drive) selalu penuh dan waktunya tidak habis."};
+            "Gauge BASARA pemain (1P dan 2P). Unlimited: selalu penuh. Trigger: terpakai seperti biasa, lalu penuh lagi "
+                    + "setiap pemain mengalahkan satu musuh (prajurit, komandan atau jenderal).",
+            "Gauge Boost (Iki / Sengoku Drive). Unlimited: selalu penuh dan waktunya tidak habis. Trigger: terpakai seperti "
+                    + "biasa, lalu penuh lagi saat pemain memukul musuh atau terkena serangan musuh."};
+    /** What each mode does (CHEAT_MODES' order), for the cheats with modes. */
+    static final String[][] CHEAT_MODE_ABOUT = {
+            null,
+            {"Gauge BASARA seperti biasa.",
+                    "Gauge BASARA pemain (1P dan 2P) selalu penuh.",
+                    "Gauge terpakai seperti biasa oleh jurus BASARA, lalu penuh lagi setiap pemain mengalahkan satu "
+                            + "musuh: prajurit, komandan atau jenderal. Musuh yang kalah oleh jurus BASARA itu sendiri "
+                            + "tidak dihitung."},
+            {"Gauge Sengoku Drive seperti biasa.",
+                    "Gauge Boost (Iki / Sengoku Drive) selalu penuh dan waktunya tidak habis.",
+                    "Gauge terpakai seperti biasa selama Sengoku Drive, lalu penuh lagi saat pemain memukul musuh atau "
+                            + "terkena serangan musuh (tidak selama Sengoku Drive berjalan)."}};
 
     /**
      * B4S, 2026-12-09 (docs/research/lite-edition-2026-12-09.md part A): "HUD minimal". This bundled file
@@ -619,14 +641,37 @@ final class AppFiles {
 
     /** One cheat's saved choice (CHEAT_KEYS[k], off by default): its flag at the start, under the "Cheat" switch. */
     static boolean cheat(Context c, int k) {
-        return prefs(c).getBoolean("cheat_" + CHEAT_KEYS[k], false);
+        return cheatMode(c, k) != CHEAT_OFF;
     }
 
-    /** B4S_CHEATS: the cheats switched on, "onehit,basara,drive" in CHEAT_KEYS' order; "none" without one. */
+    /**
+     * B4S, 2026-12-09: one cheat's saved mode (CHEAT_OFF, CHEAT_UNLIMITED or, for CHEAT_HAS_MODES, CHEAT_TRIGGER):
+     * "cheat_<key>_mode", or before it was saved the older switch "cheat_<key>" (on = Unlimited).
+     */
+    static int cheatMode(Context c, int k) {
+        final SharedPreferences p = prefs(c);
+        final boolean on = p.getBoolean("cheat_" + CHEAT_KEYS[k], false);
+        if (!CHEAT_HAS_MODES[k]) return on ? CHEAT_UNLIMITED : CHEAT_OFF;
+        final int mode = p.getInt("cheat_" + CHEAT_KEYS[k] + "_mode", on ? CHEAT_UNLIMITED : CHEAT_OFF);
+        return mode >= CHEAT_OFF && mode <= CHEAT_TRIGGER ? mode : CHEAT_OFF;
+    }
+
+    static void setCheatMode(Context c, int k, int mode) {
+        final SharedPreferences.Editor e = prefs(c).edit().putBoolean("cheat_" + CHEAT_KEYS[k], mode != CHEAT_OFF);
+        if (CHEAT_HAS_MODES[k]) e.putInt("cheat_" + CHEAT_KEYS[k] + "_mode", mode);
+        e.apply();
+    }
+
+    /**
+     * B4S_CHEATS: the cheats switched on, "onehit,basara,drive" in CHEAT_KEYS' order (B4S, 2026-12-09: "basara_trigger",
+     * "drive_trigger" for Trigger); "none" without one.
+     */
     static String cheatList(Context c) {
         final StringBuilder s = new StringBuilder();
         for (int k = 0; k < CHEAT_KEYS.length; k++) {
-            if (cheat(c, k)) s.append(s.length() > 0 ? "," : "").append(CHEAT_KEYS[k]);
+            final int mode = cheatMode(c, k);
+            if (mode == CHEAT_OFF) continue;
+            s.append(s.length() > 0 ? "," : "").append(CHEAT_KEYS[k]).append(mode == CHEAT_TRIGGER ? "_trigger" : "");
         }
         return s.length() > 0 ? s.toString() : "none";
     }

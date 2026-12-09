@@ -433,11 +433,42 @@ static void apply_patches(const char *path, Segment *segments, uint64_t ns, cons
  * the eboot's data segment end (0x153de50) on its last page: protect() maps that page read/write with the segment, no
  * code of the game runs there (FEX sees no code change when they flip), and the game never reaches past its segment.
  * Here, when all five hooks are in the image: B4S_CHEATS (onehit,basara,drive; the launcher's choices) sets them. The
- * in-game menu (gpu/shim/bbport_overlay.cpp) reads and flips them through b4s_cheat_flags; NULL without the file. */
+ * in-game menu (gpu/shim/bbport_overlay.cpp) reads and flips them through b4s_cheat_flags; NULL without the file.
+ * B4S, 2026-12-09 (docs/research/cheats.md "Trigger"): the BASARA and Drive bytes take a mode, 0 off, 1 Unlimited,
+ * 2 Trigger (the gauge drains as the game does and fills on an event: a kill for BASARA; a hit given or taken for
+ * Sengoku Drive). The trigger cave (make_cheats.py trigger_cave, which this file's drive gauge cave jumps to) keeps per
+ * player slot what it saw at the last step in CHEAT_TRIGGER_STATE, on the same page; a 0 life maximum there makes it
+ * take fresh values without an event, so b4s_cheat_set writes 0 there before it switches a cheat to Trigger.
+ * B4S_CHEATS: basara_trigger and drive_trigger pick mode 2 (with a patches-cheats.bin older than the trigger: 1). */
 #define CHEAT_FLAGS 0x153df00u
 #define CHEAT_COUNT 3
+#define CHEAT_TRIGGER_STATE 0x153dfa0u /* 2 slots of 16 bytes: life maximum, kills, combo hits, life */
+#define CHEAT_TRIGGER_SLOT 16u
+#define CHEAT_DRIVE_CAVE 0x1063ff0u    /* the drive gauge cave; its first instruction: cmp byte [rip+flags+2], mode */
+#define CHEAT_TRIGGER_CAVE 0x1063e58u  /* the trigger cave; its first: movzx ecx, word [rip+flags+1] */
 static unsigned char *cheat_flags;
+static int cheat_trigger;
 unsigned char *b4s_cheat_flags(void) { return cheat_flags; }
+/* 1 when this session's patches-cheats.bin has the trigger cave (modes 0..2 for BASARA and Drive), else 0. */
+int b4s_cheat_trigger(void) { return cheat_trigger; }
+/* Sets cheat `which` (0 onehit, 1 basara, 2 drive) to `mode`, clamped to what it has; returns the mode in force. */
+int b4s_cheat_set(int which, int mode) {
+    if (!cheat_flags || which < 0 || which >= CHEAT_COUNT) return -1;
+    const int top = which == 0 ? 1 : cheat_trigger ? 2 : 1;
+    if (mode < 0) mode = 0;
+    if (mode > top) mode = top;
+    if (mode == 2) /* re-arm: both slots take fresh values at their next step, so nothing older fires */
+        for (unsigned s = 0; s < 2; ++s)
+            __atomic_store_n((uint32_t *)(image + CHEAT_TRIGGER_STATE + s * CHEAT_TRIGGER_SLOT), 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&cheat_flags[which], (unsigned char)mode, __ATOMIC_RELEASE);
+    return mode;
+}
+/* The rip-relative target of the `len`-byte instruction at image offset `at` whose disp32 is at `at` + `disp`. */
+static uint64_t cheat_rip_target(uint64_t at, unsigned disp, unsigned len) {
+    int32_t rel;
+    memcpy(&rel, image + at + disp, 4);
+    return (uint64_t)((int64_t)at + len + rel);
+}
 static void setup_cheats(Segment *segments, uint64_t ns) {
     static const uint64_t hooks[] = {0x1b2280, 0x1b2ae0, 0x1b2b70, 0x74d81, 0x750fd};
     static const char *names[CHEAT_COUNT] = {"onehit", "basara", "drive"};
@@ -467,19 +498,33 @@ static void setup_cheats(Segment *segments, uint64_t ns) {
         return;
     }
     cheat_flags = image + CHEAT_FLAGS;
+    /* the trigger cave: the drive gauge cave tests its byte for mode 1 (an older file: for 0) and the trigger cave reads
+     * the BASARA and Drive bytes as one word; both on this page, the state after them */
+    const uint64_t state_end = CHEAT_TRIGGER_STATE + 2 * CHEAT_TRIGGER_SLOT;
+    cheat_trigger = state_end <= ((CHEAT_FLAGS + 4095) & ~(uint64_t)4095) && state_end <= image_size &&
+                    !mapped(segments, ns, CHEAT_TRIGGER_STATE, 2 * CHEAT_TRIGGER_SLOT) &&
+                    image[CHEAT_DRIVE_CAVE] == 0x80 && image[CHEAT_DRIVE_CAVE + 1] == 0x3d &&
+                    image[CHEAT_DRIVE_CAVE + 6] == 1 && cheat_rip_target(CHEAT_DRIVE_CAVE, 2, 7) == CHEAT_FLAGS + 2 &&
+                    image[CHEAT_TRIGGER_CAVE] == 0x0f && image[CHEAT_TRIGGER_CAVE + 1] == 0xb7 &&
+                    image[CHEAT_TRIGGER_CAVE + 2] == 0x0d && cheat_rip_target(CHEAT_TRIGGER_CAVE, 3, 7) == CHEAT_FLAGS + 1;
     const char *env = getenv("B4S_CHEATS");
-    for (int k = 0; k < CHEAT_COUNT; ++k) {
-        int on = 0;
-        for (const char *p = env; p && *p;) { /* comma or space separated names */
-            const size_t n = strcspn(p, ", ");
-            if (n == strlen(names[k]) && !strncmp(p, names[k], n)) on = 1;
-            p += n;
-            p += strspn(p, ", ");
+    int modes[CHEAT_COUNT] = {0, 0, 0};
+    for (const char *p = env; p && *p;) { /* comma or space separated: onehit, basara, drive; basara_trigger, drive_trigger */
+        const size_t n = strcspn(p, ", ");
+        for (int k = 0; k < CHEAT_COUNT; ++k) {
+            const size_t len = strlen(names[k]);
+            if (n == len && !strncmp(p, names[k], n)) modes[k] = 1;
+            else if (k && n == len + 8 && !strncmp(p, names[k], len) && !strncmp(p + len, "_trigger", 8)) modes[k] = 2;
         }
-        cheat_flags[k] = (unsigned char)on;
+        p += n;
+        p += strspn(p, ", ");
     }
-    printf("B4S: cheats (patches-cheats.bin): flags at image offset 0x%x: onehit %d, basara %d, drive %d (B4S_CHEATS=%s; "
-           "the in-game menu switches them)\n", CHEAT_FLAGS, cheat_flags[0], cheat_flags[1], cheat_flags[2], env ? env : "");
+    for (int k = 0; k < CHEAT_COUNT; ++k) b4s_cheat_set(k, modes[k]);
+    static const char *const mode_names[3] = {"off", "unlimited", "trigger"};
+    printf("B4S: cheats (patches-cheats.bin): flags at image offset 0x%x: onehit %d, basara %d (%s), drive %d (%s); "
+           "trigger modes %s (B4S_CHEATS=%s; the in-game menu switches them)\n", CHEAT_FLAGS, cheat_flags[0],
+           cheat_flags[1], mode_names[cheat_flags[1]], cheat_flags[2], mode_names[cheat_flags[2]],
+           cheat_trigger ? "in this file" : "not in this file (trigger falls back to unlimited)", env ? env : "");
 }
 
 /* B4S, 2026-12-09 ("HUD minimal", docs/research/lite-edition-2026-12-09.md part A): patches-litehud.bin

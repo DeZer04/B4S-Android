@@ -246,6 +246,8 @@ final class PauseMenu {
     /**
      * The three cheats of patches-cheats.bin, switched at once in the caves' flag bytes (b4s/loader.c; the launcher lays the
      * file over every preset since dev42). Not saved: the launcher's "Cheat saat game dimulai" decides at the next start.
+     * B4S, 2026-12-09: BASARA and Sengoku Drive pick a mode, Mati / Unlimited / Trigger (AppFiles.CHEAT_MODES), when the
+     * file has the Trigger mode; 1 Hit Kill stays a switch.
      */
     private void cheatRows() {
         final int flags = a.cheats();
@@ -255,14 +257,60 @@ final class PauseMenu {
         }
         warning("Cheat bisa merusak event cerita dan trofi.", "Saat game dimulai lagi, pilihan di launcher (Pengaturan › "
                 + "Lanjutan › Cheat saat game dimulai) yang dipakai.");
+        final boolean modes = (flags & GameActivity.CHEATS_TRIGGER) != 0;
         for (int k = 0; k < AppFiles.CHEAT_NAMES.length; k++) {
             final int which = k;
-            toggleRow(AppFiles.CHEAT_NAMES[k], AppFiles.CHEAT_ABOUT[k], (flags >> k & 1) != 0, on -> {
-                a.setCheat(which, on);
-                final int now = a.cheats();
-                return now >= 0 && (now >> which & 1) != 0;
+            if (modes && AppFiles.CHEAT_HAS_MODES[k]) {
+                choiceRow(AppFiles.CHEAT_NAMES[k], AppFiles.CHEAT_ABOUT[k], AppFiles.CHEAT_MODES,
+                        GameActivity.cheatMode(flags, k), mode -> {
+                            a.setCheat(which, mode);
+                            return GameActivity.cheatMode(a.cheats(), which);
+                        });
+                continue;
+            }
+            toggleRow(AppFiles.CHEAT_NAMES[k], AppFiles.CHEAT_ABOUT[k], GameActivity.cheatMode(flags, k) != 0, on -> {
+                a.setCheat(which, on ? AppFiles.CHEAT_UNLIMITED : AppFiles.CHEAT_OFF);
+                return GameActivity.cheatMode(a.cheats(), which) != 0;
             });
         }
+    }
+
+    /**
+     * B4S, 2026-12-09: a card with a few choices (the cheats' Mati / Unlimited / Trigger): its name and what it does, then
+     * one pill per choice, the one in force in the accent. A tap sets it through `pick` (which returns what is in force
+     * now) and redraws the pills in place; a gamepad's D-pad moves along them and keeps its place.
+     */
+    private void choiceRow(String title, String about, String[] labels, int active,
+                           java.util.function.IntUnaryOperator pick) {
+        final LinearLayout box = new LinearLayout(a);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(14), dp(11), dp(14), dp(11));
+        box.setBackground(Ui.box(a, Ui.CARD, 0, Ui.RADIUS_CARD));
+        final LinearLayout head = new LinearLayout(a);
+        words(head, title, null, about, 0);
+        box.addView(head, Ui.matchWidth(0));
+        final LinearLayout pills = new LinearLayout(a);
+        box.addView(pills, Ui.matchWidth(dp(10)));
+        drawChoices(pills, labels, active, pick);
+        rows.addView(box, cardParams());
+    }
+
+    private void drawChoices(LinearLayout pills, String[] labels, int active, java.util.function.IntUnaryOperator pick) {
+        final View focused = pills.findFocus();
+        final int focus = focused == null ? -1 : pills.indexOfChild(focused);
+        pills.removeAllViews();
+        for (int i = 0; i < labels.length; i++) {
+            final int choice = i;
+            final TextView pill = Ui.chip(a, labels[i], i == active, v -> {
+                if (choice != active) drawChoices(pills, labels, pick.applyAsInt(choice), pick);
+            });
+            pill.setFocusable(true);
+            pill.setContentDescription(labels[i] + (i == active ? ", aktif" : ""));
+            final LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(36), 1f);
+            if (i > 0) p.leftMargin = dp(8);
+            pills.addView(pill, p);
+        }
+        if (focus >= 0 && focus < pills.getChildCount()) pills.getChildAt(focus).requestFocus();
     }
 
     /** The performance overlay (b4s/perf_android.c b4s_hud_set): the bar shows from its next second on. */

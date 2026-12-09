@@ -57,6 +57,9 @@ extern "C" void runtime_restart(void); // bb-probe (probe.c)
 // B4S, 2026-12-07 (agent CHEAT, docs/research/cheats.md): the cheat caves' three flag bytes in the guest image
 // (b4s/loader.c), NULL without patches-cheats.bin in the patch file in force.
 extern "C" __attribute__((weak)) unsigned char* b4s_cheat_flags(void);
+// B4S, 2026-12-09: a cheat's mode (0 off, 1 Unlimited, 2 Trigger) and whether the file has the trigger (b4s/loader.c).
+extern "C" __attribute__((weak)) int b4s_cheat_set(int which, int mode);
+extern "C" __attribute__((weak)) int b4s_cheat_trigger(void);
 
 namespace BbOverlay {
 
@@ -402,13 +405,36 @@ void CheatSection() {
         BbSettings::MenuText("Basara Unlimited (BASARA gauge always full)", "Basara Unlimited (шкала BASARA всегда полна)"),
         BbSettings::MenuText("Ulti / Sengoku Drive Unlimited (Drive gauge always full)",
                              "Ulti / Sengoku Drive Unlimited (шкала Drive всегда полна)")};
+    // B4S, 2026-12-09 (docs/research/cheats.md "Trigger"): with the trigger cave in the file, BASARA and Drive take a
+    // mode (off / Unlimited / Trigger: full on a kill, or on a hit given or taken); b4s_cheat_set re-arms the trigger.
+    const bool trigger = b4s_cheat_set && b4s_cheat_trigger && b4s_cheat_trigger();
+    const char* const gauge_labels[3] = {
+        nullptr, BbSettings::MenuText("BASARA gauge", "Шкала BASARA"),
+        BbSettings::MenuText("Ulti / Sengoku Drive gauge", "Шкала Ulti / Sengoku Drive")};
+    const char* const modes[3] = {BbSettings::MenuText("Off", "Выкл."), "Unlimited", "Trigger"};
     for (int k = 0; k < 3; ++k) {
-        bool on = __atomic_load_n(&cheat[k], __ATOMIC_RELAXED) != 0;
+        const int now = __atomic_load_n(&cheat[k], __ATOMIC_RELAXED);
+        if (trigger && k > 0) {
+            int pick = now > 2 ? 0 : now;
+            if (ImGui::Combo(gauge_labels[k], &pick, modes, 3) && pick != now) {
+                pick = b4s_cheat_set(k, pick);
+                std::printf("Menu: cheat %s = %d (%s, live)\n", keys[k], pick,
+                            pick == 2 ? "trigger" : pick ? "unlimited" : "off");
+            }
+            continue;
+        }
+        bool on = now != 0;
         if (ImGui::Checkbox(labels[k], &on)) {
-            __atomic_store_n(&cheat[k], static_cast<unsigned char>(on ? 1 : 0), __ATOMIC_RELAXED);
+            if (b4s_cheat_set) b4s_cheat_set(k, on ? 1 : 0);
+            else __atomic_store_n(&cheat[k], static_cast<unsigned char>(on ? 1 : 0), __ATOMIC_RELAXED);
             std::printf("Menu: cheat %s = %d (live)\n", keys[k], int(on));
         }
     }
+    if (trigger)
+        Hint(BbSettings::MenuText("Trigger: the gauge drains as usual and fills again: BASARA when you defeat an enemy, "
+                                  "Drive when you hit an enemy or an enemy hits you (not while Drive runs).",
+                                  "Trigger: шкала тратится как обычно и снова наполняется: BASARA при победе над врагом, "
+                                  "Drive при ударе по врагу или от врага (не во время Drive)."));
     Hint(BbSettings::MenuText(
         "Applies at once. Cheats can break story events and trophies. The launcher's choices apply again at the next start.",
         "Действует сразу. Читы могут сломать сюжетные события и трофеи. При следующем запуске снова действует выбор лаунчера."));
