@@ -1,0 +1,675 @@
+# Edisi Lite B4S: HUD minimal, APK terpisah, paket game kecil (riset 2026-12-09)
+
+**Permintaan owner.** Edisi "lite" untuk HP lemah:
+
+1. Saat battle hanya **HUD pemain** (potret, nyawa, gauge Basara/spesial, penghitung kill/combo) dan **minimap**
+   yang tampil. Kotak dialog berpotret, notifikasi, nama dan bar HP di atas kepala musuh disembunyikan.
+2. **APK terpisah** yang bisa dipasang di samping APK biasa.
+3. **Paket game yang diperkecil** ("file pkg yang sudah di-reduce"), supaya unduhan dan ruang simpan jauh lebih
+   kecil dari 29,9 GB.
+
+**Cara kerja dokumen ini:**
+
+- Riset dan rencana saja. Tidak ada kode yang dikirim. Ada satu prototipe buangan (generator file patch) di folder
+  scratch, untuk membuktikan bahwa file patch-nya sah (bagian A6).
+- Data game dibaca di `F:\PS4\CUSA01159\uroot` (v1.02 gabungan), baca-saja. Tidak ada data game di repo atau di
+  dokumen ini, selain nama pendek (nama kelas, nama file, nama node).
+- Tanpa HP, tanpa adb. Log HP lama (`build/phone-logs/`) dan zip tester (`F:\log sumeragi\tester\`) hanya dibaca.
+- Bagian B (APK) dan C (paket kecil) dikerjakan oleh dua sub-agen riset dan dicek ulang di beberapa titik.
+
+**Status tiap klaim:**
+
+| Kata | Arti |
+|---|---|
+| **Terverifikasi** | Dibaca di image eboot v1.02 (disassembly capstone), di data game, atau di kode repo |
+| **Diukur** | Angka dari log HP |
+| **Dugaan** | Masuk akal dari kode, tapi belum dibuktikan di HP |
+| **Perkiraan** | Hitungan kasar |
+
+**Istilah:**
+
+- **Unit GUI**: satu objek layar game (kelas `uGUI…`, misalnya `uGUIHud`). Tiap unit memuat satu file tata letak
+  `.gui` dan menggambarnya tiap frame.
+- **Instance**: satu simpul (node) di pohon tata letak `.gui`, misalnya `SerihuM` (kotak dialog). Tiap instance punya
+  bit `Visible`.
+- **Vtable**: tabel alamat fungsi milik satu kelas. Slot `+0x60` = fungsi gambar (draw) unit.
+- **Cave**: potongan kode baru di area nol eboot, seperti cave cheat (`docs/research/cheats.md`).
+- **FEX**: emulator x86-64 untuk kode yang tidak ada di `librecomp.so`.
+
+---
+
+## Ringkasan
+
+**Rekomendasi:**
+
+1. **HUD minimal = file patch baru `patches-litehud.bin`** (lapisan seperti cheat). Isinya:
+   - slot draw di vtable beberapa unit GUI diarahkan ke cave kecil;
+   - cave membaca satu byte flag.
+   - **Semua fungsi game tetap utuh.** Jadi modul recomp tidak perlu dibangun ulang. Prototipe lolos
+     `check_patches.py --module` dengan modul 1.0: "0 functions native" (A6).
+2. **Presisinya tinggi**, karena mesin GUI sudah punya "sembunyikan per simpul":
+   - kotak dialog, laporan battle dan pesan "tercapai" ada di **file yang sama** dengan HUD pemain (`hud00`);
+   - tapi mereka di **satu cabang sendiri**, `n_CenterCenter` (instance 37);
+   - cave mematikan bit `Visible` cabang itu **hanya selama unit digambar**, lalu menyalakannya lagi;
+   - logika game, animasi, suara dan timer tidak melihat perubahan apa pun (A5).
+3. **Bisa jadi switch di app dan di menu ≡ dalam game**, seperti cheat. Byte flag diubah langsung, tanpa restart.
+4. **APK Lite:** product flavor `lite` (`applicationIdSuffix ".lite"`), folder data `/sdcard/B4S-Lite`, nama aset
+   rilis `b4slite-*.apk` (bagian B).
+5. **Paket kecil:** jangan menghapus `.arc`. Urutannya:
+   - ganti film dengan stub;
+   - lalu dedup arsip (lossless);
+   - lalu (opsional) buang mip teratas tekstur.
+   - Hasilnya ±22 GB → ±10 GB → ±7,7 GB (bagian C).
+   - Dibangun oleh **alat reduce dari dump milik pemain sendiri**. Kita tidak pernah mengirim data game.
+
+**Perkiraan usaha:**
+
+| Bagian | Hari kerja | Catatan |
+|---|---|---|
+| A. HUD minimal (generator, loader, menu, setelan, uji) | 2,5-3,5 | + ½-1 hari uji HP |
+| B. APK Lite terpisah | 2-3 | termasuk uji pasang berdampingan |
+| C1. Stub film + terima paket/folder kecil + alat reduce PC (film) | 4-6 | ±22 GB |
+| C2. Dedup arsip (berkas virtual, kode dibagi dengan Mode B patch Indo) | 3-5 | ±10 GB |
+| C3. Buang mip teratas tekstur | 2-3 + 1-2 uji HP | ±7,7 GB |
+| C4. Reducer di HP (Java) | 3-5 | opsional |
+
+**Performa HUD minimal (jujur):** kecil. Perkiraannya:
+
+- 20-50 draw lebih sedikit per frame saat ramai;
+- Poco X6: −0,3 sampai −0,8 ms di thread GPU;
+- Helio G99: −0,7 sampai −2,5 ms.
+
+Itu 1-3 % frame di X6, dan paling banyak ±5-7 % kerja thread GPU di G99 saat banyak nama musuh tampil. **Nilai
+utamanya layar yang bersih**, bukan fps (A7). Penghematan besar edisi Lite datang dari preset rendah, bukan dari HUD.
+
+---
+
+## Bagian A: HUD minimal saat battle
+
+### A1. Cara GUI MT Framework bekerja di game ini (terverifikasi)
+
+**Unit dan file.**
+
+- Tiap elemen layar adalah unit `uGUI…`, turunan `uBasaraGUI` (vtable `0x12f0e80`) dan `uGUI`.
+- Unit memuat file `rGUI` (`.gui`, hash tipe arsip `0x22948394`) dari `.arc`:
+  - `0x1d7ea0` memuat file;
+  - vtable `+0xc8` = `0xaeb6b0` membangun instance.
+- Eboot menyimpan pasangan nama kelas dan path file berdampingan (misalnya `uGUIHud` dan `ui\gui\hud\hud00`).
+
+**Tabel instance** (dari pembangun `0xaeb6b0`):
+
+| Lokasi | Isi |
+|---|---|
+| header file `+0x44` | jumlah instance |
+| header file `+0xd8` | offset tabel record, 0x38 byte per record |
+| record | id, saudara berikut, anak pertama, kelas, offset nama di tabel string (`+0x168`) |
+| `[unit+0x108]` | instance akar |
+| `[unit+0x110]` | array pointer instance, **diindeks nomor urut record** |
+| header `+0x24` | anak pertama akar |
+
+Bukti indeks: kode `uGUIHud` sendiri membaca `[+0x110]+0xe8` (indeks 29) dan `+0xf0` (indeks 30). Di file `hud00`,
+indeks 29 = `n_LeftBottom` dan 30 = `n_RightBottom`. Kode memeriksa `Visible` simpul kiri-bawah dan mengatur jangkar
+simpul kanan-bawah. Itu cocok dengan nama keduanya.
+
+**Bit instance** (`cGUIInstance`, dword `+0x54`):
+
+| Bit | Nama | Bukti |
+|---|---|---|
+| 0 | `Visible` | getter `0xff9460`, setter `0xc251c0`. Setter memanggil "stop" `0xc25880` saat dimatikan |
+| 1 | `Play` | `0xff9470` / `0xff9480` |
+| 3 | aktif | `0xc24c40`, bersama byte `+0x90` |
+
+**Dua penelusuran pohon:**
+
+- **Gambar** (`0xc25380`, dari `uGUI` draw `0xaea650` → `0xaeaa70`):
+  - instance digambar hanya bila `(+0x54 & 9) == 9` (Visible dan aktif) dan byte `+0x90` = 0;
+  - kalau tidak, seluruh anaknya juga dilewati.
+- **Update** (`0xc252b0`):
+  - memakai bit 1 dan 3 serta byte `+0x90`;
+  - **bit `Visible` tidak dibaca.**
+  - Jadi instance yang tidak terlihat tetap jalan animasinya.
+
+**Gambar unit:**
+
+- Slot vtable `+0x60` `uBasaraGUI` = `0x1d77f0`. Fungsi ini menggambar hanya bila byte unit `+0x2cd` atau `+0x2ce`
+  menyala, lalu lompat ke `0xaea650`.
+- Game sendiri punya sakelar "HUD tampil/tidak": `0x22a20` (manajer `sBasaraGUI`, vtable `0x12e7a70`) menulis
+  `+0x2cd` di semua unit HUD. Siapa yang memanggilnya belum dicari.
+
+### A2. Inventaris GUI battle
+
+File-file ini ada di `ui\game.arc` (9,4 MB), kecuali bila disebut lain. Kolom "Draw" = isi slot `+0x60`. Keputusan
+mengikuti permintaan owner. "Opsional" = owner memilih.
+
+| Di layar | Kelas (vtable) | File `.gui` | Draw | Isi (nama simpul) | Keputusan |
+|---|---|---|---|---|---|
+| Potret, nyawa, Basara, voltase, rekan (kiri-bawah) | `uGUIHud` (`0x135b3b0`) | `hud00` | `0x1d77f0` | `[29] n_LeftBottom`: `PlFace`, `PlLifeG`, `PlBasaraG`, `n_VolGauge`, `n_TagGauge`... | **Tetap** |
+| Penghitung kill "N斬", koban, pengali (kanan-bawah) | (sama) | `hud00` | | `[30] n_RightBottom`: `n_KillCounter`, `n_KobanCounter`, `n_Bairitu` | **Tetap** |
+| **Kotak dialog berpotret**, laporan battle, pesan "tercapai" | (sama) | `hud00` | | `[37] n_CenterCenter`: `SerihuM` (台詞, potret `cp_face_msg`), `SenkyoM` (戦況), `TasseiM` (達成), plus versi `2P_` | **Sembunyikan** |
+| Bar HP jenderal (kiri-atas, nama + HP) | (sama) | `hud00` | | `[17] n_EmGauge`: `EmLifeG`, `EmName`, `EmBasaraG`... | **Opsional** (bawaan: sembunyikan) |
+| Gimik mode tertentu | (sama) | `hud00` | | `[41] n_LeftTop` (`OtokoSet`), `[84] n_LeftTop00` (`Seal`, `Chyouhan`) | Tetap |
+| **Nama + HP di atas kepala** (musuh, juga sekutu) | `uGUILifeGauge` (`0x135c6d0`) | `embar` | `0x47bba0` (khusus) | `Gauge00`, `Name00`, `Icon00`, `ChemiGauge00`, `Help`, `1P2P` | **Sembunyikan** (seluruh unit) |
+| Notifikasi item/jurus didapat | `uGUIPlInfo` (`0x1362330`) | `plinfo` | `0x1d77f0` | `PlinfpS00..05`, `PlinfpL`, `PlinfpM00..02` | **Sembunyikan** (seluruh unit) |
+| Naik level, jurus baru, parameter naik, item, uang | `uGUIGuide` (`0x135aae0`) | `hud01` | `0x1d77f0` | `[3] Item`, `[5] LevelUp`, `[6] a_Arts`, `[9-12] ParaUp00-03`, `[14] MoneyPlus`, `[15] MoneyPlus2` | **Sembunyikan** (per simpul) |
+| Prompt tombol, kuda, adu pedang | (sama) | `hud01` | | `[1] Button`, `[0] Uma`, `[2] Nagure`, `[7-8] Kengeki00-01` | **Tetap** (gameplay) |
+| Lain di `hud01` (arti belum pasti) | (sama) | `hud01` | | `Special`, `Iroha`, `Otazunemono`, `Seibai00-02`, `LeveGacha`, `CoinCounterSet`, `RouletteTime` | Tetap dulu |
+| Banner "gerbang terbuka" | `uGUIGate` (`0x135a8d0`) | `gate` | `0x1d77f0` | `OpenGate` | **Sembunyikan** |
+| Minimap | `uGUINaviMap` (`0x1361950`) | `map\stNNN` + `map_common` (di arsip panggung) | `0x4be2f0` | | **Tetap** |
+| Ikon minimap | `uGUINaviIcon` (`0x1361740`) | `icon` | `0x4a8880` | `RightTop`... | **Tetap** |
+| Combo "HIT" (dugaan dari nama) | `uGUIHit` (`0x135af60`), `uGUIHitBG` (`0x135b1a0`) | `hits00`, `hits01` | `0x1d77f0` | `n_LCenter`, `n_Rotation` | **Tetap** |
+| Panel misi (dengan tombol 了解) | `uGUIMissionPanel` (`0x135cf80`) | `mission` | `0x1d77f0` | `n_Mission`, `n_Message`, `m_Ryoukai` | **Tetap** (dugaan: menunggu tombol) |
+| Panel sistem/tutorial (halaman, 了解) | `uGUIGuidePanel` (`0x135ad50`) | `system` (`game_common.arc`) | `0x1d77f0` | `n_System`, `n_Page`, `n_Ryoukai` | **Tetap** (menunggu tombol) |
+| Prompt aksi, meriam, Iki, Issen, aturan, roulette, gauge misi | `uGUIButton`, `uGUICannon`/`CannonGauge`, `uGUIIkinoItari`, `uGUIFlashKiru`, `uGUIHudRule`, `uGUIRoulette`, `uGUIMultiGauge0xx` | `act_button`, `target`, `iki`, `Issen`, `setrule`, `roulette00`, `multi0xx` | campur | | **Tetap** (gameplay / tujuan) |
+| Drama cerita (di luar battle) | `uGUIIDDramaBig/Face/Small` | `idrama00/01`, `result\idrama02` | | | Bukan HUD battle |
+
+**Cara mendapat tabel ini:**
+
+- Kelas → DTI → konstruktor → vtable: dari string nama kelas di eboot (skrip scratch `classes.py`).
+- Isi file: 21 file `.gui` diekstrak ke folder scratch dan pohon instance-nya dibaca (`guidump.py`).
+- "Arti" dari nama simpul:
+  - `Serihu` = 台詞;
+  - `Senkyo` = 戦況;
+  - `Tassei` = 達成;
+  - `Kengeki` = 剣戟;
+  - `Nagaosi` = 長押し.
+- Arti kanji itu dugaan dari nama, tapi cocok dengan teksturnya (potret `cp_face_msg` di `SerihuM`).
+
+**Catatan penting:**
+
+- **Tidak ada teks damage melayang** di data HUD battle.
+- **Nama di atas kepala ditampilkan oleh satu unit untuk semua karakter.** Menyembunyikannya juga
+  menyembunyikan **bar HP sekutu**. Itu berguna di misi kawal. Karena itu, nama musuh dibuat sub-pilihan sendiri.
+
+### A3. Cara menyembunyikan, dibandingkan
+
+| Cara | Presisi (HUD pemain + peta tetap, sisanya hilang) | Usaha | Risiko | Switch live di menu ≡ | Catatan |
+|---|---|---|---|---|---|
+| **(a) Patch slot draw + cave per instance** (disarankan) | **Tinggi.** Per simpul di dalam `hud00`/`hud01`, per unit untuk lainnya | 2,5-3,5 hari | Rendah. Tidak ada fungsi game yang diubah. Cave kecil jalan di FEX (±1 µs per unit per frame) | **Ya** (byte flag, seperti cheat) | Lolos `check_patches.py --module` tanpa membangun ulang modul (A6) |
+| (a') Slot draw → draw kosong cUnit (`0xf17d10`), statis | Rendah. Hanya per unit. Tidak bisa memisah dialog dari HUD pemain (sama-sama di `hud00`) | 0,5 hari | Sangat rendah | Tidak (harus restart) | Cocok hanya untuk `uGUILifeGauge`, `uGUIPlInfo`, `uGUIGate` |
+| (b) Overlay `.gui` hasil edit via `BB_MODS_DIR`, dibangun di HP dari `ui\game.arc` milik pemain | Tinggi (set `Visible` = 0 di data `n_CenterCenter`) | 3-4 hari: format parameter awal `.gui` belum diurai, arsip 9,4 MB dibangun ulang, `BB_MODS_DIR` harus bisa banyak folder | Sedang. Kode game bisa menyalakan `Visible` lagi (belum dicek). Setter `Visible` memanggil "stop" | Tidak (arsip dimuat ulang paling cepat di battle berikutnya) | Tanpa kode native, tapi kalah di semua kolom lain |
+| (c) Renderer melewati draw UI (shader/tekstur) | **Rendah.** Semua sprite GUI memakai VS yang sama (`3cd93830`, juga untuk HUD pemain dan peta). Bingkai dialog berbagi atlas `hud_0xx` dengan HUD pemain. Renderer hanya melihat alamat GPU, bukan nama tekstur | 3+ hari | Tinggi: salah sembunyi, beda per HP | Ya | **Tidak disarankan** |
+| (d) Sakelar HUD bawaan game (`0x22a20`, byte `+0x2cd`) | Tidak cocok: menyembunyikan **semua** HUD | 1 hari (cari pemanggil) | Rendah | Ya | Bonus "Sembunyikan semua HUD" untuk tangkapan layar, kalau owner mau |
+| (e) Hentikan *update* unit yang disembunyikan | - | - | **Tinggi**: logika dialog dan antrian pesan bisa macet | - | **Jangan** |
+
+### A4. Desain yang disarankan: `patches-litehud.bin`
+
+**Byte flag `LITE`.**
+
+- Letaknya `0x153df08`. Itu halaman yang sama dengan flag cheat (`0x153df00..02`), setelah akhir segmen data (`0x153de50`).
+- Game tidak pernah menyentuhnya.
+
+| Bit | Nama env | Yang disembunyikan |
+|---|---|---|
+| 0 | `dialog` | `hud00 [37] n_CenterCenter`: kotak dialog, laporan battle, "tercapai" (1P dan 2P) |
+| 1 | `notice` | unit `uGUIPlInfo`, unit `uGUIGate`, simpul notifikasi `hud01` (tabel A2) |
+| 2 | `tags` | unit `uGUILifeGauge`: nama dan HP di atas kepala (musuh dan sekutu) |
+| 3 | `boss` | `hud00 [17] n_EmGauge`: bar jenderal kiri-atas |
+
+**Tulisan patch** (prototipe: 6 tulisan, 348 byte):
+
+- **Cave** di area nol `0x10640e0..0x1064214`, tepat setelah cave cheat (`0x1063f00`, 480 B).
+  - Sisa ruang di area itu hanya 12 B. Masih ada `0x1063e58..0x1063f00` (168 B) kalau perlu.
+- **5 slot vtable `+0x60`** (slot pointer utuh, di-rebase loader seperti `--no-shadows`):
+  - `uGUIHud` dan `uGUIGuide` → stub "per instance";
+  - `uGUIPlInfo`, `uGUIGate`, `uGUILifeGauge` → stub "per unit".
+
+**Stub per unit:**
+
+```
+test byte [rip+LITE], bit      ; flag mati?
+jz   <draw asli>               ; ya: lompat ke 0x1d77f0 / 0x47bba0, tidak ada yang lain
+ret                            ; flag nyala: unit tidak digambar
+```
+
+**Stub per instance + rutin bersama** (kode lengkap ada di A6):
+
+```
+stub:    test byte [rip+LITE], mask ; jz <draw asli> ; r10 = daftar (indeks, bit) ; r11 = draw asli ; jmp rutin
+rutin:   simpan rbx, r12-r15 ; tabel = [unit+0x110] ; jumlah = [[unit+0x100]+0x70]+0x44
+         untuk tiap (indeks, bit) di daftar, bila bit menyala, indeks < jumlah, instance ada, dan Visible = 1:
+             Visible = 0, catat pointer-nya (paling banyak 16)
+         call <draw asli>(unit, ctx)
+         nyalakan lagi Visible pada semua yang dicatat ; ret
+```
+
+**Daftar** (indeks diperiksa generator terhadap nama di file `.gui` milik pemain):
+
+| File | Indeks dan bit |
+|---|---|
+| `hud00` | `(37, dialog)`, `(17, boss)` |
+| `hud01` | `(3, 5, 6, 9, 10, 11, 12, 14, 15; notice)` |
+
+**Kenapa slot draw dan bukan fungsi game:**
+
+- Slot `+0x60` dipanggil tepat sebelum penelusuran gambar (`0x1d77f0` → `0xaea650` → `0xc25380`).
+- Mengganti slot tidak mengubah byte fungsi mana pun. Jadi tiap fungsi game tetap native di `librecomp.so`.
+- Pemanggil native memanggil slot lewat `b4s_recomp_call`. Alamat cave tidak ada di modul, jadi cave jalan di FEX.
+  Cave lalu memanggil `0x1d77f0` (native lagi).
+- Biaya satu putaran native → FEX → native ±0,6-1 µs (`recomp-bridge.md`, tabel biaya). Ada ±5 unit per frame, jadi
+  ±5 µs per frame. Biaya ini juga ada saat flag mati.
+
+### A5. Apakah logika game tetap aman?
+
+| Pertanyaan | Jawaban | Status |
+|---|---|---|
+| Animasi kotak dialog tetap jalan? | Ya. Update (`0xc252b0`) tidak membaca bit `Visible` | Terverifikasi |
+| Kode game melihat `Visible` yang berubah? | Tidak. Bit dimatikan hanya di dalam satu panggilan draw unit, lalu dinyalakan lagi. Kalau game memanggil setter `Visible` di frame lain, ia melihat nilainya sendiri. Jadi "stop" `0xc25880` jalan seperti biasa | Terverifikasi (kode cave), dengan satu syarat di bawah |
+| Syarat: draw dan update unit yang sama tidak berjalan bersamaan di dua thread | MT Framework menjalankan fase move lalu fase draw per frame | **Dugaan**. Cek di HP: tidak ada kedip atau "kotak dialog muncul sesaat". Rencana B kalau gagal: patch penelusuran gambar `0xc25380` dengan bit cadangan (perlu varian modul) |
+| Suara dialog tetap bunyi? | Tag suara `VREQ`, `IDFC` dan `IDFO` di teks pesan ditangani `sBasaraGUI` slot `+0x88` = `0x1e400` (perbandingan fourcc `0x51455256` dan seterusnya). Tag diproses saat pesan dipasang atau saat efek ketik maju (update), bukan saat digambar | Handler terverifikasi; fasenya **dugaan kuat**. Cek di HP |
+| Game menunggu kotak dialog ditutup? | Tidak ada perubahan: urutan `Msg_in/wait/out` tetap jalan karena update dan timer tidak tersentuh | Dugaan kuat (dari A1). Cek di HP: dialog berikutnya datang tepat waktu |
+| Misi, timer, panel interaktif? | Panel misi dan panel sistem/tutorial (yang menunggu tombol 了解) **tidak** disembunyikan. Gauge misi (`uGUIMultiGauge*`) juga tidak | Terverifikasi (daftar A2) |
+| Nama di atas kepala: ada logika di draw-nya? | Draw `0x47bba0` hanya menghitung posisi layar (`0x20640`), memasang tekstur nama (`0x1d80c0`) dan posisi (`0xc3f030`), lalu menggambar. Melewatinya hanya melewati gambar | Terverifikasi (isi fungsi); tanpa efek logika = dugaan kuat |
+| Prompt di `plinfo`/`hud01` (`t_Nagaosi`, tahan tombol) hilang? | Ya, petunjuknya hilang, tapi game tidak menunggu | Dugaan. Cek di HP |
+
+### A6. Bukti prototipe (offline)
+
+**Generator buangan.** `scratchpad\litetools\make_lite_hud_proto.py`, path lengkap
+`C:\Users\DESAIN~1\AppData\Local\Temp\claude\F--\76c7fda0-65eb-43b3-b472-165e487b6bec\scratchpad\litetools\make_lite_hud_proto.py`.
+Ia menulis `scratchpad\liteout\patches-litehud.bin`.
+
+**Hasil:**
+
+- `patches-litehud.bin: 6 writes, 348 B; caves 0x10640e0..0x1064214`.
+- `check_patches.py build/out/boot-linked.bin patches-litehud.bin`: **OK** (cek loader).
+- `check_patches.py ... patches-litehud.bin patches-cheats.bin --module build/dev45/librecomp-1.0.so`:
+  - `patches-litehud.bin`: **"module: 0 functions native: OK"**, yaitu tidak ada fungsi modul yang tersentuh;
+  - `patches-cheats.bin`: OK seperti biasa.
+- Tidak tumpang tindih dengan satu pun file patch bawaan di `app/src/main/assets/boot/`, termasuk cheat.
+- Disassembly cave dari file sudah dicek:
+  - `movzx eax, byte [rip+…]` → `0x153df08`;
+  - daftar `hud00` = `25 01 11 08 ff`;
+  - `lea r11` → `0x1d77f0`;
+  - stack tetap rata 16 byte sebelum `call r14`.
+
+**Yang belum terbukti:**
+
+- Perilaku di HP. Loader belum mengisi byte flag `0x153df08`.
+- Tulisan patch ke alamat itu ditolak loader karena di luar segmen. Itu benar. Flag harus diisi `setup_lite_hud()`
+  (langkah A8.2).
+
+### A7. Performa: berapa yang dihemat
+
+**Data (diukur):**
+
+| Sumber | Angka |
+|---|---|
+| `build/phone-logs/20261207-d24-ringan` (Poco X6, Ringan 860x480, battle diam di gerbang, `BB_GPU_PROFILE`) | baris VS sprite GUI (`3cd93830`, `d754985c`): **75-94 draw/frame, 0,95-2,1 ms GPU**; total 1.116-1.655 draw/frame |
+| `map-effects-cost.md` §4.1 | GUI/HUD ±100 draw, ±1,3 ms GPU; thread GPU X6 15 µs/draw, G99 33-50 µs/draw |
+| Tester Infinix X6837 (Helio G99, Mali-G57, Super Ringan + bayangan mati, dev27) | draw battle median **533**, p90 859-916; thread GPU **±51-58 µs/draw** |
+
+**Perkiraan elemen yang disembunyikan** (dugaan: satu objek tekstur/teks GUI ≈ satu draw; profil menunjukkan 66 draw
+dalam 47 begin):
+
+| Elemen | Draw per frame saat tampil |
+|---|---|
+| kotak dialog (bingkai, potret, nama, teks, efek) | ±6-10 |
+| satu nama + HP di atas kepala | ±4-6 (tampil 1-6 sekaligus: ±5-30) |
+| bar jenderal | ±6-8 |
+| laporan battle / notifikasi | ±3-8 (sesekali) |
+
+**Total saat ramai: ±20-50 draw/frame** (perkiraan). Saat diam tanpa dialog: hampir 0.
+
+**Hematnya (perkiraan):**
+
+| | Poco X6 (Ringan, ±1.100-1.650 draw) | Helio G99 (Super Ringan, ±530-900 draw) |
+|---|---|---|
+| Thread GPU (CPU) | 0,3-0,75 ms | 0,7-2,5 ms |
+| Waktu GPU | 0,2-0,8 ms (sprite kecil, blending di ±10 % layar) | serupa atau sedikit lebih |
+| CPU game (penelusuran gambar GUI, native) | ≤ 0,2 ms (dugaan) | ≤ 0,4 ms (dugaan) |
+| Bagian dari frame 33 ms | ±1-3 % | ±2-7 % thread GPU saat banyak nama musuh |
+| Biaya cave | ±5 µs | ±10 µs |
+
+**Kesimpulan jujur:** hematnya kecil, dan sering di bawah noise fps. Nilai utamanya layar yang bersih (terutama di
+layar HP yang kecil). Edisi Lite harus mendapat fps dari preset rendah (B6) dan dari paket kecil (memori, waktu muat),
+bukan dari HUD.
+
+**Cara mengukur (A8.5):**
+
+- Pakai `BB_GPU_PROFILE=2`. Nyalakan dan matikan flag dari menu ≡ di battle yang sama, karena profil keluar tiap ±5 s.
+- Bandingkan baris VS `3cd93830`/`d754985c` (draw, ms) dan `Frame stats` (µs/draw thread GPU).
+
+### A8. Langkah implementasi
+
+| # | Langkah | File | Status |
+|---|---|---|---|
+| 1 | **Generator** `make_lite_hud.py`, dari prototipe. Isinya: (a) cek byte asli di slot vtable (5 kelas, nilai draw yang diharapkan); (b) buka `ui\game.arc` milik pemain dan cocokkan nama indeks `hud00`/`hud01` (37 = `n_CenterCenter`, 17 = `n_EmGauge`, 3 = `Item`...); (c) cek tumpang tindih dengan `--against` seperti `make_cheats.py`; (d) tulis `app/src/main/assets/boot/patches-litehud.bin` | `tools/bbprobe/make_lite_hud.py` (baru) | Prototipe terverifikasi offline |
+| 2 | **Loader** `setup_lite_hud()`, mencontoh `setup_cheats()`: hitung slot `+0x60` yang menunjuk ke area cave; cek halaman flag; isi byte flag dari env `B4S_LITE_HUD=dialog,notice,tags,boss` (atau `none`); ekspor `b4s_lite_hud_flags()`; baris log `B4S: lite HUD (patches-litehud.bin): flag 0x153df08 = 0x0f (dialog 1, notice 1, tags 1, boss 1)` | `runtime/b4s/loader.c` | Usulan |
+| 3 | **JNI** `nativeLiteHud()` (bit, atau -1 tanpa file) dan `nativeSetLiteHud(int bits)` dengan log `Menu: lite hud = 0x0f (live)` | `runtime/b4s/app_android.c` | Usulan |
+| 4 | **Launcher:** `AppFiles.LITE_HUD_PATCH = "patches-litehud.bin"` selalu masuk `patchLayers` (seperti cheat sejak dev42), setelah cheat. Pref `lite_hud` (bawaan: mati di APK biasa, nyala di Lite) dan `lite_hud_parts` (bawaan `dialog,notice,tags,boss`). `GameActivity` mengisi `B4S_LITE_HUD`. Setelan: **Pengaturan › Grafis › "Mode Lite (HUD minimal)"** plus layar kecil "Yang disembunyikan" berisi 4 centang: Dialog & laporan battle; Notifikasi; Nama & HP di atas kepala; Bar jenderal | `AppFiles.java`, `GameActivity.java`, `SettingsPage.java` / `SettingsMenu.java` | Usulan |
+| 5 | **Menu ≡ dalam game:** di tab "Umum" (atau tab baru "Tampilan") satu switch utama dan 4 sub-switch. Langsung berlaku. Tidak disimpan; launcher yang menentukan di start berikutnya (sama dengan cheat) | `PauseMenu.java` | Usulan |
+| 6 | **Uji offline:** `check_patches.py --module` dengan modul rilis, untuk tiap preset bawaan + noshadow + cheat + litehud. Uji urutan lapisan (pola `tools/app/check_wide_layer.py`). Opsional: jalankan cave di emulator CPU kecil (unicorn) dengan tabel instance palsu, untuk memastikan bit kembali | `tools/bbprobe/`, `tools/app/` | Usulan |
+| 7 | **Dokumen:** `docs/graphics-presets.md` dan `CHANGELOG.md` | | Usulan |
+
+### A9. Yang dicek di HP
+
+- **Log:**
+  - `Patches: … from …+cheats+litehud.bin`;
+  - baris `B4S: lite HUD … flag …`;
+  - `recomp: …` tanpa fungsi baru di FEX;
+  - dengan `B4S_RECOMP_STATS=1`, target FEX baru hanya alamat cave `0x1064192` / `0x10641b2` / `0x10641d2` /
+    `0x10641e0` / `0x10641ee`.
+- **Layar** (Osaka, dan satu misi dengan banyak dialog):
+  - potret, gauge, kill, combo dan minimap tetap tampil;
+  - kotak dialog, laporan battle, notifikasi, nama di atas kepala dan bar jenderal hilang, sesuai pilihan.
+- **Logika:**
+  - suara dialog tetap terdengar;
+  - matikan switch di tengah dialog: kotak muncul di posisi urutan yang benar, tidak mulai dari awal;
+  - dialog berikutnya datang tepat waktu;
+  - gerbang terbuka, misi selesai, panel misi dan tutorial muncul dan bisa ditutup;
+  - sekali main sampai menang atau kalah.
+- **Kedip:** tidak ada frame yang memunculkan kotak sekejap (syarat thread di A5).
+- **Performa:** A/B sesuai A7, di Poco X6 dan satu HP G99 tester.
+
+---
+
+## Bagian B: APK Lite terpisah
+
+### B1. Keadaan sekarang (terverifikasi)
+
+- `app/build.gradle`:
+  - `namespace` dan `applicationId` = `io.github.dezer04.b4s` (baris 11, 19);
+  - versi dari `-Pb4sVersionCode/-Pb4sVersionName`, hanya arm64;
+  - signing dari `-Pb4sSigning`;
+  - hanya buildType `release`, **tanpa product flavor**.
+- Nama app `@string/app_name` = "B4S Sumeragi"; ikon adaptif `mipmap-anydpi-v26/ic_launcher.xml`.
+- Folder data satu definisi: `AppFiles.dataDir()` = `/sdcard/B4S` (`AppFiles.java:180-182`). Kode native tidak
+  punya path tetap: `B4S_WORKDIR`, `B4S_LOG_FILE`, `B4S_RECOMP_BOOT` dan `BB_CONFIG` datang dari `GameActivity`.
+  - Pengecualian: cadangan `/sdcard/B4S/user/gpu` di `path_util.cpp:105`, dipakai hanya bila folder GPU app gagal
+    dibuat.
+
+### B2. Yang rusak dengan `applicationIdSuffix ".lite"`
+
+- **FileProvider, satu-satunya penghalang.**
+  - Authority ditulis mati di `AndroidManifest.xml:64` (`io.github.dezer04.b4s.logs`) dan `LogProvider.java:20`.
+  - Dua app dengan authority sama tidak bisa terpasang bersama (`INSTALL_FAILED_CONFLICTING_PROVIDER`).
+  - Perbaikan: `${applicationId}.logs` di manifest, `BuildConfig.APPLICATION_ID + ".logs"` di Java.
+- **Lainnya aman:**
+  - nama paket di Java hanyalah nama kelas;
+  - fungsi JNI mengikuti `namespace`, bukan `applicationId`;
+  - SharedPreferences dan channel notifikasi per app;
+  - `Updater.checkApk` menolak APK edisi lain lewat nama paket (`Updater.java:568-569`).
+- **Skrip uji** menulis mati `PKG=io.github.dezer04.b4s` dan `D=/sdcard/B4S` (`tools/phone/battle_bench.sh:30-31`,
+  `app_bench.sh`, `app_test.sh`, `menu_bench.sh`). Perlu override `PKG`/`D` lewat env.
+
+### B3. Folder data: terpisah atau berbagi?
+
+| | `/sdcard/B4S-Lite` terpisah (**disarankan**) | `/sdcard/B4S` berbagi |
+|---|---|---|
+| Save | Tidak berbagi; dipindah lewat Backup Save → Impor Save yang sudah ada | Berbagi langsung |
+| Driver Turnip unduhan | Unduh lagi | Berbagi |
+| `boot-linked.bin`, file patch bawaan | Dibuat sendiri (murah) | **Bahaya:** `refreshBundled` memasang ulang `boot/patches-*.bin` hanya saat `lastUpdateTime` app itu sendiri berubah (`LauncherActivity.java:1171-1193`). Dua app beda versi bisa memakai file patch versi lain dengan `librecomp.so`-nya sendiri |
+| Log, env.txt | Terpisah | Reset & Bersihkan di satu app menghapus log app lain (`ResetClean.java:160-165`) |
+| Data game | "Pilih Folder Game" bisa tetap menunjuk folder biasa atau folder kecil | sama |
+| Izin "akses semua file" | Diminta lagi (per app) | Diminta lagi juga |
+| Cache shader/pipeline | Selalu per app (folder privat) | sama |
+
+### B4. Build
+
+- **Gradle:** satu dimensi `edition` dengan flavor `full` dan `lite`. Untuk `lite`:
+  - `applicationIdSuffix ".lite"`, `versionNameSuffix "-lite"`;
+  - `buildConfigField`: `LITE`, `DATA_DIR` (`"B4S-Lite"`), `APK_PREFIX` (`"b4slite-"`);
+  - resource `app/src/lite/res/` untuk nama ("B4S Lite") dan ikon.
+- **`tools/app/build_apk.ps1`:**
+  - sekarang menjalankan `assembleRelease` (baris 142) dan mengambil `apk\release` (153) → `build\apk\b4s-$Version-android-arm64.apk` (157);
+  - usulan parameter `-Edition full|lite|both`:
+    - task `assembleFullRelease`/`assembleLiteRelease`;
+    - native dibangun sekali, karena librari keduanya identik;
+    - versionCode dan kunci rilis yang sama.
+
+### B5. Updater, Recompa, Kirim Log
+
+- **Updater:**
+  - mengambil semua aset `b4s-*.apk` (`Updater.java:276-297`);
+  - satu aset: dipakai;
+  - beberapa: yang berakhiran `-android-arm64.apk`;
+  - kalau tidak tepat satu: rilis dilewati.
+  - **Maka aset `b4s-lite-*.apk` di rilis yang sama merusak update semua klien biasa yang sudah terpasang**, karena
+    nama aset rilis sekarang tidak berakhiran `-android-arm64` (`docs/release/CHECKLIST.md:25`).
+- **Saran:** aset Lite bernama **`b4slite-<versi>.apk`**.
+  - Klien lama dan baru mengabaikannya, begitu juga pola Recompa `(?i)^b4s-.*\.apk$` (`recompa.json:15`).
+  - Updater Lite memakai `BuildConfig.APK_PREFIX`.
+  - Satu rilis, satu versionCode, dua APK.
+  - Kalau owner ingin `b4s-lite-`: aset biasa harus berakhiran `-android-arm64.apk`, aset Lite tidak, dan pola
+    Recompa menjadi `(?i)^b4s-\d.*\.apk$`.
+- **Recompa:**
+  - satu listing per repo GitHub, dengan satu `asset_pattern`;
+  - listing kedua (dugaan) butuh repo kedua, misalnya `PotatoRecomp/B4S-Lite` khusus rilis;
+  - saran: Recompa tetap untuk APK biasa dulu.
+- **Kirim Log:**
+  - `LogShare.makeZip` menulis `b4s-log-<VERSION_NAME>-<stamp>.zip`;
+  - dengan `versionNameSuffix "-lite"` namanya jadi `b4s-log-1.x-lite-…`. Itu terbaca jelas, dan glob pengarsipan
+    tester `b4s-log-*` tetap jalan;
+  - tambahkan `applicationId` ke `device.txt`.
+
+### B6. Bawaan khusus Lite (semua di `AppFiles`)
+
+| Setelan | Sekarang | Lite |
+|---|---|---|
+| Preset | Kualitas bila belum dipilih (`presetChoice`) | `recommendedPreset(gpu)`, atau Super Ringan |
+| Bayangan | nyala (`:424`) | mati |
+| Frame generation | sudah mati bawaan (`FrameGenSetting.java:43-44`) | mati dan disembunyikan |
+| FPS | 30 | 30 |
+| HUD minimal | mati | **nyala** (`lite_hud` = `BuildConfig.LITE`) |
+| Env | | `B4S_EDITION=lite`; `BB_MODS_DIR` harus bisa daftar folder kalau Lite juga memakai stub (bagian C) |
+
+**Usaha:** ±2-3 hari:
+
+- ±1,5 hari kode;
+- ±0,5-1 hari uji HP:
+  - pasang berdampingan;
+  - update dari rilis uji dengan dua aset;
+  - Kirim Log dari keduanya;
+  - pindah save.
+
+---
+
+## Bagian C: Paket game yang diperkecil
+
+### C1. Apa yang memakan ruang (terverifikasi, ukuran desimal)
+
+Total `uroot` = **30,02 GB**, cocok dengan angka "29,9 GB base + update".
+
+| Bagian | GB | Catatan |
+|---|---|---|
+| `nativePS4/movie` (153 mp4) | 8,56 | semua 1920x1080 H.264 ±10,5 Mbit/s, 107,6 menit |
+| `rom/st` (panggung) | 8,44 | 5,54 arsip misi + 2,90 varian `pNNN` |
+| `rom/pl` | 3,87 | |
+| `rom/em` | 2,99 | |
+| `sound` (1.248 `.sspr` + 119 `.stqr`) | 4,01 | BGM 2,16; suara 0,88; suara drama 0,54; event 0,42 |
+| `rom/ui` | 1,04 | |
+| `sa/PS4` (100 paket shader `SPK`) | 0,62 | wajib |
+| `rom/demo` | 0,39 | demo real-time |
+| lain-lain (eboot, modul, sce_sys…) | ±0,07 | |
+
+**Film per kelompok:**
+
+| Kelompok | File | GB | Isi |
+|---|---|---|---|
+| `evs` | 61 | 6,45 | cutscene cerita (81,6 menit) |
+| `evm` | 43 | 0,84 | |
+| `evp` | 40 | 0,56 | intro panggung |
+| `op_01`, `op_02` | 2 | 0,34 | |
+| `end_02` | 1 | 0,30 | |
+| latar menu | 3 | 0,06 | |
+
+**Isi `.arc`** (17,4 GB terkompresi):
+
+| Tipe | GB |
+|---|---|
+| tekstur (`0x241F5DEB`) | 15,19 |
+| shader | 0,62 |
+| model | 0,53 |
+| motion | 0,52 |
+| SE | 0,33 |
+| pesan GMD | 0,08 |
+
+**Temuan utama: ±11,5 GB isi arsip adalah duplikat.**
+
+- Entri dengan nama, tipe dan ukuran sama ada di arsip lain. Tiap arsip misi membawa salinan data panggung dan
+  karakter bersama.
+- Sampel 1.500 pasangan: semuanya identik byte per byte.
+
+### C2. Apa yang terjadi kalau file hilang
+
+**Lapisan file** (terverifikasi, `runtime/pcport/runtime_file.c`):
+
+- file yang tidak ada → log `Runtime: open(...) -> not found` (baris 516, 537) dan `ENOENT`;
+- `sceKernelOpen` mengembalikan kode Orbis `0x80020002`;
+- file di `BB_MODS_DIR` menang atas mode folder dan `.pkg`. Jadi file stub bisa dilapis tanpa kode baru.
+
+**Mesin game sudah tahan beberapa file hilang** (diukur, 613 log HP):
+
+- `sa/PS4/mNNN_ex.arc` (787 kali) dan `briefing_ex.arc` (533);
+- `.pmc`, `.lmt` dan `.tex` lepas;
+- `bgm_op_01.stqr`.
+- Di soak fake-GPU, `bgm_system.sspr` hilang dan game tetap jalan 60 fps.
+
+**Tapi `.arc` misi, model atau tekstur yang hilang** kemungkinan meninggalkan resource null → crash atau macet
+(dugaan). **Jangan hapus `.arc`; perkecil isinya di tempat.**
+
+**Film** (terverifikasi, `avplayer_android.cpp`):
+
+- `AddSource` (baris 1252) mengembalikan -1 untuk file yang hilang (1258-1261) dan tidak mengirim `StateReady`.
+- `op_01.mp4` **harus** ada. Tanpa frame-nya, layar kosong setelah logo Capcom (`phase3-renderer.md:30-34`).
+- Suara film selalu diberikan ke game sebagai stereo S16. Jadi film encode-ulang stereo aman.
+- **Stub:** mp4 milik kita sendiri, 1 frame hitam + ±0,1 s AAC hening, ±5 KB. Kita boleh mengirimnya di APK.
+  - Lebih rapi lagi: fallback runtime. Kalau `AddSource` gagal membuka film dan setelan Lite nyala, putar stub
+    bawaan.
+  - Usaha 0,5-1 hari. Alur "film dilewati" = dugaan, uji di mode cerita.
+
+**Suara:** ATRAC9 hanya bisa di-decode (LibAtrac9). Tidak ada encoder terbuka, jadi suara tidak bisa diperkecil.
+Hanya suara galeri (0,41 GB) yang mungkin dibuang, dan itu pun dugaan.
+
+### C3. Validasi launcher (terverifikasi dari kode)
+
+- **Klasifikasi `.pkg`** hanya dari `param.sfo` (`GamePreparer.check`, `PkgInfo.java:61-73`):
+  - `gd` = base, `gp` 01.02 = update;
+  - harus fake-signed;
+  - **tanpa cek daftar file atau ukuran**.
+- **`prepare()`:**
+  - butuh base **dan** update;
+  - menyalin `eboot.bin`, `libc.prx`, `libSceFios2.prx` dan `param.sfo`;
+  - `boot-linked.bin` harus sama dengan `BootLinker.EXPECTED_SHA256` (`f905f2f1…`, `BootLinker.java:51`). Itu
+    satu-satunya cek isi, jadi **eboot harus tetap resmi**.
+- **pkgfs saat start:** CRC-32 dari 3 file sampel per paket, yang dipilih dari paket yang sama. Jadi paket kecil
+  tetap konsisten dengan dirinya sendiri dan lolos.
+- **Mode folder:** hanya butuh eboot, dua modul, `param.sfo` dan hash boot.
+
+| Paket | Lolos sekarang? |
+|---|---|
+| base `.pkg` kecil + update 01.02 resmi | Ya |
+| folder kecil | Ya |
+| satu `.pkg` gabungan kecil (base dengan 01.02 di dalamnya) | **Tidak** ("update tidak ada") |
+
+**Perubahan yang perlu:**
+
+1. Terima `update == null` kalau eboot base menghasilkan boot file yang terverifikasi. 0,5-1 hari, termasuk pemilih
+   file.
+2. Daftar opsional "file penting" (hanya path, metadata kita sendiri). Ia memberi peringatan kalau paket kecil
+   kehilangan `.arc`, `sa` atau suara non-galeri, tapi mengizinkan film dan file galeri hilang.
+3. Fallback stub film.
+4. Pemilih folder data untuk Lite.
+
+**Paket "reduced" pihak ketiga:** tidak ada di PC ini. Desain di atas menerima paket atau folder apa pun yang
+kehilangan file yang memang ditoleransi game. Kita tidak mengirim, menunjuk atau memeriksa paket pihak ketiga.
+
+### C4. Ukuran setelah tiap langkah (perkiraan dari statistik header; awal 30,02 GB)
+
+| Langkah | Hasil (GB) | Risiko |
+|---|---|---|
+| A. Stub film `ev*`, `end`, `op_02`; `op_01`, latar menu dan route tetap | **21,7** | cutscene cerita hilang; rendah-sedang |
+| A'. Sebagai ganti A: encode-ulang semua film ke 854x480 ±1,2 Mbit/s + AAC stereo | 22,5 | rendah |
+| C. Dedup arsip (lossless) saja | 18,5 | rendah untuk game; kode baru di lapisan file |
+| A + C | **±10,2** | |
+| A + C + buang mip teratas tekstur unik ≥ 1024 px (di luar `ui\` dan `effect\`) | **±7,7** | sedang. Gambarnya sama dengan `B4S_TEX_MEM=low` (`mali-texture-memory.md`); tata letak tiling mip = dugaan |
+| + buang suara galeri | ±7,25 | mode Galeri bisa bisu atau macet |
+
+**Batas bawah ±7 GB.** Suara (4,0 GB, tidak bisa di-encode ulang) dan shader (0,62 GB) saja sudah 4,6 GB.
+
+**Tidak sepadan:**
+
+- kompresi ulang zlib-9 atau zopfli: beberapa persen saja;
+- bahasa lain: tidak ada, semua GMD bahasa 0;
+- konten trial: tidak ada folder-nya.
+
+### C5. Alat reduce (dari dump milik pemain sendiri)
+
+**Masukan:**
+
+- PC: Python `tools/reduce/`, membaca folder dump;
+- atau HP: Java lewat `PkgFileSystem`/`OverlayFs`, seperti mode ekstrak.
+
+**Keluaran:**
+
+- folder (misalnya `/sdcard/B4S-Lite/CUSA01159/`) + `lite.json` (profil, versi alat, SHA-256 eboot dan
+  `param.sfo`);
+- **bukan fPKG**: kita hanya punya pembaca, dan penulis PFS/PFSC/XTS adalah kerja besar. Mode folder sudah menerima
+  folder seperti ini.
+
+**Langkah:**
+
+1. Salin apa adanya: eboot, `sce_module`, `sce_sys`, `sa`, `sound`, `BasaraShader`, `system`.
+2. Film: encode-ulang (ffmpeg di PC), atau tinggalkan dan andalkan stub runtime.
+3. **Buang mip teratas** untuk tekstur yang punya mip, ≥ 1024 px, pangkat dua, satu layer, di luar `ui\` dan `effect\`:
+   - tulis ulang header TEX v0x9d: mip−1, w/2, h/2, tabel offset digeser;
+   - kompres ulang;
+   - bangun ulang arsip.
+   - **Buktikan dulu** dengan satu arsip panggung lewat `BB_MODS_DIR` dan tangkapan layar.
+4. **Dedup:**
+   - manifest per arsip (header asli) + paket blob beralamat isi;
+   - `runtime_file.c` melayani tiap `.arc` sebagai file virtual. Mekanismenya sama dengan Mode B di
+     `patch-indo-plan.md` §2.2, jadi kodenya bisa dibagi;
+   - uji PC: tiap arsip virtual harus punya hash yang sama dengan aslinya.
+
+**Di HP:** dedup + mip strip menyentuh ±4,6 GB terkompresi (±20 menit deflate, perkiraan). Paket 30 GB harus ada
+selama proses.
+
+---
+
+## Bagian D: Urutan yang disarankan
+
+1. **HUD minimal** (A8 langkah 1-6) di APK biasa sebagai setelan.
+   - Paling murah dan paling terlihat.
+   - Tidak bergantung pada APK Lite.
+2. **APK Lite** (bagian B) dengan bawaan B6 dan HUD minimal nyala.
+3. **Paket kecil tahap 1:** stub film runtime, terima paket/folder kecil dengan peringatan file penting, alat reduce
+   PC untuk film. Hasil ±22 GB.
+4. **Tahap 2:** dedup arsip (±10 GB), bersama Mode B patch Indo.
+5. **Tahap 3:** buang mip teratas setelah uji satu arsip di HP (±7,7 GB).
+6. Reducer di HP hanya kalau owner ingin pemain tanpa PC.
+
+## Pertanyaan untuk owner
+
+1. **HUD:**
+   - Bar jenderal kiri-atas ikut disembunyikan?
+   - Nama dan HP **sekutu** di atas kepala ikut hilang. Bisa diterima, karena di misi kawal informasinya hilang?
+   - Panel misi dan panel tutorial tetap tampil (karena menunggu tombol). Setuju?
+   - Daftar notifikasi `hud01` (naik level, jurus baru, parameter naik, item, uang) disembunyikan, sedangkan prompt
+     tombol, kuda dan adu pedang tetap. Setuju?
+2. HUD minimal juga sebagai setelan di **APK biasa**? (Saran: ya.) Di menu ≡: satu switch, atau satu switch + 4 sub-switch?
+3. Mau bonus "Sembunyikan semua HUD" (sakelar bawaan game) untuk tangkapan layar?
+4. **APK Lite:**
+   - Folder data terpisah `/sdcard/B4S-Lite` (saran), atau berbagi `/sdcard/B4S`?
+   - Nama aset `b4slite-*.apk` (saran), atau `b4s-lite-*`, yang mengubah nama aset biasa?
+   - Recompa satu listing atau dua (repo kedua)?
+5. **Paket kecil:**
+   - Cutscene tetap ada (encode-ulang 480p) atau dibuang (stub)?
+   - Mode Galeri boleh rusak?
+   - Reduce hanya di PC, atau juga di HP?
+   - Keluaran folder (bukan `.pkg`) bisa diterima?
+   - "pkg yang sudah di-reduce" yang dimaksud itu paket pihak ketiga yang beredar? Kita tidak bisa mengirim atau
+     menautkannya; app cukup menerima paket/folder yang kehilangan file yang ditoleransi.
+6. Bawaan Lite: Super Ringan + bayangan mati + 30 fps + frame generation disembunyikan. Setuju?
+
+## Lampiran: alat scratch (sementara, tidak di repo)
+
+Folder `C:\Users\DESAIN~1\AppData\Local\Temp\claude\F--\76c7fda0-65eb-43b3-b472-165e487b6bec\scratchpad\`:
+
+| Path | Isi |
+|---|---|
+| `litetools\lt.py`, `vt.py`, `classes.py` | disassembly, referensi rip, vtable, kelas → DTI → konstruktor → vtable (memakai `re\image.bin` dan `re\slots.pkl` sesi sebelumnya) |
+| `litetools\guilist.py`, `guiext.py`, `gstr.py`, `guiinst.py`, `guidump.py` | daftar `.gui` di semua arsip, ekstrak ke `litegui\` (data game, hanya scratch), nama simpul, pohon instance |
+| `litetools\guiprof.py` | baris profil GPU GUI dari `game.log` |
+| `litetools\make_lite_hud_proto.py`, `liteout\patches-litehud.bin` | prototipe A6 |
+| `litefork2tools\`, `litefork2\` | inventaris ukuran, statistik tekstur, duplikat, film (bagian C; statistik saja) |
+| `lite\g99a\`, `lite\garnet\` | dua zip tester yang diekstrak (data tidak tepercaya) |
