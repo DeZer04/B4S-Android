@@ -14,6 +14,9 @@
 + Orientasi launcher (Pengaturan › Lanjutan › Tampilan launcher): Ikuti HP, Landscape, atau Portrait. Landscape berguna untuk tablet atau HP dengan gamepad.
 + Tentang › Kode Sumber sekarang membuka halaman GitHub project.
 
+## Diubah
+* Unduh driver untuk Adreno 8xx (8 Elite, 8 Gen 5, 8s Gen 4): Turnip Gen8 V37 sekarang paling atas di semua Adreno 8xx. V39 pernah membuat GPU berhenti di POCO F7 (Adreno 825) dan Xiaomi 15 (Adreno 830).
+
 ! Belum dicoba di HP Xclipse dan Mali. Kalau masih gelap, hitam atau banjir warna, kirim log; untuk perbandingan, baris B4S_XCLIPSE_BC=off (Xclipse) atau B4S_NAN_EXPORT=off (Mali) di env.txt mengembalikan cara lama.
 
 # 1.0.3

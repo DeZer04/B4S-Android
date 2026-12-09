@@ -258,18 +258,15 @@ final class DriverManager {
         // Android 17) on dev45 without a crash, battle 29 fps at a 30 cap; V39 is the newest (Mesa 27.0, Vulkan 1.4.367).
         if (DeviceInfo.adrenoModel(gpu) >= 800) {
             // B4S, 2026-12-08: on the POCO F7's 825, V39 stalled the GPU in three tester sessions (dev47, dev48.1: "SUBMITTED
-            // WORK NOT FINISHED", then device lost), so V37 goes first there and V39 says so.
-            final boolean f7 = DeviceInfo.adrenoModel(gpu) == 825;
-            final Remote v39 = new Remote((f7 ? "Terbaru, tapi sering macet di Adreno 825" : "Terbaru untuk " + gpu)
-                    + " (Turnip Gen8 V39, Mesa 27.0)", "turnip-gen8-v39", "Turnip_Gen8_V39.zip",
-                    "https://github.com/StevenMXZ/Adreno-Tools-Drivers/releases/download/v39/Turnip_Gen8_V39.zip",
-                    "2026-11-07", 2668050, false);
-            if (!f7) out.add(v39);
-            out.add(new Remote((f7 ? "Coba dulu untuk " + gpu + ", teruji di Snapdragon 8 Elite"
-                    : "Teruji di Snapdragon 8 Elite") + " (Turnip Gen8 V37)", "turnip-gen8-v37", "Turnip_Gen8_V37.zip",
+            // WORK NOT FINISHED", then device lost). 2026-12-09: the Xiaomi 15's 830 lost the device on V39 too (1.0.1, a stage
+            // load), so V37 goes first on every Adreno 8xx (it supports the 810-840, 829 included) and V39 says so.
+            out.add(new Remote("Coba dulu untuk " + gpu + ", teruji di Snapdragon 8 Elite dan POCO F7 (Turnip Gen8 V37)",
+                    "turnip-gen8-v37", "Turnip_Gen8_V37.zip",
                     "https://github.com/StevenMXZ/Adreno-Tools-Drivers/releases/download/v37/Turnip_Gen8_V37.zip",
                     "2026-09-30", 2767183, false));
-            if (f7) out.add(v39);
+            out.add(new Remote("Terbaru, tapi pernah macet di Adreno 825 dan 830 (Turnip Gen8 V39, Mesa 27.0)", "turnip-gen8-v39",
+                    "Turnip_Gen8_V39.zip", "https://github.com/StevenMXZ/Adreno-Tools-Drivers/releases/download/v39/Turnip_Gen8_V39.zip",
+                    "2026-11-07", 2668050, false));
             if (turnipZKnows(DeviceInfo.adrenoModel(gpu))) out.add(turnipZ("Bisa dicoba untuk " + gpu));
             return out;
         }
