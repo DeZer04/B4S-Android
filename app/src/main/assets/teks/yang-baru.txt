@@ -1,6 +1,15 @@
 // B4S, 2026-12-08: "Yang baru" (TextPage, Tentang; once per versionCode after an update). Newest build first. Marks: TextPage's
 // class comment (# heading, > dim line, ## group, + added, * fixed/faster, ! known problem, - plain).
 
+# 1.0.4
+> Samsung Xclipse: tekstur dan cutscene diperbaiki.
+
+## Diperbaiki
+* Xclipse dengan driver bawaan Samsung (misalnya Galaxy A56): latar 3D yang gelap/hitam karena driver tidak punya format tekstur BC4/BC5/BC7. Tekstur itu sekarang dikonversi ke EAC/ETC2 seperti di Mali.
+* Xclipse dengan radv-xclipse (misalnya Galaxy S26): ratusan error tekstur BC hilang, dan cutscene tidak lagi hitam 1-2 fps (tekstur kedalaman diminta dengan level lebih banyak dari yang ada; sekarang dibatasi).
+
+! Belum dicoba di HP Xclipse. Kalau masih gelap atau hitam, kirim log; untuk perbandingan, baris B4S_XCLIPSE_BC=off di env.txt mengembalikan cara lama.
+
 # 1.0.3
 > Perbaikan game macet permanen (layar judul di Mali-G925, briefing di Helio G99), driver untuk G925 dan Xclipse.
 
