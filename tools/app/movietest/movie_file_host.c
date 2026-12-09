@@ -3,6 +3,7 @@
  * a missing nativePS4/movie/<name>.mp4 opens, stats and passes access() as an empty read-only file with
  * B4S_MOVIE_MISSING=skip (the default) and is not found with =off; nothing else changes. No game data. */
 #include "runtime_file.c"
+#include "dedupfs.c" /* B4S_DEDUP, which runtime_file.c calls (no index in this test's folder) */
 
 void runtime_memory_note_write(uintptr_t address, uint64_t size) {
     (void)address;

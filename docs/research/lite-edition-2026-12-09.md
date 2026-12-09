@@ -935,6 +935,137 @@ dengan build combo (280), tidak ada di file yang disentuh. Belum dipasang di APK
    ada `AvPlayer: 1 movie(s) stopped as the game ends, 0 decoder(s) still open`.
 5. A/B: `B4S_MOVIE_WATCHDOG=off` mengembalikan perilaku lama.
 
+### C8. Dibangun: tahap 2, data kembar disimpan sekali (dedup tanpa kehilangan, 2026-12-09)
+
+**Hasil:** folder kecil tahap 1 (21,68 GB) jadi **9,36 GB** (8,72 GiB; 43 % dari tahap 1, 31,2 % dari dump asli
+30,02 GB). Byte yang dibaca game tidak berubah satu pun (diverifikasi di PC, lihat bawah). Belum diuji di HP.
+
+**Di mana data kembarnya** (diukur di folder tahap 1, semua file dibaca, ukuran desimal):
+
+| Jenis | GB | Keterangan |
+|---|---|---|
+| Arsip `.arc` | 17,40 | 6.324 arsip, 203.531 entri, semua ARC v7, tanpa celah/ekor |
+| Entri yang sama byte-per-byte dengan entri di arsip lain | **11,90** | 156.622 entri; tekstur 10,95 GB. Yang berbeda hanya 5,48 GB |
+| per folder: `rom/st` / `rom/em` / `rom/pl` / `rom/ui` / `rom/demo` | 6,83 / 2,55 / 1,86 / 0,52 / 0,15 | dari 8,43 / 2,98 / 3,87 / 1,04 / 0,39 |
+| per ukuran entri: < 4 KiB / 4-64 KiB / 64 KiB-1 MiB / ≥ 1 MiB | 0,09 / 0,90 / 6,25 / 4,67 | |
+| File utuh yang kembar | 1,45 | 616 salinan (`rom/pl` 0,58, `rom/em` 0,45, `sound` 0,42) |
+| Blok 4 KiB yang sama **di dalam** entri yang berbeda | 0,075 | tidak sepadan |
+| Shader `sa/PS4` | 0,62 | **tidak ada** yang kembar |
+
+Nama entri yang sama hampir selalu berarti isi yang sama (hanya 1 dari 52.637 nama punya dua isi). Jadi
+**satuan dedup = potongan file**: header + tabel entri arsip, tiap entri (byte tersimpan, sudah zlib), dan file non-arsip
+utuh. Potongan lebih kecil (blok) hanya menambah 0,075 GB.
+
+**Aturan alat:** file di `nativePS4/` (kecuali `movie/` dan `sa/`, yang dibaca app dan persiapan shader lewat path host)
+yang punya ≥ 64 KiB potongan kembar **dikeluarkan dari folder** dan disajikan dari pack. File lain tetap file biasa
+(hard link). Ambang 64 KiB vs 1 byte: 5.352 vs 5.859 file virtual, selisih ukuran hanya 9 MB.
+
+| | File | GB |
+|---|---|---|
+| Dump asli (`uroot`) | 7.885 | 30,02 |
+| Tahap 1 (tanpa 146 film) | 7.739 | 21,68 |
+| Tahap 2: file biasa (hard link) | 2.387 | 5,07 |
+| Tahap 2: `b4s-dedup/` (4 pack + index 1,63 MB) untuk 5.352 file (16,60 GB) | 5 | 4,29 |
+| **Folder tahap 2** (`F:\PS4\CUSA01159-lite2`, lokal) | 2.393 | **9,36** |
+
+**Format** (`runtime/b4s/dedupfs.h`; semua little-endian):
+
+- `<game>/b4s-dedup/index.b4sd`: header 96 byte (`B4SDEDUP`, versi 1, jumlah file/pack/segmen, set id 16 byte,
+  total byte, CRC-32 seluruh index), lalu tabel: ukuran tiap pack; file (path, ukuran, segmen pertama, jumlah segmen),
+  diurutkan menurut path dengan A-Z dilipat ke a-z; segmen 16 byte (offset di file, panjang, offset di pack | nomor
+  pack << 48), berurutan dan tanpa celah; SHA-256 tiap file asli; path.
+- `pack-000.b4sp` … `pack-003.b4sp` (masing-masing ≤ 1 GiB): header 64 byte (`B4SDPACK`, nomor, set id yang sama
+  dengan index), lalu data. Tiap potongan yang berbeda disimpan sekali, berurutan menurut file yang pertama memakainya,
+  jadi file yang dibaca dari awal ke akhir kebanyakan juga membaca pack berurutan.
+- Angka di folder ini: 69.056 segmen (12,9 per file, median 9); panjang segmen rata-rata 240 KB (median 62 KB);
+  saat file dibaca dari awal sampai akhir ada 11,9 lompatan per file (satu per ±261 KB).
+- Satu index pusat (bukan manifest di samping tiap file): lookup di memori, tanpa `open` gagal atau scan folder
+  `fix_case` untuk file virtual, dan satu titik cek (CRC, ukuran dan set id tiap pack) saat start.
+- Mode B patch Indo (`patch-indo-plan.md` §2.2) bisa memakai jalur baca yang sama nanti (file virtual = daftar
+  segmen); segmen yang menunjuk ke file game lain belum ada, jadi itu belum dibangun.
+
+**Runtime** (`pcport/runtime_file.c` + `b4s/dedupfs.c`, mode folder saja; mode `.pkg` tidak berubah):
+
+- `B4S_DEDUP=auto` (bawaan): index dibaca saat start kalau `b4s-dedup/index.b4sd` ada. Log:
+  `Runtime: dedup: 5352 files (16.60 GB) served from 4 packs (4.29 GB) in .../b4s-dedup (B4S_DEDUP=auto)`.
+- Path di index (`/app0`, `/hostapp` atau relatif; huruf besar/kecil, `//` dan `./` diabaikan) dilayani dari pack:
+  open, stat/fstat (ukuran asli, baca-saja), access, read, pread, lseek, dan daftar folder (Fios) yang menyertakan file
+  virtual. File `BB_MODS_DIR` tetap menang. File yang tidak ada di index berjalan persis seperti dulu.
+- Baca: binary search segmen, lalu `pread` langsung ke buffer game per segmen (tanpa salinan atau cache tambahan; page
+  cache kernel tetap bekerja). EFAULT dicoba ulang seperti `read_retrying`. Aman untuk banyak thread.
+- Tiap file yang dibuka membuka sendiri pack yang dibacanya saat dibaca pertama kali, jadi read-ahead kernel per file
+  sama seperti file aslinya. `B4S_DEDUP=shared`: satu descriptor per pack untuk semua (tanpa `open` tambahan; untuk
+  A/B di HP). `B4S_DEDUP=off`: index diabaikan (file virtual jadi "not found").
+- Index rusak, pack kurang byte, pack hilang atau pack dari index lain: seluruh dedup ditolak dengan satu baris log
+  `Runtime: dedup: ... cannot be used (...): ... copy the game folder again`.
+- Saat keluar: `Runtime: dedup: N opens, M reads (X MB, Y segments per read), P pack opens (0 failed), 0 read errors`.
+
+**Alat reduce** (dev, di luar repo, `F:\basara_work\b4s-devtools\reduce\reduce.py --dedup`, versi 2): pass 1 membaca
+dan meng-hash semua potongan, pass 2 menulis pack (tiap potongan di-hash ulang saat disalin) lalu index. Hanya menulis
+file baru dengan nama sementara lalu rename; dump tetap baca-saja. Hasil sama untuk masukan sama. 925 s di HDD ini.
+
+**Verifikasi di PC** (`tools/app/deduptest`, kode runtime yang sama dikompilasi untuk Linux/WSL, membaca `F:\PS4`
+langsung):
+
+- `run.sh` (gcc dan clang, ASan + UBSan): folder buatan (tanpa data game) ditulis oleh penulis format kedua di C, lalu
+  dibaca dengan semua cara di atas; `B4S_DEDUP` bawaan, `shared`, `off`, dan file mod di atas file virtual; index
+  rusak, index terpotong, pack kurang 1 byte, pack index lain, pack hilang: ditolak. Lulus. `movietest/run.sh` tetap
+  lulus.
+- `dedup_test verify` pada folder tahap 2 vs dump asli (`F:\PS4\CUSA01159\uroot`), semua file:
+  - **7.739 file diperiksa, 21,68 GB, 0 berbeda**: 5.352 file dari index (16,60 GB) dan 2.387 file biasa, dibaca lewat
+    `runtime_file.c` (open, fstat, read dengan langkah acak 1 B-3 MiB) dan dibandingkan SHA-256-nya dengan file asli.
+    146 film yang memang dibuang alat dilewati. SHA-256 yang dicatat index juga sama.
+  - 342.528 `pread` acak (64 per file, 4 thread pada satu descriptor; 1 B-4 MiB, seperempatnya melintasi batas
+    segmen, sebagian melewati akhir file) + 16 `lseek`+`read` per file: semua sama dengan byte asli.
+  - 736 daftar folder (getdents) sama dengan aslinya (selain film yang dibuang, dan `b4s-dedup`/`b4s-lite.json` di
+    akar).
+  - 781 s (baca file asli dari HDD 334 s, lewat lapisan 245 s, baca acak 139 s); 39.800 open pack, 0 gagal, 0 error.
+
+**Performa** (`dedup_test bench`: 300 file dari index, 1,00 GB, 12,8 segmen per file; pack dan file asli yang sama
+disalin sementara ke ext4 WSL lalu dihapus; i5-13400; lapisan file yang sama untuk kedua sisi):
+
+| Uji | dedup | file biasa |
+|---|---|---|
+| `pread` 4 KiB, 1 / 4 thread | 0,8 / 1,0 µs | 0,9 / 1,0 µs |
+| `pread` 64 KiB, 1 / 4 thread | 4,6 / 4,9 µs | 5,1 / 6,1 µs |
+| `pread` 1 MiB, 1 / 4 thread | 53 / 58 µs | 60 / 80 µs |
+| baca file utuh (1 MiB per read), cache hangat | 10,4 GB/s | 10,7 GB/s |
+| open + fstat + close | 0,6 µs | 1,6 µs |
+| open + `pread` 4 KiB + close (termasuk open pack) | 2,3 µs | 2,1 µs |
+| baca file utuh, cache dingin (`posix_fadvise` DONTNEED, 3 kali) | 34-47 MB/s | 44-74 MB/s |
+
+- **Cache hangat: tidak ada biaya yang terukur.** Binary search + satu `pread` tambahan bila satu baca melintasi batas
+  segmen (1,15 segmen per baca acak). `B4S_DEDUP=shared` sama.
+- **Cache dingin: lebih lambat di PC ini** (disk virtual WSL, tiap I/O mahal): file yang dibaca dari awal ke akhir
+  melompat ±12 kali (satu per ±260 KB), dan tiap lompatan = I/O baru. Tata letak tidak bisa menghapus lompatan itu tanpa
+  membuang hasilnya (simulasi: potongan bersama < 64 KiB disimpan ulang per file → lompatan 12 → 9,2 per file, pack
+  +1 GB; < 256 KiB → 1,7 lompatan tapi pack 9,2 GB).
+- **Perkiraan HP (dugaan, belum diukur).** Log Poco X6 mode ekstrak (`pkg-fast-read.md`): saat muat game membaca
+  13-29 MB/s, ±125 KB per baca; panggilan baca 2-3 ms per MB dan hanya 3-6 % dari waktu muat. Muat battle ±152 MB =
+  ±580 lompatan; kalau tiap lompatan = satu baca tambahan (±0,3 ms di `/sdcard`), tambahannya ±0,15-0,2 s saat cache
+  dingin, pada muat yang kerja loader-nya saja ≥ 1,5 s. Jadi paling banyak beberapa persen lebih lambat saat dingin,
+  sama saat hangat. Potongan yang dipakai banyak arsip (karakter, data panggung) cukup sekali di page cache, jadi muat
+  berikutnya bisa lebih cepat dan RAM untuk cache lebih hemat. Harus dicek di HP (langkah 4 di bawah).
+
+**Build:** libmain dari pohon 1.1 di rn4qsla (`~/ag/combo2/src`, `runtime/` sama md5 dengan HEAD 3e16efb, 1.724
+file) + 4 file ini, di `~/ag/dedup`: `build/dedup/libmain.so` (di worktree `wt-dedup`; stripped, 21.154.880 byte, sha256
+`e36c92f4…75b504`). 280 warning seperti build combo2, tidak ada yang baru; di file yang disentuh hanya `_GNU_SOURCE`
+yang sudah ada. Belum dipasang di APK.
+
+**Cek di HP:**
+
+1. Salin **seluruh** `CUSA01159-lite2` (9,36 GB, termasuk `b4s-dedup/`) ke HP, pilih lewat "Pilih Folder Game".
+2. Log start harus punya baris `Runtime: dedup: 5352 files ... (B4S_DEDUP=auto)`. Kalau ada `cannot be used`: salinan
+   belum lengkap (cek ukuran keempat pack).
+3. Judul, menu, Free Battle Osaka dan satu panggung cerita: tidak ada `open(...) -> not found` untuk `.arc`; tidak ada
+   crash atau tekstur aneh.
+4. Waktu muat: stopwatch dari 出陣 sampai battle mulai, folder tahap 1 vs tahap 2 (HP dingin, 2-3 kali). Harus hampir
+   sama; muat kedua di sesi yang sama bisa lebih cepat (potongan bersama sudah di page cache).
+5. Di battle: tidak ada stutter baru saat streaming; suara normal (98 file suara ikut virtual).
+6. Baris akhir `Runtime: dedup: ... 0 read errors`, `pack opens (0 failed)`.
+7. A/B: `B4S_DEDUP=shared` di env.txt (bandingkan waktu muat); `B4S_DEDUP=off` harus gagal memuat (membuktikan jalurnya).
+8. Persiapan shader (`sa/` tetap file biasa) dan menu RT mod (`movie/`) tetap jalan.
+
 ---
 
 ## Bagian D: Urutan yang disarankan
@@ -945,7 +1076,7 @@ dengan build combo (280), tidak ada di file yang disentuh. Belum dipasang di APK
 2. **APK Lite** (bagian B) dengan bawaan B6 dan HUD minimal nyala.
 3. **Paket kecil tahap 1:** stub film runtime, terima paket/folder kecil dengan peringatan file penting, alat reduce
    PC untuk film. Hasil ±22 GB.
-4. **Tahap 2:** dedup arsip (±10 GB), bersama Mode B patch Indo.
+4. **Tahap 2:** dedup arsip (±10 GB), bersama Mode B patch Indo. **Dibangun (C8): 9,36 GB**, belum diuji di HP.
 5. **Tahap 3:** buang mip teratas setelah uji satu arsip di HP (±7,7 GB).
 6. Reducer di HP hanya kalau owner ingin pemain tanpa PC.
 
@@ -983,4 +1114,5 @@ Folder `C:\Users\DESAIN~1\AppData\Local\Temp\claude\F--\76c7fda0-65eb-43b3-b472-
 | `litetools\guiprof.py` | baris profil GPU GUI dari `game.log` |
 | `litetools\make_lite_hud_proto.py`, `liteout\patches-litehud.bin` | prototipe A6 |
 | `litefork2tools\`, `litefork2\` | inventaris ukuran, statistik tekstur, duplikat, film (bagian C; statistik saja) |
+| `dedup\measure.py`, `analyze.py`, `indexstats.py`, `layout_sim.py` | C8: ukur duplikat (hash per entri, hanya di scratch), statistik index, simulasi tata letak |
 | `lite\g99a\`, `lite\garnet\` | dua zip tester yang diekstrak (data tidak tepercaya) |

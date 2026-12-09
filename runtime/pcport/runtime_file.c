@@ -20,6 +20,12 @@
 #ifdef B4S_ANDROID
 #include "pkgfs.h"
 #endif
+#ifndef _WIN32
+/* B4S, 2026-12-09: a deduplicated game folder, B4S Lite stage 2 (b4s/dedupfs.c, B4S_DEDUP;
+ * docs/research/lite-edition-2026-12-09.md C8). */
+#define B4S_DEDUP 1
+#include "dedupfs.h"
+#endif
 #ifdef _WIN32
 #include <windows.h>
 /* 64-bit sizes and times; directories are never opened as CRT descriptors. */
@@ -60,6 +66,9 @@ typedef struct { char *names; size_t count, *offsets; unsigned char *types; } Li
 typedef struct { int used, host, dirty, save_logged; Listing *dir; size_t position; char path[512]; char *commit, *temp;
 #ifdef B4S_ANDROID
     const B4sPkgNode *pk; uint64_t pk_pos; /* B4S: a file or folder of the game's .pkg files (b4s/pkgfs.c) */
+#endif
+#ifdef B4S_DEDUP
+    const B4sDedupFile *dd; B4sDedupFds *dd_fds; uint64_t dd_pos; /* B4S: a file of the deduplicated folder (b4s/dedupfs.c) */
 #endif
 } File;
 typedef struct { char guest[64]; char host[512]; } Mount;
@@ -166,9 +175,14 @@ void runtime_file_configure(const char *app0,const char *user) {
         char guest[32]; snprintf(guest,sizeof(guest),"/%s",writable[i]);
         runtime_file_mount(guest,path);
     }
+#ifdef B4S_DEDUP
+    b4s_dedup_init(game_dir); /* <game>/b4s-dedup/index.b4sd, when there is one */
+#endif
 }
-/* Resolve a guest path to a host path; returns 0 or a host errno. */
-static int translate(const char *guest,char *out,size_t size) {
+/* Resolve a guest path to a host path; returns 0 or a host errno. B4S: *from_mod (when given) is set
+ * when a BB_MODS_DIR file replaces the game's. */
+static int translate_mod(const char *guest,char *out,size_t size,int *from_mod) {
+    if (from_mod) *from_mod=0;
     if (!guest || !*guest) return ENOENT;
     char buffer[1024];
     if (guest[0]!='/') snprintf(buffer,sizeof(buffer),"/app0/%s",guest);
@@ -209,8 +223,10 @@ static int translate(const char *guest,char *out,size_t size) {
         char trial[1024];
         HostStat st;
         if (mods && *mods && (size_t)snprintf(trial,sizeof(trial),"%s%s",mods,buffer+5)<sizeof(trial) &&
-            !host_stat(trial,&st) && S_ISREG(st.st_mode))
+            !host_stat(trial,&st) && S_ISREG(st.st_mode)) {
             snprintf(out,size,"%s",trial);
+            if (from_mod) *from_mod=1;
+        }
     }
     /* BB_FILE_TRACE=1: every guest path the game opens, stats or checks (mods, missing files). */
     static int trace=-1;
@@ -218,6 +234,7 @@ static int translate(const char *guest,char *out,size_t size) {
     if (trace) printf("File trace: %s -> %s\n",guest,result ? "(no mount)" : out);
     return result;
 }
+static int translate(const char *guest,char *out,size_t size) { return translate_mod(guest,out,size,NULL); }
 /* The PS4's file system ignores case, and the game asks for lower-case names
  * (adhoc/font/dbgfont14h.ccm): files from mods or dumps made elsewhere keep their own case.
  * After a miss, the host path is matched component by component ignoring case; true when it was
@@ -392,6 +409,58 @@ static int game_path(const char *p) {
     return (!strncmp(p,"/app0",5) && (!p[5] || p[5]=='/')) ||
            (!strncmp(p,"/hostapp",8) && (!p[8] || p[8]=='/'));
 }
+#ifdef B4S_DEDUP
+/* B4S, 2026-12-09: a file of the deduplicated game folder (b4s/dedupfs.c): a game path listed in the folder's
+ * index, unless a BB_MODS_DIR file replaces it (from_mod: translate_mod's). The tool removed such files from the
+ * folder, so the index is asked first: no failed open and no fix_case folder scan for them. Files that are there
+ * and paths the index lacks go on as before. */
+static const char *game_relative(const char *guest) {
+    if (!guest) return NULL;
+    if (guest[0]!='/') return guest;
+    if (!strncmp(guest,"/app0",5) && (!guest[5] || guest[5]=='/')) return guest+5;
+    if (!strncmp(guest,"/hostapp",8) && (!guest[8] || guest[8]=='/')) return guest+8;
+    return NULL;
+}
+static const B4sDedupFile *dedup_node(const char *guest,int from_mod) {
+    if (from_mod || !b4s_dedup_active()) return NULL;
+    const char *rel=game_relative(guest);
+    return rel ? b4s_dedup_lookup(rel) : NULL;
+}
+/* As stat shows a file of the same folder (the index's mode and block size), read-only. */
+static void dedup_stat(const B4sDedupFile *n,GuestStat *g) {
+    uint32_t mode=0100444, blksize=0;
+    b4s_dedup_stat_like(&mode,&blksize);
+    memset(g,0,sizeof(*g));
+    g->ino=b4s_dedup_inode(n); g->nlink=1;
+    g->mode=(uint16_t)((mode&~0222u&07777u)|0100000u);
+    g->size=(int64_t)b4s_dedup_size(n);
+    g->blocks=(g->size+511)/512; g->blksize=blksize ? blksize : 4096;
+    g->atime=g->mtime=g->ctime=g->birthtime=(GuestTimespec){b4s_dedup_mtime(),0};
+}
+/* A host folder's listing gets the index's files in that folder too (the game lists folders through Fios). */
+typedef struct { Listing *l; size_t count, bytes, at; } DedupListing;
+static void dedup_count_name(void *ctx,const char *name,size_t n) { DedupListing *a=ctx; (void)name; ++a->count; a->bytes+=n+1; }
+static void dedup_add_name(void *ctx,const char *name,size_t n) {
+    DedupListing *a=ctx;
+    memcpy(a->l->names+a->at,name,n); a->l->names[a->at+n]=0;
+    a->l->offsets[a->l->count]=a->at; a->l->types[a->l->count]=8;
+    ++a->l->count; a->at+=n+1;
+}
+static void dedup_list_into(const char *guest,Listing *l) {
+    const char *rel=game_relative(guest);
+    DedupListing a={l,0,0,0};
+    if (!l || !rel || !b4s_dedup_active() || !b4s_dedup_list(rel,dedup_count_name,&a)) return;
+    if (l->count) a.at=l->offsets[l->count-1]+strlen(l->names+l->offsets[l->count-1])+1;
+    char *names=realloc(l->names,a.at+a.bytes);
+    size_t *offsets=names ? realloc(l->offsets,(l->count+a.count)*sizeof(size_t)) : NULL;
+    unsigned char *types=offsets ? realloc(l->types,l->count+a.count) : NULL;
+    if (names) l->names=names;
+    if (offsets) l->offsets=offsets;
+    if (!types) { fputs("Out of memory listing directory\n",stderr); exit(1); }
+    l->types=types;
+    b4s_dedup_list(rel,dedup_add_name,&a);
+}
+#endif
 /* Saves (/savedataN): see File. The copy starts as the old file unless the open truncates. */
 static unsigned temp_serial;
 static int copy_contents(int from,int to) {
@@ -535,7 +604,8 @@ static int64_t do_open(const char *guest,int flags,int mode) {
     note_opened(guest);
     if (game_path(guest) && (flags & (3|0x8|0x200|0x400|0x800))) return -EROFS;
     char path[1024];
-    int e=translate(guest,path,sizeof(path));
+    int from_mod;
+    int e=translate_mod(guest,path,sizeof(path),&from_mod);
     if (e) return -e;
 #ifdef B4S_ANDROID
     const B4sPkgNode *pk=pkg_node(guest);
@@ -551,6 +621,23 @@ static int64_t do_open(const char *guest,int flags,int mode) {
         ++opens;
         pthread_mutex_unlock(&lock);
         if (audio_trace() && strstr(guest,"sound/")) printf("Audio trace: open(%s) -> fd %d, %llu bytes (package)\n",guest,fd,(unsigned long long)b4s_pkgfs_size(pk));
+        return fd;
+    }
+#endif
+#ifdef B4S_DEDUP
+    const B4sDedupFile *dd=dedup_node(guest,from_mod);
+    if (dd) {
+        if (flags&0x20000) return -ENOTDIR;
+        B4sDedupFds *fds=b4s_dedup_fds_open();
+        pthread_mutex_lock(&lock);
+        int fd=-1;
+        for (int i=3;i<MAX_FILES;++i) if (!files[i].used) { fd=i; break; }
+        if (fd<0) { pthread_mutex_unlock(&lock); b4s_dedup_fds_close(fds); return -EMFILE; }
+        files[fd]=(File){.used=1,.host=-1,.dd=dd,.dd_fds=fds};
+        snprintf(files[fd].path,sizeof(files[fd].path),"%s",guest);
+        ++opens;
+        pthread_mutex_unlock(&lock);
+        if (audio_trace() && strstr(guest,"sound/")) printf("Audio trace: open(%s) -> fd %d, %llu bytes (dedup)\n",guest,fd,(unsigned long long)b4s_dedup_size(dd));
         return fd;
     }
 #endif
@@ -618,6 +705,9 @@ static int64_t do_open(const char *guest,int flags,int mode) {
     struct stat s;
     Listing *dir=NULL;
     if (!fstat(host,&s) && S_ISDIR(s.st_mode)) dir=list_directory(path);
+#ifdef B4S_DEDUP
+    if (dir) dedup_list_into(guest,dir);
+#endif
 #endif
     pthread_mutex_lock(&lock);
     int fd=-1;
@@ -663,6 +753,9 @@ static int64_t do_close(int fd) {
     *f=(File){0};
     pthread_mutex_unlock(&lock);
     free_listing(closed.dir);
+#ifdef B4S_DEDUP
+    b4s_dedup_fds_close(closed.dd_fds);
+#endif
     int result=0;
     if (closed.temp) result=commit_file(&closed);
     else if (closed.host>=0) close(closed.host);
@@ -737,9 +830,31 @@ static int64_t pkg_read(File *f,void *buffer,uint64_t size,int64_t offset) {
     return n;
 }
 #endif
+#ifdef B4S_DEDUP
+/* A read of a file of the deduplicated folder: offset -1 reads at the descriptor's position and moves it. The pack
+ * reads are the kernel's copies into the buffer, so EFAULT is retried as read_retrying does. */
+static int64_t dedup_read(File *f,void *buffer,uint64_t size,int64_t offset) {
+    const uint64_t at=offset<0 ? f->dd_pos : (uint64_t)offset;
+    runtime_memory_note_write((uintptr_t)buffer,size);
+    touch_for_write(buffer,size);
+    int64_t n=b4s_dedup_read(f->dd,f->dd_fds,buffer,size,at);
+    for (int attempt=1; attempt<8 && n==-EFAULT; ++attempt) {
+        touch_for_write(buffer,size);
+        n=b4s_dedup_read(f->dd,f->dd_fds,buffer,size,at);
+    }
+    if (n<0) { if (audio_trace()) printf("Audio trace: dedup read(%s, %llu @%llu) failed, errno %d\n",f->path,(unsigned long long)size,(unsigned long long)at,(int)-n); return n; }
+    if (n>0) runtime_memory_note_write((uintptr_t)buffer,(uint64_t)n);
+    if (offset<0) f->dd_pos=at+(uint64_t)n;
+    __atomic_add_fetch(&reads,1,__ATOMIC_RELAXED); __atomic_add_fetch(&bytes_read,(uint64_t)n,__ATOMIC_RELAXED);
+    return n;
+}
+#endif
 static int64_t do_read_untimed(int fd,void *buffer,uint64_t size) {
 #ifdef B4S_ANDROID
     { File *pf=get(fd); if (pf && pf->pk) return pkg_read(pf,buffer,size,-1); }
+#endif
+#ifdef B4S_DEDUP
+    { File *df=get(fd); if (df && df->dd) return dedup_read(df,buffer,size,-1); }
 #endif
     int h=host_fd(fd);
     if (h<0) return -EBADF;
@@ -763,6 +878,9 @@ static int64_t do_read_untimed(int fd,void *buffer,uint64_t size) {
 static int64_t do_pread_untimed(int fd,void *buffer,uint64_t size,int64_t offset) {
 #ifdef B4S_ANDROID
     { File *pf=get(fd); if (pf && pf->pk) return offset<0 ? -EINVAL : pkg_read(pf,buffer,size,offset); }
+#endif
+#ifdef B4S_DEDUP
+    { File *df=get(fd); if (df && df->dd) return offset<0 ? -EINVAL : dedup_read(df,buffer,size,offset); }
 #endif
     int h=host_fd(fd);
     if (h<0) return -EBADF;
@@ -856,6 +974,14 @@ static int64_t do_lseek(int fd,int64_t offset,int whence) {
         return base+offset;
     }
 #endif
+#ifdef B4S_DEDUP
+    if (f->dd) {
+        const int64_t base=whence==0 ? 0 : whence==1 ? (int64_t)f->dd_pos : (int64_t)b4s_dedup_size(f->dd);
+        if ((offset>0 && base>INT64_MAX-offset) || base+offset<0) return -EINVAL;
+        f->dd_pos=(uint64_t)(base+offset);
+        return base+offset;
+    }
+#endif
     int64_t r=host_lseek(f->host,offset,whence);
     if (f && save_path(f->path)) {
         fprintf(stderr, "[FileIO] do_lseek(fd=%d, '%s', offset=%lld, whence=%d) -> %lld\n", fd, f->path, (long long)offset, whence, (long long)r);
@@ -867,6 +993,9 @@ static int64_t do_fstat(int fd,GuestStat *out) {
     if (save_trace()) { File *t=get(fd); if (t && save_path(t->path)) printf("Save trace: fstat(fd %d)\n",fd); }
 #ifdef B4S_ANDROID
     { File *pf=get(fd); if (pf && pf->pk) { if (!out) return -EFAULT; pkg_stat(pf->pk,out); return 0; } }
+#endif
+#ifdef B4S_DEDUP
+    { File *df=get(fd); if (df && df->dd) { if (!out) return -EFAULT; dedup_stat(df->dd,out); return 0; } }
 #endif
     int h=host_fd(fd);
     HostStat s;
@@ -898,10 +1027,16 @@ static int64_t do_fstat(int fd,GuestStat *out) {
 }
 static int64_t do_stat(const char *guest,GuestStat *out) {
     char path[1024]; HostStat s;
-    int e=translate(guest,path,sizeof(path));
+    int from_mod;
+    int e=translate_mod(guest,path,sizeof(path),&from_mod);
     if (e) return -e;
 #ifdef B4S_ANDROID
     { const B4sPkgNode *pk=pkg_node(guest); if (pk) { if (!out) return -EFAULT; pkg_stat(pk,out); return 0; } }
+#endif
+#ifdef B4S_DEDUP
+    { const B4sDedupFile *dd=dedup_node(guest,from_mod); if (dd) { if (!out) return -EFAULT; dedup_stat(dd,out); return 0; } }
+#else
+    (void)from_mod;
 #endif
     if (save_path(guest)) current_copy(path,sizeof(path),0);
     if (!out) return -EFAULT;
@@ -1003,10 +1138,16 @@ static int64_t do_truncate(const char *guest,int64_t length) {
 static int64_t do_fsync(int fd) { int h=host_fd(fd); if (h<0) return -EBADF; return fsync(h) ? -errno : 0; }
 static int64_t do_access(const char *guest,int mode) {
     char path[1024];
-    int e=translate(guest,path,sizeof(path));
+    int from_mod;
+    int e=translate_mod(guest,path,sizeof(path),&from_mod);
     if (e) return -e;
 #ifdef B4S_ANDROID
     if (pkg_node(guest)) return (mode&2) ? -EROFS : 0;
+#endif
+#ifdef B4S_DEDUP
+    if (dedup_node(guest,from_mod)) return (mode&2) ? -EROFS : 0;
+#else
+    (void)from_mod;
 #endif
     if (save_path(guest)) current_copy(path,sizeof(path),0);
 #ifdef _WIN32
@@ -1090,6 +1231,9 @@ void runtime_file_report(void) {
     printf("Runtime: files opened=%zu, reads=%zu (%llu bytes), writes=%zu, not found=%zu\n",
            opens,reads,(unsigned long long)bytes_read,writes,missing);
     if (movies_missing) printf("Runtime: %zu opens of missing movies served an empty file (B4S_MOVIE_MISSING=skip)\n",movies_missing);
+#ifdef B4S_DEDUP
+    b4s_dedup_report();
+#endif
 #ifdef B4S_ANDROID
     b4s_pkgfs_report();
 #endif

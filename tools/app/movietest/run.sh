@@ -20,7 +20,7 @@ $CXX -std=c++20 -O1 -g $SAN -Wall -Wextra -Wno-unused-parameter \
     -I "$R/tools/app/movietest/fakendk" -I "$R/runtime/b4s" -I "$R/runtime/gpu/shadps4" \
     -c "$R/tools/app/movietest/movie_skip_test.cpp" -o "$T/obj/skip.o"
 # shellcheck disable=SC2086
-$CXX $SAN "$T/obj/skip.o" "$T/obj/file.o" -lpthread -o "$T/movie_skip_test"
+$CXX $SAN "$T/obj/skip.o" "$T/obj/file.o" -lz -lpthread -o "$T/movie_skip_test"
 status=0
 for mode in default off; do
     rm -rf "${T:?}/$mode"
