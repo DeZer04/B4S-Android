@@ -33,6 +33,8 @@ final class HomePage {
     private final ImageView backdrop, icon;
     private final TextView author;
     final LinearLayout primary, restart;
+    /** B4S, 2026-12-09: Saweria under Main (LauncherActivity.saweriaButton), as on the Utage port's first screen. */
+    private final LinearLayout support;
     final TextView status;
     private final LinearLayout info, infoRows;
     private final TextView log;
@@ -98,6 +100,7 @@ final class HomePage {
         Ui.label(primary).setTypeface(Typeface.DEFAULT_BOLD);
         restart = Ui.button(a, "Main Ulang", Ui.PLAIN, v -> a.confirmRestart());
         restart.setVisibility(View.GONE);
+        support = LauncherActivity.saweriaButton(a);
         status = Ui.text(a, "", 13, Ui.SECONDARY);
         status.setGravity(Gravity.CENTER);
 
@@ -119,7 +122,7 @@ final class HomePage {
      * and Main on the left, the status block beside them; each side scrolls on its own.
      */
     View view(boolean landscape) {
-        for (View v : new View[] {art, author, primary, restart, status, info, log}) detach(v);
+        for (View v : new View[] {art, author, primary, restart, support, status, info, log}) detach(v);
         final int width = a.getResources().getDisplayMetrics().widthPixels;
         if (!landscape) {
             final LinearLayout column = column();
@@ -156,6 +159,9 @@ final class HomePage {
         final LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(w, ViewGroup.LayoutParams.WRAP_CONTENT);
         rp.topMargin = a.dp(8);
         column.addView(restart, rp);
+        final LinearLayout.LayoutParams wp = new LinearLayout.LayoutParams(w, ViewGroup.LayoutParams.WRAP_CONTENT);
+        wp.topMargin = a.dp(8);
+        column.addView(support, wp);
         final LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(w, ViewGroup.LayoutParams.WRAP_CONTENT);
         sp.topMargin = a.dp(10);
         column.addView(status, sp);

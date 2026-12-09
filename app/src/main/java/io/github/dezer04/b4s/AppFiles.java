@@ -574,6 +574,14 @@ final class AppFiles {
         return clamp(prefs(c).getInt("display", DISPLAY_GAME), DISPLAY_LINES.length);
     }
 
+    /** B4S, 2026-12-09: Orientasi launcher (LauncherActivity.applyOrientation); the index is saved. The game is always landscape. */
+    static final String[] LAUNCHER_ORIENTATION_NAMES = {"Ikuti HP (rotasi otomatis)", "Landscape", "Portrait"};
+    static final int LAUNCHER_FOLLOW = 0, LAUNCHER_LANDSCAPE = 1, LAUNCHER_PORTRAIT = 2;
+
+    static int launcherOrientation(Context c) {
+        return clamp(prefs(c).getInt("launcher_orientation", LAUNCHER_FOLLOW), LAUNCHER_ORIENTATION_NAMES.length);
+    }
+
     /** env.txt's B4S_DISPLAY values, DISPLAY_NAMES' order (scripted tests pick the surface size without the screen). */
     static final String[] DISPLAY_KEYS = {"720", "540", "1080", "screen", "game"};
 

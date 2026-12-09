@@ -315,6 +315,11 @@ final class SettingsPage {
     private void advancedRows() {
         // B4S, 2026-12-07 (agent CHEAT, docs/research/cheats.md): AppFiles.CHEAT_PATCH over any preset, three cheats.
         cheatRows();
+        // B4S, 2026-12-09: LauncherActivity.applyOrientation (the choice's refresh applies it at once).
+        group("Tampilan launcher");
+        card.addView(choice("Orientasi launcher", "Posisi layar launcher. Ikuti HP: berputar sesuai HP (kunci rotasi sistem tetap "
+                + "berlaku). Landscape: selalu mendatar, berguna untuk tablet atau HP dengan gamepad. Game sendiri selalu "
+                + "landscape.", AppFiles.LAUNCHER_ORIENTATION_NAMES, "launcher_orientation", AppFiles.launcherOrientation(a)));
         // B4S, 2026-12-08 (Updater, UpdateFlow): the quiet check when the launcher opens, and a check now.
         group("Update aplikasi");
         card.addView(toggle("Cek update otomatis", "Saat launcher dibuka, paling sering 12 jam sekali, memeriksa rilis baru di "

@@ -3,6 +3,7 @@ package io.github.dezer04.b4s;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.database.Cursor;
@@ -75,8 +76,40 @@ public final class LauncherActivity extends Activity {
     static final int TAB_HOME = 0, TAB_SETTINGS = 1, TAB_ABOUT = 2;
     private static final String[] TAB_NAMES = {"Beranda", "Pengaturan", "Tentang"};
     private static final int[] TAB_ICONS = {R.drawable.ic_home, R.drawable.ic_sliders, R.drawable.ic_info};
-    /** Not owned by anyone yet; the About tab says so. */
-    static final String SOURCE_URL = "";
+    /** The public repository (since 2026-12-08): its releases and the GPL source. */
+    static final String SOURCE_URL = "https://github.com/PotatoRecomp/B4S-Android";
+    /** B4S, 2026-12-09 (as the sibling Utage port): the owner's support page. */
+    static final String SAWERIA_URL = "https://saweria.co/deozz";
+    /** Saweria's own orange, so the support button stands apart from the red Main button. */
+    static final int SAWERIA_COLOR = 0xFFF2A31A;
+
+    /** The support button: Saweria's orange with dark text, under Main (Beranda) and in Tentang. */
+    static LinearLayout saweriaButton(Activity activity) {
+        final LinearLayout button = Ui.button(activity, 0, "☕  Dukung project ini di Saweria", Ui.PLAIN, v -> {
+            try {
+                activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(SAWERIA_URL)));
+            } catch (ActivityNotFoundException e) {
+                // No browser: the address, so the tap does not just do nothing.
+                Toast.makeText(activity, SAWERIA_URL, Toast.LENGTH_LONG).show();
+            }
+        });
+        button.setBackground(Ui.touchBox(activity, SAWERIA_COLOR, 0, Ui.RADIUS_CONTROL + 2));
+        Ui.label(button).setTextColor(0xFF1F1405);
+        return button;
+    }
+
+    /**
+     * B4S, 2026-12-09: Pengaturan › Lanjutan › Orientasi launcher (AppFiles.LAUNCHER_ORIENTATION_NAMES): with the phone
+     * (the manifest's fullUser, which keeps the system's rotation lock), landscape either way up, or portrait. The
+     * layout follows whichever it gets (onConfigurationChanged, arrange).
+     */
+    void applyOrientation() {
+        final int which = AppFiles.launcherOrientation(this);
+        final int wanted = which == AppFiles.LAUNCHER_LANDSCAPE ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                : which == AppFiles.LAUNCHER_PORTRAIT ? ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT
+                : ActivityInfo.SCREEN_ORIENTATION_FULL_USER;
+        if (getRequestedOrientation() != wanted) setRequestedOrientation(wanted);
+    }
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private FrameLayout root;
@@ -106,6 +139,7 @@ public final class LauncherActivity extends Activity {
         super.onCreate(savedInstanceState);
         updates = new UpdateFlow(this);
         Updater.clearCache(this); // what a download stopped by the process ending left
+        applyOrientation();
         setContentView(page());
         // The GPU's name, for the driver choice and the notices (a GLES context: off the main thread, once); Beranda
         // shows the driver it gives once it is known.
@@ -176,6 +210,7 @@ public final class LauncherActivity extends Activity {
 
     /** The start screen, the tabs and the button again (after any change). */
     void refresh() {
+        applyOrientation(); // Orientasi launcher just chosen (SettingsPage's choice calls refresh)
         if (status == null) return;
         final State st = state();
         final GameSource s = GameSource.load(this);

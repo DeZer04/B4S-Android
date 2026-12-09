@@ -78,6 +78,13 @@ final class AboutPage {
                 android.widget.Toast.makeText(a, LauncherActivity.SOURCE_URL, android.widget.Toast.LENGTH_LONG).show();
             }
         }));
+        // B4S, 2026-12-09: support, as in the Utage port's Credits.
+        final LinearLayout support = LauncherActivity.saweriaButton(a);
+        support.setLayoutParams(Ui.matchWidth(a.dp(12)));
+        card.addView(support);
+        final TextView thanks = Ui.text(a, "Terima kasih untuk para tester dan semua yang mendukung project ini di Saweria "
+                + "(saweria.co/deozz).", 11.5f, Ui.MUTED);
+        card.addView(thanks, Ui.matchWidth(a.dp(8)));
         final TextView note = Ui.text(a, "Proyek penggemar tidak resmi, tidak berafiliasi dengan Capcom; Sengoku Basara milik "
                 + "Capcom. Aplikasi ini tidak berisi data game: pakai file game dari salinan milikmu sendiri.", 11.5f, Ui.MUTED);
         card.addView(note, Ui.matchWidth(a.dp(12)));
