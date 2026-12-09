@@ -12,6 +12,26 @@ https://github.com/PotatoRecomp/B4S-Android/releases/tag/v1.1.0
 • b4slite-1.1.0-android-arm64.apk: B4S Lite, untuk HP menengah (aplikasi terpisah, bisa dipasang berdampingan)
 Dari 1.0 / 1.1 uji: pasang langsung di atasnya, save aman.
 
+✅ Sudah diperbaiki di 1.1.0
+• Tidak macet lagi saat briefing dimuat / setelah pilih karakter (Helio G99, Mali-G57)
+• Mali-G925 dan G720: tidak lagi tertahan lama atau macet di layar judul
+• Mali: tidak lagi banjir warna biru/magenta saat serangan spesial (misalnya ulti Oda Nobunaga)
+• Mali + driver JimVulkan r10: tidak lagi crash (kode 23) saat panel notifikasi ditarik
+• Samsung Xclipse: latar gelap (driver Samsung, Galaxy A56) dan cutscene hitam 1-2 fps (radv-xclipse, Galaxy S26)
+• Layar hitam di film pembuka (misalnya POCO F4): decoder lain dicoba, lalu film dilewati
+• Driver Mali tanpa format tekstur BC (misalnya malisx2): tekstur dikonversi otomatis, tidak hilang lagi
+
+🆕 Fitur baru di 1.1.0
+• B4S Lite: edisi ringan, tampilan emas, setelan disarankan lebih ringan, HUD minimal nyala
+• HUD minimal: dialog, laporan dan notifikasi disembunyikan saat battle (suara tetap)
+• Cheat gauge BASARA dan Sengoku Drive: Mati / Unlimited / Trigger (penuh lagi saat memukul, dipukul, atau mengalahkan musuh)
+• Pilih Folder Game: main dari folder hasil ekstrak, tanpa .pkg; DLC juga jalan di mode folder
+• Tambah DLC menerima .pkg, .zip berisi .pkg, atau folder/zip DLC hasil ekstrak
+• Overlay frame generation menampilkan fps asli dan fps tampil (contoh 30/60 FPS, FG x2)
+• Kirim Log ke aplikasi apa saja, pemberitahuan .pkg rusak atau driver tidak cocok
+• Orientasi launcher (Ikuti HP / Landscape / Portrait), tombol Dukung di Saweria
+• Adreno 8xx: Turnip Gen8 V37 paling atas di daftar Unduh driver
+
 🛠️ Sedang dikerjakan untuk 1.1.1
 • Musik latar (BGM) hilang setelah lagu berganti (selesai battle → menu): penyebab sudah ketemu dan sudah diperbaiki, tinggal uji di HP
 • Gambar game di B4S Lite kadang tidak di tengah (mojok): sedang diperbaiki
