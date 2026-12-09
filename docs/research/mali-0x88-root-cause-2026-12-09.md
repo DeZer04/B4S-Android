@@ -9,8 +9,18 @@
     GPU CSF, yaitu GPU-uncached. Di G925 yang sama, v0.0.3 jalan 74 + 63 menit di ukuran layar tanpa 0x88, sedangkan r10
     mati dalam 6 detik.
   - OpenMali memperbaiki 0x88 yang sama di Poco X8 dengan memberi COHERENT_LOCAL ke dma-buf import (PR #283).
-- **Belum terverifikasi di HP:** kenapa ukuran layar penuh jauh lebih sering kena. Di 720p juga bisa kena, misalnya
-  setelah 19 menit di G615, tepat setelah tirai notifikasi ditarik.
+- **Hasil pertama di X7 Pro (bagian 6.1):**
+  - **E0 (hook off):** 0x88 muncul 9 ms setelah SurfaceFlinger mulai mem-blur layer di bawah tirai notifikasi lewat GPU
+    (`RenderEngine ... NotificationShade ... backgroundBlurRadius`). Ini GPU composition pertama yang membaca buffer
+    kita.
+  - **E3 (`uncached`):** tidak ada 0x88 walau tirai ditarik berkali-kali, tetapi pemilik HP melihat tekstur berkedip dan
+    tanah tiba-tiba hitam.
+  - Tersangka artefak: tulisan GPU-uncached ke buffer AFBC 32x8 split. Uji berikutnya berurutan:
+    - E4 `local`;
+    - E3 + `MESA_GRALLOC_LINEAR=1`;
+    - E1 (linear saja).
+- **Belum terverifikasi:** kenapa ukuran layar penuh jauh lebih sering kena. Di 720p juga bisa kena, misalnya setelah
+  19 menit di G615, tepat setelah tirai notifikasi ditarik.
 - **Saklar baru `B4S_KBASE_IMPORT`** (libmain, default `off`). Hook kecil di GOT `ioctl` milik driver mengubah *hanya*
   `KBASE_IOCTL_MEM_IMPORT` dma-buf:
   - `uncached`: flag v0.0.3;
@@ -18,9 +28,9 @@
   - `log`: kontrol, flag tidak diubah, hanya dicatat.
 - **Tanpa build:** `MESA_GRALLOC_LINEAR=1` di env.txt membuat r10 meminta buffer swapchain linear (bukan AFBC), untuk A/B
   AFBC.
-- **`B4S_MALI_SURFACE` belum boleh dibuang.** Baru boleh setelah X7 Pro dan satu G615 lulus uji ukuran layar penuh +
-  tarik notifikasi dengan `B4S_KBASE_IMPORT=uncached`. Setelah itu `uncached` dijadikan default untuk r10 dan cap
-  dilepas.
+- **`B4S_MALI_SURFACE` belum boleh dibuang.** Baru boleh setelah satu varian lulus uji di X7 Pro dan satu G615: ukuran
+  layar penuh + tarik notifikasi, tanpa 0x88 dan tanpa artefak. Varian itu `local`, atau `uncached` +
+  `MESA_GRALLOC_LINEAR=1`. Setelah itu varian tersebut dijadikan default untuk r10 dan cap dilepas.
 
 ## Short answer
 
@@ -30,10 +40,13 @@
 | PanVK G925 v0.0.3 imports them GPU-uncached (`0x4200f \| UNCACHED_GPU` on CSF) | **verified** (disassembly of its release .so; its source is not public) |
 | v0.0.3 never hit 0x88 at the screen's size (137 min, 19 focus losses) where r10 hit it in 6 s on the same G925 | **verified** (tester logs) |
 | Another kbase Vulkan port fixed the same exception by changing only the dma-buf import's attributes | **verified** (OpenMali PR #283, device-tested) |
-| The import attribute is *the* cause of B4S's 0x88 | **suspected**: strong but circumstantial. The A/B below decides it. |
+| The other agent at the fault is SurfaceFlinger's RenderEngine: its first GPU composition (the shade's blur) reads our buffer, and the fault follows 9 ms later | **verified on the X7 Pro** (E0, section 6.1) |
+| With GPU-uncached imports (`uncached`) the shade no longer kills the device | **seen once** (E3, 3.7 min, many shade pulls), **but with in-scene artifacts** |
+| The import attribute is *the* cause of B4S's 0x88 | **strongly suspected**: E0 against E3 points there; E4, E3+linear and E1 decide the form of the fix |
 | Why the screen's own size raises the rate | **not known**: hypotheses in section 4 |
 
 - **The change:** `B4S_KBASE_IMPORT=uncached|local|log`, a libmain switch, off by default, for the A/B on the X7 Pro.
+  `uncached` is not yet usable as a default because of the E3 artifacts.
 - **The driver fix for JimVulkan:** section 7.
 
 ## 1. What the fault tells us, corrected
@@ -145,7 +158,13 @@ line, all JimVulkan r10:
 - This fits:
   - the focus-loss-then-fault pattern (G615, G925);
   - v0.0.3 surviving 19 focus losses;
-  - the identical fault in OpenMali.
+  - the identical fault in OpenMali;
+  - **E0 on the X7 Pro**: SurfaceFlinger's first GPU read of our layer (the shade's blur) is followed 9 ms later by the
+    fault, in SurfaceFlinger, SystemUI and our process at once (section 6.1).
+- **Why the first GPU read faults.** Before the shade, only the display read our buffers: DEVICE composition, with no
+  GPU L2 involved. The buffer SurfaceFlinger blurs first is the one we presented last. r10 wrote it a frame or two
+  earlier, so its last-written lines are very likely still in the L2, tagged non-shareable. SurfaceFlinger's read of
+  those physical lines comes with the stock driver's attribute.
 
 ### Why the screen's size raises the rate (not known; to test)
 
@@ -238,6 +257,42 @@ screenshot, open the Game Turbo sidebar, or go to recents and back.
 - E3 still faulting: the import is not (only) it. Look at E1 and at the capture (which other process was resident,
   the Comp Type).
 
+### 6.1 Results so far (X7 Pro, 1.1 code 111 with libmain 4d6c02e3, r10, full size)
+
+Logs from the coordinator: `build/phone-logs/x7-e0/` in the main tree (`game-E0-crash.log`, `e3-game.log`,
+`logcat-all.txt` from `-b all`, `sf-hwc.txt` with 1 s HWC samples).
+
+**E0 (hook off): 0x88 after about 1.2 min, at the first shade pull.**
+
+| Time | Process | Line |
+|---|---|---|
+| 15:22:02.502 | SystemUI (3717) | `NotificationPanelExpandController: panelVisible to true` |
+| 15:22:02.700 | SurfaceFlinger (1718) | `RenderEngine: drawLayersInternal layername:NotificationShade ... backgroundBlurRadius:4 blurInput:1220x2712` |
+| 15:22:02.709 | SurfaceFlinger, SystemUI, B4S | the same `status 0x04f00488, sideband 0x5ab217bf`. SurfaceFlinger and SystemUI log GROUP_ERROR_FATAL on groups 0 and 1 and recover (`MTK_SUPPRESS_DEVICE_LOST`); r10 loses the device |
+
+- Our layer was DEVICE with ROT_90 in every HWC sample up to 15:22:01.3.
+
+**E3 (`B4S_KBASE_IMPORT=uncached`): no 0x88 in 3.7+ min.** The owner pulled the shade many times and took screenshots.
+
+- The hook changed exactly the 10 swapchain imports, all 13,296 KiB (2712x1220 AFBC): `flags 0x200f -> 0x24200f, the
+  kernel's 0x24500f`. The kernel kept UNCACHED_GPU and IMPORT_SHARED, and added CACHED_CPU and NEED_MMAP as it does for
+  r10's own imports.
+- **Artifacts:** the owner saw textures flickering and the ground suddenly black. Not yet recorded.
+- Suspected cause: GPU-uncached writes into the AFBC 32x8 split buffer.
+  - With 16x16 tiles, two tiles write halves of one superblock and share 64-byte header lines.
+  - Through the L2, those partial writes are merged. Uncached, a lost or stale header shows as a black superblock (a
+    zero header decodes as a solid colour) or as stale blocks.
+  - Not verified.
+
+**Next, in this order** (full size, shade pulls, 3-5 min each, watching for artifacts):
+
+| Run | env.txt | Expected |
+|---|---|---|
+| E4 | `B4S_KBASE_IMPORT=local` | No 0x88 and no artifacts if the stock driver's imports are inner-shareable too: the best fix, cached writes. 0x88 means only uncached avoids it. |
+| E3+linear | `B4S_KBASE_IMPORT=uncached` + `MESA_GRALLOC_LINEAR=1` | No 0x88. The artifacts gone would mean they come from uncached writes plus AFBC. |
+| E1 | `MESA_GRALLOC_LINEAR=1` (hook off) | 0x88 on a shade pull. Plain buffers written cached and non-shareable still sit in the L2. No 0x88 would make the trigger AFBC-specific. |
+| E3+cap (only if needed) | `uncached` with the 1080 cap | Artifacts here mean they come from the hook plus AFBC, not from the full size. |
+
 ## 7. For the driver's author (JimVulkan): bug report (not filed)
 
 > **PanVK kbase: dma-buf imports are GPU-cached and non-shareable, unlike all other memory; on MediaTek CSF Malis this
@@ -260,6 +315,11 @@ screenshot, open the Game Turbo sidebar, or go to recents and back.
 >   down.
 >
 > **Evidence that the import flags are the lever:**
+> - On the X7 Pro the fault comes 9 ms after SurfaceFlinger's first GPU composition, the notification shade's blur,
+>   starts reading the game's layer. Before that, the layer had only been scanned out by the display. With the
+>   game's swapchain imports forced to `| UNCACHED_GPU | IMPORT_SHARED` (an ioctl shim in the app), many shade pulls
+>   no longer fault. But GPU-uncached writes into MediaTek's AFBC 32x8 split swapchain buffers then showed
+>   black/flickering blocks, so COHERENT_LOCAL, or uncached only for linear buffers, may be the better form.
 > - adesyaefull's PanVK G925 v0.0.3 (built on your tree) imports with `0xf | SAME_VA | BASE_MEM_IMPORT_SHARED |
 >   BASE_MEM_UNCACHED_GPU` on CSF (its `kbase_kmod_bo_import`). It ran 137 minutes at the screen's size, with 19
 >   shade/overlay events, on the G925 where r10 faults in seconds.
@@ -288,10 +348,12 @@ screenshot, open the Game Turbo sidebar, or go to recents and back.
 0x88.
 
 - **First:**
-  - E3 must hold at the screen's size with provocation for at least 30 minutes on the X7 Pro and on one G615;
-  - E0 or E2 must fault under the same provocation. Otherwise the test proves nothing.
+  - E0 faults under the provocation (done, 2026-12-09);
+  - a variant must be clean of both 0x88 and artifacts, at the screen's size with provocation, for at least 30 minutes
+    on the X7 Pro and on one G615. The variant is `local`, or `uncached` + `MESA_GRALLOC_LINEAR=1`. Plain `uncached`
+    stopped the fault but brought artifacts (E3).
 - **Then:**
-  - make `B4S_KBASE_IMPORT=uncached` the default for r10;
+  - make that variant the default for r10;
   - drop the cap for r10, as f8ab3ea already does for the G925 driver: `AppFiles.maliSurfaceSafeDriver` and the
     renderer backstop in `vk_swapchain.cpp`;
   - keep the env switch for the A/B.
