@@ -1,7 +1,7 @@
 // B4S, 2026-12-08: "Yang baru" (TextPage, Tentang; once per versionCode after an update). Newest build first. Marks: TextPage's
 // class comment (# heading, > dim line, ## group, + added, * fixed/faster, ! known problem, - plain).
 
-# 1.1
+# 1.1.0
 > Samsung Xclipse: tekstur dan cutscene diperbaiki. Mali: layar tidak lagi banjir biru/magenta saat serangan spesial.
 
 ## Diperbaiki
