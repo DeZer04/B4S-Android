@@ -150,10 +150,24 @@ static void names_free(Names *s) {
 static void put16(Buf *b, uint16_t v) { buf_put(b, &v, 2); }
 static void put32(Buf *b, uint32_t v) { buf_put(b, &v, 4); }
 
-/* recipe.zip from cache_dir's *.meta / *.key; recipe.programs from its "<pgm>_<perm>_v<n>.spv". */
-static int export_recipe(const char *cache_dir, const char *out_dir, size_t *files, size_t *programs,
+/* The entries of a zip written below (its end record, no comment); 0 without one. */
+static size_t zip_entries(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    uint8_t end[22];
+    size_t n = 0;
+    if (fseek(f, -22, SEEK_END) == 0 && fread(end, 1, sizeof end, f) == sizeof end && rd32(end) == 0x06054b50u)
+        n = rd16(end + 10);
+    fclose(f);
+    return n;
+}
+
+/* recipe.zip from cache_dir's *.meta / *.key; recipe.programs from its "<pgm>_<perm>_v<n>.spv". `kept`: the zip
+ * held more files than the cache does now, so both stay as they were. */
+static int export_recipe(const char *cache_dir, const char *out_dir, size_t *files, size_t *programs, int *kept,
                          char *err, size_t err_size) {
     *files = *programs = 0;
+    *kept = 0;
     DIR *d = opendir(cache_dir);
     if (!d) return 0; /* no cache yet */
     Names names = {0};
@@ -182,7 +196,13 @@ static int export_recipe(const char *cache_dir, const char *out_dir, size_t *fil
         snprintf(path, sizeof path, "%s/recipe.zip", out_dir);
         struct stat zst;
         const int current = stat(path, &zst) == 0 && zst.st_mtime >= newest;
-        if (!current) {
+        /* B4S, 2026-12-10: a cache wiped since (a driver or profile change, a start that died loading it) and
+         * partly rebuilt holds fewer files than the recipe made before: that recipe stays, with its programs. */
+        const size_t before = current ? 0 : zip_entries(path);
+        if (before > names.n) {
+            *files = before;
+            *kept = 1;
+        } else if (!current) {
             Buf zip = {0}, cd = {0};
             Buf data = {0};
             for (size_t i = 0; i < names.n && rc == 0; ++i) {
@@ -224,7 +244,7 @@ static int export_recipe(const char *cache_dir, const char *out_dir, size_t *fil
         }
     }
     set_finish(&pgms);
-    if (rc == 0 && pgms.n) { /* a wiped cache has metas left from nothing: keep the previous list */
+    if (rc == 0 && pgms.n && !*kept) { /* a wiped cache has metas left from nothing: keep the previous list */
         Buf text = {0};
         char line[32];
         for (size_t i = 0; i < pgms.n; ++i) {
@@ -392,8 +412,9 @@ typedef struct {
     Seen seen;
     size_t records;
     uint64_t inflated;
-    int failed;       /* 1: out of memory, 2: an archive could not be read (failed_arc) */
+    int failed;       /* 1: out of memory, 2: an archive could not be read (failed_arc), 3: past the deadline */
     size_t failed_arc;
+    double deadline;  /* now_s() past which no archive is taken (B4S_SHADER_PREPARE_BUDGET); 0: none */
 } Scan;
 
 /* Every program in one decompressed rShaderPackage: new ones (by hash and copy flag) into the pack. */
@@ -453,8 +474,15 @@ static int scan_spk(Scan *sc, const uint8_t *spk, size_t len) {
 static void *scan_worker(void *arg) {
     Scan *sc = arg;
     Buf arc = {0}, spk = {0};
+#ifndef B4S_NO_PKGFS
+    b4s_pkgfs_thread_no_store(1); /* B4S, 2026-12-10: read once, kept out of the game's disk cache */
+#endif
     for (;;) {
         pthread_mutex_lock(&sc->lock);
+        if (!sc->failed && sc->deadline > 0.0 && now_s() > sc->deadline) {
+            sc->failed = 3;
+            sc->failed_arc = sc->next;
+        }
         const size_t i = sc->failed ? sc->arcs->n : sc->next++;
         pthread_mutex_unlock(&sc->lock);
         if (i >= sc->arcs->n) break;
@@ -497,7 +525,26 @@ static void *scan_worker(void *arg) {
     }
     free(arc.p);
     free(spk.p);
+#ifndef B4S_NO_PKGFS
+    b4s_pkgfs_thread_no_store(0);
+#endif
     return NULL;
+}
+
+/* B4S, 2026-12-10: the programs of the pack at `path` (its BBGCN002 table) into `out`; -1 without one. */
+static int pack_programs(const char *path, Set *out) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    uint8_t head[16], e[24];
+    int rc = -1;
+    if (fread(head, 1, sizeof head, f) == sizeof head && memcmp(head, "BBGCN002", 8) == 0) {
+        rc = 0;
+        for (uint32_t i = 0, n = rd32(head + 8); i < n && rc == 0; ++i)
+            if (fread(e, 1, sizeof e, f) != sizeof e || set_add(out, rd64(e))) rc = -1;
+    }
+    fclose(f);
+    set_finish(out);
+    return rc;
 }
 
 static int build_pack(const char *game_root, const char *out_dir, const Set *want, unsigned flags,
@@ -521,6 +568,7 @@ static int build_pack(const char *game_root, const char *out_dir, const Set *wan
     uLong h = crc32(0L, Z_NULL, 0);
     for (size_t i = 0; i < want->n; ++i) h = crc32(h, (const Bytef *)&want->v[i], sizeof(want->v[i]));
     int n = snprintf(line, sizeof line, all ? "programs all\n" : "programs %zu %08lx\n", want->n, (unsigned long)h);
+    const size_t arcs_part = stamp.n; /* the stamp up to its programs line */
     buf_put(&stamp, line, (size_t)n);
     char stamp_path[4096], pack_path[4096];
     snprintf(stamp_path, sizeof stamp_path, "%s/gcn_shaders.stamp", out_dir);
@@ -536,6 +584,25 @@ static int build_pack(const char *game_root, const char *out_dir, const Set *wan
         free(arcs.v);
         return 1;
     }
+    /* B4S, 2026-12-10: the same packages and a few programs more in the list (the cache grew in play): the pack stays
+     * until a sixteenth of the programs, at least 32, are not in it. A new pack reads and inflates every package. */
+    if (!(flags & B4S_SHADER_PREPARE_FORCE) && !all && old.n > arcs_part + 9 && memcmp(old.p, stamp.p, arcs_part) == 0 &&
+        memcmp(old.p + arcs_part, "programs ", 9) == 0) {
+        Set have = {0};
+        size_t missing = 0;
+        const int read = pack_programs(pack_path, &have);
+        for (size_t i = 0; read == 0 && i < want->n; ++i) missing += !set_has(&have, want->v[i]);
+        free(have.v);
+        if (read == 0 && missing < 32 + want->n / 16) {
+            say(report, report_size, "pack kept (%zu packages; %zu of %zu programs not in it yet)", arcs.n, missing,
+                want->n);
+            free(old.p);
+            free(stamp.p);
+            for (size_t i = 0; i < arcs.n; ++i) free(arcs.v[i].name);
+            free(arcs.v);
+            return 1;
+        }
+    }
     free(old.p);
 
     const double started = now_s();
@@ -546,9 +613,11 @@ static int build_pack(const char *game_root, const char *out_dir, const Set *wan
     sc.arcs = &arcs;
     sc.want = want;
     sc.all = all;
+    if (flags >> 16) sc.deadline = started + (double)(flags >> 16);
     /* up to 4 threads (the phone's big cores; each holds one archive and one package at a time) */
     const long cpus = sysconf(_SC_NPROCESSORS_ONLN);
     unsigned threads = cpus > 4 ? 4u : cpus > 0 ? (unsigned)cpus : 1u;
+    if (flags & B4S_SHADER_PREPARE_ONE_THREAD) threads = 1;
     if (threads > arcs.n) threads = (unsigned)arcs.n;
     pthread_t tid[4];
     unsigned started_threads = 0;
@@ -566,6 +635,10 @@ static int build_pack(const char *game_root, const char *out_dir, const Set *wan
     int rc = 0;
     if (sc.failed == 2) {
         say(report, report_size, "cannot read %s/%s", dir, arcs.v[sc.failed_arc].name);
+        rc = -1;
+    } else if (sc.failed == 3) {
+        say(report, report_size, "pack left as it was: past its budget of %u s after %zu of %zu packages",
+            flags >> 16, sc.failed_arc, arcs.n);
         rc = -1;
     } else if (sc.failed) {
         say(report, report_size, "out of memory while packing");
@@ -644,11 +717,15 @@ int b4s_shader_prepare(const char *game_root, const char *cache_dir, const char 
     mkdir(out_dir, 0755);
     char recipe_report[160] = "", pack_report[256] = "";
     size_t files = 0, programs = 0;
+    int kept = 0;
     if (cache_dir && *cache_dir &&
-        export_recipe(cache_dir, out_dir, &files, &programs, summary, summary_size) != 0)
+        export_recipe(cache_dir, out_dir, &files, &programs, &kept, summary, summary_size) != 0)
         return -1;
-    snprintf(recipe_report, sizeof recipe_report, "recipe: %zu cache files, %zu programs with SPIR-V", files,
-             programs);
+    if (kept)
+        snprintf(recipe_report, sizeof recipe_report, "recipe: %zu files kept (the cache holds fewer now)", files);
+    else
+        snprintf(recipe_report, sizeof recipe_report, "recipe: %zu cache files, %zu programs with SPIR-V", files,
+                 programs);
     Set want = {0};
     read_programs(out_dir, &want);
     if (!want.n && !(flags & B4S_SHADER_PREPARE_ALL)) {
@@ -702,19 +779,32 @@ JNIEXPORT jstring JNICALL Java_io_github_dezer04_b4s_ShaderPrepare_nativePrepare
     unutf(env, out_dir, out);
     return (*env)->NewStringUTF(env, text);
 }
+
+/* B4S, 2026-12-10: ShaderPrepare.nativeCacheReady(): the renderer has loaded its shader cache at this start (warm-up,
+ * recipe prebuild and driver cache: gpu/.../vk_pipeline_cache.cpp). Before that the cache folder may be wiped or
+ * set aside under a prepare reading it, and the recipe files read. */
+int bbgpu_shader_cache_ready(void) __attribute__((weak));
+
+JNIEXPORT jboolean JNICALL Java_io_github_dezer04_b4s_ShaderPrepare_nativeCacheReady(JNIEnv *env, jclass cls) {
+    (void)env;
+    (void)cls;
+    return bbgpu_shader_cache_ready && bbgpu_shader_cache_ready() ? JNI_TRUE : JNI_FALSE;
+}
 #endif
 
 #ifdef B4S_SHADER_PREPARE_MAIN
-/* Host test: shader_prepare <game root> <cache dir or -> <out dir> [all] [force] */
+/* Host test: shader_prepare <game root> <cache dir or -> <out dir> [all] [force] [one] [budget=<seconds>] */
 int main(int argc, char **argv) {
     if (argc < 4) {
-        fprintf(stderr, "usage: %s <game root> <cache dir or -> <out dir> [all] [force]\n", argv[0]);
+        fprintf(stderr, "usage: %s <game root> <cache dir or -> <out dir> [all] [force] [one] [budget=<s>]\n", argv[0]);
         return 2;
     }
     unsigned flags = 0;
     for (int i = 4; i < argc; ++i) {
         if (!strcmp(argv[i], "all")) flags |= B4S_SHADER_PREPARE_ALL;
         if (!strcmp(argv[i], "force")) flags |= B4S_SHADER_PREPARE_FORCE;
+        if (!strcmp(argv[i], "one")) flags |= B4S_SHADER_PREPARE_ONE_THREAD;
+        if (!strncmp(argv[i], "budget=", 7)) flags |= B4S_SHADER_PREPARE_BUDGET(atoi(argv[i] + 7));
     }
     char summary[512];
     const int rc = b4s_shader_prepare(argv[1], strcmp(argv[2], "-") ? argv[2] : NULL, argv[3], flags, summary,

@@ -20,7 +20,8 @@ import java.util.Set;
  * Clear", same author): Pengaturan › Data game › Reset & Bersihkan, one sheet to tick what to clear, done at once:
  * - the shader and pipeline caches: the renderer's folders (BB_GPU_USER_DIR: files/gpu for Turnip and custom drivers,
  *   files/gpu-system for the phone's own driver, GameActivity.prepareEnvironment) and Mesa's own shader cache
- *   (cache/mesa_shader_cache); the next start builds them again and takes longer;
+ *   (cache/mesa_shader_cache), with the recipe made from them (files/shaders, ShaderPrepare; B4S, 2026-12-10); the next
+ *   start builds them again and takes longer;
  * - the settings back to their defaults (every preference but the chosen game files, what was learnt of the phone and the
  *   notices already seen);
  * - env.txt, written as "# default settings" (as tools/phone's scripts leave it);
@@ -117,7 +118,7 @@ final class ResetClean {
             final StringBuilder done = new StringBuilder();
             if (picked[SHADERS]) {
                 for (File f : new File[] {new File(app.getFilesDir(), "gpu"), new File(app.getFilesDir(), "gpu-system"),
-                        new File(app.getCacheDir(), "mesa_shader_cache")}) {
+                        new File(app.getCacheDir(), "mesa_shader_cache"), ShaderPrepare.dir(app)}) {
                     SaveData.deleteTree(f);
                 }
                 done.append("cache shader");

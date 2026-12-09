@@ -49,6 +49,16 @@ using Shader::SwStage;
 
 constexpr static auto SpirvVersion1_6 = 0x00010600U;
 
+// B4S, 2026-12-10: the constructor has loaded the shader cache (warm-up, recipe prebuild, driver cache). The launcher's
+// ShaderPrepare (b4s/shader_prepare.c nativeCacheReady) reads the cache folder and writes the recipe only after that.
+namespace {
+std::atomic<bool> g_shader_cache_ready{false};
+} // namespace
+
+extern "C" int bbgpu_shader_cache_ready(void) {
+    return g_shader_cache_ready.load(std::memory_order_acquire) ? 1 : 0;
+}
+
 /// B4S: whether a selection's stages are in the slot layout (nDraw native). Such pipelines, their permutations'
 /// metas and SPIR-V are not stored in the shader cache (vk_pipeline_serialization.cpp RegisterShaderMeta).
 static bool AnySlotStage(const PipelineSelection& selection) {
@@ -590,6 +600,7 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
         WarmUp();
     }
     BbCacheGuard::End(cache_dir); // B4S: the warm-up and the driver cache load are done
+    g_shader_cache_ready.store(true, std::memory_order_release);
 }
 
 struct PipelineCache::PendingPipeline {

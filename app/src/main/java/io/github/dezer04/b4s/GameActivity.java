@@ -89,6 +89,9 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
     private boolean fpsAuto;
     /** The player's lock in force: B4S_FRAME_CAP as the game started (env.txt's line included), then the in-game menu's. */
     private int lockInForce = FpsLock.DEFAULT;
+    /** B4S, 2026-12-10 (env.txt B4S_SHADER_PREPARE=1): the recipe's state at this start and the driver's cache folder. */
+    private String shaderRecipe;
+    private File shaderGpuDir;
     private static final int REQUEST_TOUCH_LAYOUT = 1;
     /** B4S, 2026-12-08: GameSessionService asked for (on the first resume, while the game is on screen). */
     private boolean sessionService;
@@ -323,6 +326,14 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         // runtime only reads through BB_CONFIG (runtime_pad.c load_bindings). The renderer's settings read the same file
         // either way (bbport_settings.cpp: the working folder's basara.ini). env.txt's line wins.
         if (AppFiles.configFile().isFile()) setenv("BB_CONFIG", AppFiles.configFile().getPath());
+        // B4S, 2026-12-10 (ShaderPrepare, optimize plan M2-1): env.txt B4S_SHADER_PREPARE=1 puts the recipe made from the
+        // player's own cache in force (the renderer's folder of this start: env.txt's BB_GPU_USER_DIR for a test); it is
+        // refreshed from this driver's cache in the background once the game has loaded it (onCreate).
+        if (ShaderPrepare.on(envFile)) {
+            final String userDir = envFile.containsKey("BB_GPU_USER_DIR") ? envFile.get("BB_GPU_USER_DIR") : gpuDir.getPath();
+            shaderRecipe = ShaderPrepare.applyEnv(this, new File(userDir), GameActivity::setenv);
+            shaderGpuDir = gpuDir;
+        }
         setenv("B4S_DEVICE_INFO", deviceInfo());
         for (Map.Entry<String, String> e : AppFiles.readEnvFile().entrySet()) {
             Log.i(TAG, "env.txt: " + e.getKey() + "=" + e.getValue());
@@ -471,6 +482,7 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         org.libsdl.app.SDLSurface.b4sLog("onCreate (" + (savedInstanceState != null ? "recreated by Android" : "new") + ")");
         startWatchdog();
         nativeReady = !SDLActivity.mBrokenLibraries;
+        if (nativeReady && shaderGpuDir != null) ShaderPrepare.start(this, AppFiles.app0Dir(this), shaderGpuDir, shaderRecipe);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         // env.txt B4S_SUSTAINED=1 (A/B): the system's sustained performance mode, where the phone
         // supports it (flat clocks for long sessions instead of peaks that throttle).

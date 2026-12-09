@@ -878,9 +878,12 @@ static uint32_t dc_read(const Layer *l, uint32_t li, uint32_t first, uint32_t n,
     return good;
 }
 
+static __thread int dc_no_store; /* b4s_pkgfs_thread_no_store */
+void b4s_pkgfs_thread_no_store(int on) { dc_no_store = on; }
+
 /* A decoded block for the disk cache: copied into the writer's queue (dropped when the queue is full). */
 static void dc_store(uint32_t li, uint32_t b, const uint8_t *data, uint32_t bs) {
-    if (!A_LD(dc_writes_on) || dc_present(li, b)) return;
+    if (!A_LD(dc_writes_on) || dc_no_store || dc_present(li, b)) return;
     pthread_mutex_lock(&house_lock);
     if (dq_head - dq_tail >= DQ_N) {
         pthread_mutex_unlock(&house_lock);

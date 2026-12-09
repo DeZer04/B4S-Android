@@ -48,6 +48,10 @@ int64_t b4s_pkgfs_read(const B4sPkgNode *node, void *buffer, uint64_t size, uint
 /* For the log: bytes and blocks decoded so far. */
 void b4s_pkgfs_report(void);
 
+/* B4S, 2026-12-10: blocks this thread decodes from now on (`on`) stay out of the disk cache (B4S_PKG_DISK_CACHE): a
+ * one-time scan of whole packages (b4s/shader_prepare.c) must not push out the blocks the game reads again. */
+void b4s_pkgfs_thread_no_store(int on);
+
 #ifdef __cplusplus
 }
 #endif
