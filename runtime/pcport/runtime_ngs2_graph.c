@@ -32,6 +32,9 @@
  *    effect callbacks, ATRAC9 decoding and the rest of the mix.
  *  - Razz's A/B switches are named B4S_NGS2_EVENT1_PAUSES, B4S_NGS2_AUTOPLAY_BLOCKS,
  *    B4S_NGS2_PLAY_RESTARTS and B4S_NGS2_NO_LOOP_BLOCKS here.
+ *  - B4S, 2026-12-09 (docs/research/bgm-restart-2026-12-09.md): a sampler setup (0x10000000) zeroes the voice's played
+ *    counters (GetState numDecodedSamples, decodedDataSize), as on a new voice; the BGM streamer starved for good on a
+ *    reused voice without it. B4S_NGS2_SETUP_RESET=off keeps them (the old behaviour).
  *  - B4S, 2026-12-06 (docs/research/thread-budget.md §3): B4S_AUDIO_LEAN=1 (default off) cuts work in the render
  *    with the same output, bit for bit (tools/bench/ngs2_lean_test.c compares every render buffer and voice state):
  *    the render walks the voices that may play (a bit per voice, set where a voice starts) instead of all ~860; a
@@ -255,6 +258,7 @@ typedef struct Ngs2Voice {
     uint64_t stream_left;  /* samples the current waveform block still has to play */
     int stream_wait;       /* the current waveform block is done; the next one has not been submitted yet */
     int log_pending, log_major; /* B4S_NGS2_LOG */
+    int log_setup_state;        /* B4S_NGS2_LOG, 2026-12-09: 1 after a logged setup until new blocks; GetState logs once then */
     /* per-render state */
     float peak_seen; /* log: largest output since the last summary */
     /* B4S: [NGS2_MAX_CHANNELS][NGS2_MAX_GRAIN] each, in the rack's buffer allocation (they made a voice ~70 KB) */
@@ -931,6 +935,13 @@ static int ngs2_event1_pauses(void) { static int on=-1; if (on<0) on=getenv("B4S
 static int ngs2_autoplay_blocks(void) { static int on=-1; if (on<0) on=getenv("B4S_NGS2_AUTOPLAY_BLOCKS")!=NULL; return on; }
 /* B4S_NGS2_PLAY_RESTARTS=1 brings back the old behaviour (every Play restarts), for A/B listening. */
 static int ngs2_play_restarts(void) { static int on=-1; if (on<0) on=getenv("B4S_NGS2_PLAY_RESTARTS")!=NULL; return on; }
+/* B4S, 2026-12-09: B4S_NGS2_SETUP_RESET=off brings back the old behaviour (a sampler setup keeps the voice's played
+ * counters), for A/B listening (docs/research/bgm-restart-2026-12-09.md). */
+static int ngs2_setup_resets(void) {
+    static int on=-1;
+    if (on<0) { const char *e=getenv("B4S_NGS2_SETUP_RESET"); on=!(e && !strcmp(e,"off")); }
+    return on;
+}
 static void ngs2_event(Ngs2Voice *v, uint32_t event) {
     if (v->rack->id==NGS2_RACK_SAMPLER && (v->streaming || v->block_count>1 || ngs2_total_bytes(v)>=24576u)) { /* every event on a long voice, as the game sent it */
         static int seen;
@@ -1028,6 +1039,22 @@ static void ngs2_param(Ngs2Voice *v, uint32_t id, const unsigned char *p, uint16
             v->channels=v->wave_channels;
             v->block_count=0;
             ngs2_at9_restart(v);
+            /* B4S, 2026-12-09 (docs/research/bgm-restart-2026-12-09.md): a setup starts the voice's counters again, so a
+               voice used before reports what a new one does: GetState numDecodedSamples and decodedDataSize 0 until its
+               new waveform plays. The game's BGM streamer (v1.02 0xe02980, audio thread, every grain) frees ring space by
+               how much decodedDataSize grew since its last read; its release (0xe01dc0) zeroes that last read, and its
+               start (0xe02040, stream thread) sends this setup, marks the stream active, and only then reads the first
+               61,440 bytes. An update in between read the previous track's count from a reused voice (~319,000 bytes):
+               the streamer took it as played, its fill level wrapped below zero, it never loaded or submitted another
+               chunk, and the music went silent after 61,440 bytes (3.4 s), for good. A new voice reads 0 there. */
+            if (ngs2_logging() && v->rack->id==NGS2_RACK_SAMPLER && v->streaming) {
+                static int reported;
+                if (reported++<200) ngs2_log("ngs2.setup rack=%#x/%u voice=%u type=%#x channels=%u old_played_ms=%.0f old_bytes=%llu reset=%d",
+                                             v->rack->id,v->rack->serial,v->index,v->wave_type,v->wave_channels,ngs2_played_ms(v),
+                                             (unsigned long long)v->consumed_bytes,ngs2_setup_resets());
+                v->log_setup_state=1;
+            }
+            if (ngs2_setup_resets()) { v->consumed=0; v->consumed_bytes=0; }
         }
         break;
     case 0x10000001: /* waveform blocks: data, flags, numBlocks, aBlock */
@@ -1068,6 +1095,7 @@ static void ngs2_param(Ngs2Voice *v, uint32_t id, const unsigned char *p, uint16
             }
             const int was_empty=v->block_count==0;
             const int was_final=v->stream_final;
+            v->log_setup_state=0; /* B4S, 2026-12-09: B4S_NGS2_LOG, GetState after the setup no longer interesting */
             for (uint32_t k=0;k<take;++k) {
                 if (blocks[k].size && !ngs2_readable(data+blocks[k].offset,blocks[k].size)) { /* B4S */
                     static int reported;
@@ -1186,6 +1214,11 @@ static ABI int32_t ngs2_voice_state(uintptr_t handle, unsigned char *state, uint
     Ngs2Voice *v=as_voice(handle);
     if (!v) return NGS2_INVALID_VOICE_HANDLE;
     ++v->state_calls;
+    if (v->log_setup_state==1) { /* B4S, 2026-12-09: the read the BGM streamer makes between its setup and its first chunk */
+        v->log_setup_state=2;
+        ngs2_log("ngs2.state_after_setup rack=%#x/%u voice=%u call=%u playing=%d consumed=%.0f bytes=%llu queued=%u",v->rack->id,
+                 v->rack->serial,v->index,v->state_calls,v->playing,v->consumed,(unsigned long long)v->consumed_bytes,v->block_count);
+    }
     if (v->streaming && (v->state_calls<=3 || v->state_calls%60==0)) {
         static int reported;
         if (reported++<600) ngs2_log("ngs2.state voice=%u call=%u playing=%d consumed=%.0f bytes=%llu block=%u/%u",v->index,v->state_calls,v->playing,

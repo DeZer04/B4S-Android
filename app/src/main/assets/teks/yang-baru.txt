@@ -1,6 +1,14 @@
 // B4S, 2026-12-08: "Yang baru" (TextPage, Tentang; once per versionCode after an update). Newest build first. Marks: TextPage's
 // class comment (# heading, > dim line, ## group, + added, * fixed/faster, ! known problem, - plain).
 
+# 1.1.1
+> Musik latar tidak lagi hilang setelah lagu berganti.
+
+## Diperbaiki
+* Musik latar (BGM) tidak lagi hilang setelah lagu berganti, misalnya selesai battle lalu kembali ke menu utama atau menu awal; sebelumnya musik diam dan hanya efek suara yang terdengar sampai game ditutup. Saat sebuah lagu diputar di jalur suara yang pernah dipakai, emulator masih melaporkan posisi lagu sebelumnya, sehingga game mengira musiknya sudah habis diputar dan berhenti mengisinya. Sekarang jalur suara itu mulai dari nol seperti jalur baru. Baris B4S_NGS2_SETUP_RESET=off di env.txt mengembalikan cara lama.
+
+! Belum dicoba di HP yang mengalaminya (Infinix GT 20 Pro, Mali-G610). Kalau musik masih hilang, kirim log dengan baris B4S_NGS2_LOG=1 di env.txt.
+
 # 1.1.0
 > Samsung Xclipse: tekstur dan cutscene diperbaiki. Mali: layar tidak lagi banjir biru/magenta saat serangan spesial.
 
