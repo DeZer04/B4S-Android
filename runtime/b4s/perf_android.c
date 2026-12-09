@@ -26,11 +26,15 @@
  *    (game_timer_at_present; docs/research/slow-motion.md).
  *  - B4S_THERMAL_GOV=1: a governor on that forecast (or on the big cores' clock limit when the system gives no
  *    headroom, see monitor_main). A 10 s forecast at B4S_GOV_HOT or above (default 0.85, or the phone's
- *    moderate-throttling threshold when Android 15 gives a lower one) steps the frame cap down (none or above 30
- *    -> 30 -> B4S_GOV_MIN_FPS, default 25), at most once in 10 s, before the system throttles; after
- *    B4S_GOV_COOL_S seconds (default 30) at or below B4S_GOV_COOL (default 0.15 under hot: 0.70) it steps back
- *    up. The cap is the renderer's (bbgpu_set_frame_cap: flips held to that rate, presents paced); the game
- *    keeps its speed through its frame-step limit (b4s/loader.c). */
+ *    moderate-throttling threshold when Android 15 gives a lower one) steps the frame cap down one rung, at most
+ *    once in 10 s, before the system throttles; after B4S_GOV_COOL_S seconds (default 30) at or below
+ *    B4S_GOV_COOL (default 0.15 under hot: 0.70) it steps back up one rung, never above the player's lock.
+ *    B4S, 2026-12-09 (custom FPS lock): the rungs are whole numbers of the panel's refresh periods from the
+ *    player's lock down to B4S_GOV_MIN_FPS (default 20): 120 Hz 60 -> 40 -> 30 -> 24 -> 20, 60 Hz 60 -> 30 -> 20,
+ *    90 Hz 45 -> 30, then the floor 20 (not whole there, but no rung is left above it; gov_down); before, none or
+ *    above 30 -> 30 -> 25. The cap is the renderer's
+ *    (bbgpu_set_frame_cap: flips held to that rate, presents paced); the game keeps its speed through its
+ *    variable time step and frame-step limit (b4s/loader.c). */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
@@ -911,6 +915,88 @@ void b4s_a6xx_watch_at_loss(const char *where) {
     watch_print(when, busy, 1);
 }
 
+/* B4S, 2026-12-09 (custom FPS lock, docs/research/fps-lock-2026-12-09.md): the thermal governor's ladder. Its rungs
+ * are the panel's refresh H divided by a whole n, kept when that is a whole fps within 1.5 % (a 121.38 Hz panel counts
+ * as 120), the same test the frame cap's pacing uses (gpu/shim/b4s_pacing.cpp WholePeriods): every rung is a whole
+ * number of refresh periods, so a lowered cap stays even. 120 Hz: 60, 40, 30, 24, 20; 90 Hz: 45, 30; 60 Hz: 30, 20;
+ * 144 Hz: 48, 36, 29, 24. H is the display's own (bbgpu_display_refresh_ns: VK_GOOGLE_display_timing or the
+ * Choreographer), else the launcher's B4S_PANEL_HZ (the mode it asked for), else 60. Until 1.1.1 the steps were
+ * none/above 30 -> 30 -> B4S_GOV_MIN_FPS (25), and 25 divides neither 60 nor 120 Hz. */
+extern uint64_t bbgpu_display_refresh_ns(void) __attribute__((weak)); /* gpu/shim/b4s_pacing.cpp */
+static _Atomic unsigned user_cap_request; /* the player's new lock + 1 (0: none pending): the in-game menu */
+
+/* B4S, 2026-12-09: the player changed the lock in the in-game menu (b4s/app_android.c nativeSetFrameCap, which also set
+ * the cap itself): the governor steps up to it from now on, and down from it. */
+void b4s_perf_set_user_cap(unsigned fps) {
+    atomic_store(&user_cap_request, fps + 1);
+}
+
+static double gov_refresh_hz(const char **source) {
+    const uint64_t ns = bbgpu_display_refresh_ns ? bbgpu_display_refresh_ns() : 0;
+    if (ns >= 1000000 && ns <= 100000000) {
+        *source = "display";
+        return 1e9 / (double)ns;
+    }
+    const double hint = env_double("B4S_PANEL_HZ", 0.0);
+    if (hint >= 20.0 && hint <= 500.0) {
+        *source = "launcher's B4S_PANEL_HZ";
+        return hint;
+    }
+    *source = "assumed";
+    return 60.0;
+}
+
+/* Rung n of the ladder: hz / n as a whole fps, or 0 when it is not one. */
+static unsigned gov_rung(double hz, unsigned n) {
+    const double r = hz / n;
+    const unsigned whole = (unsigned)(r + 0.5);
+    return whole && fabs(r - whole) <= 0.015 * whole ? whole : 0;
+}
+
+/* One step down from `cap` (0: none, the game's own 60 at most): the highest rung at least 10 % under it (25 -> 20, not
+ * 24, at 120 Hz) and at or above `floor`. With no rung there (90 Hz from 30: 22.5 is not whole, 18 is under the floor)
+ * the floor itself when it is under the cap, as before (uneven, but the step still cools); else `cap`: no step. */
+static unsigned gov_down(double hz, unsigned cap, unsigned floor) {
+    const unsigned top = cap ? cap : 61;
+    for (unsigned n = 1; n <= 64; ++n) {
+        const unsigned r = gov_rung(hz, n);
+        if (!r || r * 10 > top * 9) continue;
+        if (r >= floor) return r;
+        break;
+    }
+    return floor < top ? floor : cap;
+}
+
+/* One step up from `cap`: the lowest rung over it and at least 10 % under the player's lock `user` (0: none), else
+ * `user` itself. */
+static unsigned gov_up(double hz, unsigned cap, unsigned user) {
+    const unsigned top = user ? user : 61;
+    unsigned best = user;
+    for (unsigned n = 1; n <= 64; ++n) { /* the rungs fall as n grows: the last one kept is the lowest */
+        const unsigned r = gov_rung(hz, n);
+        if (r > cap && r * 10 <= top * 9) best = r;
+    }
+    return best;
+}
+
+/* "60 > 40 > 30 > 24 > 20" for the log: the player's lock, then every step down to the floor. */
+static void gov_ladder(double hz, unsigned user, unsigned floor, char *out, size_t size) {
+    size_t used = 0;
+    unsigned cap = user;
+    out[0] = 0;
+    for (int i = 0; i < 12 && used < size; ++i) {
+        char rung[16];
+        if (cap) snprintf(rung, sizeof rung, "%u", cap);
+        else snprintf(rung, sizeof rung, "none");
+        const int w = snprintf(out + used, size - used, "%s%s", i ? " > " : "", rung);
+        if (w < 0) break;
+        used += (size_t)w;
+        const unsigned next = gov_down(hz, cap, floor);
+        if (next == cap || next == 0) break;
+        cap = next;
+    }
+}
+
 static void *monitor_main(void *arg) {
     (void)arg;
     pthread_setname_np(pthread_self(), "b4s:perf");
@@ -965,14 +1051,16 @@ static void *monitor_main(void *arg) {
     }
     const double cool = env_double("B4S_GOV_COOL", hot - 0.15);
     const unsigned cool_s = (unsigned)env_double("B4S_GOV_COOL_S", 30);
-    const unsigned min_fps = (unsigned)env_double("B4S_GOV_MIN_FPS", 25);
-    const unsigned start_cap = bbgpu_frame_cap ? bbgpu_frame_cap() : 0;
+    /* B4S, 2026-12-09: floor 20 (was 25): a whole number of periods at 60 and 120 Hz. */
+    const unsigned min_fps = (unsigned)env_double("B4S_GOV_MIN_FPS", 20);
+    /* The player's lock: B4S_FRAME_CAP at the start, the in-game menu later (b4s_perf_set_user_cap). */
+    unsigned user_cap = bbgpu_frame_cap ? bbgpu_frame_cap() : 0;
     unsigned cool_reads = 0, last_change = 0, cool_since = 0;
     float headroom = NAN;
     LOG_INFO("perf", "monitor: big cores from cpu%d, thermal API %s (headroom thresholds: %s), governor %s (hot %.2f, cool "
-             "%.2f for %u s, floor %u fps)",
+             "%.2f for %u s, floor %u fps; steps of whole refresh periods from the player's lock, %u fps)",
              cpu, thermal && api.thermal_headroom ? "yes" : "no", thresholds, governor ? "on" : "off", hot, cool, cool_s,
-             min_fps);
+             min_fps, user_cap);
     if (!adpf_enabled) LOG_INFO("perf", "ADPF (Android API %d): off (B4S_ADPF=0)", api_level);
     /* B4S, 2026-12-01: HyperOS on the Poco X6 answers the headroom with NaN every time (and refuses an
      * ADPF session). Without a headroom the governor reads the big cores' clock limit instead: the
@@ -1065,9 +1153,31 @@ static void *monitor_main(void *arg) {
             }
         }
         if (governor) {
+            /* B4S, 2026-12-09 (custom FPS lock): a lock changed in the in-game menu (which set the cap itself) is the
+             * new top; cooling starts over from it. */
+            const unsigned request = atomic_exchange(&user_cap_request, 0);
+            if (request) {
+                user_cap = request - 1;
+                cool_since = 0;
+                cool_reads = 0;
+                LOG_INFO("perf", "governor: the player's lock is now %u fps (in-game menu)", user_cap);
+            }
             const unsigned cap = bbgpu_frame_cap();
-            const unsigned down = cap == 0 || cap > 30 ? 30 : cap > min_fps ? min_fps : cap;
-            const unsigned up = cap < 30 && (start_cap == 0 || start_cap > 30) ? 30 : start_cap;
+            /* One rung of the ladder down or up (gov_down, gov_up: whole refresh periods, never above the lock). */
+            const char *hz_source = "assumed";
+            const double hz = gov_refresh_hz(&hz_source);
+            const unsigned down = gov_down(hz, cap, min_fps);
+            const unsigned up = cap == user_cap ? cap : gov_up(hz, cap, user_cap);
+            static double ladder_hz;
+            static unsigned ladder_user;
+            if ((down != cap || up != cap) && (fabs(hz - ladder_hz) > 0.5 || ladder_user != user_cap)) {
+                char ladder[96];
+                gov_ladder(hz, user_cap, min_fps, ladder, sizeof ladder);
+                ladder_hz = hz;
+                ladder_user = user_cap;
+                LOG_INFO("perf", "governor: panel %.2f Hz (%s): steps %s fps (B4S_GOV_MIN_FPS floor %u)", hz, hz_source,
+                         ladder, min_fps);
+            }
             /* B4S, 2026-12-08: on an Adreno 6xx, thermal status 3 (severe) or above is hot whatever the forecast,
              * and a status of 2 or above is never cool. */
             const int severe = a6xx && status_now >= 3, warm = a6xx && status_now >= 2;
@@ -1084,7 +1194,7 @@ static void *monitor_main(void *arg) {
                     }
                 } else if (headroom <= cool && !warm) {
                     if (!cool_since) cool_since = tick;
-                    if (cap != start_cap && tick - cool_since >= cool_s && tick - last_change >= cool_s) {
+                    if (up != cap && tick - cool_since >= cool_s && tick - last_change >= cool_s) {
                         bbgpu_set_frame_cap(up);
                         last_change = tick;
                         cool_since = tick;
@@ -1103,7 +1213,7 @@ static void *monitor_main(void *arg) {
                         bbgpu_set_frame_cap(down);
                         LOG_INFO("perf", "governor: big cores capped, frame cap %u -> %u fps", cap, down);
                     }
-                } else if (is_cool && cap != start_cap && ++cool_reads >= 3) {
+                } else if (is_cool && up != cap && ++cool_reads >= 3) {
                     cool_reads = 0;
                     bbgpu_set_frame_cap(up);
                     LOG_INFO("perf", "governor: big cores free, frame cap %u -> %u fps", cap, up);

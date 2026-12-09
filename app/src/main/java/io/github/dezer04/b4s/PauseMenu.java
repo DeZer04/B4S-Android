@@ -28,7 +28,8 @@ import android.widget.Toast;
  * Lanjutkan last. GameActivity opens it from "≡ MENU", L3+R3 or Insert; the game stands still while it is open
  * (nativeSetMenuPause). A tap beside the window, Back or a gamepad's B resumes; the D-pad moves the focus and A presses.
  * Only what acts while playing on a phone is here (the cheats, the performance overlay, a controller rescan, the touch
- * layout): the launcher keeps the settings the game reads at its start.
+ * layout; B4S, 2026-12-09: the FPS lock, read by the renderer every frame): the launcher keeps the settings the game
+ * reads at its start.
  * B4S, 2026-12-08: Kontrol also has the touch controls' opacity, size and buzz (live), and the Player 2 hint; Umum the
  * "Panduan game" page.
  */
@@ -315,11 +316,100 @@ final class PauseMenu {
 
     /** The performance overlay (b4s/perf_android.c b4s_hud_set): the bar shows from its next second on. */
     private void performanceRows() {
+        fpsLockRow();
         toggleRow("Overlay performa", "Bar di atas layar: FPS, kecepatan game, CPU, GPU (kalau HP mengizinkan), RAM dan suhu "
                 + "baterai. Saat game dimulai lagi, pilihan di launcher (Pengaturan › Performa) yang dipakai.", a.hudOn(), on -> {
             a.setHud(on);
             return a.hudOn();
         });
+    }
+
+    /**
+     * B4S, 2026-12-09 (custom FPS lock, FpsLock, docs/research/fps-lock-2026-12-09.md): "Batas FPS" while playing, the
+     * launcher's presets as pills and any whole number from 15 to 60 on a slider. The renderer reads the cap every frame,
+     * so a new lock acts at once (GameActivity.setFrameCap -> b4s/app_android.c nativeSetFrameCap): the panel is asked for
+     * a mode it divides as at the start, the thermal governor takes it as its top, and it is saved for the next start.
+     * Not with the game's own 30 fps mode (the lock stays 30 there, AppFiles.frameCap).
+     */
+    private void fpsLockRow() {
+        if (a.startedInFps30()) {
+            notice("Batas FPS tetap 30: \"Mode 30 fps bawaan game\" menyala. Matikan di launcher (Pengaturan › Performa) untuk "
+                    + "memilih batas lain.");
+            return;
+        }
+        if (a.frameCapNow() < 0) {
+            notice("Batas FPS tidak bisa diubah saat main di versi ini. Ubah di launcher (Pengaturan › Performa).");
+            return;
+        }
+        final float[] rates = AppFiles.panelRates(a);
+        final LinearLayout box = new LinearLayout(a);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(14), dp(11), dp(14), dp(8));
+        box.setBackground(Ui.box(a, Ui.CARD, 0, Ui.RADIUS_CARD));
+        final LinearLayout head = new LinearLayout(a);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        final TextView t = Ui.text(a, "Batas FPS", 14, Ui.TEXT);
+        t.setTypeface(Ui.MEDIUM);
+        head.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        final TextView value = Ui.text(a, "", 12.5f, Ui.ACCENT_PRESSED);
+        value.setTypeface(Typeface.DEFAULT_BOLD);
+        head.addView(value);
+        box.addView(head);
+        final TextView line = Ui.text(a, "", 12, Ui.SECONDARY);
+        box.addView(line, Ui.matchWidth(dp(2)));
+        final LinearLayout pills = new LinearLayout(a);
+        box.addView(pills, Ui.matchWidth(dp(10)));
+        final int[] shown = {a.lockInForce()};
+        final android.widget.SeekBar[] bar = {null};
+        final Runnable[] draw = {null};
+        final java.util.function.IntConsumer apply = fps -> {
+            if (!a.setFrameCap(fps)) {
+                Toast.makeText(a, "Disimpan: berlaku saat game dimulai lagi.", Toast.LENGTH_SHORT).show();
+            }
+            shown[0] = FpsLock.clamp(fps);
+            draw[0].run();
+        };
+        draw[0] = () -> {
+            final int lock = shown[0];
+            final int now = a.frameCapNow();
+            value.setText(lock + " FPS");
+            String text = FpsLock.lockLine(rates, lock);
+            if (now > 0 && now < lock) {
+                text += "\nSekarang " + now + " FPS: diturunkan sementara karena HP panas (Turunkan FPS saat HP panas).";
+            }
+            line.setText(text + "\nLangsung berlaku dan dipakai lagi saat game dimulai berikutnya.");
+            final View focused = pills.findFocus();
+            final int focus = focused == null ? -1 : pills.indexOfChild(focused);
+            pills.removeAllViews();
+            for (int i = 0; i < FpsLock.PRESETS.length; i++) {
+                final int fps = FpsLock.PRESETS[i];
+                final TextView pill = Ui.chip(a, String.valueOf(fps), fps == lock, v -> {
+                    if (fps != shown[0]) apply.accept(fps);
+                });
+                pill.setFocusable(true);
+                pill.setPadding(dp(4), dp(6), dp(4), dp(6));
+                pill.setContentDescription(fps + " FPS" + (fps == lock ? ", aktif" : ""));
+                final LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(36), 1f);
+                if (i > 0) p.leftMargin = dp(6);
+                pills.addView(pill, p);
+            }
+            if (focus >= 0 && focus < pills.getChildCount()) pills.getChildAt(focus).requestFocus();
+            if (bar[0] != null) bar[0].setProgress(Math.max(0, Math.min(bar[0].getMax(), lock - FpsLock.MIN)));
+        };
+        final LinearLayout slider = Ui.slider(a, FpsLock.MIN, FpsLock.MAX, 1, shown[0], now -> {
+            value.setText(now + " FPS");
+            line.setText(FpsLock.lockLine(rates, now));
+        }, done -> {
+            if (done != shown[0]) apply.accept(done);
+            else draw[0].run();
+        });
+        for (int i = 0; i < slider.getChildCount(); i++) {
+            if (slider.getChildAt(i) instanceof android.widget.SeekBar) bar[0] = (android.widget.SeekBar) slider.getChildAt(i);
+        }
+        box.addView(Ui.text(a, "Kustom (" + FpsLock.MIN + "-" + FpsLock.MAX + "):", 12, Ui.MUTED), Ui.matchWidth(dp(10)));
+        box.addView(slider, Ui.matchWidth(dp(2)));
+        draw[0].run();
+        rows.addView(box, cardParams());
     }
 
     private void controlRows() {
@@ -391,7 +481,10 @@ final class PauseMenu {
         liteHudRow();
         infoRow("Versi aplikasi", BuildConfig.VERSION_NAME);
         infoRow("Preset grafis", AppFiles.PRESET_NAMES[AppFiles.preset(a)] + (AppFiles.shadows(a) ? "" : ", tanpa bayangan"));
-        infoRow("Batas FPS", AppFiles.frameCap(a) + " FPS" + (AppFiles.gameFps30(a) ? " (mode 30 fps bawaan game)" : ""));
+        // B4S, 2026-12-09 (custom FPS lock): the lock in force (changed in Performa), and the governor's step under it.
+        final int capNow = a.frameCapNow();
+        infoRow("Batas FPS", (a.startedInFps30() ? "30 FPS (mode 30 fps bawaan game)" : a.lockInForce() + " FPS")
+                + (capNow > 0 && capNow < a.lockInForce() ? ", sekarang " + capNow + " karena HP panas" : ""));
         infoRow("Driver GPU", a.driverName());
         // B4S, 2026-12-08 (quick win 4): the guide to the Japanese menus, over this menu (TextPage).
         actionRow("Panduan game", "Arti istilah menu Jepang, layar judul, Pemain 2, gauge BASARA dan Sengoku Drive.",

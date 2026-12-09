@@ -182,6 +182,42 @@ JNIEXPORT void JNICALL Java_io_github_dezer04_b4s_GameActivity_nativeSetHud(JNIE
     menu_log(on ? "Menu: performance overlay = 1 (live)" : "Menu: performance overlay = 0 (live)");
 }
 
+/* B4S, 2026-12-09 (custom FPS lock, docs/research/fps-lock-2026-12-09.md): the in-game menu's "Batas FPS". The renderer
+ * reads the cap at every flip and present (gpu/.../videoout/driver.cpp, vk_swapchain.cpp), so a new one acts at the next
+ * frame; the thermal governor takes it as the player's lock (b4s/perf_android.c); `surface_rate` > 0 asks the panel for
+ * a mode at that rate (gpu/shim/window.cpp: 40 -> 120 Hz), 0 withdraws the request (the system decides), below 0
+ * leaves it as it is (frame generation's 60, an env.txt B4S_FRAME_RATE). */
+unsigned bbgpu_frame_cap(void) __attribute__((weak));                /* gpu/.../videoout/driver.cpp */
+void bbgpu_set_frame_cap(unsigned fps) __attribute__((weak));
+void bbgpu_set_surface_frame_rate(float fps) __attribute__((weak));  /* gpu/shim/window.cpp */
+void b4s_perf_set_user_cap(unsigned fps) __attribute__((weak));      /* b4s/perf_android.c */
+
+/* The frame cap in force now (the player's lock, or the thermal governor's step under it); -1 without a renderer. */
+JNIEXPORT jint JNICALL Java_io_github_dezer04_b4s_GameActivity_nativeFrameCap(JNIEnv *env, jclass cls) {
+    (void)env;
+    (void)cls;
+    return bbgpu_frame_cap ? (jint)bbgpu_frame_cap() : -1;
+}
+
+JNIEXPORT void JNICALL Java_io_github_dezer04_b4s_GameActivity_nativeSetFrameCap(JNIEnv *env, jclass cls, jint fps,
+                                                                                 jfloat surface_rate) {
+    (void)env;
+    (void)cls;
+    if (!bbgpu_set_frame_cap || fps < 0 || fps > 120) return;
+    const unsigned before = bbgpu_frame_cap ? bbgpu_frame_cap() : 0;
+    bbgpu_set_frame_cap((unsigned)fps);
+    if (b4s_perf_set_user_cap) b4s_perf_set_user_cap((unsigned)fps);
+    if (surface_rate >= 0.0f && bbgpu_set_surface_frame_rate) bbgpu_set_surface_frame_rate(surface_rate);
+    char line[160];
+    if (surface_rate > 0.0f)
+        snprintf(line, sizeof line, "Menu: frame cap %u -> %d fps (live; surface frame rate %.0f)", before, (int)fps,
+                 (double)surface_rate);
+    else
+        snprintf(line, sizeof line, "Menu: frame cap %u -> %d fps (live; surface frame rate %s)", before, (int)fps,
+                 surface_rate < 0.0f ? "unchanged" : "left to the system");
+    menu_log(line);
+}
+
 JNIEXPORT void JNICALL Java_io_github_dezer04_b4s_GameActivity_nativeRescanPads(JNIEnv *env, jclass cls) {
     (void)env;
     (void)cls;

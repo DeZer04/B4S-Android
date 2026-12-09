@@ -68,6 +68,9 @@ u64 PacedPresentTime(vk::Device device, vk::SwapchainKHR swapchain, u32 fps) {
                 std::printf("B4S: display refresh %.2f Hz, frames paced at %u fps\n", hz, fps);
             }
             refresh_ns = refresh.refreshDuration;
+            // B4S, 2026-12-09 (custom FPS lock): the period for the thermal governor's steps on every GPU
+            // (bbgpu_display_refresh_ns, b4s/perf_android.c); without B4S_PACE_VSYNC it only stores and logs it.
+            B4sPacing::NoteRefresh(refresh.refreshDuration, "VK_GOOGLE_display_timing");
         } else if (refresh_ns == 0) {
             refresh_ns = 16'666'667;
         }

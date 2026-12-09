@@ -960,18 +960,22 @@ namespace {
 /// The next flip slot after one taken at `now`: one period on (no drift), never more than a period behind.
 /// B4S: with B4S_PACE_VSYNC=1 the period is whole refresh periods (B4sPacing::PeriodNs) and the slot sits on
 /// the vsync grid (B4sPacing::Snap), so a flip that waits for its slot leaves at the same point of a
-/// refresh every time.
+/// refresh every time. B4S, 2026-12-09: `whole` (B4sPacing::Even): only a period of whole refresh periods is
+/// snapped; a custom cap that is not one (50 fps at 120 Hz) keeps its 1/fps slots (snapping each would drop the
+/// remainder every time and run at 2 periods = 60 fps).
 std::chrono::steady_clock::time_point NextFlipSlot(std::chrono::steady_clock::time_point next_flip,
                                                    std::chrono::steady_clock::time_point now,
-                                                   std::chrono::nanoseconds frame_period) {
+                                                   std::chrono::nanoseconds frame_period, bool whole) {
     auto slot = std::max(next_flip + frame_period, now - frame_period);
 #ifdef B4S_ANDROID
-    if (B4sPacing::Enabled()) {
+    if (whole && B4sPacing::Enabled()) {
         using Clock = std::chrono::steady_clock;
         const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(slot.time_since_epoch());
         slot = Clock::time_point(std::chrono::duration_cast<Clock::duration>(
             std::chrono::nanoseconds(B4sPacing::Snap(ns.count()))));
     }
+#else
+    (void)whole;
 #endif
     return slot;
 }
@@ -1048,11 +1052,14 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
     while (!token.stop_requested()) {
         const u32 frame_limit = current_limit();
 #ifdef B4S_ANDROID
-        // B4S: 1/limit, or with B4S_PACE_VSYNC=1 the nearest whole number of display refresh periods.
+        // B4S: 1/limit, or with B4S_PACE_VSYNC=1 whole display refresh periods when the limit is a whole number of
+        // them (B4S, 2026-12-09: else 1/limit, and its slots stay off the vsync grid).
         const auto frame_period = std::chrono::nanoseconds(B4sPacing::PeriodNs(frame_limit));
+        const bool whole_periods = B4sPacing::Even(frame_limit);
 #else
         const auto frame_period = frame_limit ? std::chrono::nanoseconds(1000000000 / frame_limit)
                                               : std::chrono::nanoseconds(0);
+        constexpr bool whole_periods = false;
 #endif
         // bbport: with a frame limit, uncapped limit (0), or uncapped presets a queued flip is presented as soon
         // as it arrives and its slot allows (no limit: at once), between vblanks, instead of on
@@ -1074,7 +1081,7 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
         if (flip_slot && (immediate_flips || vblank_status.count % (main_port.flip_rate + 1) == 0)) {
             const auto request = receive_request();
             if (request && frame_limit) {
-                next_flip = NextFlipSlot(next_flip, now, frame_period);
+                next_flip = NextFlipSlot(next_flip, now, frame_period, whole_periods);
             }
             if (!request) {
                 if (timer.GetTotalWait().count() < 0) { // Dont draw too fast
@@ -1138,7 +1145,7 @@ void VideoOutDriver::PresentThread(std::stop_token token) {
             const auto now = std::chrono::steady_clock::now();
             const auto request = receive_request();
             if (request) {
-                next_flip = NextFlipSlot(next_flip, now, frame_period);
+                next_flip = NextFlipSlot(next_flip, now, frame_period, whole_periods);
                 Flip(request);
 #ifdef B4S_ANDROID
                 B4sPacing::OnFlip(frame_limit); // B4S_PACE_VSYNC: the "Pacing:" line

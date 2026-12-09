@@ -199,12 +199,15 @@ final class LiteEdition {
         tip(R.drawable.ic_info, "Tutup aplikasi lain sebelum main", (m != null ? "RAM tersedia sekarang " + GameSource.gb(m.availMem)
                 + " dari " + GameSource.gb(m.totalMem) + ". " : "") + "Aplikasi lain yang terbuka mengambil RAM, battle jadi "
                 + "patah-patah. Restart HP juga membantu.", low ? Ui.PENDING : Ui.SECONDARY, null);
-        final boolean fps30 = AppFiles.fpsLimitChoice(a) == 0 && !AppFiles.gameFps30(a);
-        tip(R.drawable.ic_performance, "Biarkan Batas FPS di 30", "Lebih stabil dan HP lebih dingin. 60 FPS dan \"Mode 30 fps "
-                + "bawaan game\" membuat HP lemah patah-patah atau slow-mo."
-                + (fps30 ? "" : AppFiles.gameFps30(a) ? "\nSekarang: Mode 30 fps bawaan game menyala." : "\nSekarang: 60 FPS."),
+        // B4S, 2026-12-09 (custom FPS lock): 30 or under (20, 25: steady on phones that cannot hold 30) is fine here.
+        final int lock = AppFiles.fpsLockSaved(a);
+        final boolean fps30 = lock <= 30 && !AppFiles.gameFps30(a);
+        tip(R.drawable.ic_performance, "Biarkan Batas FPS di 30 (atau 20)", "Lebih stabil dan HP lebih dingin; 20 kalau 30 masih "
+                + "patah-patah. Di atas 30 FPS dan \"Mode 30 fps bawaan game\" membuat HP lemah patah-patah atau slow-mo."
+                + (fps30 ? "" : AppFiles.gameFps30(a) ? "\nSekarang: Mode 30 fps bawaan game menyala." : "\nSekarang: " + lock + " FPS."),
                 fps30 ? Ui.SECONDARY : Ui.PENDING, fps30 ? null : Ui.chip(a, "Kembalikan ke 30 FPS", true, v -> {
-                    AppFiles.prefs(a).edit().putInt("fps", AppFiles.FPS_SAVED_30).putBoolean("game_fps30", false).apply();
+                    AppFiles.setFpsLock(a, 30);
+                    AppFiles.prefs(a).edit().putBoolean("game_fps30", false).apply();
                     a.refresh();
                     a.settingChangedNeedsRestart("Batas FPS");
                 }));

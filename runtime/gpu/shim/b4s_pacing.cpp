@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -32,6 +33,7 @@ std::atomic<int> g_choreo_state{0};        ///< 0 not started, 1 running, -1 una
 std::atomic<uint32_t> g_swapchain_period_calls{0}; ///< bbgpu_pace_period_ns from vk_swapchain.cpp
 std::atomic<uint32_t> g_swapchain_hold_calls{0};   ///< NoDisplayHold from vk_swapchain.cpp
 std::atomic<bool> g_shown_fed{false};      ///< bbgpu_pace_note_shown was called
+std::atomic<uint32_t> g_last_cap{0};       ///< B4S, 2026-12-09: the cap at the last flip (OnFlip), for NoteRefresh
 std::mutex g_log_mutex;
 
 /// Frames by how many refresh periods they lasted: [0] under half a period, [n] n periods, [6] six or more.
@@ -113,8 +115,38 @@ int64_t PhaseNs() {
     return phase;
 }
 
-uint32_t Periods(uint64_t target_ns, uint64_t refresh_ns) {
-    return uint32_t(std::max<uint64_t>(1, (target_ns + refresh_ns / 2) / refresh_ns));
+/// B4S, 2026-12-09 (custom FPS lock, docs/research/fps-lock-2026-12-09.md): the whole number of refresh periods a
+/// frame of `fps` lasts, or 0 when 1/fps is not one. Whole means within 1.5 % of n periods: a 121.38 Hz panel's
+/// 4 x 8.24 ms = 32.95 ms counts for 30 fps (30.35 fps, the game's variable step absorbs it), 2.4 periods (50 fps
+/// at 120 Hz, 25 at 60 Hz) does not. Before, the nearest whole number was taken whatever the remainder: 50 fps
+/// at 120 Hz was paced at 2 periods = 60 fps, faster than the cap.
+uint32_t WholePeriods(uint32_t fps, uint64_t refresh_ns) {
+    if (!fps || !refresh_ns) {
+        return 0;
+    }
+    const double ratio = 1e9 / double(fps) / double(refresh_ns);
+    const double n = std::max(1.0, std::round(ratio));
+    return std::fabs(ratio - n) <= 0.015 * n ? uint32_t(n) : 0;
+}
+
+/// "cap 40 fps paced at 3 refresh periods = 25.00 ms (40.00 fps)", or for a cap that is not a whole number of
+/// periods "cap 50 fps = 2.40 refresh periods, not a whole number: paced at 1/fps = 20.00 ms (frames last 2 or 3
+/// periods: uneven)". The phone test reads this (the "Pacing:" line every 5 s).
+std::string DescribeCap(uint32_t fps, uint64_t refresh_ns) {
+    char text[200];
+    const double ms = refresh_ns / 1e6;
+    if (const uint32_t n = WholePeriods(fps, refresh_ns)) {
+        std::snprintf(text, sizeof(text), "cap %u fps paced at %u refresh periods = %.2f ms (%.2f fps)", fps, n,
+                      n * ms, 1e3 / (n * ms));
+    } else {
+        const double ratio = 1e3 / fps / ms;
+        const uint32_t shorter = uint32_t(std::max(1.0, std::floor(ratio)));
+        std::snprintf(text, sizeof(text),
+                      "cap %u fps = %.2f refresh periods, not a whole number: paced at 1/fps = %.2f ms (frames "
+                      "last %u or %u periods: uneven)",
+                      fps, ratio, 1e3 / fps, shorter, shorter + 1);
+    }
+    return text;
 }
 
 #if defined(__ANDROID__)
@@ -238,7 +270,14 @@ uint64_t PeriodNs(uint32_t fps) {
     }
     const uint64_t target = 1'000'000'000ull / fps;
     const uint64_t refresh = Enabled() ? g_refresh_ns.load(std::memory_order_relaxed) : 0;
-    return refresh ? Periods(target, refresh) * refresh : target;
+    // B4S, 2026-12-09: whole periods only when the cap is a whole number of them; else 1/fps (uneven, but never
+    // faster than the cap), and Even() keeps such slots off the vsync grid.
+    const uint32_t n = WholePeriods(fps, refresh);
+    return n ? n * refresh : target;
+}
+
+bool Even(uint32_t fps) {
+    return Enabled() && WholePeriods(fps, g_refresh_ns.load(std::memory_order_relaxed)) != 0;
 }
 
 int64_t Snap(int64_t slot_ns) {
@@ -272,11 +311,10 @@ void NoteRefresh(uint64_t period_ns, const char* source) {
     std::scoped_lock lock{g_log_mutex};
     const double ms = period_ns / 1e6;
     if (Enabled()) {
-        const uint32_t n30 = Periods(33'333'333, period_ns), n60 = Periods(16'666'666, period_ns);
-        std::printf("B4S: display refresh %.2f Hz (%s)%s: a 30 fps cap paces at %u x %.2f ms = %.2f ms "
-                    "(%.2f fps), 60 fps at %u periods (%.2f fps)\n",
-                    1e3 / ms, source, old ? ", changed" : "", n30, ms, n30 * ms, 1e3 / (n30 * ms), n60,
-                    1e3 / (n60 * ms));
+        // B4S, 2026-12-09: the cap in force (the last flip's; 30 before the first), whatever it is.
+        const uint32_t cap = g_last_cap.load(std::memory_order_relaxed);
+        std::printf("B4S: display refresh %.2f Hz (%s)%s: %s\n", 1e3 / ms, source, old ? ", changed" : "",
+                    DescribeCap(cap ? cap : 30, period_ns).c_str());
     } else {
         std::printf("B4S: display refresh %.2f Hz (%s)\n", 1e3 / ms, source);
     }
@@ -362,12 +400,8 @@ void ReportPacing(int64_t now, double seconds, uint32_t fps) {
     if (!refresh) {
         cap = "display refresh unknown: the cap paces at 1/fps";
     } else if (fps) {
-        const double ms = refresh / 1e6;
-        const uint32_t n = Periods(1'000'000'000ull / fps, refresh);
-        std::snprintf(text, sizeof(text), "display %.2f Hz (%s); cap %u fps paced at %u refresh periods = "
-                                          "%.2f ms (%.2f fps)",
-                      1e3 / ms, g_refresh_source.load(), fps, n, n * ms, 1e3 / (n * ms));
-        cap = text;
+        std::snprintf(text, sizeof(text), "display %.2f Hz (%s); ", 1e9 / double(refresh), g_refresh_source.load());
+        cap = text + DescribeCap(fps, refresh);
     } else {
         std::snprintf(text, sizeof(text), "display %.2f Hz (%s); no frame cap",
                       1e9 / double(refresh), g_refresh_source.load());
@@ -437,6 +471,7 @@ void ReportLatency(double seconds) {
 } // namespace
 
 void OnFlip(uint32_t fps) {
+    g_last_cap.store(fps, std::memory_order_relaxed);
     const bool pacing = Enabled(), latency = LatencyStats();
     if (!pacing && !latency) {
         return;

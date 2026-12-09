@@ -64,6 +64,54 @@ extern "C" void bbgpu_android_set_menu_pause(int paused) {
     g_surface_cv.notify_all();
 }
 
+namespace {
+/// B4S, 2026-12-09: the surface frame rate in force: B4S_FRAME_RATE at the start, the in-game menu's later
+/// (bbgpu_set_surface_frame_rate); 0 = no request (the system decides).
+std::atomic<float> g_surface_rate{[] {
+    const char* env = std::getenv("B4S_FRAME_RATE");
+    const float rate = env ? float(std::atof(env)) : 0.0f;
+    return rate > 0.0f && rate <= 240.0f ? rate : 0.0f; // B4S: a sane rate only (env.txt can say anything)
+}()};
+
+/// ANativeWindow_setFrameRate; `rate` 0 withdraws the request. In libnativewindow (API 30), which the binaries do
+/// not link: looked up at run time.
+void ApplySurfaceFrameRate(ANativeWindow* anw, float rate) {
+    using SetFrameRate = int (*)(ANativeWindow*, float, int8_t);
+    static const auto set_frame_rate = [] {
+        void* lib = dlopen("libnativewindow.so", RTLD_NOW | RTLD_LOCAL);
+        return lib ? reinterpret_cast<SetFrameRate>(dlsym(lib, "ANativeWindow_setFrameRate")) : SetFrameRate{};
+    }();
+    const int rc =
+        set_frame_rate ? set_frame_rate(anw, rate, ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT) : -1;
+    if (rate > 0.0f) {
+        std::printf("B4S: surface frame rate %.0f fps%s\n", rate, rc ? " refused" : "");
+    } else {
+        std::printf("B4S: surface frame rate request withdrawn%s (the system decides)\n", rc ? " (refused)" : "");
+    }
+}
+} // namespace
+
+/// B4S, 2026-12-09 (custom FPS lock): the in-game menu's new lock asks the panel for another mode (b4s/app_android.c
+/// nativeSetFrameCap): kept for the next surface and applied to the one in use now. `fps` 0 withdraws the request.
+extern "C" void bbgpu_set_surface_frame_rate(float fps) {
+    const float rate = fps > 0.0f && fps <= 240.0f ? fps : 0.0f;
+    const float before = g_surface_rate.exchange(rate, std::memory_order_relaxed);
+    ANativeWindow* anw = nullptr;
+    {
+        std::scoped_lock lock{g_surface_mutex};
+        if (g_surface_window && g_surface_state.load() == 1) {
+            anw = g_surface_window;
+            ANativeWindow_acquire(anw); // the call below runs outside the lock; the surface may go meanwhile
+        }
+    }
+    if (anw) {
+        if (rate > 0.0f || before > 0.0f) {
+            ApplySurfaceFrameRate(anw, rate);
+        }
+        ANativeWindow_release(anw);
+    }
+}
+
 /// `native_window`: an ANativeWindow the caller acquired (this takes the reference over), or null
 /// when the surface goes away.
 extern "C" void bbgpu_android_set_surface(void* native_window) {
@@ -95,22 +143,11 @@ extern "C" void bbgpu_android_set_surface(void* native_window) {
     // B4S_FRAME_RATE=<fps> (the app's "30 fps" option sets 30): the rate this surface wants, so a
     // 120 Hz panel can switch to a mode the frames divide evenly (60 for 30 fps) and spend less
     // power. Unset or 0: the system decides (120 Hz shows a game under 30 fps with finer steps).
-    static const float frame_rate = [] {
-        const char* env = std::getenv("B4S_FRAME_RATE");
-        return env ? float(std::atof(env)) : 0.0f;
-    }();
-    if (anw && frame_rate > 0.0f && frame_rate <= 240.0f) { // B4S: a sane rate only (env.txt can say anything)
-        // In libnativewindow (API 30), which the binaries do not link: looked up at run time.
-        using SetFrameRate = int (*)(ANativeWindow*, float, int8_t);
-        static const auto set_frame_rate = [] {
-            void* lib = dlopen("libnativewindow.so", RTLD_NOW | RTLD_LOCAL);
-            return lib ? reinterpret_cast<SetFrameRate>(dlsym(lib, "ANativeWindow_setFrameRate"))
-                       : SetFrameRate{};
-        }();
-        const int rc = set_frame_rate ? set_frame_rate(anw, frame_rate,
-                                                       ANATIVEWINDOW_FRAME_RATE_COMPATIBILITY_DEFAULT)
-                                      : -1;
-        std::printf("B4S: surface frame rate %.0f fps%s\n", frame_rate, rc ? " refused" : "");
+    // B4S, 2026-12-09 (custom FPS lock): the launcher's rate for any lock (40 -> 120 Hz, 45 -> 90 Hz); the in-game
+    // menu changes it while playing (bbgpu_set_surface_frame_rate), and a new surface takes the latest.
+    const float frame_rate = g_surface_rate.load(std::memory_order_relaxed);
+    if (anw && frame_rate > 0.0f) {
+        ApplySurfaceFrameRate(anw, frame_rate);
     }
     if (old) {
         // The previous window, or the extra reference the caller took on the same one.

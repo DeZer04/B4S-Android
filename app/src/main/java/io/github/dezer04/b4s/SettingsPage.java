@@ -123,11 +123,12 @@ final class SettingsPage {
 
     private void performanceRows() {
         group("Frame rate");
-        // B4S, 2026-12-07 (agent SHADOW): "Batas FPS" 30 / 60 in the "fps" key (AppFiles.fpsLimitChoice).
-        card.addView(fpsLimitChoice());
+        // B4S, 2026-12-07 (agent SHADOW): "Batas FPS" 30 / 60. B4S, 2026-12-09: the custom lock (FpsLock, AppFiles.FPS_LOCK_KEY).
+        card.addView(fpsLockChoice());
         // B4S, 2026-12-02 (0.1.2): the game's own 30 fps mode, apart from the cap (AppFiles.FPS_NAMES).
         card.addView(toggle("Mode 30 fps bawaan game", "Lebih halus kalau HP selalu kuat 30 fps, tapi game jadi lambat (slow-mo) "
-                + "kalau fps turun di bawah 30 (juga saat HP panas). Otomatis mengunci tampilan ke 30 FPS. Biarkan mati kalau ragu.",
+                + "kalau fps turun di bawah 30 (juga saat HP panas). Otomatis mengunci tampilan ke 30 FPS: Batas FPS lain "
+                + "(termasuk di bawah 30) tidak dipakai selama mode ini menyala. Biarkan mati kalau ragu.",
                 "game_fps30", AppFiles.gameFps30(a)));
         // B4S, 2026-12-06: B4S_LOW_LATENCY=1 (shim/b4s_pacing.h; docs/research/present-gsr2-pacing.md).
         card.addView(toggle("Mode latensi rendah", "Aktif secara bawaan. Tombol terasa lebih cepat: paling banyak satu frame "
@@ -139,8 +140,10 @@ final class SettingsPage {
                 + "RAM dan suhu baterai. Dengan frame generation: fps asli/fps tampil (contoh 30/60, FG x2). "
                 + "Diperbarui sekali per detik, sangat ringan.", "hud", AppFiles.hud(a)));
         group("Panas dan memori");
-        card.addView(toggle("Turunkan FPS saat HP panas", "Thermal governor: membatasi frame rate sebelum HP mulai throttle.",
-                "thermal_gov", AppFiles.thermalGovernor(a)));
+        // B4S, 2026-12-09 (custom FPS lock): the steps are whole refresh periods (b4s/perf_android.c gov_down, FpsLock mirror).
+        card.addView(toggle("Turunkan FPS saat HP panas", "Thermal governor: membatasi frame rate sebelum HP mulai throttle, "
+                + "bertahap dan tetap rata di layar ini" + governorStepsLine() + ". Naik lagi saat HP dingin, tidak pernah "
+                + "di atas Batas FPS.", "thermal_gov", AppFiles.thermalGovernor(a)));
         card.addView(toggle("Peringatan memori sebelum main", "Ingatkan kalau RAM tersedia kurang dari 3 GB: aplikasi lain "
                 + "yang terbuka bikin battle patah-patah.", "memory_warn", AppFiles.memoryWarning(a)));
         // The system's sustained performance mode is an env.txt test only (B4S_SUSTAINED=1, GameActivity.onCreate).
@@ -572,30 +575,85 @@ final class SettingsPage {
     }
 
     /**
-     * B4S, 2026-12-07 (agent SHADOW, docs/research/shadows-60fps-720p.md): "Batas FPS" 30 / 60 (AppFiles.FPS_LIMITS),
-     * saved as "fps" 1 or 2 (AppFiles.fpsLimitChoice reads the older values). env.txt's B4S_FPS_LIMIT wins.
+     * B4S, 2026-12-07 (agent SHADOW, docs/research/shadows-60fps-720p.md): "Batas FPS" 30 / 60.
+     * B4S, 2026-12-09 (custom FPS lock, FpsLock, docs/research/fps-lock-2026-12-09.md): the presets 20, 25, 30, 40, 45, 50,
+     * 60 and "Kustom…" (any whole number 15-60, a slider), saved in AppFiles.FPS_LOCK_KEY; under the row the phone's
+     * refresh rates, what is even on them and a warning when the lock divides none. env.txt's B4S_FPS_LIMIT wins, and
+     * its B4S_FRAME_CAP over everything (tests). Both editions (B4S Lite shares this section).
      */
-    private View fpsLimitChoice() {
-        final int selected = AppFiles.fpsLimitChoice(a);
+    private View fpsLockChoice() {
+        final int saved = AppFiles.fpsLockSaved(a);
         final int forced = AppFiles.fpsLimitFromEnv();
-        final StringBuilder about = new StringBuilder(AppFiles.FPS_LIMIT_ABOUT[selected]);
-        if (AppFiles.gameFps30(a)) about.append("\n\"Mode 30 fps bawaan game\" menyala: tetap 30.");
-        if (forced >= 0) about.append("\nenv.txt (B4S_FPS_LIMIT) memakai ").append(AppFiles.FPS_LIMIT_NAMES[forced]).append('.');
-        final LinearLayout row = row("Batas FPS", AppFiles.FPS_LIMIT_NAMES[selected], about.toString());
+        final int lock = forced >= 0 ? forced : saved;
+        final float[] rates = AppFiles.panelRates(a);
+        final StringBuilder about = new StringBuilder(FpsLock.note(rates, lock));
+        if (AppFiles.gameFps30(a) && lock != 30) {
+            about.append("\n! \"Mode 30 fps bawaan game\" menyala: batas tetap 30 FPS. Matikan mode itu untuk memakai ")
+                    .append(lock).append(" FPS.");
+        }
+        if (forced >= 0) about.append("\nenv.txt (B4S_FPS_LIMIT) memakai ").append(forced).append(" FPS.");
+        final String envCap = AppFiles.readEnvFile().get("B4S_FRAME_CAP");
+        if (envCap != null) about.append("\nenv.txt (B4S_FRAME_CAP=").append(envCap).append(") menang saat game dimulai.");
+        about.append("\nSaat main bisa diganti di ≡ MENU › Performa.");
+        final boolean preset = java.util.Arrays.binarySearch(FpsLock.PRESETS, saved) >= 0;
+        final LinearLayout row = row("Batas FPS", saved + " FPS" + (preset ? "" : " (kustom)"), about.toString());
         row.setOnClickListener(v -> {
-            final Sheet s = new Sheet(a, "Batas FPS", "Berlaku saat game dimulai berikutnya.");
-            for (int i = 0; i < AppFiles.FPS_LIMIT_NAMES.length; i++) {
-                final int pick = i;
-                s.option(AppFiles.FPS_LIMIT_NAMES[i], AppFiles.FPS_LIMIT_ABOUT[i], i == selected, () -> {
-                    AppFiles.prefs(a).edit().putInt("fps", pick == 0 ? AppFiles.FPS_SAVED_30 : AppFiles.FPS_SAVED_60).apply();
-                    a.refresh();
-                    refresh();
-                    if (pick != selected) a.settingChangedNeedsRestart("Batas FPS");
-                });
+            final Sheet s = new Sheet(a, "Batas FPS", "Berlaku saat game dimulai berikutnya. Kecepatan game tetap normal di "
+                    + "batas mana pun. Paling rata kalau refresh layar kelipatan batasnya"
+                    + (FpsLock.hzList(rates).isEmpty() ? "." : " (layar HP ini: " + FpsLock.hzList(rates) + ")."));
+            for (int fps : FpsLock.PRESETS) {
+                s.option(fps + " FPS", FpsLock.presetAbout(rates, fps), fps == saved, () -> saveFpsLock(saved, fps));
             }
+            s.option("Kustom…", preset ? "Angka sendiri, 15 sampai 60." : "Sekarang " + saved + " FPS.", !preset,
+                    () -> customFpsLock(saved, rates));
             s.action("Tutup", null, false, false, null).show();
         });
         return row;
+    }
+
+    /** "Kustom…": a slider from FpsLock.MIN to MAX with − / +, the note for the value under it as it moves. */
+    private void customFpsLock(int saved, float[] rates) {
+        final int[] value = {saved};
+        final LinearLayout box = new LinearLayout(a);
+        box.setOrientation(LinearLayout.VERTICAL);
+        final TextView shown = Ui.text(a, saved + " FPS", 15, Ui.ACCENT_PRESSED);
+        shown.setTypeface(Typeface.DEFAULT_BOLD);
+        box.addView(shown);
+        final TextView line = Ui.text(a, FpsLock.lockLine(rates, saved), 12, Ui.SECONDARY);
+        box.addView(Ui.slider(a, FpsLock.MIN, FpsLock.MAX, 1, saved, now -> {
+            value[0] = now;
+            shown.setText(now + " FPS");
+            line.setText(FpsLock.lockLine(rates, now));
+        }, done -> {
+            value[0] = done;
+            shown.setText(done + " FPS");
+            line.setText(FpsLock.lockLine(rates, done));
+        }), Ui.matchWidth(a.dp(6)));
+        box.addView(line, Ui.matchWidth(a.dp(4)));
+        new Sheet(a, "Batas FPS kustom", "Angka bulat " + FpsLock.MIN + " sampai " + FpsLock.MAX + ". Berlaku saat game "
+                + "dimulai berikutnya.").view(box)
+                .action("Simpan", null, true, false, () -> saveFpsLock(saved, value[0]))
+                .action("Batal", null, false, false, null).show();
+    }
+
+    /** " (layar 120 Hz: 60 → 40 → 30 → 24 → 20 FPS)": the thermal governor's steps from the lock in force, or "". */
+    private String governorStepsLine() {
+        final float[] rates = AppFiles.panelRates(a);
+        final int cap = AppFiles.frameCap(a);
+        float hz = FpsLock.panelMode(rates, cap);
+        if (hz <= 0f) hz = AppFiles.panelRateNow(a);
+        if (hz <= 0f) return "";
+        final StringBuilder s = new StringBuilder(" (layar ").append(Math.round(hz)).append(" Hz: ");
+        final java.util.List<Integer> steps = FpsLock.governorSteps(hz, cap, FpsLock.GOVERNOR_FLOOR);
+        for (int i = 0; i < steps.size(); i++) s.append(i > 0 ? " → " : "").append(steps.get(i));
+        return s.append(" FPS)").toString();
+    }
+
+    private void saveFpsLock(int before, int fps) {
+        AppFiles.setFpsLock(a, fps);
+        a.refresh();
+        refresh();
+        if (FpsLock.clamp(fps) != before) a.settingChangedNeedsRestart("Batas FPS");
     }
 
     /**

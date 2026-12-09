@@ -1212,12 +1212,20 @@ void HudNoteFrame(float ms) {
     hud_frame_next = (hud_frame_next + 1) % kHudFrames;
 }
 
-// The frame rate the game is held to (the launcher's B4S_FRAME_CAP; 30 without one).
+// The frame rate the game is held to (the launcher's B4S_FRAME_CAP; 30 without one). B4S, 2026-12-09 (custom FPS
+// lock): the cap in force now where the renderer has one (the in-game menu and the thermal governor change it).
+extern "C" unsigned bbgpu_frame_cap(void) __attribute__((weak)); // gpu/.../videoout/driver.cpp (Android)
 float HudTargetFps() {
+    if (bbgpu_frame_cap) {
+        const unsigned now = bbgpu_frame_cap();
+        if (now >= 10 && now <= 240) {
+            return float(now);
+        }
+    }
     static const float target = [] {
         const char* env = std::getenv("B4S_FRAME_CAP");
         const int cap = env ? std::atoi(env) : 0;
-        return cap >= 20 && cap <= 240 ? float(cap) : 30.0f;
+        return cap >= 10 && cap <= 240 ? float(cap) : 30.0f;
     }();
     return target;
 }

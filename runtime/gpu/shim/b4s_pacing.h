@@ -13,6 +13,9 @@
 //   - No display-time hold: the swapchain's desired present time is the present itself (NoDisplayHold).
 //   - The proof: the "Pacing:" line every 5 s, flips, presents and (with display timing feedback) frames shown,
 //     each by how many refresh periods it lasted.
+//   - B4S, 2026-12-09 (custom FPS lock, docs/research/fps-lock-2026-12-09.md): any cap from 15 to 60. One that is a
+//     whole number of refresh periods (40 at 120 Hz, 45 at 90 Hz) is paced on them; one that is not (50 at 120 Hz)
+//     at 1/fps off the vsync grid, uneven but never faster than the cap. The "Pacing:" line says which.
 //
 // B4S_LOW_LATENCY (default on since 2026-12-07, =0 turns it off; the launcher's "Mode latensi rendah"): at most
 // one frame between the game's flip and the display. The GPU command thread holds the next flip until the
@@ -50,9 +53,14 @@ uint32_t DefaultFramesAhead();
 void Start();
 /// CLOCK_MONOTONIC (steady_clock, the Choreographer's and display timing's clock) in ns.
 int64_t NowNs();
-/// The cap's period for `fps` in ns (0: no cap): the nearest whole number of refresh periods to 1/fps when
-/// enabled and the refresh is known, else 1/fps (the old pacing).
+/// The cap's period for `fps` in ns (0: no cap): whole refresh periods when enabled, the refresh is known and 1/fps
+/// is within 1.5 % of a whole number of them (B4S, 2026-12-09: before, the nearest whole number whatever the
+/// remainder, so 50 fps at 120 Hz ran at 60); else 1/fps (the old pacing, uneven but never above the cap).
 uint64_t PeriodNs(uint32_t fps);
+/// B4S, 2026-12-09: PeriodNs(fps) is whole refresh periods (enabled, refresh known, the cap divides it). Only then
+/// does the VideoOut present thread put the slots on the vsync grid (Snap): a 1/fps slot snapped to the nearest
+/// vsync each time would lose its remainder and run at the shorter whole period, above the cap.
+bool Even(uint32_t fps);
 /// `slot_ns` moved to the nearest vsync + phase, when enabled and a recent vsync is known; else unchanged.
 int64_t Snap(int64_t slot_ns);
 /// A refresh period read somewhere (VK_GOOGLE_display_timing, the Choreographer); a mode change is logged.

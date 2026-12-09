@@ -54,6 +54,10 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
     static native boolean nativeHudOn();
     static native void nativeSetHud(boolean on);
     static native void nativeRescanPads();
+    // B4S, 2026-12-09 (custom FPS lock, FpsLock): the frame cap in force (-1 without a renderer) and a new lock while
+    // playing, with the surface frame rate to ask the panel for (> 0), to withdraw (0) or to leave (< 0).
+    static native int nativeFrameCap();
+    static native void nativeSetFrameCap(int fps, float surfaceRate);
     // B4S, 2026-12-09: the movies' decoders given back before the process is killed (b4s/app_android.c).
     static native void nativeReleaseMedia();
 
@@ -75,6 +79,14 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
     private boolean menuPaused, editingLayout;
     /** The GPU driver this game started with (AppFiles.effectiveDriver), for the menu's Umum. */
     private String driverInUse;
+    /**
+     * B4S, 2026-12-09 (custom FPS lock): what the start set that the in-game "Batas FPS" must respect: the game's own 30
+     * fps mode (B4S_FPS30: the lock stays 30), and a surface frame rate the lock must not move (frame generation's 60, an
+     * env.txt B4S_FRAME_RATE).
+     */
+    private boolean startFps30, surfaceRateFixed;
+    /** The player's lock in force: B4S_FRAME_CAP as the game started (env.txt's line included), then the in-game menu's. */
+    private int lockInForce = FpsLock.DEFAULT;
     private static final int REQUEST_TOUCH_LAYOUT = 1;
     /** B4S, 2026-12-08: GameSessionService asked for (on the first resume, while the game is on screen). */
     private boolean sessionService;
@@ -224,18 +236,29 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         }
         // B4S, 2026-12-02 (0.1.2): "Kunci 30 FPS" is the cap alone (the game's time step stays variable, so it
         // keeps its speed below 30 fps); the game's own 30 fps mode (a fixed step) only as its own setting.
+        final Map<String, String> envFile = AppFiles.readEnvFile();
         if (AppFiles.gameFps30(this)) {
             setenv("B4S_FPS30", "1");       // the game's own 30 fps mode on every screen (b4s/loader.c)
         }
+        startFps30 = AppFiles.gameFps30(this) || "1".equals(envFile.get("B4S_FPS30"));
+        surfaceRateFixed = envFile.containsKey("B4S_FRAME_RATE");
         // B4S, 2026-12-07 (agent SHADOW, docs/research/shadows-60fps-720p.md): "Batas FPS" 30 or 60 (AppFiles.frameCap).
         // 60 is a cap too: presents paced to 16.7 ms on a panel mode 60 divides; the game keeps its own choice per scene
         // (60: title, menus, the battle; 29.97: the battle preparation screens), and nothing forces B4S_FPS30.
+        // B4S, 2026-12-09 (custom FPS lock, FpsLock, docs/research/fps-lock-2026-12-09.md): any lock from 15 to 60.
         final int cap = AppFiles.frameCap(this);
         setenv("B4S_FRAME_CAP", String.valueOf(cap)); // flips held to the cap and presents paced (videoout driver, swapchain)
-        // The surface asks the panel for a mode the cap divides evenly, when it has one (60, 90 at worst is
-        // left to the system); B4S, 2026-12-02: a panel without one is left alone.
-        if (displayDivisibleBy(cap)) setenv("B4S_FRAME_RATE", String.valueOf(cap));
+        // The surface asks the panel for a mode the cap divides evenly, when it has one (the system takes the lowest such
+        // mode: 30 and 60 -> 60 Hz, 40 -> 120, 45 -> 90, 20 -> 60); B4S, 2026-12-02: for 30 and 60 a panel without one is
+        // left alone; B4S, 2026-12-09: for another lock no mode divides, the fastest mode (FpsLock.surfaceRate).
+        final float[] rates = AppFiles.panelRates(this);
+        final float surfaceRate = FpsLock.surfaceRate(rates, cap);
+        if (surfaceRate > 0f) setenv("B4S_FRAME_RATE", FpsLock.hzValue(surfaceRate));
         else Log.i(TAG, "no display mode at a multiple of " + cap + " Hz: the surface frame rate is left to the system");
+        // The thermal governor's steps need the refresh before the display reports it (b4s/perf_android.c gov_refresh_hz).
+        final float panel = FpsLock.panelMode(rates, cap);
+        final float panelHz = panel > 0f ? panel : AppFiles.panelRateNow(this);
+        if (panelHz > 0f) setenv("B4S_PANEL_HZ", FpsLock.hzValue(panelHz));
         if (AppFiles.thermalGovernor(this)) setenv("B4S_THERMAL_GOV", "1");
         // B4S FRAMEGEN (FrameGenSetting, docs/research/frame-generation.md): the player's Lossless.dll and the switch;
         // libbloodframe.so is loaded only then (runtime/gpu/shim/b4s_framegen.cpp). The surface asks for 60 Hz
@@ -248,6 +271,7 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
                 setenv("B4S_FRAMEGEN", "1");
                 setenv("B4S_FRAMEGEN_DLL", FrameGenSetting.dll(this).getPath());
                 if (displayDivisibleBy(60)) setenv("B4S_FRAME_RATE", "60");
+                surfaceRateFixed = true; // the in-game lock leaves frame generation's rate alone
             } else {
                 Log.w(TAG, "frame generation is on but there is no Lossless.dll: off");
             }
@@ -296,6 +320,12 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         for (Map.Entry<String, String> e : AppFiles.readEnvFile().entrySet()) {
             Log.i(TAG, "env.txt: " + e.getKey() + "=" + e.getValue());
             setenv(e.getKey(), e.getValue());
+        }
+        lockInForce = cap;
+        try {
+            if (envFile.containsKey("B4S_FRAME_CAP")) lockInForce = Integer.parseInt(envFile.get("B4S_FRAME_CAP").trim());
+        } catch (NumberFormatException ignored) {
+            // the runtime reads it as 0 then (no cap); the menu shows the launcher's
         }
     }
 
@@ -784,6 +814,46 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
             nativeSetHud(on);
         } catch (UnsatisfiedLinkError e) {
             Log.e(TAG, "overlay switch missing from libmain.so", e);
+        }
+    }
+
+    /** B4S, 2026-12-09 (custom FPS lock): the frame cap in force now (the lock, or the thermal governor's step), -1 unknown. */
+    int frameCapNow() {
+        if (!nativeReady) return -1;
+        try {
+            return nativeFrameCap();
+        } catch (UnsatisfiedLinkError e) {
+            return -1;
+        }
+    }
+
+    /** The game started in its own 30 fps mode (B4S_FPS30): the lock stays 30 (AppFiles.frameCap). */
+    boolean startedInFps30() {
+        return startFps30;
+    }
+
+    /** The player's lock in force (B4S_FRAME_CAP at the start, then the in-game menu's): the menu's active choice. */
+    int lockInForce() {
+        return lockInForce;
+    }
+
+    /**
+     * B4S, 2026-12-09 (custom FPS lock): a new lock while playing, at once (the renderer reads the cap every frame) and
+     * saved for the next start; the panel asked for a mode it divides, as at the start (FpsLock.surfaceRate), unless frame
+     * generation or env.txt set the surface's rate. False when this libmain has no such switch (only saved then).
+     */
+    boolean setFrameCap(int fps) {
+        final int lock = FpsLock.clamp(fps);
+        AppFiles.setFpsLock(this, lock);
+        if (!nativeReady) return false;
+        final float rate = surfaceRateFixed ? -1f : FpsLock.surfaceRate(AppFiles.panelRates(this), lock);
+        try {
+            nativeSetFrameCap(lock, rate);
+            lockInForce = lock;
+            return true;
+        } catch (UnsatisfiedLinkError e) {
+            Log.e(TAG, "frame cap switch missing from libmain.so", e);
+            return false;
         }
     }
 

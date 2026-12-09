@@ -180,6 +180,16 @@ static void force_30fps_mode(unsigned char *img, size_t img_size) {
         static const unsigned char nops[4] = {0x66, 0x90, 0x66, 0x90};
         memcpy(img + i, nops, sizeof nops);
         printf("B4S: the game's 30 fps mode everywhere (B4S_FPS30) at image offset 0x%zx\n", i);
+        /* B4S, 2026-12-09 (custom FPS lock, docs/research/fps-lock-2026-12-09.md): the launcher keeps the cap at 30 with
+         * this mode; only env.txt can put a lower one under it. Its step is variable too (sMain +0x38 stays clear,
+         * docs/research/slow-motion.md), so the speed holds while frames stay over 29.97 / B4S_DELTA_LIMIT fps (5 at the
+         * default 6); the perf line's "game speed" shows whether it did. */
+        const char *cap = getenv("B4S_FRAME_CAP");
+        const long fps = cap ? strtol(cap, NULL, 10) : 0;
+        if (fps > 0 && fps < 30)
+            printf("B4S: NOTE B4S_FPS30 with a frame cap of %ld fps (under 30, from env.txt): each update hands out %.2f "
+                   "frames of 1/29.97 s; check \"game speed\" in the perf lines for slow motion\n",
+                   fps, 29.97 / (double)fps);
         return;
     }
     puts("B4S: the game's frame rate setter was not found; B4S_FPS30 has no effect");

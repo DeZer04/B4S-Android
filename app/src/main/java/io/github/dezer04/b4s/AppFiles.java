@@ -207,20 +207,16 @@ final class AppFiles {
     static final String[] FPS_NAMES = {"Bawaan game (menu 60, battle 30)", "Kunci 30 FPS (batas tampilan; kecepatan game tetap normal)"};
 
     /**
-     * B4S, 2026-12-07 (agent SHADOW, docs/research/shadows-60fps-720p.md): "Batas FPS", 30 or 60, saved in the same
-     * "fps" key: 1 = 30 (the former "Kunci 30 FPS"), FPS_SAVED_60 = 60; an install that never chose and the former 0
-     * ("Bawaan game", no cap) read as 30 (the owner's choice, 2026-12-07: 30 for everyone, 60 is opt-in). 60 caps presentation at 60 (B4S_FRAME_CAP=60, paced, the
-     * surface at a rate 60 divides) and leaves the game's own choice per scene alone: its 60 fps mode where it picks
-     * it (title, menus, the battle itself on the bench route), its 29.97 fps mode elsewhere (the battle preparation
-     * and 出陣 screens).
+     * B4S, 2026-12-07 (agent SHADOW, docs/research/shadows-60fps-720p.md): "Batas FPS", 30 or 60, saved in the "fps" key:
+     * 1 = 30 (the former "Kunci 30 FPS"), FPS_SAVED_60 = 60; an install that never chose and the former 0 ("Bawaan
+     * game", no cap) read as 30 (the owner's choice, 2026-12-07: 30 for everyone, 60 is opt-in). A cap leaves the game's
+     * own choice per scene alone: its 60 fps mode where it picks it (title, menus, the battle itself on the bench
+     * route), its 29.97 fps mode elsewhere (the battle preparation and 出陣 screens).
+     * B4S, 2026-12-09 (custom FPS lock, FpsLock, docs/research/fps-lock-2026-12-09.md): any whole number from 15 to 60 in
+     * FPS_LOCK_KEY; "fps" is still written (2 for 60, else 1) for an older APK, and read when FPS_LOCK_KEY is absent.
      */
-    static final String[] FPS_LIMIT_NAMES = {"30", "60 (eksperimental)"};
-    static final String[] FPS_LIMIT_ABOUT = {
-            "Disarankan. Tampilan dibatasi 30 FPS: lebih stabil dan lebih dingin; kecepatan game tetap normal walau FPS turun.",
-            "Eksperimental, untuk HP flagship (Snapdragon 8 Gen 2 ke atas). Menu dan battle bisa sampai 60 FPS; layar persiapan "
-                    + "battle tetap 30 (pilihan game sendiri). HP lebih cepat panas."};
-    static final int[] FPS_LIMITS = {30, 60};
     static final int FPS_SAVED_30 = 1, FPS_SAVED_60 = 2;
+    static final String FPS_LOCK_KEY = "fps_lock";
 
     static final String DRIVER_BUNDLED = "bundled";
     static final String DRIVER_SYSTEM = "system";
@@ -475,7 +471,7 @@ final class AppFiles {
         if (preset < 0) return;
         if (BuildConfig.LITE) prefs(c).edit().putBoolean(LITE_HUD_KEY, true).apply();
         prefs(c).edit().putInt("preset", preset).putBoolean("shadows", recommendedShadows(gpu)).putInt("tex_mem", 0)
-                .putInt("fps", FPS_SAVED_30).putBoolean("game_fps30", false).putBoolean("safe_mode", false)
+                .putInt("fps", FPS_SAVED_30).putInt(FPS_LOCK_KEY, 30).putBoolean("game_fps30", false).putBoolean("safe_mode", false)
                 .putBoolean("low_latency", true).putInt("display", DISPLAY_GAME).putBoolean("gsr", false)
                 .putBoolean("framegen", false).apply();
     }
@@ -487,7 +483,7 @@ final class AppFiles {
         if (BuildConfig.LITE && !liteHud(c)) return false; // B4S, 2026-12-09: Lite's suggestion has HUD minimal on
         final SharedPreferences p = prefs(c);
         return presetChoice(c) == preset && p.getBoolean("shadows", SHADOWS_DEFAULT) == recommendedShadows(gpu)
-                && texMemChoice(c) == 0 && fpsLimitChoice(c) == 0 && !p.getBoolean("game_fps30", false)
+                && texMemChoice(c) == 0 && fpsLockSaved(c) == 30 && !p.getBoolean("game_fps30", false)
                 && !p.getBoolean("safe_mode", false) && p.getBoolean("low_latency", true)
                 && p.getInt("display", DISPLAY_GAME) == DISPLAY_GAME && !p.getBoolean("gsr", false)
                 && !p.getBoolean("framegen", false);
@@ -871,43 +867,104 @@ final class AppFiles {
     }
 
     /**
-     * The saved "Batas FPS" as an index into FPS_LIMITS (0 = 30, 1 = 60). B4S, 2026-12-07: an install that never chose
-     * gets 30, and so does one that chose the former "Bawaan game" (no cap): 60 only when picked by name.
+     * B4S, 2026-12-09 (custom FPS lock): the saved "Batas FPS", FpsLock.MIN..MAX. Before FPS_LOCK_KEY existed, "fps" 2 was
+     * 60 and anything else (or nothing: an install that never chose, the former "Bawaan game") 30.
      */
-    static int fpsLimitChoice(Context c) {
+    static int fpsLockSaved(Context c) {
         final SharedPreferences p = prefs(c);
-        if (!p.contains("fps")) return 0;
-        return p.getInt("fps", FPS_SAVED_30) == FPS_SAVED_60 ? 1 : 0;
+        if (p.contains(FPS_LOCK_KEY)) return FpsLock.clamp(p.getInt(FPS_LOCK_KEY, FpsLock.DEFAULT));
+        return p.contains("fps") && p.getInt("fps", FPS_SAVED_30) == FPS_SAVED_60 ? 60 : FpsLock.DEFAULT;
     }
 
-    /** env.txt's B4S_FPS_LIMIT (30 or 60) as an index into FPS_LIMITS; -1 when unset or unknown. */
+    /** Saves lock `fps` (clamped); "fps" too, for an older APK (2 = 60, else 1 = 30). */
+    static void setFpsLock(Context c, int fps) {
+        final int lock = FpsLock.clamp(fps);
+        prefs(c).edit().putInt(FPS_LOCK_KEY, lock).putInt("fps", lock >= 60 ? FPS_SAVED_60 : FPS_SAVED_30).apply();
+    }
+
+    /** env.txt's B4S_FPS_LIMIT: any whole number FpsLock.MIN..MAX (B4S, 2026-12-09; was 30 or 60); -1 when unset or not one. */
     static int fpsLimitFromEnv() {
         final String value = readEnvFile().get("B4S_FPS_LIMIT");
         if (value == null) return -1;
-        for (int i = 0; i < FPS_LIMITS.length; i++) {
-            if (String.valueOf(FPS_LIMITS[i]).equals(value.trim())) return i;
+        try {
+            final int fps = Integer.parseInt(value.trim());
+            if (fps >= FpsLock.MIN && fps <= FpsLock.MAX) return fps;
+        } catch (NumberFormatException ignored) {
+            // logged below
         }
-        Log.w(TAG, "env.txt: unknown B4S_FPS_LIMIT " + value);
+        Log.w(TAG, "env.txt: B4S_FPS_LIMIT " + value + " is not a whole number from " + FpsLock.MIN + " to " + FpsLock.MAX);
         return -1;
     }
 
-    /** "Batas FPS" in force: env.txt's B4S_FPS_LIMIT when it names one, else the saved choice. */
+    /** "Batas FPS" in force: env.txt's B4S_FPS_LIMIT when it names one, else the saved lock. */
     static int fpsLimit(Context c) {
         final int forced = fpsLimitFromEnv();
-        return FPS_LIMITS[forced >= 0 ? forced : fpsLimitChoice(c)];
+        return forced >= 0 ? forced : fpsLockSaved(c);
     }
 
-    /** The frame cap the game starts with (B4S_FRAME_CAP): 30 with the game's own 30 fps mode, else "Batas FPS". */
+    /**
+     * The frame cap the game starts with (B4S_FRAME_CAP): "Batas FPS", or 30 with the game's own 30 fps mode. B4S,
+     * 2026-12-09: that mode keeps 30 whatever the lock, so it never runs under a lower cap from the launcher (its speed
+     * holds there too, docs/research/fps-lock-2026-12-09.md §3, but the owner wants no such pair without a warning: the
+     * row and the in-game menu say the lock is not used). env.txt's B4S_FRAME_CAP still wins (tests).
+     */
     static int frameCap(Context c) {
         return gameFps30(c) ? 30 : fpsLimit(c);
     }
 
-    /** For the logs (device.txt, game.log's device line): which frame rate setting is in force. */
+    /** The phone's refresh rates (Display.getSupportedModes at the current mode's size; all sizes when none match), or none. */
+    static float[] panelRates(Context c) {
+        try {
+            final android.hardware.display.DisplayManager dm = c.getSystemService(android.hardware.display.DisplayManager.class);
+            final android.view.Display d = dm != null ? dm.getDisplay(android.view.Display.DEFAULT_DISPLAY) : null;
+            if (d == null) return new float[0];
+            final android.view.Display.Mode now = d.getMode();
+            final android.view.Display.Mode[] modes = d.getSupportedModes();
+            final float[] same = new float[modes.length], any = new float[modes.length];
+            int n = 0;
+            for (int i = 0; i < modes.length; i++) {
+                any[i] = modes[i].getRefreshRate();
+                if (modes[i].getPhysicalWidth() == now.getPhysicalWidth() && modes[i].getPhysicalHeight() == now.getPhysicalHeight()) {
+                    same[n++] = modes[i].getRefreshRate();
+                }
+            }
+            return FpsLock.distinct(n > 0 ? java.util.Arrays.copyOf(same, n) : any);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "display modes: " + e);
+            return new float[0];
+        }
+    }
+
+    /** The display's refresh rate now (Hz), 0 when unknown. */
+    static float panelRateNow(Context c) {
+        try {
+            final android.hardware.display.DisplayManager dm = c.getSystemService(android.hardware.display.DisplayManager.class);
+            final android.view.Display d = dm != null ? dm.getDisplay(android.view.Display.DEFAULT_DISPLAY) : null;
+            return d != null ? d.getRefreshRate() : 0f;
+        } catch (RuntimeException e) {
+            return 0f;
+        }
+    }
+
+    /** For the logs (device.txt, game.log's device line): which frame rate setting is in force and what it asks of the panel. */
     static String frameRateDescription(Context c) {
-        if (gameFps30(c)) return "the game's own 30 fps mode (B4S_FPS30: fixed time step) + 30 fps cap";
-        final String env = fpsLimitFromEnv() >= 0 ? " from env.txt B4S_FPS_LIMIT" : "";
-        if (fpsLimit(c) == 30) return "30 fps cap (B4S_FRAME_CAP=30; the game's variable time step)" + env;
-        return "60 fps cap (B4S_FRAME_CAP=60; the game's own 60/29.97 fps choice per scene, variable time step)" + env;
+        final int cap = frameCap(c);
+        final StringBuilder s = new StringBuilder();
+        if (gameFps30(c)) {
+            s.append("the game's own 30 fps mode (B4S_FPS30: its 29.97 fps limiter, variable time step) + 30 fps cap");
+            if (fpsLimit(c) != 30) s.append(" (lock ").append(fpsLimit(c)).append(" not used with that mode)");
+        } else {
+            final int lock = fpsLimit(c);
+            final boolean preset = java.util.Arrays.binarySearch(FpsLock.PRESETS, lock) >= 0;
+            s.append(lock).append(" fps lock (B4S_FRAME_CAP=").append(lock).append(preset ? ", preset" : ", custom")
+                    .append("; the game's own 60/29.97 fps choice per scene, variable time step)");
+            if (fpsLimitFromEnv() >= 0) s.append(" from env.txt B4S_FPS_LIMIT");
+        }
+        s.append("; ").append(FpsLock.panelDescription(panelRates(c), cap));
+        final Map<String, String> env = readEnvFile();
+        if (env.containsKey("B4S_FRAME_CAP")) s.append("; env.txt B4S_FRAME_CAP=").append(env.get("B4S_FRAME_CAP")).append(" wins");
+        if (env.containsKey("B4S_FRAME_RATE")) s.append("; env.txt B4S_FRAME_RATE=").append(env.get("B4S_FRAME_RATE")).append(" wins");
+        return s.toString();
     }
 
     /** The menus' background movie target at the game's resolution (prepareMenuTargetMod). */
