@@ -1066,6 +1066,9 @@ yang sudah ada. Belum dipasang di APK.
 7. A/B: `B4S_DEDUP=shared` di env.txt (bandingkan waktu muat); `B4S_DEDUP=off` harus gagal memuat (membuktikan jalurnya).
 8. Persiapan shader (`sa/` tetap file biasa) dan menu RT mod (`movie/`) tetap jalan.
 
+**Hasil HP pertama (2026-12-09):** layar putih (auto) / hitam (shared); diagnostik dan langkah berikutnya di
+`lite-white-screen-2026-12-09.md`.
+
 ---
 
 ## Bagian D: Urutan yang disarankan

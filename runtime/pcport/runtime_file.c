@@ -69,6 +69,7 @@ typedef struct { int used, host, dirty, save_logged; Listing *dir; size_t positi
 #endif
 #ifdef B4S_DEDUP
     const B4sDedupFile *dd; B4sDedupFds *dd_fds; uint64_t dd_pos; /* B4S: a file of the deduplicated folder (b4s/dedupfs.c) */
+    uint64_t dd_reads, dd_bytes, dd_end; int dd_busy; /* B4S, 2026-12-09: what it read, read() calls under way (B4S_DEDUP_LOG) */
 #endif
 } File;
 typedef struct { char guest[64]; char host[512]; } Mount;
@@ -176,6 +177,7 @@ void runtime_file_configure(const char *app0,const char *user) {
         runtime_file_mount(guest,path);
     }
 #ifdef B4S_DEDUP
+    b4s_dedup_last_opens(runtime_file_last_opened); /* B4S, 2026-12-09: for B4S_DEDUP_LOG's summary */
     b4s_dedup_init(game_dir); /* <game>/b4s-dedup/index.b4sd, when there is one */
 #endif
 }
@@ -446,10 +448,20 @@ static void dedup_add_name(void *ctx,const char *name,size_t n) {
     a->l->offsets[a->l->count]=a->at; a->l->types[a->l->count]=8;
     ++a->l->count; a->at+=n+1;
 }
+/* B4S, 2026-12-09 (docs/research/lite-white-screen-2026-12-09.md): B4S_DEDUP_LOG names a stat, access or open that found
+ * nothing where files of the index lie below (a folder left out when the game folder was copied or unpacked). */
+static void dedup_folder_note(const char *guest,const char *how) {
+    if (!b4s_dedup_log_on()) return;
+    const char *rel=game_relative(guest);
+    if (rel && b4s_dedup_is_folder(rel)) b4s_dedup_folder_missing(guest,how);
+}
 static void dedup_list_into(const char *guest,Listing *l) {
     const char *rel=game_relative(guest);
     DedupListing a={l,0,0,0};
-    if (!l || !rel || !b4s_dedup_active() || !b4s_dedup_list(rel,dedup_count_name,&a)) return;
+    if (!l || !rel || !b4s_dedup_active()) return;
+    const size_t added=b4s_dedup_list(rel,dedup_count_name,&a);
+    if (b4s_dedup_log_on()) b4s_dedup_listed(guest,l->count,added); /* B4S, 2026-12-09: B4S_DEDUP_LOG */
+    if (!added) return;
     if (l->count) a.at=l->offsets[l->count-1]+strlen(l->names+l->offsets[l->count-1])+1;
     char *names=realloc(l->names,a.at+a.bytes);
     size_t *offsets=names ? realloc(l->offsets,(l->count+a.count)*sizeof(size_t)) : NULL;
@@ -627,6 +639,7 @@ static int64_t do_open(const char *guest,int flags,int mode) {
 #ifdef B4S_DEDUP
     const B4sDedupFile *dd=dedup_node(guest,from_mod);
     if (dd) {
+        b4s_dedup_delay(); /* B4S, 2026-12-09: B4S_DEDUP_DELAY_US (off by default) */
         if (flags&0x20000) return -ENOTDIR;
         B4sDedupFds *fds=b4s_dedup_fds_open();
         pthread_mutex_lock(&lock);
@@ -638,6 +651,7 @@ static int64_t do_open(const char *guest,int flags,int mode) {
         ++opens;
         pthread_mutex_unlock(&lock);
         if (audio_trace() && strstr(guest,"sound/")) printf("Audio trace: open(%s) -> fd %d, %llu bytes (dedup)\n",guest,fd,(unsigned long long)b4s_dedup_size(dd));
+        b4s_dedup_opened(dd,guest,fd); /* B4S_DEDUP_LOG, B4S_DEDUP_VERIFY */
         return fd;
     }
 #endif
@@ -700,6 +714,9 @@ static int64_t do_open(const char *guest,int flags,int mode) {
     if (host<0) {
         e=errno;
         if (e==ENOENT) { ++missing; printf("Runtime: open(%s) -> not found\n",guest); }
+#ifdef B4S_DEDUP
+        if (e==ENOENT) dedup_folder_note(guest,"open");
+#endif
         return -e;
     }
     struct stat s;
@@ -755,6 +772,7 @@ static int64_t do_close(int fd) {
     free_listing(closed.dir);
 #ifdef B4S_DEDUP
     b4s_dedup_fds_close(closed.dd_fds);
+    if (closed.dd) b4s_dedup_closed(closed.dd,closed.path,fd,closed.dd_reads,closed.dd_bytes,closed.dd_end);
 #endif
     int result=0;
     if (closed.temp) result=commit_file(&closed);
@@ -845,6 +863,12 @@ static int64_t dedup_read(File *f,void *buffer,uint64_t size,int64_t offset) {
     if (n<0) { if (audio_trace()) printf("Audio trace: dedup read(%s, %llu @%llu) failed, errno %d\n",f->path,(unsigned long long)size,(unsigned long long)at,(int)-n); return n; }
     if (n>0) runtime_memory_note_write((uintptr_t)buffer,(uint64_t)n);
     if (offset<0) f->dd_pos=at+(uint64_t)n;
+    /* B4S, 2026-12-09: B4S_DEDUP_LOG's close line; B4S_DEDUP_VERIFY reads the same bytes again and compares them with
+     * what the game's buffer holds now (docs/research/lite-white-screen-2026-12-09.md). */
+    __atomic_add_fetch(&f->dd_reads,1,__ATOMIC_RELAXED); __atomic_add_fetch(&f->dd_bytes,(uint64_t)n,__ATOMIC_RELAXED);
+    for (uint64_t end=at+(uint64_t)n, was=__atomic_load_n(&f->dd_end,__ATOMIC_RELAXED);
+         end>was && !__atomic_compare_exchange_n(&f->dd_end,&was,end,0,__ATOMIC_RELAXED,__ATOMIC_RELAXED);) {}
+    if (n>0 && b4s_dedup_verify_on()) b4s_dedup_check_read(f->dd,buffer,(uint64_t)n,at);
     __atomic_add_fetch(&reads,1,__ATOMIC_RELAXED); __atomic_add_fetch(&bytes_read,(uint64_t)n,__ATOMIC_RELAXED);
     return n;
 }
@@ -854,7 +878,15 @@ static int64_t do_read_untimed(int fd,void *buffer,uint64_t size) {
     { File *pf=get(fd); if (pf && pf->pk) return pkg_read(pf,buffer,size,-1); }
 #endif
 #ifdef B4S_DEDUP
-    { File *df=get(fd); if (df && df->dd) return dedup_read(df,buffer,size,-1); }
+    { File *df=get(fd); if (df && df->dd) {
+        if (!b4s_dedup_log_on()) return dedup_read(df,buffer,size,-1);
+        /* B4S, 2026-12-09: B4S_DEDUP_LOG names two read() calls at once on one descriptor: they share dd_pos, where
+         * the kernel would give a plain file's reads one position after the other. */
+        if (__atomic_fetch_add(&df->dd_busy,1,__ATOMIC_ACQ_REL)) b4s_dedup_position_race(df->path,fd);
+        const int64_t n=dedup_read(df,buffer,size,-1);
+        __atomic_sub_fetch(&df->dd_busy,1,__ATOMIC_ACQ_REL);
+        return n;
+    } }
 #endif
     int h=host_fd(fd);
     if (h<0) return -EBADF;
@@ -1023,6 +1055,13 @@ static int64_t do_fstat(int fd,GuestStat *out) {
         fprintf(stderr, "[FileIO] do_fstat(fd=%d, '%s', size=%lld) -> 0\n", fd, sf->path, (long long)s.st_size);
         fflush(stderr);
     }
+#ifdef B4S_DEDUP
+    /* B4S, 2026-12-09: B4S_DEDUP_LOG also shows what the movie resources see (a missing movie's stand-in is empty). */
+    if (sf && b4s_dedup_log_on() && runtime_file_is_movie(sf->path)) {
+        fprintf(stderr, "[MovieIO] do_fstat(fd=%d, '%s') -> size=%lld (B4S_DEDUP_LOG)\n", fd, sf->path, (long long)s.st_size);
+        fflush(stderr);
+    }
+#endif
     return 0;
 }
 static int64_t do_stat(const char *guest,GuestStat *out) {
@@ -1034,7 +1073,7 @@ static int64_t do_stat(const char *guest,GuestStat *out) {
     { const B4sPkgNode *pk=pkg_node(guest); if (pk) { if (!out) return -EFAULT; pkg_stat(pk,out); return 0; } }
 #endif
 #ifdef B4S_DEDUP
-    { const B4sDedupFile *dd=dedup_node(guest,from_mod); if (dd) { if (!out) return -EFAULT; dedup_stat(dd,out); return 0; } }
+    { const B4sDedupFile *dd=dedup_node(guest,from_mod); if (dd) { b4s_dedup_delay(); if (!out) return -EFAULT; dedup_stat(dd,out); return 0; } }
 #else
     (void)from_mod;
 #endif
@@ -1043,6 +1082,13 @@ static int64_t do_stat(const char *guest,GuestStat *out) {
     int r=host_stat(path,&s) ? -errno : 0;
     if (r==-ENOENT && !save_path(guest) && fix_case(path)) r=host_stat(path,&s) ? -errno : 0;
     if (r==-ENOENT && !stat_missing_movie(guest,&s)) r=0; /* B4S: B4S_MOVIE_MISSING */
+#ifdef B4S_DEDUP
+    if (r==-ENOENT) dedup_folder_note(guest,"stat"); /* B4S, 2026-12-09: B4S_DEDUP_LOG */
+    if (b4s_dedup_log_on() && runtime_file_is_movie(guest)) {
+        fprintf(stderr, "[MovieIO] do_stat('%s') -> %d, size=%lld (B4S_DEDUP_LOG)\n", guest, r, r ? -1LL : (long long)s.st_size);
+        fflush(stderr);
+    }
+#endif
     if (save_trace() && save_path(guest)) printf("Save trace: stat(%s) -> %d, %lld bytes\n",guest,r,r ? -1LL : (long long)s.st_size);
     if (save_path(guest)) {
         fprintf(stderr, "[FileIO] do_stat('%s') -> %d, size=%lld\n", guest, r, r ? -1LL : (long long)s.st_size);
@@ -1145,7 +1191,7 @@ static int64_t do_access(const char *guest,int mode) {
     if (pkg_node(guest)) return (mode&2) ? -EROFS : 0;
 #endif
 #ifdef B4S_DEDUP
-    if (dedup_node(guest,from_mod)) return (mode&2) ? -EROFS : 0;
+    if (dedup_node(guest,from_mod)) { b4s_dedup_delay(); return (mode&2) ? -EROFS : 0; }
 #else
     (void)from_mod;
 #endif
@@ -1158,6 +1204,9 @@ static int64_t do_access(const char *guest,int mode) {
 #endif
     HostStat s;
     if (r==-ENOENT && !(mode&2) && !stat_missing_movie(guest,&s)) r=0; /* B4S: B4S_MOVIE_MISSING */
+#ifdef B4S_DEDUP
+    if (r==-ENOENT) dedup_folder_note(guest,"access"); /* B4S, 2026-12-09: B4S_DEDUP_LOG */
+#endif
     return r;
 }
 
@@ -1226,7 +1275,15 @@ int64_t runtime_file_lseek(int fd,int64_t o,int w) { return do_lseek(fd,o,w); }
 int64_t runtime_file_stat(const char *p,void *s) { return do_stat(p,s); }
 int64_t runtime_file_fstat(int fd,void *s) { return do_fstat(fd,s); }
 int64_t runtime_file_getdents(int fd,char *b,uint64_t n,int64_t *base) { return do_getdents(fd,b,n,base); }
-int runtime_file_translate(const char *guest,char *out,size_t size) { return translate(guest,out,size); }
+int runtime_file_translate(const char *guest,char *out,size_t size) {
+    int from_mod;
+    const int r=translate_mod(guest,out,size,&from_mod);
+#ifdef B4S_DEDUP
+    /* B4S, 2026-12-09: the readers of host paths (the movie players) do not see files of the index: logged. */
+    if (!r && dedup_node(guest,from_mod)) b4s_dedup_host_path(guest);
+#endif
+    return r;
+}
 void runtime_file_report(void) {
     printf("Runtime: files opened=%zu, reads=%zu (%llu bytes), writes=%zu, not found=%zu\n",
            opens,reads,(unsigned long long)bytes_read,writes,missing);

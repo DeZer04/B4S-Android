@@ -25,6 +25,7 @@
 #include "dedupfs.c" /* its index tables, for reads across segment ends */
 
 #include <openssl/evp.h>
+#include <sys/mman.h>
 #include <sys/time.h>
 
 void runtime_memory_note_write(uintptr_t address, uint64_t size) {
@@ -391,8 +392,177 @@ static void write_dedup(const char *out, Made **which, unsigned n, size_t pack_l
     free(keys); free(kpack); free(kat);
 }
 
+/* ---- B4S, 2026-12-09: the diagnostics (B4S_DEDUP_LOG, B4S_DEDUP_VERIFY; docs/research/lite-white-screen-2026-12-09.md) ---- */
+/* dedupfs.c's own SHA-256 (B4S_DEDUP_VERIFY) against OpenSSL's, whole and in uneven pieces. */
+static void check_sha256(void) {
+    static const size_t lengths[] = {0, 1, 3, 55, 56, 57, 63, 64, 65, 119, 120, 127, 128, 1000, 4096, 100003};
+    uint8_t *data = malloc(100003);
+    uint64_t s = 99;
+    for (size_t i = 0; i < 100003; ++i) data[i] = (uint8_t)rnd(&s);
+    for (size_t i = 0; i < sizeof lengths / sizeof lengths[0]; ++i) {
+        uint8_t want[32], got[32];
+        sha256(data, lengths[i], want);
+        Sha256 h;
+        sha256_init(&h);
+        for (size_t at = 0; at < lengths[i];) {
+            const size_t piece = 1 + (size_t)(rnd(&s) % 200), n = piece < lengths[i] - at ? piece : lengths[i] - at;
+            sha256_update(&h, data + at, n);
+            at += n;
+        }
+        sha256_final(&h, got);
+        CHECK(!memcmp(want, got, 32), "dedupfs SHA-256 of %zu bytes differs from OpenSSL's", lengths[i]);
+    }
+    free(data);
+}
+
+/* The game's way of reading an archive (docs/research/pkg-fast-read.md: a 16-byte header, the 8 KB table, then pieces of
+ * 32-256 KB in order), by pread from one thread per file with several files at once, and by read(); the bytes against
+ * the original. With B4S_DEDUP_VERIFY every one of these reads is also read again by dedupfs.c. */
+typedef struct { const char *guest; const uint8_t *want; size_t size; uint64_t seed; unsigned bad; } GameRead;
+static void *game_read_job(void *arg) {
+    GameRead *j = arg;
+    uint8_t *buf = malloc((256u << 10) + 1);
+    for (int way = 0; way < 2 && buf; ++way) {
+        const int64_t fd = runtime_file_open(j->guest, 0, 0);
+        if (fd < 3) { ++j->bad; break; }
+        uint64_t at = 0;
+        for (int step = 0;; ++step) {
+            const uint64_t len = step == 0 ? 16 : step == 1 ? 8192 : (32u << 10) + rnd(&j->seed) % (224u << 10);
+            if (step == 1) at = 0; /* the table is read again from the start */
+            const int64_t n = way ? runtime_file_read((int)fd, buf + 1, len) : runtime_file_pread((int)fd, buf + 1, len, (int64_t)at);
+            const uint64_t expect = at >= j->size ? 0 : j->size - at < len ? j->size - at : len;
+            if (n != (int64_t)expect || (expect && memcmp(buf + 1, j->want + at, (size_t)expect))) { ++j->bad; break; }
+            if (way && step == 0) runtime_file_lseek((int)fd, 0, 0);
+            at += (uint64_t)n;
+            if (!n) break;
+        }
+        runtime_file_close((int)fd);
+    }
+    free(buf);
+    return NULL;
+}
+static void check_game_reads(const char *mods) {
+    GameRead jobs[16];
+    pthread_t tids[16];
+    unsigned n = 0;
+    for (unsigned i = 0; i < made_n && n < 16; ++i) {
+        if (mods && strstr(made[i].rel, "st/a.arc")) continue; /* the mod's bytes, checked above */
+        char *guest = malloc(300);
+        snprintf(guest, 300, "/app0/%.127s", made[i].rel);
+        jobs[n] = (GameRead){guest, made[i].data, made[i].size, 1000 + i, 0};
+        pthread_create(&tids[n], NULL, game_read_job, &jobs[n]);
+        ++n;
+    }
+    for (unsigned i = 0; i < n; ++i) {
+        pthread_join(tids[i], NULL);
+        CHECK(!jobs[i].bad, "%s: read as the game reads differs", jobs[i].guest);
+        free((char *)jobs[i].guest);
+    }
+}
+
+static void diag_checks(const char *ded, const char *user, const char *mods) {
+    const int log = env_on("B4S_DEDUP_LOG"), verify = env_on("B4S_DEDUP_VERIFY");
+    printf("selftest: diagnostics%s%s\n", log ? " B4S_DEDUP_LOG" : "", verify ? " B4S_DEDUP_VERIFY" : "");
+    CHECK(b4s_dedup_log_on() == log && b4s_dedup_verify_on() == verify, "switches %d %d", b4s_dedup_log_on(),
+          b4s_dedup_verify_on());
+    check_game_reads(mods);
+    /* everything opened above was closed; nothing is under way */
+    CHECK(LOAD(n_opened) == LOAD(n_closed), "opened %llu, closed %llu", (unsigned long long)LOAD(n_opened),
+          (unsigned long long)LOAD(n_closed));
+    for (int i = 0; i < FLIGHT; ++i) CHECK(!flight[i].state, "read slot %d still under way", i);
+    CHECK(!LOAD(n_failed), "%llu failed reads", (unsigned long long)LOAD(n_failed));
+    if (log) {
+        CHECK(LOAD(n_short) > 0, "no short read counted (reads past the end were made)");
+        CHECK(n_folders == 5 && n_folders_missing == 0, "folders %llu, missing %llu", (unsigned long long)n_folders,
+              (unsigned long long)n_folders_missing);
+    }
+    if (verify) {
+        CHECK(LOAD(n_files_ok) >= 5 - (mods != NULL) && !LOAD(n_files_bad), "files verified %llu, bad %llu",
+              (unsigned long long)LOAD(n_files_ok), (unsigned long long)LOAD(n_files_bad));
+        CHECK(LOAD(n_checked_reads) > 1000 && !LOAD(n_differ), "reads checked %llu, differing %llu",
+              (unsigned long long)LOAD(n_checked_reads), (unsigned long long)LOAD(n_differ));
+        /* a served buffer that is not what the file holds is caught, at its first differing byte */
+        const B4sDedupFile *f = b4s_dedup_lookup("nativePS4/rom/st/B_Mixed.arc");
+        uint8_t *buf = malloc(f->size);
+        CHECK(b4s_dedup_read(f, NULL, buf, f->size, 0) == (int64_t)f->size, "B_Mixed.arc whole");
+        CHECK(!b4s_dedup_check_read(f, buf + 100, 5000, 100), "an equal buffer differs");
+        buf[100 + 4321] ^= 0x40;
+        const uint64_t before = LOAD(n_differ);
+        CHECK(b4s_dedup_check_read(f, buf + 100, 5000, 100) == 1 && LOAD(n_differ) == before + 1, "a changed byte passes");
+        free(buf);
+    }
+    if (log) {
+        /* a protected page in the game's buffer: -EFAULT, counted, nothing left under way */
+        const B4sDedupFile *f = b4s_dedup_lookup("nativePS4/rom/only/c.arc");
+        uint8_t *pages = mmap(NULL, 3 * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        mprotect(pages + 4096, 4096, PROT_READ);
+        const uint64_t before = LOAD(n_efault);
+        CHECK(b4s_dedup_read(f, NULL, pages + 100, 3 * 4096 - 200, 0) == -EFAULT && LOAD(n_efault) == before + 1,
+              "a read into a protected page");
+        for (int i = 0; i < FLIGHT; ++i) CHECK(!flight[i].state, "read slot %d still under way after EFAULT", i);
+        munmap(pages, 3 * 4096);
+        /* a read() while another read() of the same descriptor is under way (here: marked so) is named */
+        const int64_t rfd = runtime_file_open("/app0/nativePS4/rom/only/c.arc", 0, 0);
+        uint8_t small[64];
+        const uint64_t races = LOAD(n_position_races);
+        if (rfd >= 3) files[rfd].dd_busy = 1;
+        CHECK(rfd >= 3 && runtime_file_read((int)rfd, small, sizeof small) == (int64_t)sizeof small &&
+              LOAD(n_position_races) == races + 1 && files[rfd].dd_busy == 1, "overlapping read() calls");
+        if (rfd >= 3) { files[rfd].dd_busy = 0; runtime_file_close((int)rfd); }
+        /* a folder of the index that the unpacker left out: its files are still served, a stat of it is named */
+        char path[2048];
+        snprintf(path, sizeof path, "%s/nativePS4/rom/only", ded);
+        CHECK(!rmdir(path), "rmdir %s", path);
+        CHECK(b4s_dedup_init(ded) == 1 && n_folders_missing == 1, "missing folders %llu", (unsigned long long)n_folders_missing);
+        CHECK(b4s_dedup_is_folder("nativePS4/rom/only") && b4s_dedup_is_folder("/NATIVEPS4//rom/./only/") &&
+              !b4s_dedup_is_folder("nativePS4/rom/onl") && !b4s_dedup_is_folder("nativePS4/rom/only/c.arc") &&
+              b4s_dedup_is_folder("nativePS4") && !b4s_dedup_is_folder("sce_sys"), "folder lookups");
+        GuestStat st;
+        const uint64_t misses = LOAD(n_folder_misses);
+        CHECK(runtime_file_stat("/app0/nativePS4/rom/only", &st) == -ENOENT && LOAD(n_folder_misses) == misses + 1,
+              "stat of a missing folder of the index");
+        CHECK(do_access("/app0/nativePS4/rom/only", 4) == -ENOENT && LOAD(n_folder_misses) == misses + 2, "access");
+        CHECK(runtime_file_stat("/app0/nativePS4/rom/nothing", &st) == -ENOENT && LOAD(n_folder_misses) == misses + 2,
+              "a missing path that is no folder of the index is named");
+        size_t got = 0;
+        uint8_t *data = layer_slurp("/app0/nativePS4/rom/only/c.arc", &got, NULL);
+        CHECK(data && got == made[2].size && !memcmp(data, made[2].data, got), "c.arc without its folder");
+        free(data);
+        mkdir(path, 0755);
+        CHECK(b4s_dedup_init(ded) == 1 && n_folders_missing == 0, "folder back");
+    }
+    /* a host-path reader asking for a file of the index is named; for a plain file it is not */
+    char host[2048];
+    const uint64_t host_paths = LOAD(n_host_paths);
+    CHECK(!runtime_file_translate("/app0/nativePS4/rom/only/c.arc", host, sizeof host) && LOAD(n_host_paths) == host_paths + 1,
+          "host path of a file of the index");
+    CHECK(!runtime_file_translate("/app0/nativePS4/rom/solo.arc", host, sizeof host) && LOAD(n_host_paths) == host_paths + 1,
+          "host path of a plain file");
+    if (verify) {
+        /* a damaged pack byte (the data, not the header): the whole-file check at the first open reports the file */
+        char pack[1100];
+        snprintf(pack, sizeof pack, "%s/b4s-dedup/pack-000.b4sp", ded);
+        size_t pn = 0;
+        uint8_t *pk = slurp(pack, &pn);
+        pk[70] ^= 1; /* the first stored piece: the header of the first file of the index */
+        spit(pack, pk, pn);
+        CHECK(b4s_dedup_init(ded) == 1, "init with a damaged pack byte");
+        const uint64_t bad = LOAD(n_files_bad);
+        const int64_t fd = runtime_file_open("/app0/nativePS4/rom/only/c.arc", 0, 0);
+        CHECK(fd >= 3 && LOAD(n_files_bad) == bad + 1, "a damaged pack byte passes the whole-file check");
+        if (fd >= 3) runtime_file_close((int)fd);
+        pk[70] ^= 1;
+        spit(pack, pk, pn);
+        free(pk);
+        CHECK(b4s_dedup_init(ded) == 1, "init after the repair");
+    }
+    b4s_dedup_summary("selftest");
+    (void)user;
+}
+
 static int selftest(const char *work) {
     char orig[1024], ded[1024], user[1024], path[2048];
+    check_sha256();
     snprintf(orig, sizeof orig, "%s/orig", work);
     snprintf(ded, sizeof ded, "%s/dedup", work);
     snprintf(user, sizeof user, "%s/user", work);
@@ -528,6 +698,7 @@ static int selftest(const char *work) {
         CHECK(!strcmp(joined, expect), "list %s: \"%s\", expected \"%s\"", lists[i].guest, joined, expect);
         names_free(&got);
     }
+    if (!off) diag_checks(ded, user, mods);
     runtime_file_report();
     if (off) {
         for (unsigned i = 0; i < 12; ++i) free(pool[i]);

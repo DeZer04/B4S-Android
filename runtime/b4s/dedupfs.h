@@ -74,6 +74,54 @@ size_t b4s_dedup_list(const char *dir, void (*add)(void *ctx, const char *name, 
 /* For the log: files opened and read through the index, bytes, segments, pack opens. */
 void b4s_dedup_report(void);
 
+/* B4S, 2026-12-09 (docs/research/lite-white-screen-2026-12-09.md): diagnostics for a phone, both off by default (read by
+ * b4s_dedup_init; any value but empty, 0 or off turns one on).
+ *   B4S_DEDUP_LOG=1     at start: the descriptor limit, the index file's mode, block size and time, and how many folders
+ *                       of the index the game folder lacks (an unpacker that leaves out empty folders). Then a line for
+ *                       each open and close of a file of the index (what that descriptor read), every failed read and
+ *                       every read that returns fewer bytes than asked (offset, asked, got, errno), protected-buffer
+ *                       retries, pack opens (each failure, the first 8), a close while a read of that file is under way,
+ *                       each folder listing (entries from the game folder and from the index), each stat, access or open
+ *                       that misses a folder of the index, and the movie files' fstat and stat (pcport/runtime_file.c);
+ *                       and a summary every 10 s (the app may be killed instead of exiting) and at exit: files open,
+ *                       reads, MB, time per
+ *                       read and the slowest, short and failed reads, reads under way and the oldest of them (a read
+ *                       that never returns), pack descriptors open, the process's descriptors against its limit, the
+ *                       game's last four opens (any file).
+ *   B4S_DEDUP_VERIFY=1  the first open of each file of the index reads the whole file again (a second reader that walks
+ *                       the segments without the search) and checks it against the SHA-256 in the index; and every read
+ *                       the game makes of a file of the index is read again that way and compared with the bytes in
+ *                       the game's buffer. A mismatch names the file, the first differing offset and its segment. Slow
+ *                       (each file read twice, once more whole): for a diagnostic run only.
+ *   B4S_DEDUP_DELAY_US=<us>  (0 = off, at most 100000) each open, stat and access check of a file of the index waits
+ *                       that long first, as a plain file's open on the phone's /sdcard does (the index answers them
+ *                       at once): an A/B for a race in the game that instant opens would set off.
+ * A host path asked for a file of the index (runtime_file_translate: the movie player) is logged in any case. */
+int b4s_dedup_log_on(void);
+int b4s_dedup_verify_on(void);
+void b4s_dedup_delay(void);
+/* pcport/runtime_file.c: a file of the index opened as guest descriptor `fd` (B4S_DEDUP_VERIFY checks it here, once), and
+ * closed after `reads` reads of `bytes` bytes, the furthest up to byte `end`. */
+void b4s_dedup_opened(const B4sDedupFile *file, const char *guest, int fd);
+void b4s_dedup_closed(const B4sDedupFile *file, const char *guest, int fd, uint64_t reads, uint64_t bytes, uint64_t end);
+/* B4S_DEDUP_VERIFY: the `size` bytes at `offset` the game was served (`served`, its buffer) against a second reading;
+ * 1 (and a log line) when they differ. */
+int b4s_dedup_check_read(const B4sDedupFile *file, const void *served, uint64_t size, uint64_t offset);
+/* Some file of the index lies below folder `dir` (relative to the game folder). */
+int b4s_dedup_is_folder(const char *dir);
+/* B4S_DEDUP_LOG: `how` (stat, access, open) of `guest`, a folder of the index, found nothing in the game folder. */
+void b4s_dedup_folder_missing(const char *guest, const char *how);
+/* B4S_DEDUP_LOG: a read() on guest descriptor `fd` began while another read() of it was under way. */
+void b4s_dedup_position_race(const char *guest, int fd);
+/* B4S_DEDUP_LOG: the game listed folder `guest`: `in_folder` entries from the game folder, `added` from the index. */
+void b4s_dedup_listed(const char *guest, size_t in_folder, size_t added);
+/* A reader of host paths asked for `guest`, a file of the index (logged, the first 16). */
+void b4s_dedup_host_path(const char *guest);
+/* The diagnostics' summary now (`when` names the moment in the line). */
+void b4s_dedup_summary(const char *when);
+/* Where the summary gets the game's last opens (pcport/runtime_file.c's runtime_file_last_opened). */
+void b4s_dedup_last_opens(void (*describe)(char *out, size_t size));
+
 #ifdef __cplusplus
 }
 #endif
