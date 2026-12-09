@@ -41,10 +41,14 @@ generator (launcher/basara4_patches.py in the read-only PC port clone, GPL-2.0-o
   - B4S (2026-12-09, "HUD minimal"; docs/research/lite-edition-2026-12-09.md part A): --lite-hud, only the layer
     patches-litehud.bin: the battle's dialog box, battle reports and notices not drawn while the loader's flag byte
     says so (vtable draw slots and a code cave, no game function changed; the in-game menu switches it live)
+  - B4S (2026-12-09, agent SHADOWRES; docs/research/shadow-quality-2026-12-09.md): --shadow-layer, only the app's "Kualitas
+    bayangan" layer (AppFiles.shadowPatch, byte for byte; tools/app/check_shadow_layer.py compares the two): the shadow map
+    size (512, 1024, or 2048 as the game's own bytes) and with --shadow-bias-scale both the casters' bias, over any preset
 The eboot image comes from game/eboot.bin through prepare.parse_self (fake-signed SELF or ELF).
 
     python tools/bbprobe/make_patches.py <game dir> <out patches.bin> [--resolution 540p|1060x480]
         [--hor-plus-motion-camera] [--gui-uniform [--gui-center]] [--wide-layer] [--lite-hud [--against ...] [--list]]
+        [--shadow-layer --shadow-size 512|1024|2048 [--shadow-bias-scale both]]
         [--scene-views] [--shadow-size 1024] [--shadow-bias-scale depth|both] [--no-shadow-cache]
         [--no-shadows] [--menu-res] [--no-canary] [--no-e2d] [--unlimited-fps]
         [--no-water-reflection | --water-reflection-quarter] [--motion-blur full|simple|off] [--skip-filters dof,bokeh,...]
@@ -147,6 +151,32 @@ def shadow_cast_bias_patch(bp, image, size, mode):
             bytes.fromhex('66 0f 1f 44 00 00'))                               # 6-byte nop
     assert len(code) == SHADOW_CAST_BIAS_LEN
     return [(at, code)], f'shadow caster bias x{k:g} ({mode}; code {at:#x}, constant {const:#x})'
+
+
+# B4S (2026-12-09, agent SHADOWRES; docs/research/shadow-quality-2026-12-09.md): --shadow-layer, only the app's "Kualitas
+# bayangan" layer (AppFiles.shadowPatch, byte for byte; tools/app/check_shadow_layer.py compares the two), laid over any
+# preset's file after it, so the loader takes its bytes where both write. The map size's two writes as --shadow-size
+# writes them (the constructor's default 0xb48a12 and the setter 0xb4a151), and at 2048 the game's own bytes there (over a
+# 512 preset: PS4's size, and the setter rounding the value it is given again). With --shadow-bias-scale both (512, 1024)
+# also the casters' bias block 0xb4b21a. Every function it touches then has bytes the module already holds a lift for
+# (the 512 and 1024 variants from the 12-02 files, the original at 2048): no new variant.
+def shadow_layer(bp, image, size, bias):
+    """AppFiles.shadowPatch's writes, in its order: the size (constructor, setter), then the bias block when asked."""
+    ctor = one_site(bp, image, SHADOW_CTOR_PAT, 'shadow constructor') + SHADOW_CTOR_IMM
+    setter = one_site(bp, image, SHADOW_SETTER_PAT, 'shadow map size setter') + SHADOW_SETTER_AT
+    if bias not in ('off', 'both'):
+        raise SystemExit('--shadow-layer: --shadow-bias-scale off or both (the module has variants for "both" only)')
+    if size == 2048:
+        if bias != 'off':
+            raise SystemExit('--shadow-bias-scale needs --shadow-size 1024 or 512')
+        writes = [(ctor, image[ctor:ctor + 4]), (setter, image[setter:setter + len(shadow_setter_bytes(size))])]
+        if writes[0][1] != (2048).to_bytes(4, 'little') or writes[1][1] != bytes.fromhex('83 c6 1f 83 e6 e0'):
+            raise SystemExit('shadow map size: the v1.02 bytes differ')
+        return writes
+    writes = [(ctor, size.to_bytes(4, 'little')), (setter, shadow_setter_bytes(size))]
+    if bias != 'off':
+        writes += shadow_cast_bias_patch(bp, image, size, bias)[0]
+    return writes
 
 
 # B4S (2026-12-01 night, mobile preset; opt-in, untested on the phone; docs/research/mobile-preset.md).
@@ -1239,6 +1269,9 @@ def main():
     ap.add_argument('--wide-layer', action='store_true',
                     help='with --resolution WxH: only the "Layar lebar" layer the app makes (AppFiles.widePatch: the render '
                          'size, --gui-uniform, --hor-plus-motion-camera and --gui-center; 14 writes), laid over a preset file')
+    ap.add_argument('--shadow-layer', action='store_true',
+                    help='only the "Kualitas bayangan" layer the app makes (AppFiles.shadowPatch): --shadow-size 512|1024|2048 '
+                         '[--shadow-bias-scale both], laid over a preset file (docs/research/shadow-quality-2026-12-09.md)')
     ap.add_argument('--lite-hud', action='store_true',
                     help='only the "HUD minimal" layer (patches-litehud.bin): the battle dialog box, battle reports and '
                          'notices hidden while the flag byte says so (docs/research/lite-edition-2026-12-09.md)')
@@ -1288,6 +1321,12 @@ def main():
         writes = wide_layer(bp, image, a.game, a.resolution)
         bp.write_patches(a.out, writes)
         print(f'{a.out}: {len(writes)} writes: "Layar lebar" layer {"x".join(map(str, bp.RESOLUTION_SIZES[a.resolution]))}')
+        return
+    if a.shadow_layer:
+        writes = shadow_layer(bp, image, a.shadow_size, a.shadow_bias_scale)
+        bp.write_patches(a.out, writes)
+        print(f'{a.out}: {len(writes)} writes: "Kualitas bayangan" layer {a.shadow_size}'
+              + ('' if a.shadow_bias_scale == 'off' else f', caster bias x{2048 // a.shadow_size}'))
         return
     writes, notes = [], []
     if a.unlimited_fps:

@@ -470,6 +470,7 @@ final class AppFiles {
         final int preset = recommendedPreset(gpu);
         if (preset < 0) return;
         if (BuildConfig.LITE) prefs(c).edit().putBoolean(LITE_HUD_KEY, true).apply();
+        prefs(c).edit().putInt(SHADOW_QUALITY_KEY, 0).apply(); // B4S, 2026-12-09: Kualitas bayangan Otomatis (the preset's)
         prefs(c).edit().putInt("preset", preset).putBoolean("shadows", recommendedShadows(gpu)).putInt("tex_mem", 0)
                 .putInt("fps", FPS_SAVED_30).putInt(FPS_LOCK_KEY, 30).putBoolean("game_fps30", false).putBoolean("safe_mode", false)
                 .putBoolean("low_latency", true).putInt("display", DISPLAY_GAME).putBoolean("gsr", false)
@@ -481,6 +482,7 @@ final class AppFiles {
         final int preset = recommendedPreset(gpu);
         if (preset < 0) return false;
         if (BuildConfig.LITE && !liteHud(c)) return false; // B4S, 2026-12-09: Lite's suggestion has HUD minimal on
+        if (shadowQualityChoice(c) != 0) return false; // B4S, 2026-12-09: and Kualitas bayangan Otomatis
         final SharedPreferences p = prefs(c);
         return presetChoice(c) == preset && p.getBoolean("shadows", SHADOWS_DEFAULT) == recommendedShadows(gpu)
                 && texMemChoice(c) == 0 && fpsLockSaved(c) == 30 && !p.getBoolean("game_fps30", false)
@@ -508,6 +510,7 @@ final class AppFiles {
                 + (forced >= 0 ? " from env.txt B4S_PRESET" : "")
                 + (shadows(c) ? "; shadows on" : "; shadows off (+ " + NO_SHADOW_PATCH + ")")
                 + (shadowsForced >= 0 ? " from env.txt B4S_SHADOWS" : "")
+                + shadowQualityDescription(c) // B4S, 2026-12-09 (agent SHADOWRES): "Kualitas bayangan"
                 + wideDescription(c);
     }
 
@@ -540,6 +543,128 @@ final class AppFiles {
     static boolean shadows(Context c) {
         final int forced = shadowsFromEnv();
         return forced >= 0 ? forced == 1 : shadowsChoice(c);
+    }
+
+    /**
+     * B4S, 2026-12-09 (agent SHADOWRES, docs/research/shadow-quality-2026-12-09.md): "Kualitas bayangan" ("shadow_size", the
+     * index is saved), the side of the shadow maps: Otomatis (the preset's own: Tinggi 2048, the others 512), Rendah 512,
+     * Sedang 1024, Tinggi 2048 (the game's own, as on PS4). The app lays its layer (shadowPatch) over the preset's file when
+     * the size differs from the preset's; never with "Bayangan" off (NO_SHADOW_PATCH keeps the unused maps at 512).
+     * env.txt's B4S_SHADOW_SIZE (512, 1024, 2048, auto) wins (phone tests). GPU cost on the Poco X6 (Adreno 710): the
+     * casters take ~2.5 ms at 512, ~4 ms at 1024 (estimated), ~11 ms at 2048 (measured).
+     */
+    static final String[] SHADOW_QUALITY_NAMES = {"Otomatis", "Rendah (512²)", "Sedang (1024²)", "Tinggi (2048²)"};
+    static final int[] SHADOW_QUALITY_SIZES = {0, 512, 1024, 2048};
+    static final String[] SHADOW_QUALITY_ABOUT = {
+            "Ikut preset: Tinggi memakai 2048², preset lain 512².",
+            "Peta bayangan 512². Paling ringan; tepi bayangan kasar (terlihat berpiksel), terutama di 540p ke bawah.",
+            "Peta bayangan 1024². Tepi bayangan jauh lebih halus. Sekitar +1,5–2 ms GPU per frame dibanding Rendah (Poco X6).",
+            "Peta bayangan 2048² seperti di PS4. Paling halus, sekitar +8 ms GPU per frame dibanding Rendah dan memori GPU "
+                    + "lebih besar. Untuk HP flagship."};
+    static final String SHADOW_QUALITY_KEY = "shadow_size";
+    /** The layer's name, "patches-shadow1024.bin" or "patches-shadow512-bias.bin"; shadowPatch makes its bytes. */
+    static final String SHADOW_PATCH_PREFIX = "patches-shadow";
+    /**
+     * The casters' bias times 2048/size with a smaller map (make_patches.py --shadow-bias-scale both): off until a phone A/B
+     * shows it helps (the 512 black ground of story events) without detached shadows in battle; B4S_SHADOW_BIAS=on tries it.
+     */
+    static final boolean SHADOW_BIAS_DEFAULT = false;
+
+    static int shadowQualityChoice(Context c) {
+        return clamp(prefs(c).getInt(SHADOW_QUALITY_KEY, 0), SHADOW_QUALITY_SIZES.length);
+    }
+
+    /** env.txt's B4S_SHADOW_SIZE: 512, 1024 or 2048, 0 for auto/otomatis; -1 when unset or unknown. */
+    static int shadowSizeFromEnv() {
+        final String value = readEnvFile().get("B4S_SHADOW_SIZE");
+        if (value == null) return -1;
+        final String v = value.trim().toLowerCase(Locale.ROOT);
+        if (v.equals("auto") || v.equals("otomatis") || v.equals("0")) return 0;
+        for (int size : SHADOW_QUALITY_SIZES) if (size > 0 && v.equals(String.valueOf(size))) return size;
+        Log.w(TAG, "env.txt: unknown B4S_SHADOW_SIZE " + value);
+        return -1;
+    }
+
+    /** A patch file's shadow map side, from its name: "shadow512" 512, "shadow1024" 1024, else the game's 2048. */
+    static int presetShadowSize(String patchName) {
+        if (patchName.contains("shadow512")) return 512;
+        if (patchName.contains("shadow1024")) return 1024;
+        return 2048;
+    }
+
+    /** The shadow map side in force with shadows on: env.txt's B4S_SHADOW_SIZE, else the choice; Otomatis the preset's. */
+    static int shadowSize(Context c) {
+        final int forced = shadowSizeFromEnv();
+        final int size = forced >= 0 ? forced : SHADOW_QUALITY_SIZES[shadowQualityChoice(c)];
+        return size > 0 ? size : presetShadowSize(patchName(c));
+    }
+
+    /** env.txt's B4S_SHADOW_BIAS (0/off/mati, 1/on/aktif) as 0 or 1; -1 when unset or unknown. */
+    static int shadowBiasFromEnv() {
+        final String value = readEnvFile().get("B4S_SHADOW_BIAS");
+        if (value == null) return -1;
+        final String v = value.trim().toLowerCase(Locale.ROOT);
+        if (v.equals("0") || v.equals("off") || v.equals("mati")) return 0;
+        if (v.equals("1") || v.equals("on") || v.equals("aktif")) return 1;
+        Log.w(TAG, "env.txt: unknown B4S_SHADOW_BIAS " + value);
+        return -1;
+    }
+
+    /** The casters' bias scaled in the layer: a map smaller than 2048 and B4S_SHADOW_BIAS (else SHADOW_BIAS_DEFAULT). */
+    static boolean shadowBias(Context c) {
+        final int forced = shadowBiasFromEnv();
+        return shadowSize(c) < 2048 && (forced >= 0 ? forced == 1 : SHADOW_BIAS_DEFAULT);
+    }
+
+    /** The "Kualitas bayangan" layer for patchLayers, or null: shadows off, or the preset's own size without the bias. */
+    static String shadowLayer(Context c) {
+        if (!shadows(c)) return null;
+        final int size = shadowSize(c);
+        final boolean bias = shadowBias(c);
+        if (size == presetShadowSize(patchName(c)) && !bias) return null;
+        return SHADOW_PATCH_PREFIX + size + (bias ? "-bias" : "") + ".bin";
+    }
+
+    /** For the logs (game.log's device line, device.txt): "; shadow maps 1024x1024 (Kualitas bayangan Sedang, ...)". */
+    static String shadowQualityDescription(Context c) {
+        final int forced = shadowSizeFromEnv();
+        final String chosen = forced >= 0 ? (forced == 0 ? "auto" : String.valueOf(forced)) + " from env.txt B4S_SHADOW_SIZE"
+                : SHADOW_QUALITY_NAMES[shadowQualityChoice(c)];
+        if (!shadows(c)) return "; Kualitas bayangan " + chosen + " not applied (shadows off)";
+        final int size = shadowSize(c);
+        final String layer = shadowLayer(c);
+        final int biasForced = shadowBiasFromEnv();
+        return "; shadow maps " + size + "x" + size + " (Kualitas bayangan " + chosen
+                + (layer == null ? ", the preset's own" : ", + " + layer)
+                + (shadowBias(c) ? "; caster bias x" + 2048 / size : size < 2048 ? "; caster bias as the game's" : "")
+                + (biasForced >= 0 && size < 2048 ? " from env.txt B4S_SHADOW_BIAS" : "") + ")";
+    }
+
+    /**
+     * The "Kualitas bayangan" layer (G3PATCH2): make_patches.py --shadow-layer --shadow-size <size> [--shadow-bias-scale
+     * both], byte for byte (tools/app/check_shadow_layer.py). uShadow's mMapSize (+0xac): the constructor's default
+     * (0xb48a12, the imm32 of mov [r12+0xac], 0x800) and the setter (0xb4a151: mov esi, size; nop in place of the rounding
+     * to 32, so a property copy keeps the size); at 2048 the game's own bytes there, over a 512 preset. With `bias` (512,
+     * 1024) the casters' constant block (0xb4b21a, 41 B): depth and slope bias times 2048/size from a read-only (k, k)
+     * constant of the eboot (0x109702c for 4, 0x1066130 for 2). The module has a lift of each resulting function (the 512
+     * and 1024 variants of the constructor, the setter and 0xb4b0d0, the originals at 2048): all native.
+     */
+    static byte[] shadowPatch(int size, boolean bias) {
+        if (size != 512 && size != 1024 && size != 2048) throw new IllegalArgumentException("shadow map size " + size);
+        final boolean scaled = bias && size < 2048;
+        final java.nio.ByteBuffer b = java.nio.ByteBuffer.allocate(256).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        b.put("G3PATCH2".getBytes(StandardCharsets.US_ASCII)).putLong(0x400000L).putLong(scaled ? 3 : 2);
+        b.putLong(0xb48a12L).putLong(4).putInt(size);
+        b.putLong(0xb4a151L).putLong(6);
+        if (size == 2048) b.put(hex("83c61f83e6e0")); // add esi, 0x1f; and esi, -32 (the game's own)
+        else b.put((byte) 0xbe).putInt(size).put((byte) 0x90); // mov esi, size; nop
+        if (scaled) {
+            final long code = 0xb4b21aL, constant = size == 512 ? 0x109702cL : 0x1066130L;
+            b.putLong(code).putLong(41);
+            b.put(hex("c4c17b1086ec000000c5f85905")).putInt((int) (constant - (code + 17))); // vmovsd; vmulps xmm0, [rip+K]
+            b.put(hex("c5fb1100c4c17a1086fc000000c5fa114008660f1f440000")); // vmovsd [rax]; alpha threshold as before; nop
+        }
+        return java.util.Arrays.copyOf(b.array(), b.position());
     }
 
     /** B4S, 2026-12-08: the saved "Layar lebar" choice (off by default). */
@@ -1188,10 +1313,14 @@ final class AppFiles {
      * B4S, 2026-12-07 (agent CHEAT): the bundled files laid over the preset's, in this order: NO_SHADOW_PATCH when
      * "Bayangan" is off, then CHEAT_PATCH (since dev42 always: the in-game menu's cheats; they start off unless "Cheat"
      * picks them).
+     * B4S, 2026-12-09 (agent SHADOWRES): with "Bayangan" on, the "Kualitas bayangan" layer (shadowLayer) in its place.
      */
     static List<String> patchLayers(Context c) {
         final List<String> layers = new ArrayList<>();
         if (!shadows(c)) layers.add(NO_SHADOW_PATCH);
+        // B4S, 2026-12-09 (agent SHADOWRES): "Kualitas bayangan", made by the app (shadowPatch), right after the preset's file.
+        final String shadowLayer = shadowLayer(c);
+        if (shadowLayer != null) layers.add(shadowLayer);
         // B4S, 2026-12-08: "Layar lebar": the wide layer, made by the app for this screen (widePatch), not an asset.
         final int[] wide = wideSize(c);
         if (wide != null) layers.add(WIDE_PATCH_PREFIX + wide[0] + "x" + wide[1] + ".bin");
@@ -1208,6 +1337,10 @@ final class AppFiles {
         if (layer.startsWith(WIDE_PATCH_PREFIX)) {
             final String[] wh = stemOf(layer).substring(WIDE_PATCH_PREFIX.length()).split("x");
             return widePatch(Integer.parseInt(wh[0]), Integer.parseInt(wh[1]));
+        }
+        if (layer.startsWith(SHADOW_PATCH_PREFIX)) { // B4S, 2026-12-09: "patches-shadow1024.bin", "patches-shadow512-bias.bin"
+            final String spec = stemOf(layer).substring(SHADOW_PATCH_PREFIX.length());
+            return shadowPatch(Integer.parseInt(spec.replace("-bias", "")), spec.endsWith("-bias"));
         }
         try (InputStream in = c.getAssets().open(io.github.dezer04.b4s.boot.BootFiles.ASSET_DIR + "/" + layer)) {
             return readBytes(in);

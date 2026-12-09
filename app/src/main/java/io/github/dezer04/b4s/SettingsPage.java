@@ -89,6 +89,7 @@ final class SettingsPage {
         }
         // B4S, 2026-12-07 (agent SHADOW, docs/research/shadows-60fps-720p.md): AppFiles.NO_SHADOW_PATCH over any preset.
         card.addView(shadowsToggle());
+        card.addView(shadowQualityChoice()); // B4S, 2026-12-09 (agent SHADOWRES): AppFiles.shadowPatch over any preset
         card.addView(wideToggle());
         // B4S, 2026-12-09 (docs/research/lite-edition-2026-12-09.md): AppFiles.LITE_HUD_PATCH's flag at the start.
         card.addView(toggle("HUD minimal", AppFiles.LITE_HUD_ABOUT
@@ -513,6 +514,36 @@ final class SettingsPage {
             a.refresh();
             refresh();
             a.settingChangedNeedsRestart("Bayangan");
+        });
+        return row;
+    }
+
+    /**
+     * B4S, 2026-12-09 (agent SHADOWRES, docs/research/shadow-quality-2026-12-09.md): "Kualitas bayangan" Otomatis / Rendah /
+     * Sedang / Tinggi (AppFiles.SHADOW_QUALITY_*), the shadow map size the app's layer sets over the preset. Not used with
+     * "Bayangan" off. env.txt's B4S_SHADOW_SIZE wins, and the row says so.
+     */
+    private View shadowQualityChoice() {
+        final int selected = AppFiles.shadowQualityChoice(a);
+        final int forced = AppFiles.shadowSizeFromEnv();
+        final StringBuilder about = new StringBuilder(AppFiles.SHADOW_QUALITY_ABOUT[selected]);
+        if (selected == 0) about.append(" Preset ini: ").append(AppFiles.presetShadowSize(AppFiles.patchName(a))).append("².");
+        if (forced >= 0) about.append("\nenv.txt (B4S_SHADOW_SIZE) memakai ").append(forced == 0 ? "Otomatis" : forced + "²").append('.');
+        if (!AppFiles.shadows(a)) about.append("\nBayangan Mati: pilihan ini tidak dipakai.");
+        final LinearLayout row = row("Kualitas bayangan", AppFiles.SHADOW_QUALITY_NAMES[selected], about.toString());
+        row.setOnClickListener(v -> {
+            final Sheet s = new Sheet(a, "Kualitas bayangan", "Berlaku saat game dimulai berikutnya. Makin besar peta bayangan, "
+                    + "makin halus tepi bayangan dan makin berat untuk GPU. Tidak dipakai kalau Bayangan Mati.");
+            for (int i = 0; i < AppFiles.SHADOW_QUALITY_NAMES.length; i++) {
+                final int pick = i;
+                s.option(AppFiles.SHADOW_QUALITY_NAMES[i], AppFiles.SHADOW_QUALITY_ABOUT[i], i == selected, () -> {
+                    AppFiles.prefs(a).edit().putInt(AppFiles.SHADOW_QUALITY_KEY, pick).apply();
+                    a.refresh();
+                    refresh();
+                    if (pick != selected) a.settingChangedNeedsRestart("Kualitas bayangan");
+                });
+            }
+            s.action("Tutup", null, false, false, null).show();
         });
         return row;
     }
