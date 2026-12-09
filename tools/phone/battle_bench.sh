@@ -20,7 +20,8 @@
 # The 自由合戦 check reads a screenshot (tools/phone/menu_check.py: 2712x1220, templates in build/phone-ref made
 # from your own screenshots with `menu_check.py build`). Isi layar: with "Regang penuh" (B4S_FIT=stretch, or the
 # launcher's choice) the screenshot is squeezed back to the references' 16:9 picture first (--fit, from game.log's
-# "surface view" line; Pas and Layar lebar are read as before). The run's game.log, env.txt, screenshots (menu.png,
+# "surface view" line; Pas and Layar lebar are read as before). STAGE_DRAWS (default 300): the stage select's
+# draws (~335-355 with a new save, ~780 with the owner's). The run's game.log, env.txt, screenshots (menu.png,
 # prep.png of the battle preparation screen, battle.png at the end), thread table and thermal samples go to
 # build/phone-logs/<label>/.
 set -uo pipefail
@@ -173,7 +174,21 @@ for _ in 1 2 3 4 5; do                  # tips pages want the touchpad
   gpu_line | awk '{exit !($5 >= 400 && $5 < 500)}' || break
   pad touchpad; sleep 8
 done
-wait_draws 520 60; sleep 5              # stage select (Osaka first)
+# Stage select (Osaka first). B4S, 2026-12-10: its draws follow the save, not only the preset: ~760-790 with the owner's
+# Poco X6 save (dev6), ~335-355 with a new one (its first character on the right: B4S Lite 20261209-dev6-lite-fit-pas,
+# the X7 Pro's x7-x88-screen), which the old 520 left waiting on the stage list until "no screen with 520+ draws".
+# STAGE_DRAWS (default 300) is above the character select and difficulty screens (~180-200) and the loading (~10-25);
+# the last two GPU stats lines must both have it, so a line of the screen's fade-in does not count (replayed on the
+# saved logs: the owner's runs go on at the same line as with 520 or one later, never earlier).
+STAGE_DRAWS=${STAGE_DRAWS:-300}
+stage2() { $A shell "grep 'GPU stats' $LOG | tail -2" | awk -v n="$STAGE_DRAWS" '$5 >= n {c++} END {exit !(c == 2)}'; }
+stage_until=$((SECONDS + 60))
+until stage2; do
+  [ $SECONDS -lt $stage_until ] || fail "no stage select (two GPU stats lines with $STAGE_DRAWS+ draws) after 60 s"
+  alive || fail "the game ended"
+  sleep 1
+done
+sleep 5
 pad circle; sleep 10                    # 4: battle preparation
 focused && $A exec-out screencap -p > "$OUT/prep.png" # its look (grass, shadows: graphics-presets.md)
 # 5: 進軍 opens the 出陣 screen (出陣 / 合戦準備に戻る); 6: 出陣 starts the loading (~12 draws), then the battle.

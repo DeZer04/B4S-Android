@@ -247,7 +247,8 @@ With Isi layar "Regang penuh" (`B4S_FIT=stretch` or the launcher's choice) the p
 `battle_bench.sh` reads game.log's `surface view` line and passes `--fit stretch`: menu_check.py squeezes the
 screenshot back to 16:9 in the middle before reading it. Without the flag (`--fit auto`) it tells from the
 screenshot: one without the side bars that does not read as the menu as it is gets a second, squeezed reading.
-`--fit pas` reads every screenshot as it is.
+`--fit pas` reads every screenshot as it is. The stage select counts at two stats lines with `STAGE_DRAWS` (default
+300) draws: ~760-790 with the owner's save, ~335-355 with a new save.
 
 **Reading the stats lines** (game.log):
 
