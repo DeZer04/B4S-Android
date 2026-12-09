@@ -656,24 +656,28 @@ final class AppFiles {
     }
 
     /**
-     * B4S, 2026-12-08: the "Layar lebar" layer (G3PATCH2, 13 writes; make_patches.py --resolution WxH --gui-uniform
-     * --hor-plus-motion-camera, minus what every preset file already has), laid over the preset's file:
+     * B4S, 2026-12-08: the "Layar lebar" layer (G3PATCH2, 14 writes since 2026-12-09; make_patches.py --resolution WxH
+     * --gui-uniform --gui-center --hor-plus-motion-camera, minus what every preset file already has), laid over the
+     * preset's file:
      * - the render size: the 8 writes of krixsan's resolution patch (sRender +0xb8/+0xbc, +0xc0/+0xc4 and the two
      *   (H << 32) | W immediates);
      * - --gui-uniform: GUI modes 3/4 at min(sx, sy) in place of krixsan's unclamp (HUD shapes kept, anchored to the
      *   corners), and the world-to-HUD projection 1080 * W / H wide (enemy names and HP bars over their owners);
-     * - --hor-plus-motion-camera: uMotionCamera's horizontal-FOV mode keeps the 16:9 vertical field (cutscenes not cut).
+     * - --hor-plus-motion-camera: uMotionCamera's horizontal-FOV mode keeps the 16:9 vertical field (cutscenes not cut);
+     * - --gui-center (2026-12-09, widescreen-2026-12-08.md §14): the menus (title, main menu, character select,
+     *   preparation...), 16:9 layouts anchored LeftTop, in the middle of the screen instead of its left 16:9 part.
      * Bytes from tools/bbprobe/make_patches.py --wide-layer on v1.02 (the same bytes for every size:
-     * tools/app/check_wide_layer.py). Menus without an Alignment anchor stay in the left 16:9 part
-     * (widescreen-2026-12-08.md §12). Only the 8 render size writes and the design width float depend on W x H; the code
-     * bytes of the per-frame GUI scale, HUD projection and motion camera functions do not, so one module variant each runs
-     * them natively on every phone: the module of 2026-12-08 (build/recomp-wide, widescreen-fex-2026-12-08.md). The 1.0
+     * tools/app/check_wide_layer.py). Only the 8 render size writes and the design width float depend on W x H; the code
+     * bytes of the per-frame GUI scale, HUD projection and motion camera functions and of the anchor points do not, so one
+     * module variant each runs them natively on every phone: the module of 2026-12-08 (build/recomp-wide,
+     * widescreen-fex-2026-12-08.md) has the first three, the anchor points need the module of 2026-12-09 (build/recomp-
+     * widemenu): with an older module its native lift keeps the old anchors (menus at the left, nothing breaks). The 1.0
      * module has none and runs them under FEX. The three sRender setup functions with the size writes run once at start,
      * under FEX (no module can hold every size).
      */
     static byte[] widePatch(int w, int h) {
         final java.nio.ByteBuffer b = java.nio.ByteBuffer.allocate(1024).order(java.nio.ByteOrder.LITTLE_ENDIAN);
-        b.put("G3PATCH2".getBytes(StandardCharsets.US_ASCII)).putLong(0x400000L).putLong(13);
+        b.put("G3PATCH2".getBytes(StandardCharsets.US_ASCII)).putLong(0x400000L).putLong(14);
         final java.util.function.BiConsumer<Long, byte[]> put = (off, data) -> b.putLong(off).putLong(data.length).put(data);
         final byte[] wb = java.nio.ByteBuffer.allocate(4).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(w).array();
         final byte[] hb = java.nio.ByteBuffer.allocate(4).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(h).array();
@@ -692,6 +696,17 @@ final class AppFiles {
                 .putFloat(1080f * w / h).array());
         put.accept(0xb3954cL, hex("c5fa1005f4a85200c4c17a590ec4c17a110ec4c17a594614c4c17a11461490909090909090909090909090"));
         put.accept(0x1063e48L, hex("398ee33f"));
+        // B4S, 2026-12-09 (--gui-center, widescreen-2026-12-08.md section 14): cGUI's anchor points 0xaec2d0 rewritten in
+        // place: LeftTop at the left edge of the 16:9 layout centred on the screen (the menus' n_LeftTop roots), the other
+        // eight points as before; uGUIHud and uGUICannonGauge keep the screen's left edge (the battle HUD as before).
+        put.accept(0xaec2d0L, hex(
+                "8b068b4e088b5604448b460c29c14129d0c5f22ac8c5ea2ad1c5e22adac4c15a2ae0b80000003fc5f96ec0c5ea59e8c5" +
+                "f258edc5da59f0c5e258f6c5c057ff488d059af086004839077444488d050e9d86004839077438488b87000100004885" +
+                "c0742c8b888400000085c97e22c53a2a8080000000c5322ac9c4413a5ec1c53a59c4c4416a5cc0c53a59c0c5ba5fffc5" +
+                "f258d2c5e258e4c5f258ff48c787d001000000000000c5fa11bfd8010000c5fa119fdc010000c5fa11afe0010000c5fa" +
+                "119fe4010000c5fa1197e8010000c5fa119fec010000c5fa118ff0010000c5fa11b7f4010000c5fa11aff8010000c5fa" +
+                "11b7fc010000c5fa119700020000c5fa11b704020000c5fa118f08020000c5fa11a70c020000c5fa11af10020000c5fa" +
+                "11a714020000c5fa119718020000c5fa11a71c020000c3cccccccccccccccccccccccccccccccccccccccccccccccccc"));
         return java.util.Arrays.copyOf(b.array(), b.position());
     }
 

@@ -35,13 +35,16 @@ generator (launcher/basara4_patches.py in the read-only PC port clone, GPL-2.0-o
     --gui-uniform: HUD elements keep their shape on a wide render size (GUI modes 3/4 uniform, HUD projection widened)
   - B4S (2026-12-08, agent WIDEFEX; docs/research/widescreen-fex-2026-12-08.md): --wide-layer, only the app's "Layar lebar"
     layer for --resolution WxH (AppFiles.widePatch, byte for byte; tools/app/check_wide_layer.py compares the two)
+  - B4S (2026-12-09, agent WIDEMENU; docs/research/widescreen-2026-12-08.md section 14): --gui-center (with --gui-uniform),
+    the menus' LeftTop-anchored 16:9 layouts centred on a wide screen (GUI anchor points 0xaec2d0 rewritten; the battle
+    HUD units keep the left edge); part of --wide-layer
   - B4S (2026-12-09, "HUD minimal"; docs/research/lite-edition-2026-12-09.md part A): --lite-hud, only the layer
     patches-litehud.bin: the battle's dialog box, battle reports and notices not drawn while the loader's flag byte
     says so (vtable draw slots and a code cave, no game function changed; the in-game menu switches it live)
 The eboot image comes from game/eboot.bin through prepare.parse_self (fake-signed SELF or ELF).
 
     python tools/bbprobe/make_patches.py <game dir> <out patches.bin> [--resolution 540p|1060x480]
-        [--hor-plus-motion-camera] [--gui-uniform] [--wide-layer] [--lite-hud [--against ...] [--list]]
+        [--hor-plus-motion-camera] [--gui-uniform [--gui-center]] [--wide-layer] [--lite-hud [--against ...] [--list]]
         [--scene-views] [--shadow-size 1024] [--shadow-bias-scale depth|both] [--no-shadow-cache]
         [--no-shadows] [--menu-res] [--no-canary] [--no-e2d] [--unlimited-fps]
         [--no-water-reflection | --water-reflection-quarter] [--motion-blur full|simple|off] [--skip-filters dof,bokeh,...]
@@ -688,14 +691,90 @@ def gui_uniform_patches(bp, image, game, w, h):
             f'slot {WIDE_DESIGN_W_SLOT:#x})')
 
 
+# B4S (2026-12-09, agent WIDEMENU; docs/research/widescreen-2026-12-08.md section 14): --gui-center, with --gui-uniform on
+# a render size wider than 16:9: the menus in the middle of the screen instead of the left 16:9 part.
+# Every full-screen menu layout (title, titlemenu, charasele00/01, kassen_menu, stage_sel_free, menu_bg, button, settei,
+# weplist, pllist, result_general, gallery_*... read from the .gui files in rom/ui/*.arc) hangs its whole 1280x720 design
+# under one root "n_LeftTop" with Alignment 1 (LeftTop) and ResolutionAdjust 3. cGUI places such a root at its LeftTop
+# anchor point: the rect's left-top corner. With --gui-uniform's scale (min(sx, sy) = sy on a wide screen) the design
+# then covers x = 0 .. H * 16/9, the left 16:9 part. Alignment 0 elements (the battle gauges, hud00's n_LeftBottom and
+# n_EmGauge) take their parent's position, not an anchor; the minimap (icon) uses RightTop, the pause menu, dialogs and
+# banners CenterCenter. The anchor points come from one function, 0xaec2d0 (rdi the uGUI unit, rsi its screen rect),
+# which the GUI scale 0xaea780 calls only when the rect changes. The switch rewrites it in place: the same nine points
+# with the same float operations, except LeftTop's x, which moves right by dx = max(0, (W - H * w / h) / 2) (w x h the
+# layout's reference size, rGUI +0x80/+0x84, 1920x1080): the left edge of the 16:9 layout centred on the screen. At
+# 16:9 or narrower dx is 0. The battle HUD keeps the left edge: the units uGUIHud (hud00: its LeftTop roots hold the
+# seal / dice icons next to the gauge as well as the centre banner) and uGUICannonGauge (cannon, next to the gauge) are
+# left out by their vtables, so the battle screen draws as before.
+# Module: 0xaec2d0 has no variant in the 1.0 module nor in the 2026-12-08 widescreen one (838971e3, 1.0.1 to 1.1.0) and
+# the GUI scale's lifts call it directly (3 B/BL), so with those modules the patch does nothing (the native lift keeps
+# the old anchors). It needs the variant g_aec2d0_p94995ff8 (module of 2026-12-09, build/recomp-widemenu; lift input:
+# tools/app/check_wide_layer.py --lift-inputs); the bytes do not depend on the size. Checked natively against the
+# original by tools/bbprobe/gui_center_test.c.
+GUI_ANCHORS = 0xaec2d0
+GUI_ANCHORS_PAT = '48 81 c7 d4 01 00 00 31 c0 4c 8d 05 40 01 00 00 c5 fa 10 05 ?? ?? ?? ?? eb 10'
+GUI_ANCHORS_LEN = 0x150  # up to its jump table at 0xaec420 (left as it is; the module hashes 372 bytes, table included)
+GUI_ANCHOR_BASE = 0x1d0  # cGUI +0x1d0 + 8 * Alignment: (x, y) floats, Alignment 0..9 (0: none, then LT CT RT LC CC ...)
+GUI_CENTER_KEEP = {'uGUIHud': 0x135b3b0, 'uGUICannonGauge': 0x1356030}  # units whose LeftTop stays at the left edge
+
+
+def gui_center_patch(bp, image, game):
+    """[(image offset, bytes)] and a note: --gui-center (above)."""
+    at = one_site(bp, image, GUI_ANCHORS_PAT, 'GUI anchor points')
+    if at != GUI_ANCHORS:
+        raise SystemExit(f'GUI anchor points at {at:#x}, not {GUI_ANCHORS:#x}')
+    table = at + GUI_ANCHORS_LEN
+    if not all(at <= table + e < table for e in struct.unpack_from('<9i', image, table)):
+        raise SystemExit(f'GUI anchor points: no jump table at {table:#x}')
+    slots = pointer_slots(game)
+    for cls, vt in GUI_CENTER_KEEP.items():
+        if slots.get(vt + UNIT_DRAW_SLOT) != GUI_DRAW:
+            raise SystemExit(f'{cls}: vtable {vt:#x} slot +{UNIT_DRAW_SLOT:#x} is not the GUI draw {GUI_DRAW:#x}')
+    a = _LiteAsm(at)
+    a.raw('8b 06 8b 4e 08 8b 56 04 44 8b 46 0c')    # eax = l; ecx = r; edx = t; r8d = b
+    a.raw('29 c1 41 29 d0')                         # ecx = r - l; r8d = b - t
+    a.raw('c5 f2 2a c8 c5 ea 2a d1 c5 e2 2a da c4 c1 5a 2a e0')  # xmm1 L, xmm2 W, xmm3 T, xmm4 H (vcvtsi2ss)
+    a.raw('b8 00 00 00 3f c5 f9 6e c0')             # xmm0 = 0.5
+    a.raw('c5 ea 59 e8 c5 f2 58 ed')                # xmm5 = L + W * 0.5 (centre x, as the original computes it)
+    a.raw('c5 da 59 f0 c5 e2 58 f6')                # xmm6 = T + H * 0.5 (middle y)
+    a.raw('c5 c0 57 ff')                            # xmm7 = dx = 0
+    for vt in GUI_CENTER_KEEP.values():
+        a.rip('48 8d 05', vt)                       # lea rax, [rip + vtable]
+        a.raw('48 39 07'); a.j8(0x74, 'keep')       # cmp [rdi], rax; je keep
+    a.raw('48 8b 87 00 01 00 00')                   # mov rax, [rdi + 0x100]: the rGUI
+    a.raw('48 85 c0'); a.j8(0x74, 'keep')
+    a.raw('8b 88 84 00 00 00')                      # mov ecx, [rax + 0x84]: reference height
+    a.raw('85 c9'); a.j8(0x7E, 'keep')              # test ecx, ecx; jle keep
+    a.raw('c5 3a 2a 80 80 00 00 00')                # vcvtsi2ss xmm8, xmm8, [rax + 0x80]: reference width
+    a.raw('c5 32 2a c9 c4 41 3a 5e c1')             # xmm8 = w / h
+    a.raw('c5 3a 59 c4 c4 41 6a 5c c0 c5 3a 59 c0')  # xmm8 = (W - H * w / h) * 0.5
+    a.raw('c5 ba 5f ff')                            # vmaxss xmm7, xmm8, xmm7: dx = max(that, 0)
+    a.label('keep')
+    a.raw('c5 f2 58 d2 c5 e2 58 e4')                # xmm2 = L + W (right), xmm4 = T + H (bottom)
+    a.raw('c5 f2 58 ff')                            # xmm7 = L + dx
+    a.raw('48 c7 87 ' + struct.pack('<I', GUI_ANCHOR_BASE).hex() + ' 00 00 00 00')  # anchor 0 (none) = (0, 0)
+    xmm = {'LT': 7, 'L': 1, 'C': 5, 'R': 2, 'T': 3, 'M': 6, 'B': 4}
+    for k, (x, y) in enumerate((('LT', 'T'), ('C', 'T'), ('R', 'T'), ('L', 'M'), ('C', 'M'), ('R', 'M'),
+                                ('L', 'B'), ('C', 'B'), ('R', 'B')), start=1):
+        for half, reg in ((0, xmm[x]), (4, xmm[y])):  # vmovss [rdi + disp32], xmm
+            a.raw('c5 fa 11 ' + f'{0x87 | reg << 3:02x} ' + struct.pack('<I', GUI_ANCHOR_BASE + 8 * k + half).hex())
+    a.raw('c3')
+    code = a.done()
+    if len(code) > GUI_ANCHORS_LEN:
+        raise SystemExit(f'GUI anchor points: {len(code)} B, more than the function\'s {GUI_ANCHORS_LEN}')
+    code += b'\xcc' * (GUI_ANCHORS_LEN - len(code))
+    return ([(at, code)], f'GUI LeftTop anchor at the centred 16:9 layout (code {at:#x}, {len(code)} B; '
+                          f'{" and ".join(GUI_CENTER_KEEP)} keep the left edge)')
+
+
 # B4S (2026-12-08, agent WIDEFEX; docs/research/widescreen-fex-2026-12-08.md): --wide-layer. The app makes the "Layar lebar"
 # layer itself for the phone's screen (AppFiles.widePatch, laid over the preset's file): krixsan's 8 render size writes, then
-# --gui-uniform's three and --hor-plus-motion-camera's two. Only the render size writes and the design width float (a data
+# --gui-uniform's three and --hor-plus-motion-camera's two (B4S, 2026-12-09: then --gui-center's one, the anchor points). Only the render size writes and the design width float (a data
 # slot) depend on the size; the code bytes of the per-frame functions (the GUI scale 0xaea780, the HUD projection 0x1d8bc0
 # and uMotionCamera's projection 0xb394e0) are the same for every W x H, so one module variant each serves every phone. The
 # three sRender setup functions with the size writes run once at start (under FEX: no variant can hold every size).
 def wide_layer(bp, image, game, name):
-    """AppFiles.widePatch's 13 writes, in its order, for the render size RESOLUTION_SIZES[name]."""
+    """AppFiles.widePatch's 14 writes, in its order, for the render size RESOLUTION_SIZES[name]."""
     w, h = bp.RESOLUTION_SIZES[name]
     res = bp.resolution_patches(image, name)
     gui = one_site(bp, image, bp.GUI_SCALE_CLAMP_PAT, 'GUI scale clamp')
@@ -704,7 +783,8 @@ def wide_layer(bp, image, game, name):
         raise SystemExit(f'render size writes: {len(size)} (need 8)')
     gw, _ = gui_uniform_patches(bp, image, game, w, h)
     hw, _ = motion_camera_hor_plus(bp, image, game)
-    return size + gw + hw
+    cw, _ = gui_center_patch(bp, image, game)
+    return size + gw + hw + cw
 
 
 def one_site(bp, image, pattern, what):
@@ -1152,9 +1232,13 @@ def main():
     ap.add_argument('--hor-plus-motion-camera', action='store_true',
                     help='uMotionCamera\'s horizontal-FOV mode keeps the 16:9 vertical FOV on a wider render size '
                          '(event cameras; prototype, docs/research/widescreen-2026-12-08.md)')
+    ap.add_argument('--gui-center', action='store_true',
+                    help='with --gui-uniform: the menus\' LeftTop-anchored 16:9 layouts in the middle of a wide screen '
+                         '(the anchor points 0xaec2d0; the battle HUD units keep the left edge; needs a module variant; '
+                         'docs/research/widescreen-2026-12-08.md section 14)')
     ap.add_argument('--wide-layer', action='store_true',
                     help='with --resolution WxH: only the "Layar lebar" layer the app makes (AppFiles.widePatch: the render '
-                         'size, --gui-uniform and --hor-plus-motion-camera; 13 writes), laid over a preset file')
+                         'size, --gui-uniform, --hor-plus-motion-camera and --gui-center; 14 writes), laid over a preset file')
     ap.add_argument('--lite-hud', action='store_true',
                     help='only the "HUD minimal" layer (patches-litehud.bin): the battle dialog box, battle reports and '
                          'notices hidden while the flag byte says so (docs/research/lite-edition-2026-12-09.md)')
@@ -1244,8 +1328,14 @@ def main():
             gw, gn = gui_uniform_patches(bp, image, a.game, *bp.RESOLUTION_SIZES[a.resolution])
             writes = [wr for wr in writes if wr[0] != gw[0][0]] + gw  # in place of krixsan's unclamp
             notes.append(gn)
-    elif a.gui_uniform:
-        raise SystemExit('--gui-uniform needs --resolution')
+        if a.gui_center:
+            if not a.gui_uniform:
+                raise SystemExit('--gui-center needs --gui-uniform (it centres the layout at the uniform scale)')
+            cw, cn = gui_center_patch(bp, image, a.game)
+            writes += cw
+            notes.append(cn)
+    elif a.gui_uniform or a.gui_center:
+        raise SystemExit('--gui-uniform and --gui-center need --resolution')
     elif a.menu_res:
         raise SystemExit('--menu-res needs --resolution (the scene texture follows the render size it sets)')
     if a.shadow_size != 2048:

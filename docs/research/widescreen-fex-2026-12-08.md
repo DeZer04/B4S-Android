@@ -159,6 +159,9 @@ Output lengkap: `build/recomp-wide/check_wide_layer.txt`.
   risikonya kecil. Tetap cek di HP: air Osaka di Seimbang (pantulan ¼) dan start Ultra Ringan.
 - **Kalau preset atau layer berubah lagi** di `0xaea780`, `0x1d8bc0` atau `0xb394e0` (misalnya patch posisi menu,
   bagian 7), modul perlu varian baru. `check_wide_layer.py --module` akan gagal dan menunjukkannya.
+- **2026-12-09:** itu terjadi. Patch posisi menu (`--gui-center`, widescreen-2026-12-08.md bagian 14) menulis ulang
+  `0xaec2d0` (titik jangkar), bukan `0xaea780`. Modul `build/recomp-widemenu` (SHA-256 `af64190e…`) = modul ini +
+  varian `g_aec2d0_p94995ff8`.
 
 ## 6. Uji HP (belum jalan; HP dipakai owner)
 

@@ -7,6 +7,7 @@
 ## Diperbaiki
 * Musik latar (BGM) tidak lagi hilang setelah lagu berganti, misalnya selesai battle lalu kembali ke menu utama atau menu awal; sebelumnya musik diam dan hanya efek suara yang terdengar sampai game ditutup. Saat sebuah lagu diputar di jalur suara yang pernah dipakai, emulator masih melaporkan posisi lagu sebelumnya, sehingga game mengira musiknya sudah habis diputar dan berhenti mengisinya. Sekarang jalur suara itu mulai dari nol seperti jalur baru. Baris B4S_NGS2_SETUP_RESET=off di env.txt mengembalikan cara lama.
 * Resolusi layar "Sama dengan game": gambar game sekarang selalu di tengah layar dengan bar hitam sama lebar di kiri dan kanan. Sebelumnya area gambar diatur sendiri di tengah jendela, dan di sebagian HP (misalnya POCO X6 dengan B4S Lite, game dimulai dari launcher posisi portrait) gambar bisa mojok. Sekarang area gambar selalu memenuhi layar seperti resolusi lain, dan bar hitamnya digambar di dalam gambar itu sendiri.
+* Layar lebar: menu (judul, menu utama, pilih karakter, persiapan, pengaturan, hasil, galeri) sekarang di tengah layar, tidak lagi menempel di kiri. Latar menu tetap selebar layar; HUD battle (gauge, minimap, kill) tetap di pojok seperti sebelumnya.
 
 ## Ditambah
 + Isi layar (Pengaturan › Grafis): Regang penuh membuat gambar game memenuhi layar HP 20:9 tanpa bar hitam (gambar sedikit melebar). Pas (bar hitam) tetap bawaan. Layar lebar tetap tersedia untuk layar penuh tanpa regang; selama Layar lebar aktif, Isi layar tidak berlaku. Baris B4S_FIT=stretch atau B4S_FIT=fit di env.txt mengalahkan pilihan ini.

@@ -11,7 +11,8 @@ AppFiles.patchLayers / layerPatches). This script:
   3. with --layered DIR: writes the files the app would load (preset [+ patches-noshadow.bin] + wide layer +
      patches-cheats.bin + patches-litehud.bin, for each preset of the size's height) and, with --module, runs
      tools/bbprobe/check_patches.py on them and on the bundled files, and requires the three per-frame functions the layer changes (0x1d8bc0,
-     0xaea780, 0xb394e0) to run natively in every layered file;
+     0xaea780, 0xb394e0) to run natively in every layered file, and (B4S, 2026-12-09, --gui-center) the anchor points
+     0xaec2d0 to have a native variant: the GUI scale's lift calls it directly, so without one the menus stay at the left;
   4. with --lift-inputs DIR: writes each preset with the layer minus its render size writes, the --patches files a
      module lift needs to hold the per-frame variants (size-free: the sRender setup functions keep the preset's bytes).
 
@@ -42,6 +43,10 @@ RENDER_SIZE_WRITES = SIZE_DEPENDENT - {0x1063e4c}
 # The functions the layer's code writes land in, run every frame: the GUI scale, the HUD projection, uMotionCamera's
 # projection. With --module each layered file must have all three native.
 PER_FRAME = (0x1d8bc0, 0xaea780, 0xb394e0)
+# B4S, 2026-12-09 (--gui-center, docs/research/widescreen-2026-12-08.md section 14): cGUI's anchor points, run only when a
+# layout's screen rect changes, but called straight from the GUI scale's lifts (3 B/BL in the module): a module without its
+# variant keeps the old anchors there (menus at the left), so it must be native too.
+NEEDS_VARIANT = (0xaec2d0,)
 # AppFiles.baseRenderSize: a preset file's height from its name.
 HEIGHT_TAGS = (('270p', 280), ('360p', 360), ('480p', 480), ('540p', 540), ('720p', 720))
 NO_SHADOW, CHEATS = 'patches-noshadow.bin', 'patches-cheats.bin'
@@ -207,9 +212,10 @@ def main():
             tables = check_patches.module_tables(a.module)
             for f in made:
                 native, fex, bypass, _ = check_patches.module_check(*tables, image, read_patches(f.read_bytes())[2])
-                slow = [x for x in PER_FRAME if x not in native]
+                slow = [x for x in PER_FRAME + NEEDS_VARIANT if x not in native]
                 ok &= not slow
-                print(f'{f.name}: per-frame {", ".join(hex(x) for x in PER_FRAME)}: '
+                print(f'{f.name}: per-frame {", ".join(hex(x) for x in PER_FRAME)} and anchors '
+                      f'{", ".join(hex(x) for x in NEEDS_VARIANT)}: '
                       + (f'NOT NATIVE {", ".join(hex(x) for x in slow)}' if slow else 'native')
                       + f'; under FEX: {", ".join(hex(x) for x in fex + bypass) or "none"}')
     print('OK' if ok else 'FAILED')

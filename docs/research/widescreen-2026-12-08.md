@@ -18,6 +18,10 @@ hitam. Owner ingin "penuhi layar" tanpa menarik gambar: render target lebih leba
   (layar persiapan, menu utama) tertinggal di area 16:9 kiri. Itu langkah RE berikutnya.
 - **Biaya diukur:** 29,0-29,5 fps (HP hangat, big core dibatasi 1,5 GHz), draw +18 % (1.205 → 1.420 per frame).
   Ringan lebar bertahan di sekitar 30 di X6. Kualitas lebar tidak disarankan di X6.
+- **Update 2026-12-09 (bagian 14):** menu ternyata berjangkar LeftTop (bukan tanpa jangkar). `--gui-center` menulis ulang
+  titik jangkar `0xaec2d0`: LeftTop = tepi kiri layout 16:9 yang di tengah layar, HUD battle (`uGUIHud`,
+  `uGUICannonGauge`) tetap. Masuk layer "Layar lebar" (14 tulisan) dan butuh modul baru `af64190e…` (varian
+  `g_aec2d0_p94995ff8`). Belum diuji di HP.
 
 "Terverifikasi" = dibaca di image v1.02 (disassembly). "Diukur" = log HP. "Perkiraan" = hitungan.
 
@@ -112,6 +116,9 @@ seragam menjaga bentuknya. Elemen dengan mode "tarik" akan melebar 1,24x.
 - 51 file tanpa keduanya (bawaan 0), termasuk HUD utama `hud00` (wajah, gauge nyawa, kill), `hud01`, `plinfo`,
   `cannon`, dan sebagian besar menu (`charasele*`, `stage_sel*`, `pause`, `settei`, `weplist`...). Elemen itu
   mengikuti transform akar layout. Hasilnya di layar lebar hanya bisa dipastikan di HP.
+  **Koreksi 2026-12-09 (bagian 14.1):** dibaca ulang per pohon instance, menu-menu ini punya akar `n_LeftTop` dengan
+  Alignment 1 dan ResolutionAdjust 3, `pause` berakar CenterCenter; yang benar-benar Alignment 0 adalah akar gauge
+  `hud00` (`n_LeftBottom`, `n_EmGauge`, `n_RightBottom`), `stage_sel_ps4`, `stage_sel_jpnmap`, `titlmotif`.
 - Nama node `n_LeftTop` (37 kali) dan `n_CenterCenter`/`CenterCenter` (41) menunjukkan pembuat data memang
   menyusun HUD per pojok.
 
@@ -447,3 +454,148 @@ bisa benar dengan `--gui-uniform`. Menu yang tidak berjangkar butuh satu patch l
   - `patches-1060x480-only.bin`: ukuran + `--menu-res` + blok kamera (20 tulisan, belum diuji).
 - Log dan screenshot: `build/phone-logs/ws1060-ringan/`, `build/phone-logs/ws1060-ringan-gui/`.
 - Alat RE sekali pakai (disassembler capstone, xref, pembaca `.arc`/`.gui`) ada di scratchpad sesi, tidak di repo.
+
+## 14. Menu di tengah layar (2026-12-09, agent WIDEMENU)
+
+**Laporan owner** (POCO X6, 1.1.0, Ringan + Layar lebar = 1060x480, `build/phone-logs/20261209-normal-poco-user/`):
+judul dan pilih karakter tersusun di area 16:9 kiri (logo di x ≈ 800 dari 2000); seni karakter terpotong tegak di
+x ≈ 1600 dari 2000; HUD battle benar. Owner ingin menu di tengah.
+
+### 14.1 Penyebabnya: menu memakai jangkar LeftTop, bukan "tanpa jangkar" (terverifikasi di data)
+
+Bagian 3 menulis bahwa menu (`charasele*`, `settei`, `weplist`, ...) tidak berjangkar. Itu keliru. Dibaca ulang dari
+91 file `.gui` di `rom/ui/*.arc` (parameter instance: `Alignment` enum, `ResolutionAdjust` enum; pohon instance
+dari record 0x38 B: +0x8 saudara berikutnya, +0xc anak pertama; float di blob header +0x180):
+
+| Kelompok | Akar | Contoh |
+|---|---|---|
+| Menu layar penuh | satu akar `n_LeftTop`, **Alignment 1 (LeftTop)**, ResolutionAdjust 3; seluruh desain 1280x720 di bawahnya | `title`, `titlemenu`, `charasele00/01`, `kassen_menu`, `stage_sel_free`, `menu_bg`, `button`, `settei`, `weplist`, `pllist`, `arts`, `lvup`, `result_general`, `result_dead`, `gallery_*`, `idrama00/02`; di battle juga `nagure` (banner tengah) dan `cannon` (gauge meriam, dekat gauge pemain) |
+| Dialog, pause, banner | `n_CenterCenter`, Alignment 5 (CenterCenter) | `pause`, `pause2`, `window00`, `plparam`, `wepparam`, `money`, `mission`, `win00`, `capcom`, ... |
+| HUD battle `hud00` | `n_LeftBottom` (gauge pemain), `n_EmGauge` (gauge jenderal), `n_RightBottom` (koban, kill), `n_CenterCenter`: **Alignment 0**; plus `n_LeftTop` (banner `OtokoSet` di tengah desain) dan `n_LeftTop00` (ikon `Seal`/`Chyouhan` di sebelah gauge): LeftTop | |
+| Minimap | `RightTop`, Alignment 3 | `icon` |
+
+Kode (bagian 3): titik jangkar dihitung `0xaec2d0` (rdi = unit uGUI, rsi = persegi layar l/t/r/b), disimpan di
+unit +0x1d0 + 8 × Alignment; `0xc288f8` memakainya untuk instance ber-Alignment, instance Alignment 0 mengambil posisi
+induknya. LeftTop = pojok kiri-atas layar. Dengan skala seragam `--gui-uniform` (sy di layar lebar) desain 1280 lebar
+menempati x = 0 .. H × 16/9: area 16:9 kiri. Itu yang terlihat di `s5-title-left.jpg` dan `s3-charselect-left.jpg`.
+
+Jadi aturan "beri offset ke yang tidak berjangkar" justru salah dua arah: menu berjangkar LeftTop, sedangkan gauge
+battle (yang harus tetap di pojok kiri) tidak berjangkar.
+
+### 14.2 Perubahan: `--gui-center` (kode `0xaec2d0` ditulis ulang di tempat)
+
+- Sembilan titik jangkar dihitung dengan operasi float yang sama seperti aslinya. Hanya x **LeftTop** yang bergeser:
+  `x = L + dx`, `dx = max(0, (W − H × w / h) / 2)`, `w × h` = ukuran acuan layout (rGUI +0x80/+0x84, 1920x1080).
+  Hasilnya tepi kiri layout 16:9 yang ditaruh di tengah layar. Di 1060x480: dx = 103,3 px render (≈ 263 px layar
+  POCO X6). Di 16:9 atau lebih sempit dx = 0.
+- **HUD battle tidak berubah:** unit `uGUIHud` (hud00, vtable `0x135b3b0`) dan `uGUICannonGauge` (cannon, vtable
+  `0x1356030`) dikecualikan lewat vtable-nya, karena LeftTop mereka juga memegang ikon di sebelah gauge kiri. Gauge,
+  gauge jenderal, minimap, koban/kill tidak memakai LeftTop, jadi juga tidak berubah. Akibatnya kotak dialog battle
+  (`SerihuM`, LeftTop di dalam hud00) dan banner `OtokoSet` tetap di posisi 1.1.0 (agak ke kiri di layar lebar); kalau
+  perlu, itu butuh aturan per instance (langkah berikutnya, bukan di sini).
+- Fungsi baru 311 B + 0xcc sampai 0x150 B (jump table lama di `0xaec420` tidak disentuh; hash modul mencakup 372 B).
+  Tanpa gua, tanpa konstanta per ukuran: byte sama untuk semua HP. `0xaec2d0` hanya jalan saat persegi layar layout
+  berubah (`0xaea862` membandingkan dengan cache +0x1c0), jadi praktis sekali per layout.
+- Ikut berpindah ke tengah (bagian dari layout LeftTop yang sama): `nagure` (banner), `idrama00/02` (dialog cut-in),
+  sentuhan "Mouse Reaction" (uji kena memakai matriks instance yang sama). Touchpad PS4 tetap tombol
+  (`runtime_pad.c` mengisi titik tetap, tidak dipetakan ke ruang GUI).
+- **Seni karakter terpotong di x ≈ 1600** (`s3`): bukan scissor. Itu instance `SelectChara` (animasi gambar penuh
+  1280x720 di (640,360) di bawah `n_LeftTop` `charasele00`); tepi kanannya tepi layout 16:9. Setelah centring ikut ke
+  tengah: tepi kanan di `W − dx`, di luarnya latar. Itu yang diterima (bar latar di kedua sisi).
+- **Latar:** latar menu 3D (scene texture, `--menu-res`) dan film tetap selebar layar. Gambar latar yang sendiri bagian
+  layout LeftTop 16:9 (misalnya `menu_bg` tinta kiri di layar persiapan, `Blackboard` judul) sekarang di tengah, dengan
+  latar 3D di kedua sisi (dulu hanya di kanan).
+- Tidak diubah: `stage_sel_ps4` / `stage_sel_jpnmap` / `titlmotif` (akar `n_CenterCenter` Alignment 0 tanpa
+  ResolutionAdjust; posisinya mungkin diatur kode atau layout induk). Lihat uji HP.
+
+**Uji di PC** (`tools/bbprobe/gui_center_test.c`, x86-64 Linux di rn4qsla, image v1.02 asli vs layer 1060x480):
+12 dari 12 kasus lulus. Semua titik bit-demi-bit sama dengan aslinya kecuali x LeftTop; 1060x480 → 103,333,
+1200x540 → 120, 1560x720 → 140, 800x360 → 80, 860x480 → 3,333, persegi bergeser (10,20) → 113,333, acuan 1280x720
+→ 103,333; 1920x1080, 4:3, tanpa acuan, `uGUIHud`, `uGUICannonGauge` → tetap di tepi.
+
+### 14.3 Layer "Layar lebar" dan modul
+
+- Layer dibuat app (`AppFiles.widePatch`), bukan file di `app/src/main/assets/boot`: sekarang **14 tulisan, 719 B**
+  (dulu 13, 367 B). `make_patches.py --wide-layer` sama byte demi byte (`tools/app/check_wide_layer.py`, 6 ukuran).
+  Yang tergantung ukuran tetap hanya 8 tulisan ukuran render + float lebar desain HUD.
+- File preset yang dibundel tidak berubah (Kualitas, Seimbang dibuat ulang byte demi byte; `patches-litehud.bin` juga,
+  dicek tidak tumpang tindih dengan layer baru).
+- **Modul:** `0xaec2d0` dipanggil langsung oleh lift `0xaea780` (3 B/BL: asli + 2 varian). Modul tanpa varian
+  `0xaec2d0` (1.0, 1.0.1/1.1.0 `838971e3`) memanggil lift lama: menu tetap di kiri, tidak ada yang rusak
+  (`check_wide_layer.py --module` dengan modul lama: `NOT NATIVE 0xaec2d0`, `build/recomp-widemenu/check_wide_layer-old-module.txt`).
+
+**Modul baru** `build/recomp-widemenu/librecomp.so` (tidak di git, turunan game):
+
+| | |
+|---|---|
+| Ukuran | 111.822.480 B (unstripped 113.587.840) |
+| md5 | `b88dc4ce1224fb1b1453d7bb836b92b2` |
+| SHA-256 | `af64190e8872c3cf084e2b9aa27617c1e4f6931549e72dd6c8b531a523ade55b` |
+| Varian | 95 = 94 varian `838971e3` + `g_aec2d0_p94995ff8` (hash 372 B dari `0xaec2d0`) |
+| Chunk | 176 dari 177 identik dengan `~/ag/widefex`; `chunk_093.c` beda: lift `0xaea780` sekarang memanggil `0xaec2d0` lewat `b4s_recomp_call` (aturan varian), begitu juga dua varian `0xaea780` |
+
+- Cara build (rn4qsla, `~/ag/widemenu`, skrip `build/recomp-widemenu/widemenu_build.sh`, kunci `measure.lock` +
+  `b4s-ps4.buildlock` 21:57-21:58): `lift.py` src8 dengan semua input lift `widefex` + 6 file `+widecode` baru
+  (`check_wide_layer.py --lift-inputs`), `--loader-variants`; objek dipakai ulang dari `~/ag/widefex` (lift 50 s,
+  compile 11 s: `chunk_093` + 37 file `var_*` bergeser nomor + `table.c`). `check_patches --module`: file bundel,
+  input lama dan input baru semua OK.
+- `check_wide_layer.py --layered --module` (7 ukuran, 18 file berlapis seperti dimuat app, + file bundel): **OK**;
+  `0x1d8bc0`, `0xaea780`, `0xb394e0` dan `0xaec2d0` native di semua file berlapis
+  (`build/recomp-widemenu/check_wide_layer.txt`).
+- Varian lift `g_aec2d0_p94995ff8` diperiksa: tanpa `b4s_recomp_call`, lea vtable jadi `B4S_IMG(0x135b3b0)`, vmaxss
+  `x > y ? x : y` (sama dengan x86).
+- **Rilis:** APK perlu membawa modul ini (`build/app-native/jniLibs/arm64-v8a/librecomp.so`, atau `build_apk.ps1
+  -Recomp`). libmain tidak berubah (tetap `3e42cd31`).
+
+**File yang dimuat app di POCO X6** (preset + layer + cheats + litehud, `check_wide_layer.py --layered`; di HP dibuat
+app sendiri, tidak dibundel):
+
+| Preset | Ukuran lebar | File | B | SHA-256 |
+|---|---|---|---|---|
+| Kualitas | 1200x540 | `patches-540p-shadow512+wide-1200x540+cheats+litehud.bin` | 2.449 | `ac73ea28b9d36080…` |
+| Seimbang | 1200x540 | `patches-540p-shadow512-mobile+wide-1200x540+cheats+litehud.bin` | 2.560 | `041627ecaf73720a…` |
+| Ringan | 1060x480 | `patches-480p-shadow512-mobile-max+wide-1060x480+cheats+litehud.bin` | 3.167 | `35f13d872fe36feb…` |
+| Super Ringan | 800x360 | `patches-360p-shadow512-mobile-max+wide-800x360+cheats+litehud.bin` | 3.167 | `cd5005ab5d0981f8…` |
+| Tinggi | 1600x720 | `patches-720p+wide-1600x720+cheats+litehud.bin` | 2.407 | `ce328f57cfd64e4d…` |
+| Ultra Ringan | 620x280 | `patches-270p-shadow512-mobile-max+wide-620x280+cheats+litehud.bin` | 3.167 | `9be2f34f932a6366…` |
+
+Layer saja (719 B): 1060x480 `0e699ccc…`, 1200x540 `eaf346d9…`, 800x360 `2e57b355…`, 1600x720 `1014ec0f…`, 620x280
+`c7ad1088…` (`build/widemenu/patches-wide-*.bin`). Log Ringan di HP: `Patches: 69 writes, 2039 bytes` (1.1.0: 68, 1703).
+
+### 14.4 Temuan lain dari log yang sama (bukan layar lebar)
+
+- **Glyph magenta** (`s2`) dan **bentuk hitam** di 3D (`s1`, 3× "GPU macet", fence 3,1 s, gpubusy 100 %): env.txt owner
+  berisi `B4S_BC_TRANSCODE=all` (log: "forced on: sampled textures BC1 -> ETC2 ...", 139 tekstur EAC/ETC2). Adreno
+  membaca BC langsung, jadi konversi paksa ini jalur yang tidak biasa di Adreno; sesi berikutnya tanpa Layar lebar
+  (860x480) juga punya 2 stall. Bentuk hitam mengikuti siluet pohon/semak (masalah tekstur/alpha), bukan target render
+  16:9 yang dibaca di 20:9 (itu akan memberi gambar bergeser atau pita di kanan). Penyebab yang paling mungkin:
+  konversi paksa. Perlu cek terpisah tanpa `B4S_BC_TRANSCODE`.
+- "Font canary" krixsan adalah perbaikan stack canary (crash dialog Jepang), tidak terkait glyph rusak.
+
+### 14.5 Uji HP (belum jalan)
+
+Perlu APK dengan modul baru (dan layer baru di Java). Dengan modul lama menu tetap di kiri.
+
+1. Pengaturan › Grafis: Ringan, Layar lebar aktif (POCO X6: 1060x480). Log: baris `wide 1060x480 (Layar lebar)`,
+   `recomp: N patched variants` menyebut `0xaec2d0`, tidak ada `0xaec2d0` di "functions differ".
+2. **Judul:** logo dan teks "タッチパッド..." di tengah layar (pusat ≈ x 1356 dari 2712), latar nebula penuh.
+3. **Menu utama:** kolom menu di posisi 16:9 yang di tengah (geser ≈ 263 px layar ke kanan dari sekarang).
+4. **Pilih karakter:** grid potret dan seni karakter di tengah; tepi kanan seni di ≈ x 2440; latar di kedua sisi.
+5. **Persiapan** (自由合戦 → karakter): menu kiri, panel kanan, bar bawah dalam satu kotak 16:9 di tengah.
+6. **Pause** (Options di battle) dan **各種設定:** di tengah (pause sudah CenterCenter; settei sekarang ikut).
+7. **Battle:** gauge kiri-bawah dan gauge jenderal di tepi kiri, minimap di tepi kanan, koban/kill seperti sebelumnya;
+   kotak dialog battle seperti 1.1.0 (hud00 dikecualikan).
+8. Dialog cut-in (idrama) dan banner `nagure` di tengah, bila muncul.
+9. Pembanding: Layar lebar mati → semua sama dengan 1.1.0 (layer tidak dipakai).
+
+**Belum diketahui:** layar 2 pemain (persegi setengah layar: LeftTop di tengah tiap setengah), GUI yang digambar ke
+target di luar layar lebih lebar dari 16:9 (tidak ditemukan), `stage_sel*`/`titlmotif` (Alignment 0).
+
+### 14.6 File
+
+- `tools/bbprobe/make_patches.py`: `gui_center_patch()`, `--gui-center` (butuh `--gui-uniform`), bagian dari
+  `--wide-layer` (14 tulisan).
+- `tools/bbprobe/gui_center_test.c`: uji native fungsi asli vs patch (butuh dump image sendiri, tidak di git).
+- `tools/app/check_wide_layer.py`: `--layered --module` juga menuntut varian native `0xaec2d0`.
+- `app/src/main/java/io/github/dezer04/b4s/AppFiles.java`: `widePatch` 14 tulisan.
+- `app/src/main/assets/teks/yang-baru.txt`: baris 1.1.1.
