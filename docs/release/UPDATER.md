@@ -35,6 +35,24 @@ line per distinct result (tag `B4S/update`). The URL is built in
 (`api.github.com/repos/PotatoRecomp/B4S-Android/releases?per_page=20`, pre-releases included), so the same APK starts
 finding releases as soon as the repository is public, with no rebuild.
 
+## Version names (from 1.1.0, the Utage scheme)
+
+Decided 2026-12-09 (owner): version names follow Sengoku Basara 3 Utage's scheme. The app still compares only the
+versionCode (below), so a name never decides an update; the names are for players and testers.
+
+| What | Form | Example |
+|---|---|---|
+| Release | `MAJOR.MINOR.PATCH` | `1.1.0`, then `1.1.1`, `1.1.2`; `1.2.0` for a large step |
+| Hotfix of a release | a fourth number | `1.1.1.1` |
+| Test build for testers | `<next release>-devN` | `1.1.1-dev1` |
+| B4S Lite | the same name plus `-lite` (gradle `versionNameSuffix`) | `1.1.0-lite` |
+| GitHub tag | `v<name>` | `v1.1.0` |
+| Release assets | `b4s-<name>-android-arm64.apk`, `b4slite-<name>-android-arm64.apk`, each with `.sha256` | `b4s-1.1.0-android-arm64.apk` |
+| Title | `B4S <name> (build <code>)` | `B4S 1.1.0 (build 112)` |
+
+The changelog headings in `app/src/main/assets/teks/yang-baru.txt` use the same names (`# 1.1.0`). Builds before 1.1.0
+used two-number names (`1.0`, `1.0.3`, `1.1`).
+
 ## Publishing a release the app offers
 
 1. **Build with a new versionCode**, higher than every build players may have (dev44 = 70, so the next one is 71 or more):
