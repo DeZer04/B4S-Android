@@ -902,6 +902,36 @@ bool AsyncSprites() {
     }();
     return on;
 }
+
+/// B4S, 2026-12-10 (docs/research/optimize-plan-2026-12-09.md Q3): B4S_ASYNC_SMALL=depth (default off): a draw of 12
+/// indices or fewer may go without its pipeline when it is an effect in the 3D scene (SmallSceneEffect). In 453 tester
+/// logs such draws took up to 72 % of the GPU thread's pipeline time for small draws (5-11 indices: particles, trails).
+bool AsyncSmallDepth() {
+    static const bool on = [] {
+        const char* env = std::getenv("B4S_ASYNC_SMALL");
+        const bool depth = env && std::strcmp(env, "depth") == 0;
+        if (depth) {
+            std::printf("GPU: small depth-tested effects go without their pipeline while it compiles, like other "
+                        "geometry (B4S_ASYNC_SMALL=depth); full-screen passes still wait for theirs\n");
+            std::fflush(stdout);
+        }
+        return depth;
+    }();
+    return on;
+}
+
+/// A small draw that may show a frame late without leaving a hole: tested against a depth buffer (a compare other
+/// than always or never), blending into its target or writing depth (a pass that only overwrites the colour behind it,
+/// as a lit scene or a sky does, left grey frames without it), no stencil (a mask a later pass reads), more than 4
+/// indices and no rectangle list (the game's full-screen passes are one quad of 4 indices, with or without a depth
+/// test). Without it for a frame or two the scene behind shows, as with other geometry.
+bool SmallSceneEffect(const AmdGpu::Regs& regs) {
+    const auto& depth = regs.depth_control;
+    return depth.depth_enable && regs.depth_buffer.DepthValid() && depth.depth_func != AmdGpu::CompareFunc::Never &&
+           depth.depth_func != AmdGpu::CompareFunc::Always && !depth.stencil_enable &&
+           (regs.blend_control[0].enable || depth.depth_write_enable) && regs.num_indices > 4 &&
+           regs.primitive_type != AmdGpu::PrimitiveType::RectList;
+}
 } // namespace
 
 const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectParams params,
@@ -970,6 +1000,7 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
         if (!done) {
             if (skippable) {
                 ++async_skipped;
+                stats.drop_small += small_async; // B4S: B4S_ASYNC_SMALL's, in the "draws dropped" line
                 return nullptr; // drawn from the frame its pipeline is ready
             }
             // A pass that is not drawn every frame needs it now: the wait is compile time.
@@ -1015,6 +1046,7 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
             }
         });
         sel.fetch_shader.reset();
+        stats.drop_small += small_async;
         return nullptr;
     }
     const auto [it, is_new] = graphics_pipelines.try_emplace(sel.graphics_key);
@@ -1215,13 +1247,15 @@ void PipelineCache::ReportPipelineStats() {
                     s.bg_pipelines ? ms(s.bg_pipeline_ns) / double(s.bg_pipelines) : 0.0, ms(s.bg_pipeline_max_ns),
                     (unsigned long long)s.taken_over, pending, oldest_ms);
     }
-    if (s.drop_failed || s.drop_slot || s.drop_refused || s.drop_translating || s.failed_pipelines) {
+    if (s.drop_failed || s.drop_slot || s.drop_refused || s.drop_translating || s.failed_pipelines || s.drop_small) {
         std::printf("GPU: draws dropped: %llu with a pipeline the driver did not create (%llu new failures), %llu "
                     "with a slot-layout pipeline that does not fit, %llu without a pipeline key (%s), %llu while "
-                    "a shader translates in the background\n",
+                    "a shader translates in the background, %llu small depth-tested effects while their pipeline "
+                    "compiles (B4S_ASYNC_SMALL)\n",
                     (unsigned long long)s.drop_failed, (unsigned long long)s.failed_pipelines,
                     (unsigned long long)s.drop_slot, (unsigned long long)s.drop_refused,
-                    s.refused_first ? s.refused_first : "-", (unsigned long long)s.drop_translating);
+                    s.refused_first ? s.refused_first : "-", (unsigned long long)s.drop_translating,
+                    (unsigned long long)s.drop_small);
     }
     if (s.translate_new || s.translate_perm || s.sync_pipelines || s.waits || s.bg_translations) {
         std::printf("GPU: compiles on the GPU thread: %llu new programs + %llu new permutations translated in %.1f ms, "
@@ -1244,6 +1278,7 @@ bool PipelineCache::AsyncSkippable(const PipelineSelection& selection, bool indi
     const char* dummy;
     const char*& reason = why ? *why : dummy;
     reason = nullptr;
+    small_async = false;
     // Only a pass drawn every frame may go without a draw for a frame or two (its render target
     // drawn to in each of the last frames, below). A one-time render compiles at once, as during
     // loading screens (a frame of fewer than 300 draws before this one). The pipeline must not
@@ -1283,10 +1318,15 @@ bool PipelineCache::AsyncSkippable(const PipelineSelection& selection, bool indi
         reason = SyncReasons[2];
         return false;
     }
+    // B4S, 2026-12-10: with B4S_ASYNC_SMALL=depth a small effect in the 3D scene counts as geometry (SmallSceneEffect).
+    bool small_effect = false;
     if (selection.regs->num_indices <= FullScreenIndices &&
         !(AsyncSprites() && selection.regs->num_instances.NumInstances() > 1)) {
-        reason = SyncReasons[3];
-        return false;
+        small_effect = AsyncSmallDepth() && SmallSceneEffect(*selection.regs);
+        if (!small_effect) {
+            reason = SyncReasons[3];
+            return false;
+        }
     }
     // A pass drawn every frame: its render target drawn to in each of the last 8 frames (the
     // scene, the output, shadow maps, half-size and depth-only passes alike). A one-time render
@@ -1299,6 +1339,7 @@ bool PipelineCache::AsyncSkippable(const PipelineSelection& selection, bool indi
     if (!every_frame) {
         reason = SyncReasons[4];
     }
+    small_async = every_frame && small_effect;
     return every_frame;
 }
 

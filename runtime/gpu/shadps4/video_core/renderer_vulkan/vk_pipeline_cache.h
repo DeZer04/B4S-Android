@@ -277,6 +277,8 @@ private:
     struct PendingPipeline;
     /// B4S, 2026-12-08: `why`: the reason a draw may not go without its pipeline (null when it may).
     bool AsyncSkippable(const PipelineSelection& sel, bool indirect, const char** why = nullptr);
+    /// B4S, 2026-12-10: the last AsyncSkippable let a draw of 12 indices or fewer go without (B4S_ASYNC_SMALL=depth).
+    bool small_async = false;
     const GraphicsPipeline* FinishPipeline(const GraphicsPipelineKey& key, PendingPipeline& job);
     tsl::robin_map<GraphicsPipelineKey, std::shared_ptr<PendingPipeline>> pending_graphics;
     u64 async_started = 0, async_skipped = 0, async_waited = 0; ///< statistics
@@ -308,6 +310,7 @@ private:
     u32 report_frame = ~0u, report_second = 0;
     struct PipelineStats {
         u64 drop_failed = 0, drop_slot = 0, drop_refused = 0, drop_translating = 0, drop_pending_wait = 0;
+        u64 drop_small = 0; ///< B4S_ASYNC_SMALL: small draws gone without their pipeline while it compiles
         u64 failed_pipelines = 0;
         u64 translate_new = 0, translate_perm = 0, translate_ns = 0; ///< on the GPU thread
         u64 sync_pipelines = 0, sync_pipeline_ns = 0;               ///< on the GPU thread

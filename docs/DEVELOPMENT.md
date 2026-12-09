@@ -355,6 +355,7 @@ Defaults are as in the code for 0.1.4. "Launcher" means the app sets the flag fr
 | `BB_TU_TRACE`, `BB_TBR_DISCARD` | 0, 0 | Turnip's render-pass trace into game.log; depth/stencil stores learned dead over 60 frames become DONT_CARE | [gpu-time.md](research/gpu-time.md) |
 | `BB_TBR_UPLOAD_ONCE`, `BB_TBR_PREPASS` | 0, 0 | `1`: arena pages a draw uploaded are not uploaded again in the same decoder window (the per-frame vertex buffer once, not once per sprite draw); an upload needed inside an open pass goes in front of the pass's begin instead of ending it | [mali-lowend-2026-12-08.md](research/mali-lowend-2026-12-08.md) |
 | `B4S_PATCH_FILE` | unset: the launcher's patch file | a patch file path that replaces the launcher's (preset, shadow and cheat layers); `none`: no patches (e.g. `/sdcard/B4S/boot/patches-270p-shadow512-mobile-max-noshadow.bin`) | [mali-lowend-2026-12-08.md](research/mali-lowend-2026-12-08.md) |
+| `B4S_ASYNC_SMALL` | unset: off | `depth`: a draw of 12 indices or fewer that is an effect in the 3D scene (depth-tested, no stencil, blending or writing depth, more than 4 indices, no rectangle list) goes without its pipeline while it compiles, like other geometry; full-screen passes still wait. Counted in `GPU: draws dropped` ("small depth-tested effects"). **Under test** | [compile-hitch-2026-12-10.md](research/compile-hitch-2026-12-10.md) |
 
 ## 9. The static recompiler
 
