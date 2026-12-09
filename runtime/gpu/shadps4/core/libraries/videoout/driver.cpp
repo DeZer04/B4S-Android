@@ -444,6 +444,83 @@ static void PrintMemory() {
                 (unsigned long long)BbStats::gc_kept_images.exchange(0));
 }
 
+namespace {
+/// B4S, 2026-12-10 (optimize-plan-2026-12-09.md Q1): BB_FRAME_STATS's "Ringkasan 60 s" line, once a minute at the end
+/// of a stats window, so a tester's log reads without a script: fps median and p10 over the minute's whole seconds,
+/// frames of 50 and 100 ms or more (those with 10 ms or more of shader work on the GPU thread: compile hitches),
+/// flips over 500 ms apart (loading, a pause) as gaps, the compiles, and the 5 s "Frame pacing:" windows that were
+/// even (stddev under 2 ms). The battle-only split is tools/phone/bench_clean.py's.
+struct MinuteSummary {
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point start{}, second{};
+    u32 second_flips = 0;
+    std::vector<u32> seconds; ///< flips in each whole second the game presented in
+    u32 hitches50 = 0, hitches100 = 0, compiling = 0, gaps = 0, compiles = 0;
+    double compile_ms = 0.0;
+    u32 windows = 0, even = 0, spikes = 0;
+    std::vector<double> draws; ///< draws a frame, per stats window
+
+    void OnFlip(Clock::time_point now, double frame_ms, double shader_ms) {
+        if (start == Clock::time_point{}) {
+            start = second = now;
+        }
+        if (now - second >= std::chrono::seconds(1)) {
+            if (now - second < std::chrono::seconds(2)) {
+                seconds.push_back(second_flips); // not a load or a pause
+            }
+            second = now;
+            second_flips = 0;
+        }
+        ++second_flips;
+        if (frame_ms > 500.0) {
+            ++gaps;
+        } else if (frame_ms >= 50.0) {
+            ++hitches50;
+            hitches100 += frame_ms >= 100.0;
+            compiling += shader_ms >= 10.0;
+        }
+    }
+
+    void OnWindow(u32 window_compiles, double window_compile_ms, double draws_per_frame) {
+        compiles += window_compiles;
+        compile_ms += window_compile_ms;
+        draws.push_back(draws_per_frame);
+    }
+
+    void OnPacing(double stddev_ms, u32 window_spikes) {
+        ++windows;
+        even += stddev_ms < 2.0;
+        spikes += window_spikes;
+    }
+
+    void Report(Clock::time_point now) {
+        if (now - start < std::chrono::seconds(60)) {
+            return;
+        }
+        char fps[64] = "fps n/a";
+        if (!seconds.empty()) {
+            std::sort(seconds.begin(), seconds.end());
+            std::snprintf(fps, sizeof(fps), "fps median %u / p10 %u over %zu s", seconds[seconds.size() / 2],
+                          seconds[seconds.size() / 10], seconds.size());
+        }
+        char cap[24] = "";
+#ifdef B4S_ANDROID
+        if (const unsigned fps_cap = bbgpu_frame_cap()) {
+            std::snprintf(cap, sizeof(cap), " (cap %u)", fps_cap);
+        }
+#endif
+        std::sort(draws.begin(), draws.end());
+        std::printf("Ringkasan 60 s: %s%s, %.0f draws/frame; frames >= 50 ms %u (%u with >= 10 ms of shader work), "
+                    ">= 100 ms %u, gaps over 500 ms %u; %u shader/pipeline compiles %.0f ms; Frame pacing even "
+                    "(stddev < 2 ms) in %u of %u windows, %u frames over 1.5x median\n",
+                    fps, cap, draws.empty() ? 0.0 : draws[draws.size() / 2], hitches50, compiling, hitches100, gaps,
+                    compiles, compile_ms, even, windows, spikes);
+        *this = MinuteSummary{};
+        start = second = now;
+    }
+};
+} // namespace
+
 void VideoOutDriver::Flip(const Request& req) {
     static int flip_log_count = 0;
     if (flip_log_count++ < 20 || flip_log_count % 300 == 0) {
@@ -492,6 +569,7 @@ void VideoOutDriver::Flip(const Request& req) {
         static std::vector<double> intervals;
         intervals.push_back(frame_ms);
         last = now;
+        static MinuteSummary minute; // B4S, 2026-12-10: the "Ringkasan 60 s" line
         // Stall diagnostics: what happened during a long frame.
         static u64 last_gpu_ns, last_images, last_image_bytes, last_buffer_bytes;
         static u64 last_t[6], last_minflt, last_sigf, last_pc, last_pp, last_rc, last_rp;
@@ -560,6 +638,7 @@ void VideoOutDriver::Flip(const Request& req) {
             const u64 translate = Vulkan::g_b4s_translate_ns.load(std::memory_order_relaxed),
                       pipeline = Vulkan::g_b4s_pipeline_ns.load(std::memory_order_relaxed),
                       wait = Vulkan::g_b4s_wait_ns.load(std::memory_order_relaxed);
+            minute.OnFlip(now, frame_ms, (translate - last_translate + pipeline - last_pipeline + wait - last_wait) / 1e6);
             if (frame_ms > 40.0 && last_gpu_ns != 0 &&
                 (translate != last_translate || pipeline != last_pipeline || wait != last_wait)) {
                 std::printf("       compiles on the GPU thread: translations %.1f ms, pipelines %.1f ms, waits for "
@@ -694,6 +773,7 @@ void VideoOutDriver::Flip(const Request& req) {
             const double draws_per_frame = frames ? double(all_draws - window_draws) / frames : 0.0;
             window_draws = all_draws;
             window_gpu_us = gpu_us;
+            minute.OnWindow(compiles, compile_ns / 1e6, draws_per_frame);
             std::printf("Frame stats: %.1f FPS, worst frame %.1f ms (vblank %u Hz); "
                         "%u shader/pipeline compiles, %.1f ms; %llu recorder syncs; "
                         "%.0f write faults/s, %lld hot pages; GPU thread %.2f us/draw, "
@@ -812,15 +892,17 @@ void VideoOutDriver::Flip(const Request& req) {
                     spikes += ms > 1.5 * median;
                 }
                 const double mean = sum / intervals.size();
+                const double stddev = std::sqrt(std::max(0.0, sq / intervals.size() - mean * mean));
                 std::printf("Frame pacing: median %.2f ms, stddev %.2f ms, p99 %.2f ms, "
                             "%u frames over 1.5x median\n",
-                            median, std::sqrt(std::max(0.0, sq / intervals.size() - mean * mean)),
-                            sorted[std::min(sorted.size() - 1, sorted.size() * 99 / 100)], spikes);
+                            median, stddev, sorted[std::min(sorted.size() - 1, sorted.size() * 99 / 100)], spikes);
+                minute.OnPacing(stddev, spikes);
             }
             intervals.clear();
             window_start = now;
             frames = 0;
             worst_ms = 0;
+            minute.Report(now);
         }
     }
 
