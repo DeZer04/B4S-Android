@@ -152,6 +152,11 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         // B4S, 2026-12-09: the G925 build keeps the screen's size in the renderer's backstop too (b4s_mali_surface.h;
         // AppFiles.maliSurfaceSafeDriver). env.txt's B4S_MALI_SURFACE comes later and wins.
         if (mali() && AppFiles.maliSurfaceSafeDriver(driverInUse)) setenv("B4S_MALI_SURFACE", "native");
+        // B4S, 2026-12-09 (docs/research/mali-0x88-root-cause-2026-12-09.md): JimVulkan r10 imports the swapchain's dma-bufs
+        // non-shareable, and SurfaceFlinger's first shade blur over our layer then lost the device (kbase 0x88, 9 ms after).
+        // Imported COHERENT_LOCAL instead (b4s/kbase_import_hook.c), the owner's POCO X7 Pro took shade pulls at the full screen
+        // size without a loss or artifacts ("uncached" stopped the loss too but flickered). env.txt's line still wins.
+        if (mali() && AppFiles.jimVulkanR10(driverInUse)) setenv("B4S_KBASE_IMPORT", "local");
         final boolean systemDriver = AppFiles.DRIVER_SYSTEM.equals(driverInUse);
         final File gpuDir = new File(getFilesDir(), systemDriver ? "gpu-system" : "gpu");
         if (!gpuDir.isDirectory() && !gpuDir.mkdirs()) Log.w(TAG, "cannot create the GPU cache folder");

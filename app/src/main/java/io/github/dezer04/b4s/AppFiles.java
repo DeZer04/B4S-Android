@@ -724,6 +724,11 @@ final class AppFiles {
         return driver != null && driver.toLowerCase(Locale.ROOT).contains("g925");
     }
 
+    /** B4S, 2026-12-09: JimVulkan's mali-panvk r10 (its folder mali-panvk-27.0.0-devel-r10), the driver behind kbase 0x88. */
+    static boolean jimVulkanR10(String driver) {
+        return driver != null && driver.toLowerCase(Locale.ROOT).contains("mali-panvk-27.0.0-devel-r10");
+    }
+
     static int fpsChoice(Context c) {
         return clamp(prefs(c).getInt("fps", 0), FPS_NAMES.length);
     }
