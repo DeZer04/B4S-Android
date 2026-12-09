@@ -53,6 +53,17 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
     static native boolean nativeHudOn();
     static native void nativeSetHud(boolean on);
     static native void nativeRescanPads();
+    // B4S, 2026-12-09: the movies' decoders given back before the process is killed (b4s/app_android.c).
+    static native void nativeReleaseMedia();
+
+    /** B4S, 2026-12-09: nativeReleaseMedia, if libmain is there (it waits up to 300 ms). */
+    static void releaseMedia() {
+        try {
+            nativeReleaseMedia();
+        } catch (Throwable t) {
+            Log.w(TAG, "could not release the movie decoders", t);
+        }
+    }
 
     private TouchControlsView touch;
     private boolean nativeReady;
@@ -814,6 +825,7 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         // launcher does not take this kill for a crash (CrashReport).
         if (finishing) {
             CrashReport.leavingOnPurpose(this, Process.myPid());
+            releaseMedia(); // B4S, 2026-12-09: usually done already by SDL's quit (gpu/shim/bbgpu.cpp)
             Process.killProcess(Process.myPid());
         }
     }

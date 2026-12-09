@@ -88,6 +88,7 @@ unsigned char *b4s_lite_hud_flag(void) __attribute__((weak));   /* b4s/loader.c:
 int b4s_lite_hud_parts(void) __attribute__((weak));
 void b4s_hud_set(int on) __attribute__((weak));                 /* b4s/perf_android.c */
 int b4s_hud_enabled(void) __attribute__((weak));
+void b4s_avplayer_shutdown(int wait_ms) __attribute__((weak));  /* gpu/compat/avplayer_android.cpp */
 
 #define MENU_CHEATS 3
 static const char *const menu_cheat_keys[MENU_CHEATS] = {"onehit", "basara", "drive"};
@@ -182,6 +183,14 @@ JNIEXPORT void JNICALL Java_io_github_dezer04_b4s_GameActivity_nativeRescanPads(
     if (!b4s_overlay_request_pad_rescan) return;
     b4s_overlay_request_pad_rescan();
     menu_log("Menu: rescan controllers (at the game's next input sample)");
+}
+
+/* B4S, 2026-12-09: the game's process is about to be killed (GameSessionService.onTaskRemoved, GameActivity.onDestroy):
+ * the movies' decoders given back first, as SDL's quit does (gpu/shim/bbgpu.cpp); waits up to 300 ms. */
+JNIEXPORT void JNICALL Java_io_github_dezer04_b4s_GameActivity_nativeReleaseMedia(JNIEnv *env, jclass cls) {
+    (void)env;
+    (void)cls;
+    if (b4s_avplayer_shutdown) b4s_avplayer_shutdown(300);
 }
 
 /* B4S, 2026-12-02 (0.1.2): a line in the game's log from Java (GameActivity's lifecycle, SDLSurface's callbacks,

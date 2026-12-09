@@ -341,6 +341,9 @@ static void StartProfileWriter() {
 #endif
 
 extern "C" void runtime_audio_shutdown(void);
+#ifdef B4S_ANDROID
+extern "C" void b4s_avplayer_shutdown(int wait_ms); // compat/avplayer_android.cpp
+#endif
 
 extern "C" int bbgpu_init(const BbGpuConfig* config) {
     BbSettings::Load();
@@ -384,6 +387,11 @@ extern "C" int bbgpu_init(const BbGpuConfig* config) {
         // recreated by Android); said in the game log, where LOG_INFO lines do not go.
         std::printf("B4S: SDL quit event (the window closed or the activity is being destroyed): the game ends\n");
         LOG_INFO(Frontend, "Window closed by user - performing clean teardown");
+#ifdef B4S_ANDROID
+        // B4S, 2026-12-09: the movies' decoders given back before _Exit (the phone's hardware decoder sessions are few,
+        // and the next start can follow at once); SDLActivity waits up to 1 s for this thread.
+        b4s_avplayer_shutdown(300);
+#endif
         runtime_audio_shutdown();
         std::fflush(stdout);
         std::fflush(stderr);

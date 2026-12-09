@@ -23,7 +23,8 @@ import android.util.Log;
  *
  * <p>Its notification ("Game berjalan") brings the game back. It needs no permission to keep the service: on Android 13 and
  * later without notifications allowed (LauncherActivity.askNotifications) it is simply not shown. Swiping the game out of
- * Recents still ends it (onTaskRemoved), as it did when nothing kept the process. Nothing native is touched here.
+ * Recents still ends it (onTaskRemoved), as it did when nothing kept the process. Nothing native is touched here, apart
+ * from giving the movies' decoders back just before that end (B4S, 2026-12-09).
  */
 public final class GameSessionService extends Service {
     private static final String TAG = "B4S";
@@ -97,6 +98,8 @@ public final class GameSessionService extends Service {
         stopForeground(STOP_FOREGROUND_REMOVE);
         stopSelf();
         CrashReport.leavingOnPurpose(this, Process.myPid());
+        // B4S, 2026-12-09: the movies' hardware decoders given back before the kill (GameActivity.nativeReleaseMedia).
+        GameActivity.releaseMedia();
         Process.killProcess(Process.myPid());
     }
 

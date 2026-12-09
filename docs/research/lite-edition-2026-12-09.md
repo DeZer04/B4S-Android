@@ -830,6 +830,111 @@ build Windows dari pohon kita tidak disiapkan, dan menavigasi menu butuh input d
 6. A/B: `B4S_MOVIE_MISSING=off` di env.txt harus macet di cutscene pertama (membuktikan jalurnya).
 7. Data lengkap: film tetap diputar normal (tidak ada baris "skip clip" di log).
 
+### C7. Watchdog film: decoder video HP tidak memberi gambar (issue #1, 2026-12-09)
+
+**Laporan** (GitHub issue PotatoRecomp/B4S-Android#1 "Blackscreen"): POCO F4 (Xiaomi 22021211RG, Snapdragon 870,
+Adreno 650, Android 13), app 1.0 (103), game dari folder ekstrak. Pertama kali jalan 30 fps, sesudahnya layar hitam
+terus. Dua log: TurnipZ (36 s) dan Turnip bawaan (24 s).
+
+**Terverifikasi dari kedua log:**
+
+- `op_01.mp4` dibuka lewat MediaCodec ("2 streams, 110442 ms", sama dengan dump kita), player start, event 0x2 dan
+  0x3, lalu baris format audio.
+- Baris `video 1920x1080, planes ...` **tidak pernah muncul**. Di log baik dari HP bertipe sama
+  (`b4s-log-1.0-20261209-085518.zip`) baris itu langsung sesudah baris audio. Tidak ada baris "no decoder" atau
+  "cannot start": decoder video dibuat, dikonfigurasi dan start tanpa error, lalu tidak memberi satu gambar pun.
+- Game tetap present 30 fps. uMovie menunggu prefill 17 gambar, manajer film menunggu di state 5 tanpa batas waktu
+  (C6), jadi layar hitam selamanya.
+- Kode lama mengabaikan error dari `dequeueInputBuffer`/`dequeueOutputBuffer`: kode negatif dianggap "coba lagi",
+  dan `AMEDIACODEC_ERROR_INSUFFICIENT_RESOURCE` (1100) / `_RECLAIMED` (1101) yang bernilai positif dibaca sebagai indeks
+  buffer. Error decoder yang datang sesudah start tidak tercatat di log dan tidak ditangani.
+- Semua 153 film game: H.264 High (profile 100) level 4.2, 1920x1080, dengan B-frame. Sampel video terbesar 1,98 MB
+  (`evp034_20`); sampel pertama `op_01` 100 KB.
+
+**Dugaan (tanpa logcat, belum terbukti):** decoder hardware Qualcomm (Codec2) gagal sesudah start (misalnya sumber
+daya habis atau di-reclaim) atau macet. "Pertama jalan, sesudahnya hitam terus, juga dengan driver lain" lebih cocok
+dengan keadaan di sisi HP daripada dengan bug timing di runtime. Contohnya sesi decoder hardware yang belum dilepas
+layanan codec, aplikasi lain yang memegang decoder, atau `op_01.mp4` hasil ekstrak yang rusak (ukuran asli 139.371.287
+byte). Di dalam proses kita hanya ada satu decoder video hardware saat film pertama, jadi batas jumlah instance tidak
+tercapai oleh kita sendiri.
+
+**Yang dibangun** (`gpu/compat/avplayer_android.cpp`, `B4S_MOVIE_WATCHDOG=on|off`, bawaan `on`; `off` = tanpa
+pemulihan, seperti dulu):
+
+1. Decoder video yang tidak bisa start, melapor error, selesai tanpa gambar, atau tidak memberi gambar dalam 2,5 s
+   waktu jalan diganti, berurutan:
+   - decoder software menurut nama: `c2.android.avc.decoder`, lalu `OMX.google.h264.decoder`. Ada juga tabel untuk
+     hevc, vp9, vp8, av1 dan mpeg4, untuk film mod;
+   - kalau itu juga gagal: klip pengganti C6 (18 gambar hitam + hening) lewat antrean dan event biasa, jadi game lanjut.
+2. Satu baris log per langkah, dengan nama decoder dan alasannya:
+   - `Runtime: AvPlayer <film>: video decoder <nama>: <alasan>; retrying with the software decoder <nama>
+     (B4S_MOVIE_WATCHDOG)`;
+   - `... video decoder <nama> (software): <alasan>; the movie is played as a 600 ms black, silent clip so the game
+     goes on (B4S_MOVIE_WATCHDOG)`.
+3. **Kenapa 2,5 s.** Gambar pertama butuh key frame + kedalaman reorder (≤ 4 frame di 1080p level 4.2):
+   - perkiraan 0,1-0,3 s di HP, decoder software di HP lemah < 0,5 s;
+   - baca sampel awal (≤ 2 MB) dari /sdcard < 0,3 s.
+   - Jadi 2,5 s = ±5x kasus terlambat. Waktu dihitung sejak decoder start. Jeda (Pause) tidak dihitung, dan selang
+     > 50 ms antara dua putaran loop (proses dibekukan atau suspend) dihitung 50 ms. Film yang gagal total = ±2,5 s +
+     2,5 s hitam, lalu klip.
+   - `B4S_MOVIE_WATCHDOG_MS=<ms>` (500-30000) mengubahnya.
+4. **Suara tetap konsisten.**
+   - Yang sudah dipegang game dan yang menunggu di antrean host tetap.
+   - File dibaca ulang dari key frame sebelum gambar terakhir (dari awal kalau belum ada gambar), dan decoder audio
+     di-flush.
+   - Gambar dan suara yang datang lagi sampai titik itu dibuang, jadi tidak ada yang diberikan dua kali.
+   - Jam player dimulai ulang kalau game belum dapat gambar (jam game belum jalan).
+   - Error decoder video di tengah film: decoder software melanjutkan dari posisi itu. Error decoder suara: film lanjut
+     tanpa suara.
+5. Error codec dikenali (termasuk 1100/1101) di semua panggilan dequeue/queue; kodenya tidak lagi dibaca sebagai
+   buffer.
+6. `B4S_MOVIE_DECODER=sw`: decoder software sejak awal (untuk uji di HP, atau penolong tester).
+7. Log trace kini menyebut decoder yang dipakai per film: `decoders: video <nama>, sound <nama>`.
+
+**Pelepasan decoder (dicek):**
+
+- Decoder dibuat di thread decoder per `Start` dan dilepas di akhir thread itu; `Close`/`Stop` menunggu thread itu.
+  Tidak ada kebocoran di dalam proses (uji PC menghitung decoder terbuka: 0 sesudah tiap film).
+- **Celah:** keluar game (SDL quit → `_Exit(0)`) dan swipe dari Recents (`onTaskRemoved` → `killProcess`) tidak
+  melepas decoder. Pembersihan diserahkan ke layanan codec saat proses mati.
+- **Sekarang:** `b4s_avplayer_shutdown(300)` menghentikan thread decoder dan menunggu sampai 300 ms sampai semua
+  decoder lepas, sebelum `_Exit` (`gpu/shim/bbgpu.cpp`) dan sebelum `killProcess` lewat
+  `GameActivity.nativeReleaseMedia()` (`GameSessionService.onTaskRemoved`, `GameActivity.onDestroy`).
+
+**Uji PC** (`tools/app/movietest/run.sh`, Linux, gcc dan clang, ASan+UBSan, lulus). Lapisan NDK palsu kini punya
+extractor dengan sampel dan decoder palsu:
+
+| Film uji | Hasil |
+|---|---|
+| decoder jalan | gambar dari decoder sistem, tanpa langkah |
+| gambar pertama 1,5 s | tetap decoder sistem (di bawah batas) |
+| macet (tidak pernah memberi gambar), dengan/tanpa suara | 2,6 s: decoder software, film utuh dari gambar 0; 93 potong suara, tidak ada yang dua kali |
+| error di output pertama (1101), configure ditolak, tidak ada decoder | langsung decoder software, gambar pertama 0,13 s |
+| error sesudah 40 gambar | decoder software melanjutkan: 90 gambar, urut, tidak ada yang dua kali |
+| software juga macet, dengan/tanpa suara | 5,1 s: klip (18 hitam), game selesai |
+| tidak ada decoder software | 2,6 s: klip |
+| film menu berulang, semua macet | klip berulang sampai scene menutupnya |
+| game berakhir saat film jalan | 0 decoder terbuka sesudah `b4s_avplayer_shutdown` |
+| `B4S_MOVIE_WATCHDOG=off` | macet di state 5 seperti dulu, tanpa crash karena kode error |
+
+**Build:** libmain dari pohon 1.1 di rn4qsla (`~/ag/combo/src` = runtime aca38a0) + 3 file runtime ini, di
+`~/ag/moviewd`: `build/moviewd/libmain.so` (stripped, 21.141.696 byte, sha256 `660aa9f2…7337d5b`). Warning sama
+dengan build combo (280), tidak ada di file yang disentuh. Belum dipasang di APK; APK baru juga butuh perubahan Java
+(`nativeReleaseMedia`) dan teks "Yang baru".
+
+**Cek di HP:**
+
+1. POCO F4 pelapor: log harus punya `video decoder c2.qti.avc.decoder: ...; retrying with the software decoder
+   c2.android.avc.decoder`, lalu `video 1920x1080`, dan film tampil sesudah ±2,5 s hitam. Kalau muncul baris "black,
+   silent clip", decoder software pun tidak memberi gambar: curigai file `op_01.mp4` (cek ukurannya), ekstrak ulang.
+2. HP normal (Poco X6): tidak ada baris `B4S_MOVIE_WATCHDOG`; ada `decoders: video c2.qti.avc.decoder, sound
+   c2.android.aac.decoder`; film pembuka tetap 30/30.
+3. `B4S_MOVIE_DECODER=sw` di env.txt: film pembuka dan cutscene tetap jalan dengan decoder software (cek beban CPU dan
+   apakah tersendat).
+4. Keluar lewat "Keluar" lalu Main lagi, juga sesudah swipe dari Recents: film pembuka tampil tiap kali. Di log keluar
+   ada `AvPlayer: 1 movie(s) stopped as the game ends, 0 decoder(s) still open`.
+5. A/B: `B4S_MOVIE_WATCHDOG=off` mengembalikan perilaku lama.
+
 ---
 
 ## Bagian D: Urutan yang disarankan

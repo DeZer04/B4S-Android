@@ -12,7 +12,13 @@
 extern "C" {
 #endif
 
-typedef enum { AMEDIA_OK = 0, AMEDIA_ERROR_UNKNOWN = -10000, AMEDIA_ERROR_UNSUPPORTED = -10003 } media_status_t;
+typedef enum {
+    AMEDIA_OK = 0,
+    AMEDIACODEC_ERROR_INSUFFICIENT_RESOURCE = 1100,
+    AMEDIACODEC_ERROR_RECLAIMED = 1101,
+    AMEDIA_ERROR_UNKNOWN = -10000,
+    AMEDIA_ERROR_UNSUPPORTED = -10003
+} media_status_t;
 typedef struct AMediaCodec AMediaCodec;
 typedef struct AMediaExtractor AMediaExtractor;
 typedef struct AMediaFormat AMediaFormat;
@@ -53,6 +59,9 @@ extern const char* AMEDIAFORMAT_KEY_STRIDE;
 extern const char* AMEDIAFORMAT_KEY_WIDTH;
 
 AMediaCodec* AMediaCodec_createDecoderByType(const char* mime_type);
+AMediaCodec* AMediaCodec_createCodecByName(const char* name);
+media_status_t AMediaCodec_getName(AMediaCodec*, char** out_name);
+void AMediaCodec_releaseName(AMediaCodec*, char* name);
 media_status_t AMediaCodec_configure(AMediaCodec*, const AMediaFormat* format, ANativeWindow* surface,
                                      AMediaCrypto* crypto, uint32_t flags);
 media_status_t AMediaCodec_start(AMediaCodec*);

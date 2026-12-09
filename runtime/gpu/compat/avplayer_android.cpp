@@ -211,6 +211,79 @@ u64 SkipFrameTime(u32 frame) {
     return u64(frame) * 1001 / 30;
 }
 
+// B4S, 2026-12-09 (GitHub issue #1; docs/research/lite-edition-2026-12-09.md C7): a video decoder that gives no picture. On
+// a POCO F4 (Snapdragon 870, Android 13) the phone's decoder for op_01.mp4 was made, configured and started without an
+// error and the sound came, but no picture ever did (no "video WxH" line in 24 and 36 s of two logs); as with a missing
+// movie (above) uMovie never got its 17 pictures, the movie manager waited for good and the title stayed black. The loop
+// also took a decoder's error for "try again" (a negative code) or for a buffer index (AMEDIACODEC_ERROR_INSUFFICIENT_
+// RESOURCE 1100 and _RECLAIMED 1101 are positive). With B4S_MOVIE_WATCHDOG=on (the default; off: no recovery, as before)
+// a video decoder that cannot be started, reports an error, ends its stream without a picture or gives no picture within
+// WatchdogMs() of running time gives way: first to the software decoder for the stream's type (by name; every movie of the
+// game is H.264 High 4.2, 1920x1080, so c2.android.avc.decoder), then to the skip clip, so the game moves on. One log line
+// per step names the decoder, the reason and what comes next. B4S_MOVIE_DECODER=sw starts with the software decoder.
+bool WatchdogOn() {
+    static const bool on = [] {
+        const char* env = std::getenv("B4S_MOVIE_WATCHDOG");
+        return !(env && (!std::strcmp(env, "off") || env[0] == '0'));
+    }();
+    return on;
+}
+// The limit counts the decoder thread's running time since the decoder started: paused time is left out and a spell over
+// kWatchdogStepNs between two turns of its loop (a frozen or suspended process) counts as kWatchdogStepNs. A working
+// decoder gives its first picture after the first key frame and the reorder depth (at most 4 frames at 1080p, level
+// 4.2): about 0.1-0.3 s on phones (an estimate; in the working Snapdragon 870 log of 2026-12-09 its format line comes
+// right after the sound's), a software decoder on a slow phone < 0.5 s; the first samples to read are at most 2 MB (the
+// largest of the 153 movies; op_01's first is 100 KB), < 0.3 s from /sdcard. 2.5 s is ~5x that, and a failing movie
+// costs ~2.5 s (the system's decoder) + ~2.5 s (the software one) of black before the skip clip.
+// B4S_MOVIE_WATCHDOG_MS=<ms> (500-30000) sets it.
+u64 WatchdogMs() {
+    static const u64 ms = [] {
+        const char* env = std::getenv("B4S_MOVIE_WATCHDOG_MS");
+        return env ? u64(std::clamp(std::atoi(env), 500, 30000)) : u64(2500);
+    }();
+    return ms;
+}
+constexpr u64 kWatchdogStepNs = 50'000'000;
+bool SoftwareVideoFirst() {
+    static const bool sw = [] {
+        const char* env = std::getenv("B4S_MOVIE_DECODER");
+        return env && (!std::strcmp(env, "sw") || !std::strcmp(env, "software"));
+    }();
+    return sw;
+}
+// The software video decoders by type (the media APEX's Codec2 ones, then the older OMX names), tried in order.
+struct SoftwareDecoders {
+    const char* mime;
+    const char* names[2];
+};
+constexpr SoftwareDecoders kSoftwareVideoDecoders[] = {
+    {"video/avc", {"c2.android.avc.decoder", "OMX.google.h264.decoder"}},
+    {"video/hevc", {"c2.android.hevc.decoder", "OMX.google.hevc.decoder"}},
+    {"video/x-vnd.on2.vp9", {"c2.android.vp9.decoder", "OMX.google.vp9.decoder"}},
+    {"video/x-vnd.on2.vp8", {"c2.android.vp8.decoder", "OMX.google.vp8.decoder"}},
+    {"video/av01", {"c2.android.av1.decoder", nullptr}},
+    {"video/mp4v-es", {"c2.android.mpeg4.decoder", "OMX.google.mpeg4.decoder"}},
+};
+// A dequeue result that is neither a buffer nor "try again later", "output format changed" or "output buffers changed":
+// the codec failed (the NDK's translate_error gives the two resource errors as positive codes).
+bool CodecFailed(ssize_t r) {
+    return r == AMEDIACODEC_ERROR_INSUFFICIENT_RESOURCE || r == AMEDIACODEC_ERROR_RECLAIMED ||
+           (r < 0 && r != AMEDIACODEC_INFO_TRY_AGAIN_LATER && r != AMEDIACODEC_INFO_OUTPUT_FORMAT_CHANGED &&
+            r != AMEDIACODEC_INFO_OUTPUT_BUFFERS_CHANGED);
+}
+// B4S, 2026-12-09: the decoders open in all players (b4s_avplayer_shutdown waits for them; the PC test counts them), and
+// the watchdog's steps so far (the PC test).
+std::atomic<int> g_live_codecs{0};
+std::atomic<u32> g_watchdog_retries{0}, g_watchdog_skips{0};
+enum class VideoStage { System, Software, SkipClip };
+struct VideoDecoder {
+    AMediaCodec* codec = nullptr;
+    std::string name;
+    VideoStage stage = VideoStage::System;
+    u32 pictures = 0;            // pictures out of this decoder (repeats dropped after a restart too)
+    u64 run_ns = 0, last_ns = 0; // its running time so far (WatchdogMs), the last turn of the loop
+};
+
 // B4S: BB_AVPLAYER_STATS=1: once a second while a movie plays, the decoder's and the delivery's
 // numbers (frames, the slowest step of each kind, queue depths, late or dropped frames and how far
 // picture and sound are from the playback clock).
@@ -417,9 +490,25 @@ public:
         }).detach();
     }
 
+    // B4S, 2026-12-09 (watchdog; decoder thread only): the first failure each decoder reported (its code, the call).
+    struct CodecError {
+        ssize_t code = 0;
+        const char* at = nullptr;
+    };
+    CodecError video_error, audio_error;
+    void NoteCodecError(bool video, ssize_t code, const char* at) {
+        CodecError& e = video ? video_error : audio_error;
+        if (!e.at) {
+            e = {code, at};
+        }
+    }
+
     void DecodeThread();
     void UseSkipClip(const char* why); // B4S: the skip clip's streams in place of the file's
     void SkipThread();                 // B4S: the skip clip's pictures and sound, on the decoder thread
+    u64 PlaySkipClip(u64 picture_from, u64 sound_from); // B4S: SkipThread's body (also the watchdog's last step)
+    bool NextVideoDecoder(VideoDecoder& video, const Track& track, const char* why); // B4S (watchdog)
+    void RestartClock();                                                            // B4S (watchdog)
     // B4S: host queues into the game's free buffers (the decoder thread). A picture that is already
     // due behind another due picture is skipped here (no copy).
     void PromoteVideo();
@@ -499,6 +588,10 @@ bool Player::FeedHeldVideo(AMediaCodec* vcodec) {
     bool fed = false;
     while (vcodec && !held_video.empty()) {
         const ssize_t in = AMediaCodec_dequeueInputBuffer(vcodec, 0);
+        if (CodecFailed(in)) {
+            NoteCodecError(true, in, "dequeueInputBuffer"); // B4S (watchdog)
+            break;
+        }
         if (in < 0) {
             break;
         }
@@ -509,7 +602,10 @@ bool Player::FeedHeldVideo(AMediaCodec* vcodec) {
         if (n) {
             std::memcpy(buffer, sample.data.data(), n);
         }
-        AMediaCodec_queueInputBuffer(vcodec, size_t(in), 0, n, sample.time_us, 0);
+        if (const media_status_t rc = AMediaCodec_queueInputBuffer(vcodec, size_t(in), 0, n, sample.time_us, 0);
+            rc != AMEDIA_OK) {
+            NoteCodecError(true, rc, "queueInputBuffer");
+        }
         held_bytes -= sample.data.size();
         held_video.pop_front();
         fed = true;
@@ -793,11 +889,12 @@ void CopyToNv12(u8* dst, u32 pitch, u32 frame_height, const u8* src, const YuvLa
     }
 }
 
-AMediaCodec* OpenDecoder(AMediaExtractor* extractor, const Track& track, bool video) {
+// B4S, 2026-12-09 (watchdog): `name` set: that decoder (the software one), else the system's choice for the type.
+AMediaCodec* OpenDecoder(AMediaExtractor* extractor, const Track& track, bool video, const char* name = nullptr) {
     AMediaFormat* format = AMediaExtractor_getTrackFormat(extractor, size_t(track.index));
-    AMediaCodec* codec = AMediaCodec_createDecoderByType(track.mime.c_str());
+    AMediaCodec* codec = name ? AMediaCodec_createCodecByName(name) : AMediaCodec_createDecoderByType(track.mime.c_str());
     if (!codec) {
-        std::printf("[AvPlayer] no decoder for %s\n", track.mime.c_str());
+        std::printf("[AvPlayer] no decoder %s%sfor %s\n", name ? name : "", name ? " " : "", track.mime.c_str());
         AMediaFormat_delete(format);
         return nullptr;
     }
@@ -806,14 +903,120 @@ AMediaCodec* OpenDecoder(AMediaExtractor* extractor, const Track& track, bool vi
     } else {
         AMediaFormat_setInt32(format, AMEDIAFORMAT_KEY_PCM_ENCODING, kPcmEncoding16Bit);
     }
-    const media_status_t rc = AMediaCodec_configure(codec, format, nullptr, nullptr, 0);
+    media_status_t rc = AMediaCodec_configure(codec, format, nullptr, nullptr, 0);
     AMediaFormat_delete(format);
-    if (rc != AMEDIA_OK || AMediaCodec_start(codec) != AMEDIA_OK) {
-        std::printf("[AvPlayer] cannot start the %s decoder (%d)\n", track.mime.c_str(), rc);
+    if (rc == AMEDIA_OK) {
+        rc = AMediaCodec_start(codec);
+    }
+    if (rc != AMEDIA_OK) {
+        std::printf("[AvPlayer] cannot start the %s decoder%s%s (%d)\n", track.mime.c_str(), name ? " " : "",
+                    name ? name : "", rc);
         AMediaCodec_delete(codec);
         return nullptr;
     }
+    g_live_codecs.fetch_add(1, std::memory_order_relaxed);
     return codec;
+}
+
+// B4S, 2026-12-09: stopped and given back (OpenDecoder's codecs only).
+void ReleaseCodec(AMediaCodec*& codec) {
+    if (codec) {
+        AMediaCodec_stop(codec);
+        AMediaCodec_delete(codec);
+        g_live_codecs.fetch_sub(1, std::memory_order_relaxed);
+        codec = nullptr;
+    }
+}
+
+// B4S, 2026-12-09: the codec's own name (for the log), or `fallback`.
+std::string CodecName(AMediaCodec* codec, const char* fallback) {
+    char* name = nullptr;
+    if (codec && AMediaCodec_getName(codec, &name) == AMEDIA_OK && name) {
+        std::string s{name};
+        AMediaCodec_releaseName(codec, name);
+        return s;
+    }
+    return fallback ? fallback : "";
+}
+
+// B4S, 2026-12-09 (watchdog): a software decoder for the video track's type other than `not_this`; null if none starts.
+AMediaCodec* OpenSoftwareDecoder(AMediaExtractor* extractor, const Track& track, const std::string& not_this,
+                                 std::string& name) {
+    for (const SoftwareDecoders& s : kSoftwareVideoDecoders) {
+        if (track.mime != s.mime) {
+            continue;
+        }
+        for (const char* candidate : s.names) {
+            if (!candidate || not_this == candidate) {
+                continue;
+            }
+            if (AMediaCodec* codec = OpenDecoder(extractor, track, true, candidate)) {
+                name = CodecName(codec, candidate);
+                return codec;
+            }
+        }
+    }
+    return nullptr;
+}
+
+// The picture's layout until a decoder tells its own (NV12, rows of the picture's width).
+YuvLayout DefaultLayout(u32 width, u32 height) {
+    YuvLayout layout{};
+    layout.width = width;
+    layout.height = height;
+    layout.y_row = s32(width);
+    layout.uv_row = s32(width);
+    layout.u_offset = width * height;
+    layout.v_offset = layout.u_offset + 1;
+    return layout;
+}
+
+// B4S, 2026-12-09 (watchdog): the video decoder that failed (`why`) gives way to the next one: after the system's choice
+// the software decoder for the type, after that none (DecodeThread then plays the skip clip). One line in the log.
+// True: a new decoder runs.
+bool Player::NextVideoDecoder(VideoDecoder& video, const Track& track, const char* why) {
+    const bool was_software = video.stage == VideoStage::Software;
+    const std::string failed = !video.name.empty() ? video.name
+                               : was_software      ? "(a software one for " + track.mime + ")"
+                                                   : "(the system's choice for " + track.mime + ")";
+    ReleaseCodec(video.codec);
+    video_error = {};
+    if (video.stage == VideoStage::System) {
+        std::string name;
+        if (AMediaCodec* codec = OpenSoftwareDecoder(extractor, track, failed, name)) {
+            video = {codec, name, VideoStage::Software, 0, 0, NowNs()};
+            g_watchdog_retries.fetch_add(1, std::memory_order_relaxed);
+            std::printf("Runtime: AvPlayer %s: video decoder %s: %s; retrying with the software decoder %s "
+                        "(B4S_MOVIE_WATCHDOG)\n",
+                        path.c_str(), failed.c_str(), why, name.c_str());
+            std::fflush(stdout);
+            return true;
+        }
+    }
+    video.stage = VideoStage::SkipClip;
+    g_watchdog_skips.fetch_add(1, std::memory_order_relaxed);
+    std::printf("Runtime: AvPlayer %s: video decoder %s%s: %s%s; the movie is played as a %llu ms black, silent clip "
+                "so the game goes on (B4S_MOVIE_WATCHDOG)\n",
+                path.c_str(), failed.c_str(), was_software && !video.name.empty() ? " (software)" : "", why,
+                was_software ? "" : ", and no other decoder could be started",
+                static_cast<unsigned long long>(kSkipMs));
+    std::fflush(stdout);
+    return false;
+}
+
+// B4S, 2026-12-09 (watchdog): our clock from 0 again for a movie that starts over before the game had a picture, unless
+// the game's clock already runs (its first Resume ends its prefill, so it has not): sound played on our clock
+// (B4S_MOVIE_SOUND=clock) and the stats stay with the pictures, which start from 0 again.
+void Player::RestartClock() {
+    std::scoped_lock lock{mutex};
+    if (game_clock) {
+        return;
+    }
+    start_time = Clock::now();
+    paused_for = {};
+    if (paused) {
+        pause_start = start_time;
+    }
 }
 
 void Player::DecodeThread() {
@@ -831,23 +1034,37 @@ void Player::DecodeThread() {
 
     const Track* vtrack = VideoTrack();
     const Track* atrack = AudioTrack();
-    AMediaCodec* vcodec = vtrack ? OpenDecoder(extractor, *vtrack, true) : nullptr;
-    AMediaCodec* acodec = atrack ? OpenDecoder(extractor, *atrack, false) : nullptr;
+    // B4S, 2026-12-09 (watchdog): the system's video decoder for the type (B4S_MOVIE_DECODER=sw: the software one); one that
+    // cannot be started gives way at once (NextVideoDecoder), and with none left the skip clip plays instead.
+    VideoDecoder video;
+    if (vtrack) {
+        if (SoftwareVideoFirst()) {
+            video.stage = VideoStage::Software;
+            video.codec = OpenSoftwareDecoder(extractor, *vtrack, {}, video.name);
+        } else {
+            video.codec = OpenDecoder(extractor, *vtrack, true);
+            video.name = CodecName(video.codec, nullptr);
+        }
+        video.last_ns = NowNs();
+        if (!video.codec && WatchdogOn()) {
+            NextVideoDecoder(video, *vtrack, "could not be started");
+        }
+    }
+    bool to_skip_clip = video.stage == VideoStage::SkipClip; // B4S (watchdog): no decoder left
+    AMediaCodec*& vcodec = video.codec;
+    AMediaCodec* acodec = atrack && !to_skip_clip ? OpenDecoder(extractor, *atrack, false) : nullptr;
+    if (Trace() && !to_skip_clip) {
+        const std::string sound = acodec ? CodecName(acodec, "?") : atrack ? "none" : "-";
+        std::printf("[AvPlayer] %s: decoders: video %s, sound %s\n", path.c_str(),
+                    vcodec ? video.name.c_str() : vtrack ? "none" : "-", sound.c_str());
+    }
     for (const auto& t : tracks) {
         if ((&t == vtrack && vcodec) || (&t == atrack && acodec)) {
             AMediaExtractor_selectTrack(extractor, size_t(t.index));
         }
     }
 
-    YuvLayout layout{};
-    if (vcodec) {
-        layout.width = picture_width;
-        layout.height = picture_height;
-        layout.y_row = s32(picture_width);
-        layout.uv_row = s32(picture_width);
-        layout.u_offset = picture_width * picture_height;
-        layout.v_offset = layout.u_offset + 1;
-    }
+    YuvLayout layout = vcodec ? DefaultLayout(picture_width, picture_height) : YuvLayout{};
     s32 pcm_encoding = kPcmEncoding16Bit;
     u32 audio_mask = 0; // B4S: the output's channel mask (0: not given)
     bool input_eos = false, video_eos = !vcodec, audio_eos = !acodec;
@@ -855,9 +1072,18 @@ void Player::DecodeThread() {
     s64 first_video_us = -1, first_audio_us = -1;
     u64 loop_offset_ms = 0, last_ts_ms = 0;
     std::vector<s16> pcm;
+    // B4S, 2026-12-09 (watchdog): what was decoded so far, for a decoder that starts over: the last picture (its time, its
+    // stream time in this pass) and the end of the sound (its time; the stream time of the last sound in this pass); what
+    // comes again up to there is dropped.
+    bool pictures_any = false;
+    u64 last_picture_ms = 0, sound_end_ms = 0;
+    s64 last_video_pts_us = -1, last_audio_pts_us = -1;
+    std::optional<u64> drop_pictures_through;
+    u64 drop_sound_before = 0;
 
-    while (!stop) {
+    while (!stop && !to_skip_clip) {
         if (paused) {
+            video.last_ns = NowNs(); // B4S (watchdog): paused time does not count
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
             continue;
         }
@@ -873,7 +1099,9 @@ void Player::DecodeThread() {
             for (auto [codec, queued] : {std::pair{vcodec, &video_eos_queued},
                                          std::pair{acodec, &audio_eos_queued}}) {
                 if (codec && !*queued && !(codec == vcodec && !held_video.empty())) {
-                    if (const ssize_t in = AMediaCodec_dequeueInputBuffer(codec, 0); in >= 0) {
+                    if (const ssize_t in = AMediaCodec_dequeueInputBuffer(codec, 0); CodecFailed(in)) {
+                        NoteCodecError(codec == vcodec, in, "dequeueInputBuffer"); // B4S (watchdog)
+                    } else if (in >= 0) {
                         AMediaCodec_queueInputBuffer(codec, size_t(in), 0, 0, 0,
                                                      AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM);
                         *queued = true;
@@ -900,16 +1128,22 @@ void Player::DecodeThread() {
                     } else {
                         stats.input_full_video.fetch_add(1, std::memory_order_relaxed);
                     }
-                } else if (const ssize_t in = AMediaCodec_dequeueInputBuffer(codec, 0); in >= 0) {
+                } else if (const ssize_t in = AMediaCodec_dequeueInputBuffer(codec, 0); CodecFailed(in)) {
+                    NoteCodecError(codec == vcodec, in, "dequeueInputBuffer"); // B4S (watchdog)
+                } else if (in >= 0) {
                     size_t capacity = 0;
                     u8* buffer = AMediaCodec_getInputBuffer(codec, size_t(in), &capacity);
                     const u64 t0 = StatsOn() ? NowNs() : 0;
-                    const ssize_t n = AMediaExtractor_readSampleData(extractor, buffer, capacity);
+                    const ssize_t n = buffer ? AMediaExtractor_readSampleData(extractor, buffer, capacity) : -1;
                     if (t0) {
                         Stats::Max(stats.read_max_ns, NowNs() - t0); // the movie file is on /sdcard (FUSE)
                     }
-                    AMediaCodec_queueInputBuffer(codec, size_t(in), 0, size_t(std::max<ssize_t>(n, 0)),
-                                                 u64(AMediaExtractor_getSampleTime(extractor)), 0);
+                    if (const media_status_t rc =
+                            AMediaCodec_queueInputBuffer(codec, size_t(in), 0, size_t(std::max<ssize_t>(n, 0)),
+                                                         u64(AMediaExtractor_getSampleTime(extractor)), 0);
+                        rc != AMEDIA_OK) {
+                        NoteCodecError(codec == vcodec, rc, "queueInputBuffer"); // B4S (watchdog)
+                    }
                     AMediaExtractor_advance(extractor);
                     progress = true;
                 } else if (codec == vcodec && HoldVideoSample(sound_running)) {
@@ -940,40 +1174,52 @@ void Player::DecodeThread() {
             AMediaCodecBufferInfo info;
             const ssize_t out = have_free ? AMediaCodec_dequeueOutputBuffer(vcodec, &info, 0)
                                           : AMEDIACODEC_INFO_TRY_AGAIN_LATER;
-            if (out >= 0) {
-                if (info.size > 0) {
-                    size_t size = 0;
-                    const u8* data = AMediaCodec_getOutputBuffer(vcodec, size_t(out), &size);
+            if (CodecFailed(out)) {
+                NoteCodecError(true, out, "dequeueOutputBuffer"); // B4S (watchdog)
+            } else if (out >= 0) {
+                size_t size = 0;
+                const u8* data = info.size > 0 ? AMediaCodec_getOutputBuffer(vcodec, size_t(out), &size) : nullptr;
+                if (info.size > 0 && !data) {
+                    NoteCodecError(true, AMEDIA_ERROR_UNKNOWN, "getOutputBuffer"); // B4S (watchdog)
+                } else if (info.size > 0) {
                     if (first_video_us < 0) {
                         first_video_us = info.presentationTimeUs;
                     }
                     const u64 ts =
                         loop_offset_ms + u64(std::max<s64>(info.presentationTimeUs - first_video_us, 0)) / 1000;
-                    u32 index;
-                    {
-                        std::scoped_lock lock{mutex};
-                        index = host_video_free.back();
-                        host_video_free.pop_back();
-                    }
-                    const u64 t0 = NowNs();
-                    CopyToNv12(host_video[index].data(), pitch, frame_height, data + info.offset, layout);
-                    const u64 t1 = NowNs();
-                    stats.copy_ns.fetch_add(t1 - t0, std::memory_order_relaxed);
-                    Stats::Max(stats.copy_max_ns, t1 - t0);
-                    if (last_video_out_ns) {
-                        Stats::Max(stats.out_gap_max_ns, t1 - last_video_out_ns);
-                    }
-                    last_video_out_ns = t1;
-                    stats.decoded.fetch_add(1, std::memory_order_relaxed);
-                    {
-                        std::scoped_lock lock{mutex};
-                        host_video_ready.push_back({index, ts});
-                        const u32 depth = u32(host_video_ready.size());
-                        if (depth > stats.host_max.load(std::memory_order_relaxed)) {
-                            stats.host_max.store(depth, std::memory_order_relaxed);
+                    ++video.pictures; // B4S (watchdog)
+                    last_video_pts_us = info.presentationTimeUs;
+                    // B4S (watchdog): a picture the replaced decoder had given already is not given twice.
+                    const bool repeat = drop_pictures_through && ts <= *drop_pictures_through;
+                    if (!repeat) {
+                        u32 index;
+                        {
+                            std::scoped_lock lock{mutex};
+                            index = host_video_free.back();
+                            host_video_free.pop_back();
                         }
+                        const u64 t0 = NowNs();
+                        CopyToNv12(host_video[index].data(), pitch, frame_height, data + info.offset, layout);
+                        const u64 t1 = NowNs();
+                        stats.copy_ns.fetch_add(t1 - t0, std::memory_order_relaxed);
+                        Stats::Max(stats.copy_max_ns, t1 - t0);
+                        if (last_video_out_ns) {
+                            Stats::Max(stats.out_gap_max_ns, t1 - last_video_out_ns);
+                        }
+                        last_video_out_ns = t1;
+                        stats.decoded.fetch_add(1, std::memory_order_relaxed);
+                        {
+                            std::scoped_lock lock{mutex};
+                            host_video_ready.push_back({index, ts});
+                            const u32 depth = u32(host_video_ready.size());
+                            if (depth > stats.host_max.load(std::memory_order_relaxed)) {
+                                stats.host_max.store(depth, std::memory_order_relaxed);
+                            }
+                        }
+                        last_ts_ms = std::max(last_ts_ms, ts);
+                        pictures_any = true;
+                        last_picture_ms = ts;
                     }
-                    last_ts_ms = std::max(last_ts_ms, ts);
                 }
                 AMediaCodec_releaseOutputBuffer(vcodec, size_t(out), false);
                 video_eos = (info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) != 0;
@@ -999,10 +1245,18 @@ void Player::DecodeThread() {
         if (acodec && !audio_eos) {
             AMediaCodecBufferInfo info;
             const ssize_t out = AMediaCodec_dequeueOutputBuffer(acodec, &info, 0);
-            if (out >= 0) {
-                if (info.size > 0) {
-                    size_t size = 0;
-                    const u8* data = AMediaCodec_getOutputBuffer(acodec, size_t(out), &size) + info.offset;
+            size_t size = 0;
+            const u8* base = out >= 0 && !CodecFailed(out) && info.size > 0
+                                 ? AMediaCodec_getOutputBuffer(acodec, size_t(out), &size)
+                                 : nullptr;
+            if (CodecFailed(out)) {
+                NoteCodecError(false, out, "dequeueOutputBuffer"); // B4S (watchdog)
+            } else if (out >= 0) {
+                if (info.size > 0 && !base) {
+                    NoteCodecError(false, AMEDIA_ERROR_UNKNOWN, "getOutputBuffer"); // B4S (watchdog)
+                } else if (info.size > 0) {
+                    const u8* data = base + info.offset;
+                    last_audio_pts_us = info.presentationTimeUs; // B4S (watchdog)
                     if (first_audio_us < 0) {
                         first_audio_us = info.presentationTimeUs;
                     }
@@ -1070,7 +1324,14 @@ void Player::DecodeThread() {
                     while (done < total) {
                         const u32 n = u32(std::min<size_t>(total - done, kAudioBufferSize));
                         const u8* from = reinterpret_cast<const u8*>(pcm.data()) + done;
-                        HostAudio chunk{std::vector<u8>(from, from + n), ts + (done / 4) * 1000 / audio_rate};
+                        const u64 chunk_ts = ts + (done / 4) * 1000 / audio_rate;
+                        done += n;
+                        // B4S (watchdog): sound decoded before the video decoder started over is not decoded twice.
+                        if (chunk_ts < drop_sound_before) {
+                            continue;
+                        }
+                        sound_end_ms = std::max(sound_end_ms, chunk_ts + u64(n / 4) * 1000 / audio_rate);
+                        HostAudio chunk{std::vector<u8>(from, from + n), chunk_ts};
                         if (MovieSoundMode() == MovieSound::Clock) {
                             host_sound.push_back(chunk);
                         }
@@ -1080,7 +1341,6 @@ void Player::DecodeThread() {
                             stats.audio_overflow.fetch_add(1, std::memory_order_relaxed);
                         }
                         host_audio.push_back(std::move(chunk));
-                        done += n;
                     }
                     stats.audio_chunks.fetch_add(1, std::memory_order_relaxed);
                     last_ts_ms = std::max(last_ts_ms, ts);
@@ -1103,6 +1363,61 @@ void Player::DecodeThread() {
             }
         }
 
+        // B4S, 2026-12-09 (watchdog): a sound decoder that failed goes, and the movie goes on without more sound; a video
+        // decoder that failed, ended its stream without a picture or gave none in WatchdogMs() of running time gives way
+        // to the next (NextVideoDecoder). What the game has and what waits on the host stays; the file is read again
+        // from the key frame before the last picture (from its start without one), the audio decoder starts over with
+        // it, and what comes again up to the last picture and the end of the sound is dropped. No decoder left: the
+        // skip clip (after the loop).
+        if (audio_error.at && acodec && WatchdogOn()) {
+            std::printf("Runtime: AvPlayer %s: sound decoder: an error (%lld) from %s; the movie goes on without sound "
+                        "(B4S_MOVIE_WATCHDOG)\n",
+                        path.c_str(), static_cast<long long>(audio_error.code), audio_error.at);
+            ReleaseCodec(acodec);
+            audio_eos = audio_eos_queued = true;
+        }
+        if (vcodec && WatchdogOn()) {
+            char why[96] = {};
+            if (video_error.at) {
+                std::snprintf(why, sizeof why, "an error (%lld) from %s", static_cast<long long>(video_error.code),
+                              video_error.at);
+            } else if (!video.pictures && video_eos) {
+                std::snprintf(why, sizeof why, "the end of the stream without a picture");
+            } else if (!video.pictures) {
+                const u64 now_ns = NowNs();
+                video.run_ns += std::min<u64>(now_ns - video.last_ns, kWatchdogStepNs);
+                video.last_ns = now_ns;
+                if (video.run_ns >= WatchdogMs() * 1'000'000) {
+                    std::snprintf(why, sizeof why, "no picture in %llu ms",
+                                  static_cast<unsigned long long>(WatchdogMs()));
+                }
+            }
+            if (why[0]) {
+                if (!NextVideoDecoder(video, *vtrack, why)) {
+                    to_skip_clip = true;
+                    break;
+                }
+                s64 seek_us = first_video_us >= 0 ? std::max<s64>(last_video_pts_us, 0) : 0;
+                if (acodec) {
+                    seek_us = first_audio_us >= 0 ? std::min(seek_us, std::max<s64>(last_audio_pts_us, 0)) : 0;
+                    AMediaCodec_flush(acodec);
+                }
+                AMediaExtractor_seekTo(extractor, seek_us, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
+                held_video.clear();
+                held_bytes = 0;
+                input_eos = false;
+                video_eos = video_eos_queued = false;
+                audio_eos = audio_eos_queued = !acodec;
+                drop_pictures_through = pictures_any ? std::optional<u64>(last_picture_ms) : std::nullopt;
+                drop_sound_before = sound_end_ms;
+                layout = DefaultLayout(picture_width, picture_height);
+                if (!pictures_any) {
+                    RestartClock();
+                }
+                continue;
+            }
+        }
+
         // B4S: the host queues into the game's buffers that came back; the sound that is due.
         PromoteVideo();
         PromoteAudio();
@@ -1122,6 +1437,7 @@ void Player::DecodeThread() {
                 audio_eos = audio_eos_queued = !acodec;
                 loop_offset_ms = last_ts_ms + 33;
                 first_video_us = first_audio_us = -1;
+                last_video_pts_us = last_audio_pts_us = -1; // B4S (watchdog): this pass's
                 continue;
             }
             // Over once everything decoded was delivered. B4S: and the sound played; sound the game
@@ -1141,15 +1457,20 @@ void Player::DecodeThread() {
         }
     }
 
-    ReportStats(true);
     held_video.clear(); // B4S: the samples read ahead (HoldBytes) go with the decoder
     held_bytes = 0;
-    for (AMediaCodec* codec : {vcodec, acodec}) {
-        if (codec) {
-            AMediaCodec_stop(codec);
-            AMediaCodec_delete(codec);
+    ReleaseCodec(vcodec);
+    ReleaseCodec(acodec);
+    // B4S, 2026-12-09 (watchdog): no video decoder left. The pictures and sound already decoded go first (the host queues),
+    // then the skip clip, from the last picture and the end of the sound on; the game takes it and moves on (a looping
+    // movie, a menu's background, loops the clip). Our clock starts over with it if the game had no picture yet.
+    if (to_skip_clip && !stop) {
+        if (!pictures_any) {
+            RestartClock();
         }
+        last_ts_ms = std::max(last_ts_ms, PlaySkipClip(pictures_any ? last_picture_ms + 33 : 0, sound_end_ms));
     }
+    ReportStats(true);
     if (!stop) {
         active = false;
         if (Trace()) {
@@ -1209,9 +1530,27 @@ void Player::SkipThread() {
     pthread_setname_np(pthread_self(), "AvDecoder");
     runtime_thread_attach_host("AvDecoder");
     Emit(AvPlayerEvents::StatePlay);
+    const u64 last_ts_ms = PlaySkipClip(0, 0);
+    ReportStats(true);
+    if (!stop) {
+        active = false;
+        if (Trace()) {
+            std::printf("[AvPlayer] %s: skip clip over (%llu ms)\n", path.c_str(),
+                        static_cast<unsigned long long>(last_ts_ms));
+        }
+        Emit(AvPlayerEvents::StateStop);
+    }
+    b4s_cpu_thread_exit();
+}
+
+// SkipThread's clip: pictures from `picture_from` ms and silence from `sound_from` ms on (B4S, 2026-12-09: both 0, or
+// where the movie's decoded pictures and sound end when the watchdog has no decoder left); the last picture's time.
+// After a movie's decoder the host frames are the movie's (some may still hold its pictures), made black as they go.
+u64 Player::PlaySkipClip(u64 picture_from, u64 sound_from) {
     const bool video = VideoTrack() != nullptr, audio = AudioTrack() != nullptr;
-    if (video) {
-        const size_t luma = size_t(pitch) * frame_height;
+    const size_t luma = size_t(pitch) * frame_height;
+    const bool blacken = video && !host_video.empty();
+    if (video && host_video.empty()) {
         host_video.resize(4);
         for (u32 i = 0; i < host_video.size(); ++i) {
             host_video[i].assign(luma * 3 / 2, 128); // chroma: neutral
@@ -1219,7 +1558,8 @@ void Player::SkipThread() {
             host_video_free.push_back(i);
         }
     }
-    const u64 clip_samples = kSkipMs * kSkipRate / 1000;
+    const u64 rate = std::max<u32>(audio_rate, 1); // kSkipRate for the skip clip, the movie's after its decoder
+    const u64 clip_samples = kSkipMs * rate / 1000;
     u32 frames = 0;   // pictures of this pass
     u64 samples = 0;  // silence of this pass (stereo sample frames)
     u64 offset = 0;   // the passes before (ms)
@@ -1240,7 +1580,13 @@ void Player::SkipThread() {
                 index = host_video_free.back();
                 host_video_free.pop_back();
             }
-            const u64 ts = offset + SkipFrameTime(frames++);
+            if (blacken) {
+                std::vector<u8>& frame = host_video[index];
+                const size_t y = std::min(luma, frame.size());
+                std::memset(frame.data(), 16, y);
+                std::memset(frame.data() + y, 128, frame.size() - y);
+            }
+            const u64 ts = picture_from + offset + SkipFrameTime(frames++);
             {
                 std::scoped_lock lock{mutex};
                 host_video_ready.push_back({index, ts});
@@ -1261,7 +1607,7 @@ void Player::SkipThread() {
                 }
             }
             const u64 n = std::min<u64>(clip_samples - samples, kAudioBufferSize / 4);
-            HostAudio chunk{std::vector<u8>(size_t(n) * 4, 0), offset + samples * 1000 / kSkipRate};
+            HostAudio chunk{std::vector<u8>(size_t(n) * 4, 0), sound_from + offset + samples * 1000 / rate};
             if (MovieSoundMode() == MovieSound::Clock) {
                 host_sound.push_back(chunk);
             }
@@ -1298,16 +1644,7 @@ void Player::SkipThread() {
             cv.wait_for(lock, std::chrono::milliseconds(2));
         }
     }
-    ReportStats(true);
-    if (!stop) {
-        active = false;
-        if (Trace()) {
-            std::printf("[AvPlayer] %s: skip clip over (%llu ms)\n", path.c_str(),
-                        static_cast<unsigned long long>(last_ts_ms));
-        }
-        Emit(AvPlayerEvents::StateStop);
-    }
-    b4s_cpu_thread_exit();
+    return last_ts_ms;
 }
 
 // ---- the API ----
@@ -2008,4 +2345,32 @@ extern "C" uintptr_t b4s_avplayer_resolve(const char* nid) {
         }
     }
     return 0;
+}
+
+// B4S, 2026-12-09: the game ends (SDL's quit, gpu/shim/bbgpu.cpp; Recents and the activity's end through
+// GameActivity.nativeReleaseMedia, b4s/app_android.c): every movie's decoder thread stops and gives its decoders back
+// before the process goes, waiting up to `wait_ms` for them. The system frees a dead process's decoders too, but in its
+// own time, and a phone's hardware decoder has a limited number of sessions while the next start can come at once.
+extern "C" void b4s_avplayer_shutdown(int wait_ms) {
+    using namespace Libraries::AvPlayer;
+    std::vector<std::shared_ptr<Player>> players;
+    {
+        std::scoped_lock lock{g_mutex};
+        for (const auto& entry : g_players) {
+            players.push_back(entry.second);
+        }
+    }
+    for (const auto& p : players) {
+        p->stop = true;
+        p->cv.notify_all();
+    }
+    const auto until = Clock::now() + std::chrono::milliseconds(std::max(wait_ms, 0));
+    while (g_live_codecs.load() > 0 && Clock::now() < until) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    if (!players.empty()) {
+        std::printf("Runtime: AvPlayer: %zu movie(s) stopped as the game ends, %d decoder(s) still open\n",
+                    players.size(), g_live_codecs.load());
+        std::fflush(stdout);
+    }
 }
