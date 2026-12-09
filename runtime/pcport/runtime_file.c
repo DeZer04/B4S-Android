@@ -475,6 +475,61 @@ static int commit_file(const File *f) {
     sync_directory(f->commit);
     return 0;
 }
+/* B4S, 2026-12-09 (docs/research/lite-edition-2026-12-09.md, part C): a game without its cutscene movies
+ * (nativePS4/movie/<name>.mp4 removed to save space). The game asks for a movie through its resource manager first:
+ * an rMovieOnDisk resource opens the file and keeps only its path (eboot v1.02 0xd4d6e0; the logs show an open and
+ * a close, no read), and a file that cannot be opened leaves the resource failed (flag 0x10, 0xdc8600), which the
+ * movie manager (0x9874e0, state 1) waits on for ever: the game would hang. With B4S_MOVIE_MISSING=skip (the
+ * default) a missing movie opens, stats and passes access() as an empty read-only file (one empty file in the user
+ * folder); the AvPlayer (gpu/compat/avplayer_android.cpp) then plays a short black, silent clip in its place.
+ * B4S_MOVIE_MISSING=off: not found, as before. Files that are there are never touched. */
+static size_t movies_missing;
+int runtime_file_movie_skip(void) {
+    static int skip=-1;
+    if (skip<0) { const char *e=getenv("B4S_MOVIE_MISSING"); skip=!(e && (!strcmp(e,"off") || !strcmp(e,"0"))); }
+    return skip;
+}
+/* A movie of the game: nativePS4/movie/<name>.mp4 under /app0 or /hostapp (any case, no sub-folder). */
+int runtime_file_is_movie(const char *guest) {
+    if (!guest) return 0;
+    const char *rel=guest[0]!='/' ? guest : !strncmp(guest,"/app0/",6) ? guest+6 : !strncmp(guest,"/hostapp/",9) ? guest+9 : NULL;
+    if (!rel) return 0;
+    while (*rel=='/') ++rel;
+    if (strncasecmp(rel,"nativePS4/movie/",16)) return 0;
+    const char *name=rel+16;
+    const size_t n=strlen(name);
+    return n>4 && !strchr(name,'/') && !strchr(name,'\\') && !strcasecmp(name+n-4,".mp4");
+}
+static char empty_movie[600];
+static void make_empty_movie(void) {
+    char path[sizeof(empty_movie)];
+    if ((size_t)snprintf(path,sizeof(path),"%s/b4s-missing-movie.empty",user_root)>=sizeof(path)) return;
+    int h=open(path,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC|O_BINARY,0644);
+    if (h<0) { printf("Runtime: %s cannot be made (%s): missing movies stay missing\n",path,strerror(errno)); return; }
+    close(h);
+    memcpy(empty_movie,path,sizeof(path));
+}
+/* The empty file a missing movie opens as ("" when it cannot be made). */
+static const char *empty_movie_path(void) {
+    static pthread_once_t once=PTHREAD_ONCE_INIT;
+    pthread_once(&once,make_empty_movie);
+    return empty_movie;
+}
+/* A read of a missing movie (`flags`: the guest's open flags) is served the empty file: its host descriptor, or -1. */
+static int open_missing_movie(const char *guest,int flags) {
+    if ((flags&3) || !runtime_file_movie_skip() || !runtime_file_is_movie(guest) || !*empty_movie_path()) return -1;
+    int h=open(empty_movie_path(),O_RDONLY|O_CLOEXEC|O_BINARY);
+    if (h<0) return -1;
+    __atomic_add_fetch(&movies_missing,1,__ATOMIC_RELAXED);
+    printf("Runtime: %s is missing: opened as an empty file (B4S_MOVIE_MISSING=skip: the movie is skipped)\n",guest);
+    return h;
+}
+/* stat() of a missing movie: the empty file's (0 when served). */
+static int stat_missing_movie(const char *guest,HostStat *s) {
+    if (!runtime_file_movie_skip() || !runtime_file_is_movie(guest) || !*empty_movie_path()) return -1;
+    return host_stat(empty_movie_path(),s) ? -1 : 0;
+}
+
 /* All operations return >=0 or -(host errno); wrappers adapt the convention. */
 static int64_t do_open(const char *guest,int flags,int mode) {
     note_opened(guest);
@@ -524,6 +579,7 @@ static int64_t do_open(const char *guest,int flags,int mode) {
         }
         if (save_trace() && save_path(guest))
             printf("Save trace: open(%s, flags 0x%x) -> host %d%s%s\n",guest,flags,host,temp ? ", copy " : "",temp ? temp : "");
+        if (host<0 && errno==ENOENT) { host=open_missing_movie(guest,flags); if (host<0) errno=ENOENT; } /* B4S */
         if (host<0) {
             e=errno;
             if (save_path(guest)) {
@@ -553,6 +609,7 @@ static int64_t do_open(const char *guest,int flags,int mode) {
     }
     if (save_trace() && save_path(guest))
         printf("Save trace: open(%s, flags 0x%x) -> host %d%s%s\n",guest,flags,host,temp ? ", copy " : "",temp ? temp : "");
+    if (host<0 && errno==ENOENT) { host=open_missing_movie(guest,flags); if (host<0) errno=ENOENT; } /* B4S */
     if (host<0) {
         e=errno;
         if (e==ENOENT) { ++missing; printf("Runtime: open(%s) -> not found\n",guest); }
@@ -850,6 +907,7 @@ static int64_t do_stat(const char *guest,GuestStat *out) {
     if (!out) return -EFAULT;
     int r=host_stat(path,&s) ? -errno : 0;
     if (r==-ENOENT && !save_path(guest) && fix_case(path)) r=host_stat(path,&s) ? -errno : 0;
+    if (r==-ENOENT && !stat_missing_movie(guest,&s)) r=0; /* B4S: B4S_MOVIE_MISSING */
     if (save_trace() && save_path(guest)) printf("Save trace: stat(%s) -> %d, %lld bytes\n",guest,r,r ? -1LL : (long long)s.st_size);
     if (save_path(guest)) {
         fprintf(stderr, "[FileIO] do_stat('%s') -> %d, size=%lld\n", guest, r, r ? -1LL : (long long)s.st_size);
@@ -952,12 +1010,14 @@ static int64_t do_access(const char *guest,int mode) {
 #endif
     if (save_path(guest)) current_copy(path,sizeof(path),0);
 #ifdef _WIN32
-    return access(path,mode&6) ? -errno : 0; /* X_OK is invalid for the CRT */
+    int r=access(path,mode&6) ? -errno : 0; /* X_OK is invalid for the CRT */
 #else
     int r=access(path,mode&7) ? -errno : 0;
     if (r==-ENOENT && !save_path(guest) && fix_case(path)) r=access(path,mode&7) ? -errno : 0;
-    return r;
 #endif
+    HostStat s;
+    if (r==-ENOENT && !(mode&2) && !stat_missing_movie(guest,&s)) r=0; /* B4S: B4S_MOVIE_MISSING */
+    return r;
 }
 
 /* Convention adapters: sceKernel* -> Orbis error codes, POSIX -> -1 + errno. */
@@ -1029,6 +1089,7 @@ int runtime_file_translate(const char *guest,char *out,size_t size) { return tra
 void runtime_file_report(void) {
     printf("Runtime: files opened=%zu, reads=%zu (%llu bytes), writes=%zu, not found=%zu\n",
            opens,reads,(unsigned long long)bytes_read,writes,missing);
+    if (movies_missing) printf("Runtime: %zu opens of missing movies served an empty file (B4S_MOVIE_MISSING=skip)\n",movies_missing);
 #ifdef B4S_ANDROID
     b4s_pkgfs_report();
 #endif

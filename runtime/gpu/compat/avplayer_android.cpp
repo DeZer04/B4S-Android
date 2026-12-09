@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -57,6 +58,7 @@ int runtime_file_translate(const char* guest, char* out, size_t size);
 void runtime_audio_play_movie_pcm16(const void* pcm16, uint32_t size_bytes, uint32_t channels,
                                     uint32_t sample_rate);
 void runtime_audio_stop_movie(void);
+int runtime_file_movie_skip(void); // B4S_MOVIE_MISSING (pcport/runtime_file.c)
 }
 
 namespace Libraries::AvPlayer {
@@ -188,6 +190,27 @@ bool SyncOn() {
 }
 constexpr u64 kSyncLateMs = 34; // uMovie's 33 ms (a frame) + 1: a picture up to this late is kept
 
+// B4S, 2026-12-09 (docs/research/lite-edition-2026-12-09.md, part C): a game without its cutscene movies. The game
+// never learns that a movie failed: uMovie (v1.02) turns a failed sceAvPlayerAddSource, like a normal end, into its
+// state 9 (0xb3add0, 0xb3b160), closes and goes idle (0xb3ab00, state 10, then 0); its owner, the movie manager
+// (0x9874e0), waits in its state 5 for uMovie's "ready" (4) or "playing" (5) with no time limit and polls the skip
+// button only later, in state 6 (0x9879a0, 0x987b10): a missing movie hangs the game for good. "Ready" needs a
+// prefill (0xb3d6b0): 17 pictures in uMovie's 20-slot ring, one fetched per update, or its movie voice full; a
+// player that turns inactive first sends uMovie to state 9 as well, so a valid 1-frame stub movie hangs the same way.
+// With B4S_MOVIE_MISSING=skip (the default; runtime_file.c serves the missing file as an empty one, so the game's
+// resource loads) such a movie plays as a skip clip: kSkipFrames black 1920x1080 pictures 1001/30 ms apart and as
+// much silence (stereo, 48 kHz), through the same queues and events as a movie. The game prefills it, plays it and
+// moves on after ~1.2 s, as after a short movie. It takes a movie that is missing or empty, that MediaExtractor
+// cannot open, that has no picture or whose picture is shorter than kSkipMinMovieMs (every movie of the game is
+// several seconds long, so the full game is unaffected). B4S_MOVIE_MISSING=off: as before (AddSource fails).
+constexpr u32 kSkipWidth = 1920, kSkipHeight = 1080, kSkipRate = 48000;
+constexpr u32 kSkipFrames = 18;        // uMovie's prefill takes 17, one more after its play
+constexpr u64 kSkipMs = u64(kSkipFrames) * 1001 / 30;
+constexpr u64 kSkipMinMovieMs = 1000;  // 17 pictures of a 29.97 fps movie: 567 ms
+u64 SkipFrameTime(u32 frame) {
+    return u64(frame) * 1001 / 30;
+}
+
 // B4S: BB_AVPLAYER_STATS=1: once a second while a movie plays, the decoder's and the delivery's
 // numbers (frames, the slowest step of each kind, queue depths, late or dropped frames and how far
 // picture and sound are from the playback clock).
@@ -279,6 +302,7 @@ public:
 
     std::atomic<bool> active{false}, closed{false}, started{false}, paused{false},
         looping{false}, stop{false};
+    bool skip_clip = false; // B4S (B4S_MOVIE_MISSING=skip): the skip clip in place of the file (UseSkipClip)
     AvPlayerAvSyncMode sync_mode = AvPlayerAvSyncMode::Default;
 
     // Video: sizes of the stream (picture) and of the guest frames.
@@ -394,6 +418,8 @@ public:
     }
 
     void DecodeThread();
+    void UseSkipClip(const char* why); // B4S: the skip clip's streams in place of the file's
+    void SkipThread();                 // B4S: the skip clip's pictures and sound, on the decoder thread
     // B4S: host queues into the game's free buffers (the decoder thread). A picture that is already
     // due behind another due picture is skipped here (no copy).
     void PromoteVideo();
@@ -1135,6 +1161,155 @@ void Player::DecodeThread() {
     b4s_cpu_thread_exit();
 }
 
+// B4S, 2026-12-09 (B4S_MOVIE_MISSING=skip): the file goes; the skip clip's streams take its place, as a movie of the
+// game would report them (a 1920x1080 picture, stereo 48 kHz sound; the game enables or disables each as it does for
+// the file's).
+void Player::UseSkipClip(const char* why) {
+    if (extractor) {
+        AMediaExtractor_delete(extractor);
+        extractor = nullptr;
+    }
+    if (source) {
+        AMediaDataSource_delete(source);
+        source = nullptr;
+    }
+    if (fd >= 0) {
+        close(fd);
+        fd = -1;
+    }
+    tracks.clear();
+    Track video{.index = 0, .mime = "video/x-b4s-skip"};
+    video.info.type = AvPlayerStreamType::Video;
+    video.info.duration = kSkipMs;
+    video.info.details.video.width = Common::AlignUp<u32>(kSkipWidth, 16);
+    video.info.details.video.height = Common::AlignUp<u32>(kSkipHeight, 16);
+    video.info.details.video.aspect_ratio = f32(kSkipWidth) / f32(kSkipHeight);
+    Track audio{.index = 1, .mime = "audio/x-b4s-skip"};
+    audio.info.type = AvPlayerStreamType::Audio;
+    audio.info.duration = kSkipMs;
+    audio.info.details.audio.channel_count = 2;
+    audio.info.details.audio.sample_rate = kSkipRate;
+    tracks.push_back(std::move(video));
+    tracks.push_back(std::move(audio));
+    picture_width = kSkipWidth;
+    picture_height = kSkipHeight;
+    audio_channels = 2;
+    audio_rate = kSkipRate;
+    duration_ms = kSkipMs;
+    skip_clip = true;
+    std::printf("Runtime: AvPlayer %s: %s; played as a %llu ms black, silent clip (B4S_MOVIE_MISSING=skip)\n",
+                path.c_str(), why, static_cast<unsigned long long>(kSkipMs));
+}
+
+// B4S, 2026-12-09 (B4S_MOVIE_MISSING=skip): DecodeThread for the skip clip. kSkipFrames black pictures and kSkipMs of
+// silence go through the host queues, the game's buffers and the events as a movie's would (it ends once the game has
+// taken them, or a second after the clock passed the end for sound it no longer takes); again and again while the
+// game loops it (a menu's background). Every picture is the same, so the host frames are made black once.
+void Player::SkipThread() {
+    pthread_setname_np(pthread_self(), "AvDecoder");
+    runtime_thread_attach_host("AvDecoder");
+    Emit(AvPlayerEvents::StatePlay);
+    const bool video = VideoTrack() != nullptr, audio = AudioTrack() != nullptr;
+    if (video) {
+        const size_t luma = size_t(pitch) * frame_height;
+        host_video.resize(4);
+        for (u32 i = 0; i < host_video.size(); ++i) {
+            host_video[i].assign(luma * 3 / 2, 128); // chroma: neutral
+            std::memset(host_video[i].data(), 16, luma); // luma: black (video range)
+            host_video_free.push_back(i);
+        }
+    }
+    const u64 clip_samples = kSkipMs * kSkipRate / 1000;
+    u32 frames = 0;   // pictures of this pass
+    u64 samples = 0;  // silence of this pass (stereo sample frames)
+    u64 offset = 0;   // the passes before (ms)
+    u64 last_ts_ms = 0;
+    while (!stop) {
+        if (paused) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            continue;
+        }
+        bool progress = false;
+        while (video && frames < kSkipFrames) {
+            u32 index;
+            {
+                std::scoped_lock lock{mutex};
+                if (host_video_free.empty()) {
+                    break;
+                }
+                index = host_video_free.back();
+                host_video_free.pop_back();
+            }
+            const u64 ts = offset + SkipFrameTime(frames++);
+            {
+                std::scoped_lock lock{mutex};
+                host_video_ready.push_back({index, ts});
+                const u32 depth = u32(host_video_ready.size());
+                if (depth > stats.host_max.load(std::memory_order_relaxed)) {
+                    stats.host_max.store(depth, std::memory_order_relaxed);
+                }
+            }
+            stats.decoded.fetch_add(1, std::memory_order_relaxed);
+            last_ts_ms = std::max(last_ts_ms, ts);
+            progress = true;
+        }
+        while (audio && samples < clip_samples) {
+            {
+                std::scoped_lock lock{mutex};
+                if (host_audio.size() >= kHostAudioChunks) {
+                    break;
+                }
+            }
+            const u64 n = std::min<u64>(clip_samples - samples, kAudioBufferSize / 4);
+            HostAudio chunk{std::vector<u8>(size_t(n) * 4, 0), offset + samples * 1000 / kSkipRate};
+            if (MovieSoundMode() == MovieSound::Clock) {
+                host_sound.push_back(chunk);
+            }
+            {
+                std::scoped_lock lock{mutex};
+                host_audio.push_back(std::move(chunk));
+            }
+            samples += n;
+            stats.audio_chunks.fetch_add(1, std::memory_order_relaxed);
+            progress = true;
+        }
+        PromoteVideo();
+        PromoteAudio();
+        PlaySound();
+        ReportStats(false);
+        if ((!video || frames == kSkipFrames) && (!audio || samples == clip_samples)) {
+            if (looping) {
+                offset += kSkipMs;
+                frames = 0;
+                samples = 0;
+                continue;
+            }
+            const bool clock_past_end = CurrentTime() > last_ts_ms + 1000;
+            std::unique_lock lock{mutex};
+            cv.wait_for(lock, std::chrono::milliseconds(10));
+            if (video_ready.empty() && host_video_ready.empty() && host_sound.empty() &&
+                ((audio_ready.empty() && host_audio.empty()) || clock_past_end)) {
+                break;
+            }
+            continue;
+        }
+        if (!progress) {
+            std::unique_lock lock{mutex};
+            cv.wait_for(lock, std::chrono::milliseconds(2));
+        }
+    }
+    ReportStats(true);
+    if (!stop) {
+        active = false;
+        if (Trace()) {
+            std::printf("[AvPlayer] %s: skip clip over (%llu ms)\n", path.c_str(),
+                        static_cast<unsigned long long>(last_ts_ms));
+        }
+        Emit(AvPlayerEvents::StateStop);
+    }
+    b4s_cpu_thread_exit();
+}
+
 // ---- the API ----
 
 AvPlayerHandle PS4_SYSV_ABI Init(AvPlayerInitData* data) {
@@ -1249,6 +1424,76 @@ std::string CachedMovieCopy(const B4sPkgNode* node, const char* guest) {
     return path;
 }
 
+// The movie's file (or package entry) into the player's extractor. B4S, 2026-12-09: null, or why it cannot be played
+// (AddSource: the skip clip, or a failure with B4S_MOVIE_MISSING=off).
+const char* OpenSource(Player& p, const char* filename, const char* host) {
+    struct stat st{};
+    // B4S: from the packages, unless the file is on the host (BB_MODS_DIR's re-encoded movies, a game folder).
+    const B4sPkgNode* packaged = b4s_pkgfs_lookup_guest(filename);
+    if (packaged && !b4s_pkgfs_is_dir(packaged) && (stat(host, &st) != 0 || !S_ISREG(st.st_mode))) {
+        if (b4s_pkgfs_size(packaged) == 0) {
+            return "an empty file"; // B4S, 2026-12-09
+        }
+        p.source = AMediaDataSource_new();
+        if (!p.source) {
+            return "not readable (no data source)";
+        }
+        AMediaDataSource_setUserdata(p.source, const_cast<B4sPkgNode*>(packaged));
+        AMediaDataSource_setReadAt(p.source, PkgReadAt);
+        AMediaDataSource_setGetSize(p.source, PkgSize);
+        AMediaDataSource_setClose(p.source, PkgClose);
+        p.extractor = AMediaExtractor_new();
+        const bool custom = AMediaExtractor_setDataSourceCustom(p.extractor, p.source) == AMEDIA_OK;
+        const size_t found = custom ? AMediaExtractor_getTrackCount(p.extractor) : 0;
+        if (found < 2) {
+            // B4S (0.1.2): a movie has its picture and its sound; fewer tracks through the custom source
+            // (or none): a copy in the app's files, read as a file.
+            const std::string copy = CachedMovieCopy(packaged, filename);
+            const int fd = copy.empty() ? -1 : open(copy.c_str(), O_RDONLY | O_CLOEXEC);
+            if (fd >= 0 && fstat(fd, &st) == 0) {
+                AMediaExtractor_delete(p.extractor);
+                AMediaDataSource_delete(p.source);
+                p.source = nullptr;
+                p.fd = fd;
+                p.extractor = AMediaExtractor_new();
+                if (AMediaExtractor_setDataSourceFd(p.extractor, p.fd, 0, st.st_size) != AMEDIA_OK) {
+                    std::printf("[AvPlayer] %s: not a playable movie (copy %s)\n", filename, copy.c_str());
+                    return "not a playable movie";
+                }
+                std::printf("[AvPlayer] %s: %zu track(s) through the package source; played from a copy (%s), "
+                            "%zu tracks\n",
+                            filename, found, copy.c_str(), AMediaExtractor_getTrackCount(p.extractor));
+            } else {
+                if (fd >= 0) {
+                    close(fd);
+                }
+                if (!custom) {
+                    std::printf("[AvPlayer] %s: not a playable movie (read from the package)\n", filename);
+                    return "not a playable movie";
+                }
+                std::printf("[AvPlayer] %s: %zu track(s) through the package source, no copy possible\n", filename,
+                            found);
+            }
+        }
+    } else {
+        p.fd = open(host, O_RDONLY | O_CLOEXEC);
+        if (p.fd < 0 || fstat(p.fd, &st) != 0) {
+            const bool missing = p.fd < 0 && errno == ENOENT;
+            std::printf("[AvPlayer] cannot open %s (%s)\n", filename, host);
+            return missing ? "missing" : "cannot be opened";
+        }
+        if (st.st_size == 0) {
+            return "an empty file"; // B4S, 2026-12-09
+        }
+        p.extractor = AMediaExtractor_new();
+        if (AMediaExtractor_setDataSourceFd(p.extractor, p.fd, 0, st.st_size) != AMEDIA_OK) {
+            std::printf("[AvPlayer] %s: not a playable movie\n", filename);
+            return "not a playable movie";
+        }
+    }
+    return nullptr;
+}
+
 s32 PS4_SYSV_ABI AddSource(AvPlayerHandle handle, const char* filename) {
     const auto p = Find(handle);
     if (!p || !filename) {
@@ -1260,64 +1505,12 @@ s32 PS4_SYSV_ABI AddSource(AvPlayerHandle handle, const char* filename) {
         return -1;
     }
     p->path = filename;
-    struct stat st{};
-    // B4S: from the packages, unless the file is on the host (BB_MODS_DIR's re-encoded movies, a game folder).
-    const B4sPkgNode* packaged = b4s_pkgfs_lookup_guest(filename);
-    if (packaged && !b4s_pkgfs_is_dir(packaged) && (stat(host, &st) != 0 || !S_ISREG(st.st_mode))) {
-        p->source = AMediaDataSource_new();
-        if (!p->source) {
-            return -1;
-        }
-        AMediaDataSource_setUserdata(p->source, const_cast<B4sPkgNode*>(packaged));
-        AMediaDataSource_setReadAt(p->source, PkgReadAt);
-        AMediaDataSource_setGetSize(p->source, PkgSize);
-        AMediaDataSource_setClose(p->source, PkgClose);
-        p->extractor = AMediaExtractor_new();
-        const bool custom = AMediaExtractor_setDataSourceCustom(p->extractor, p->source) == AMEDIA_OK;
-        const size_t found = custom ? AMediaExtractor_getTrackCount(p->extractor) : 0;
-        if (found < 2) {
-            // B4S (0.1.2): a movie has its picture and its sound; fewer tracks through the custom source
-            // (or none): a copy in the app's files, read as a file.
-            const std::string copy = CachedMovieCopy(packaged, filename);
-            const int fd = copy.empty() ? -1 : open(copy.c_str(), O_RDONLY | O_CLOEXEC);
-            if (fd >= 0 && fstat(fd, &st) == 0) {
-                AMediaExtractor_delete(p->extractor);
-                AMediaDataSource_delete(p->source);
-                p->source = nullptr;
-                p->fd = fd;
-                p->extractor = AMediaExtractor_new();
-                if (AMediaExtractor_setDataSourceFd(p->extractor, p->fd, 0, st.st_size) != AMEDIA_OK) {
-                    std::printf("[AvPlayer] %s: not a playable movie (copy %s)\n", filename, copy.c_str());
-                    return -1;
-                }
-                std::printf("[AvPlayer] %s: %zu track(s) through the package source; played from a copy (%s), "
-                            "%zu tracks\n",
-                            filename, found, copy.c_str(), AMediaExtractor_getTrackCount(p->extractor));
-            } else {
-                if (fd >= 0) {
-                    close(fd);
-                }
-                if (!custom) {
-                    std::printf("[AvPlayer] %s: not a playable movie (read from the package)\n", filename);
-                    return -1;
-                }
-                std::printf("[AvPlayer] %s: %zu track(s) through the package source, no copy possible\n", filename,
-                            found);
-            }
-        }
-    } else {
-        p->fd = open(host, O_RDONLY | O_CLOEXEC);
-        if (p->fd < 0 || fstat(p->fd, &st) != 0) {
-            std::printf("[AvPlayer] cannot open %s (%s)\n", filename, host);
-            return -1;
-        }
-        p->extractor = AMediaExtractor_new();
-        if (AMediaExtractor_setDataSourceFd(p->extractor, p->fd, 0, st.st_size) != AMEDIA_OK) {
-            std::printf("[AvPlayer] %s: not a playable movie\n", filename);
-            return -1;
-        }
+    // B4S, 2026-12-09 (B4S_MOVIE_MISSING): why the file is played as the skip clip (null: it is played).
+    const char* skip = OpenSource(*p, filename, host);
+    if (skip && !runtime_file_movie_skip()) {
+        return -1;
     }
-    const size_t count = AMediaExtractor_getTrackCount(p->extractor);
+    const size_t count = skip ? 0 : AMediaExtractor_getTrackCount(p->extractor);
     for (size_t i = 0; i < count; ++i) {
         AMediaFormat* format = AMediaExtractor_getTrackFormat(p->extractor, i);
         const char* mime = nullptr;
@@ -1376,8 +1569,29 @@ s32 PS4_SYSV_ABI AddSource(AvPlayerHandle handle, const char* filename) {
         p->tracks.push_back(std::move(track));
         AMediaFormat_delete(format);
     }
-    std::printf("Runtime: AvPlayer %s: %zu streams, %llu ms (MediaCodec)\n", filename,
-                p->tracks.size(), static_cast<unsigned long long>(p->duration_ms));
+    // B4S, 2026-12-09: a stub that plays (one picture, a fraction of a second, even with longer sound) would still hang
+    // the game (see kSkipFrames): judged by its picture's length.
+    if (!skip && runtime_file_movie_skip()) {
+        bool picture = false;
+        u64 picture_ms = 0;
+        for (const Track& t : p->tracks) {
+            if (t.info.type == AvPlayerStreamType::Video) {
+                picture = true;
+                picture_ms = std::max(picture_ms, t.info.duration);
+            }
+        }
+        if (!picture) {
+            skip = "no picture";
+        } else if (picture_ms < kSkipMinMovieMs) {
+            skip = picture_ms ? "picture shorter than 1 s" : "picture without a length";
+        }
+    }
+    if (skip) {
+        p->UseSkipClip(skip);
+    } else {
+        std::printf("Runtime: AvPlayer %s: %zu streams, %llu ms (MediaCodec)\n", filename,
+                    p->tracks.size(), static_cast<unsigned long long>(p->duration_ms));
+    }
     p->active = true;
     p->OnHostThread("AvPlayerEvents", [](Player& self) {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -1421,7 +1635,7 @@ s32 PS4_SYSV_ABI DisableStream(AvPlayerHandle handle, u32 stream_id) {
 // Called on a guest thread: the game's allocators run here, through FEX.
 s32 PS4_SYSV_ABI Start(AvPlayerHandle handle) {
     const auto p = Find(handle);
-    if (!p || !p->extractor || p->started.exchange(true)) {
+    if (!p || (!p->extractor && !p->skip_clip) || p->started.exchange(true)) {
         return p ? 0 : -1;
     }
     const auto& mem = p->init.memory_replacement;
@@ -1457,7 +1671,13 @@ s32 PS4_SYSV_ABI Start(AvPlayerHandle handle) {
     }
     p->start_time = Clock::now();
     p->paused_for = {};
-    p->decoder = std::thread([p] { p->DecodeThread(); });
+    p->decoder = std::thread([p] {
+        if (p->skip_clip) {
+            p->SkipThread(); // B4S: B4S_MOVIE_MISSING=skip
+        } else {
+            p->DecodeThread();
+        }
+    });
     return 0;
 }
 

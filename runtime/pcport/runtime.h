@@ -118,6 +118,10 @@ void runtime_file_configure(const char *app0, const char *user);
 int runtime_file_mount(const char *guest, const char *host);
 void runtime_file_unmount(const char *guest);
 int runtime_file_translate(const char *guest, char *out, size_t size);
+/* B4S: B4S_MOVIE_MISSING (skip, the default, or off): a missing movie opens as an empty file and the AvPlayer plays
+ * a short black clip for it (runtime_file.c); is_movie: nativePS4/movie/<name>.mp4 under /app0 or /hostapp. */
+int runtime_file_movie_skip(void);
+int runtime_file_is_movie(const char *guest);
 /* The most recent guest paths passed to open(), newest first ("a <- b <- c"); for crash reports. */
 void runtime_file_last_opened(char *out, size_t size);
 int64_t runtime_file_open(const char *path, int flags, int mode);

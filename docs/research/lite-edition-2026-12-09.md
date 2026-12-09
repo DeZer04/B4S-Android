@@ -666,6 +666,8 @@ Total `uroot` = **30,02 GB**, cocok dengan angka "29,9 GB base + update".
 - `op_01.mp4` **harus** ada. Tanpa frame-nya, layar kosong setelah logo Capcom (`phase3-renderer.md:30-34`).
 - Suara film selalu diberikan ke game sebagai stereo S16. Jadi film encode-ulang stereo aman.
 - **Stub:** mp4 milik kita sendiri, 1 frame hitam + ±0,1 s AAC hening, ±5 KB. Kita boleh mengirimnya di APK.
+  **Koreksi 2026-12-09:** stub sependek itu justru membuat game macet; yang dibangun adalah klip pengganti di runtime
+  (C6).
   - Lebih rapi lagi: fallback runtime. Kalau `AddSource` gagal membuka film dan setelan Lite nyala, putar stub
     bawaan.
   - Usaha 0,5-1 hari. Alur "film dilewati" = dugaan, uji di mode cerita.
@@ -756,6 +758,73 @@ kehilangan file yang memang ditoleransi game. Kita tidak mengirim, menunjuk atau
 
 **Di HP:** dedup + mip strip menyentuh ±4,6 GB terkompresi (±20 menit deflate, perkiraan). Paket 30 GB harus ada
 selama proses.
+
+### C6. Dibangun: tahap 1, film cutscene dibuang (2026-12-09)
+
+**Keputusan owner:** film cutscene dibuang (encode-ulang 480p nanti saja). Alat reduce hanya untuk pengembangan: di
+luar repo dan APK.
+
+**Cara game memutar film** (terverifikasi dari disassembly eboot v1.02, belum dari HP):
+
+| Langkah | Alamat | Kalau film hilang / rusak |
+|---|---|---|
+| Manajer film minta resource `rMovieOnDisk` (file dibuka, hanya path-nya disimpan, ditutup; log HP: open + close, tanpa read) | 0x986f90, 0xd4d6e0 | file **hilang**: resource gagal (flag 0x10), manajer menunggu di state 1 **selamanya** |
+| uMovie: `sceAvPlayerAddSource` | 0xb3add0 | gagal → state 9 → tutup → diam (0); sama dengan akhir film normal |
+| uMovie: prefill 17 gambar ke ring 20 slot (satu per update) atau voice film penuh, baru "siap" | 0xb3d6b0 | player berhenti sebelum itu → state 9 juga |
+| Manajer: tunggu uMovie "siap"/"main", tanpa batas waktu; tombol skip baru dibaca sesudahnya | 0x9879a0, 0x987b10 | uMovie diam → manajer menunggu di state 5 **selamanya** |
+
+Jadi tanpa bantuan runtime: file hilang = macet (resource), file 0 byte = macet (AddSource gagal), stub mp4 1 frame =
+macet (prefill tidak pernah penuh). Ini cocok dengan catatan lama: tanpa frame film, layar hitam setelah logo Capcom
+(`phase3-renderer.md`, juga di rilis PC). Stub yang aman tanpa runtime harus ≥ 17 frame (≥ 0,6 s).
+
+**Runtime, `B4S_MOVIE_MISSING=skip|off`** (bawaan `skip`):
+
+- `pcport/runtime_file.c`: `nativePS4/movie/<nama>.mp4` yang **tidak ada** dibuka, di-stat dan lolos `access()` sebagai
+  file kosong baca-saja (`<user>/b4s-missing-movie.empty`). Resource game jadi termuat. File lain yang hilang tetap
+  `ENOENT`; tulis ke game tetap `EROFS`.
+- `gpu/compat/avplayer_android.cpp`: film yang hilang, 0 byte, tidak bisa dibuka MediaExtractor, tanpa gambar, atau
+  gambarnya < 1 s diputar sebagai **klip pengganti**: 18 gambar hitam 1920x1080 (jarak 1001/30 ms) + 600 ms senyap
+  stereo 48 kHz, lewat antrean dan event yang sama dengan film biasa. Game mem-prefill, memutar, lalu lanjut ±1,2-1,5 s
+  kemudian, seperti sesudah film pendek. Suara film lewat voice film game sendiri (senyap), jadi state suaranya sama
+  dengan film biasa; BGM film dan teks ikut berakhir lewat jalur "film selesai" manajer (dugaan, cek di HP). Menu yang
+  film latarnya hilang: klip diulang (latar hitam).
+- `off`: perilaku lama (untuk A/B). Data lengkap tidak terpengaruh: semua film game ≥ 4,8 MB dan beberapa detik.
+
+**Launcher:** tidak ada yang mendaftar atau memeriksa film. "Pilih Folder Game" hanya butuh `eboot.bin` +
+`sce_sys/param.sfo`; `BootStatus`/`canGenerate` hanya eboot, dua modul dan param.sfo; `prepareMenuTargetMod` hanya
+membaca `RenderTargetTexture_ps4.rtex` (bukan film, tetap dibawa). Diuji di PC (`BootTest build/status` pada folder
+kecil): boot-linked.bin terverifikasi (`f905f2f1…`), status "ready". `.pkg` base kecil + update 01.02 resmi diterima
+(C3); satu `.pkg` gabungan kecil belum (butuh "update == null").
+
+**Alat reduce** (dev, di luar repo: `F:\basara_work\b4s-devtools\reduce\reduce.py`): hard link semua file kecuali film
+profil; film dibuang (atau `--movies empty` = file 0 byte). Profil `cutscenes`: `ev*.mp4` (evs, evm, evp), `end_02`,
+`op_02`; tetap: `op_01`, `route_*`, latar menu `cs-bg_00`/`fr-bg_00`/`gl-bg_00`, `.rtex`. Hasil dari dump owner:
+
+| | File | GB |
+|---|---|---|
+| Asli (`uroot`) | 7.885 | 30,02 |
+| Dibuang (146 film) | | 8,35 |
+| **Folder kecil** (`F:\PS4\CUSA01159-lite`, lokal) | 7.739 | **21,68** (72,2 %) |
+
+**Uji tanpa HP:** `tools/app/movietest/run.sh` (Linux PC, gcc dan clang, ASan+UBSan, lulus): lapisan file + AvPlayer
+(NDK palsu) + model mesin state uMovie/manajer dari disassembly di atas. `skip`: film hilang / 0 byte / rusak /
+1 frame / 1 frame + 5 s suara selesai dalam 1,43-1,48 s, dengan dan tanpa suara (18 gambar, 4 potong senyap); klip
+menu berulang (68 gambar dalam 2,6 s) sampai ditutup; film normal tetap dengan stream-nya sendiri. `off`: model macet
+di state 1 (hilang) dan 5 (0 byte, 1 frame). Model = bacaan kita atas kode game, bukan game-nya.
+
+**Tidak diuji di PC:** rilis PC (krixsan, pemutar FFmpeg) bukan runtime kita, jadi tidak bisa menguji perubahan ini;
+build Windows dari pohon kita tidak disiapkan, dan menavigasi menu butuh input di desktop owner.
+
+**Cek di HP** (folder kecil, `B4S_MOVIE_MISSING` bawaan):
+
+1. Mode cerita: cutscene `evs`/`evm` terlewati (layar hitam ±1-2 s), game lanjut, tidak macet; suara/BGM sesudahnya
+   normal; tidak ada subtitle yatim.
+2. Free Battle: intro panggung `evp` terlewati, battle mulai.
+3. Ending (`end_02`) dan `op_02` (kalau muncul di judul/galeri): terlewati.
+4. Galeri/teater film: tiap film = ±1 s hitam lalu kembali ke daftar; status "terbuka" tetap.
+5. Menu (dengan profil `all-movies`): latar menu hitam statis, menu bisa dipakai, tidak crash.
+6. A/B: `B4S_MOVIE_MISSING=off` di env.txt harus macet di cutscene pertama (membuktikan jalurnya).
+7. Data lengkap: film tetap diputar normal (tidak ada baris "skip clip" di log).
 
 ---
 
