@@ -8,7 +8,7 @@
 #   tools/pgo/merge.sh merge [--roots <pgo-roots.txt>]... [--weights <file>] [--out <file.profdata>]
 #       1. per phone: its sessions merged (summed) into build/pgo/phone/<phone>.profdata;
 #       2. normalised: each phone's weight = its weight in --weights (default tools/pgo/weights.txt; phones not listed: 1)
-#          x 1000 x (the smallest phone total) / (its total), the total being the sum of its functions' entry counts, so
+#          x 1000 x (the smallest phone total) / (its total), the total being the sum of all its counters, so
 #          a long session, a fast phone or a vendor with several testers does not outweigh the others;
 #       3. one weighted llvm-profdata merge;
 #       4. the source paths in the keys (a file-local function's key is "<source path>;<name>", the path as the
@@ -50,17 +50,23 @@ PROBES=(
   "frag-subgroup|FragSubgroup|WQM|fragment subgroup emulation (B4S_FRAG_SUBGROUP)"
 )
 
-# <profdata> -> "<name> <entry count>" per function (llvm-profdata show --all-functions).
+# <profdata> -> "<name> <sum of its counters>" per function, from the text form (an IR profile's first counter need not
+# be the entry's, so "ran" = any counter above 0, and a phone's size = the sum of all its counters).
 functions() {
-  profdata show --all-functions "$1" | awk '
-    /^  [^ ].*:$/ {name = substr($0, 3, length($0) - 3); next}
-    /^    Function count: / {print name, $3}'
+  profdata merge --text "$1" -o - | awk '
+    /^#/ {if ($0 ~ /Func Hash/) wanth = 1; else if ($0 ~ /Num Counters/) wantn = 1; else if ($0 ~ /Counter Values/) {inc = 1; left = n}; next}
+    /^:/ {next}
+    /^$/ {name = ""; inc = 0; next}
+    name == "" {name = $0; sum = 0; next}
+    wanth {wanth = 0; next}
+    wantn {n = $1; wantn = 0; if (n == 0) print name, 0; next}
+    inc && left > 0 {sum += $1; if (--left == 0) {printf "%s %.0f\n", name, sum; inc = 0}; next}'
 }
 
 coverage() { # <profdata>... (one column each)
   local f tmp
   tmp=$(mktemp -d)
-  printf '%-34s %10s %10s %16s' "phone" "functions" "run" "entry counts"
+  printf '%-34s %10s %10s %16s' "phone" "functions" "run" "counts"
   for p in "${PROBES[@]}"; do printf ' %16s' "${p%%|*}"; done
   echo
   for f in "$@"; do
@@ -73,7 +79,7 @@ coverage() { # <profdata>... (one column each)
     done
     echo
   done
-  echo "(run = functions entered at least once; a probe column: functions run / functions matching)"
+  echo "(run = functions with a counter above 0; counts = the sum of all counters; a probe column: functions run / functions matching)"
   for p in "${PROBES[@]}"; do echo "  ${p%%|*}: ${p##*|}"; done
   rm -rf "$tmp"
 }
@@ -153,7 +159,7 @@ merge)
     t=${total[$phone]}
     [ "$t" = 0 ] && { echo "  $phone: empty, left out"; continue; }
     final=$(awk -v w="$w" -v m="$min" -v t="$t" 'BEGIN {x = int(w * 1000 * m / t + 0.5); print x < 1 ? 1 : x}')
-    echo "  $phone: $(ls "$P/raw/$phone"/*.profraw | wc -l) session(s), entry counts $t, weight $w -> $final"
+    echo "  $phone: $(ls "$P/raw/$phone"/*.profraw | wc -l) session(s), counts $t, weight $w -> $final"
     inputs+=("--weighted-input=$final,$P/phone/$phone.profdata")
   done
   profdata merge -o "$out.tmp" "${inputs[@]}" || exit 1

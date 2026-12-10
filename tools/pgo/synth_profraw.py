@@ -85,8 +85,9 @@ def main():
     bits = by_name.get('__llvm_prf_bits')
     if bits and bits['size']:
         sys.exit('the library has MC/DC bitmaps: not handled')
+    # CountersDelta is (uintptr_t)CountersBegin - (uintptr_t)DataBegin: modulo 2^64 when the counters come first.
     header = struct.pack('<16Q', MAGIC, version, 0, num_data, 0, num_counters, 0, 0, 0, len(names_bytes),
-                         cnts['addr'] - data['addr'], 0, names['addr'], 0, 0, IPVK_LAST)
+                         (cnts['addr'] - data['addr']) & 0xFFFFFFFFFFFFFFFF, 0, names['addr'], 0, 0, IPVK_LAST)
     value_data = bytearray()
     with_sites = 0
     for i in range(num_data):

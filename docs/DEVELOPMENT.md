@@ -156,6 +156,37 @@ This builds FEXCore and libmain.so into `$WS/build` and writes the stripped libr
 
 The owner's heavy builds run this script on a second PC over SSH: [tools/remote/README.md](../tools/remote/README.md).
 
+### ThinLTO and PGO builds of libmain.so (optional)
+
+Build-time switches only (no environment switch); details, numbers and the phone plan in
+[pgo-thinlto-2026-12-10.md](research/pgo-thinlto-2026-12-10.md). `build_native_linux.sh` takes them as variables and
+gives each combination its own tree (`$WS/build/app-android<variant>`) and output folder (`$WS/out<variant>`):
+
+| Variables | CMake | Output |
+|---|---|---|
+| (none) | | the normal build, `$WS/out` |
+| `LTO=thin` | `-DB4S_THINLTO=ON` | `$WS/out-thinlto` |
+| `PGO=generate` | `-DB4S_PGO=generate` | `$WS/out-pgogen`: the instrumented library and `pgo-roots.txt` |
+| `LTO=thin PGO=use PGO_PROFILE=<file>` | `-DB4S_THINLTO=ON -DB4S_PGO=use -DB4S_PGO_PROFILE=...` | `$WS/out-thinlto-pgouse` |
+
+`CPU=v80` combines with them (`$WS/out-armv80-pgogen`, ...). libadrenotools and its four hook libraries are never built
+with LTO or PGO (they differ from the normal build's only in the build ID). The profile flow:
+
+1. Freeze libmain's sources; `PGO=generate` and `CPU=v80 PGO=generate` builds; keep their `pgo-roots.txt`.
+2. The `-pgo` APKs: `build_apk.ps1 -Mode apk -Pgo <out-pgogen/jniLibs/arm64-v8a> -Edition both` (and `-Cpu v80 -Pgo
+   <out-armv80-pgogen/...>`), with the versionCode the testers have installed (it installs over the normal app, and
+   the normal APK of the same code goes back over it). versionName gets `-pgo`, the launcher shows a note, and Kirim
+   Log adds `pgo/<maker>-<device>-<session>.profraw` (the instrumented library writes them into the app's files folder
+   every 30 s and at a clean exit).
+3. Testers play and send the log; the owner's phone can also go through `tools/phone/pgo_collect.sh run` over adb.
+4. `tools/pgo/merge.sh import <zips or folder>`, the `pgo-roots.txt` files into `build/pgo/roots/`, then
+   `tools/pgo/merge.sh merge` → `build/pgo/libmain-<date>-<time>.profdata` (each phone weighted equally unless
+   `tools/pgo/weights.txt` says otherwise; source paths as tokens; a coverage table). Not in git: keep it with the
+   release's files.
+5. `LTO=thin PGO=use PGO_PROFILE=<that file>` (and `CPU=v80`): the tokens become this tree's paths; the log ends with the
+   match line (functions built without the profile because their code changed since, or that it lacks, and how many
+   of its 1000 hottest).
+
 ### adb test binaries
 
 `b4s_headless` and `b4s_gpu` (the game under FEX from `adb shell`, without the app) build from the same
