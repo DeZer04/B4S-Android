@@ -17,6 +17,11 @@
 #include <time.h>
 
 #include "common/thread.h"
+#include "video_core/renderer_vulkan/vk_common.h"
+
+#include <condition_variable>
+
+#include "../../b4s/input_latency.h" // B4S, 2026-12-10: the "Input latency:" line, B4S_INPUT_JIT (runtime/b4s)
 
 #if defined(__ANDROID__)
 #include <dlfcn.h>
@@ -321,19 +326,54 @@ void NoteRefresh(uint64_t period_ns, const char* source) {
     std::fflush(stdout);
 }
 
-bool LowLatency() {
-    static const bool on = [] {
+namespace {
+// B4S, 2026-12-10 (agent INPUTLAT): B4S_LOW_LATENCY in parts (b4s_pacing.h).
+enum Part : unsigned { PartHold = 1, PartAhead = 2, PartSwapchain = 4, PartTiming = 8, PartAll = 15 };
+
+unsigned Parts() {
+    static const unsigned parts = [] {
         // On by default since 2026-12-07 (the owner, after dev24 on the Poco X6: flip to display 112 -> ~50 ms at
         // the same fps); B4S_LOW_LATENCY=0 turns it off.
         const char* env = std::getenv("B4S_LOW_LATENCY");
-        const bool v = !(env && env[0] == '0');
-        if (v) {
-            std::printf("B4S: B4S_LOW_LATENCY (on; =0 turns it off): at most one frame between the game's flip and the display (the "
-                        "next flip waits for the previous present; BB_FRAMES_AHEAD 1; minimum swapchain images, "
-                        "MAILBOX or FIFO_RELAXED when offered; no desired present time hold)\n");
-            std::fflush(stdout);
+        if (env && env[0] == '0') {
+            return 0u;
         }
-        return v;
+        unsigned p = PartAll;
+        const char* off = std::getenv("B4S_LOW_LATENCY_OFF");
+        const std::string o = off ? off : "";
+        if (o.find("hold") != std::string::npos) p &= ~PartHold;
+        if (o.find("ahead") != std::string::npos) p &= ~PartAhead;
+        if (o.find("swapchain") != std::string::npos) p &= ~PartSwapchain;
+        if (o.find("timing") != std::string::npos) p &= ~PartTiming;
+        const char* fg = std::getenv("B4S_FRAMEGEN");
+        const bool framegen = fg && fg[0] == '1';
+        if (framegen) p &= ~PartHold;
+        std::printf("B4S: B4S_LOW_LATENCY (on; =0 turns it off): parts:%s%s%s%s%s%s%s%s\n",
+                    p & PartHold ? " hold (the next flip waits for the previous present)" : "",
+                    p & PartAhead ? " ahead (BB_FRAMES_AHEAD 1)" : "",
+                    p & PartSwapchain ? " swapchain (minimum images, MAILBOX or FIFO_RELAXED when offered)" : "",
+                    p & PartTiming ? " timing (no desired present time hold)" : "", p ? "" : " none",
+                    o.empty() ? "" : "; B4S_LOW_LATENCY_OFF=", o.c_str(),
+                    framegen ? "; no flip hold with frame generation (its presents wait for the display)" : "");
+        std::fflush(stdout);
+        return p;
+    }();
+    return parts;
+}
+} // namespace
+
+bool LowLatency() {
+    return Parts() != 0;
+}
+
+bool LowLatencyHold() {
+    return (Parts() & PartHold) != 0;
+}
+
+bool InputStats() {
+    static const bool on = [] {
+        const char* env = std::getenv("B4S_INPUT_STATS");
+        return !(env && env[0] == '0');
     }();
     return on;
 }
@@ -345,18 +385,18 @@ bool LatencyStats() {
 
 bool NoDisplayHold() {
     g_swapchain_hold_calls.fetch_add(1, std::memory_order_relaxed);
-    return LowLatency() || Enabled();
+    return (Parts() & PartTiming) || Enabled();
 }
 
 uint32_t ExtraSwapchainImages() {
-    return LowLatency() ? 0 : 1;
+    return (Parts() & PartSwapchain) ? 0 : 1;
 }
 
 const char* PresentModeRequest(bool mailbox_offered, bool fifo_relaxed_offered) {
     if (const char* want = std::getenv("B4S_PRESENT_MODE"); want && *want) {
         return want;
     }
-    if (!LowLatency()) {
+    if (!(Parts() & PartSwapchain)) {
         return nullptr;
     }
     // MAILBOX: a newer frame replaces a queued one, nothing waits behind another. FIFO_RELAXED: a late frame
@@ -365,7 +405,7 @@ const char* PresentModeRequest(bool mailbox_offered, bool fifo_relaxed_offered) 
 }
 
 uint32_t DefaultFramesAhead() {
-    return LowLatency() ? 1 : 2;
+    return (Parts() & PartAhead) ? 1 : 2;
 }
 
 void NoteFlipQueued(uint32_t earlier) {
@@ -454,9 +494,11 @@ void ReportLatency(double seconds) {
                                             "VK_GOOGLE_display_timing)");
     }
     char held_text[128];
-    if (LowLatency()) {
+    if (LowLatencyHold()) {
         std::snprintf(held_text, sizeof(held_text), "B4S_LOW_LATENCY: the GPU thread held %.2f ms per flip (max %.1f)",
                       held.mean, held.max);
+    } else if (LowLatency()) {
+        std::snprintf(held_text, sizeof(held_text), "B4S_LOW_LATENCY without its flip hold");
     } else {
         std::snprintf(held_text, sizeof(held_text), "B4S_LOW_LATENCY off");
     }
@@ -472,8 +514,8 @@ void ReportLatency(double seconds) {
 
 void OnFlip(uint32_t fps) {
     g_last_cap.store(fps, std::memory_order_relaxed);
-    const bool pacing = Enabled(), latency = LatencyStats();
-    if (!pacing && !latency) {
+    const bool pacing = Enabled(), latency = LatencyStats(), input = InputStats();
+    if (!pacing && !latency && !input) {
         return;
     }
     const int64_t now = NowNs();
@@ -496,6 +538,9 @@ void OnFlip(uint32_t fps) {
     if (latency) {
         ReportLatency(seconds);
     }
+    if (input) {
+        b4s_lat_report(seconds); // B4S, 2026-12-10: the "Input latency:" line (b4s/input_latency.c)
+    }
     std::fflush(stdout);
 }
 
@@ -503,6 +548,74 @@ void OnPresent() {
     if (Enabled()) {
         g_presents.Count(NowNs()); // the presenter's thread only
     }
+}
+
+// B4S, 2026-12-10 (agent INPUTLAT): B4S_INPUT_JIT's GPU watch (b4s_pacing.h).
+namespace {
+std::atomic<uint32_t> g_presenting{0};
+struct GpuWatch {
+    struct Item {
+        uint32_t seq;
+        VkDevice device;
+        VkSemaphore semaphore;
+        uint64_t tick;
+    };
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::array<Item, 8> items{};
+    uint32_t head = 0, tail = 0; ///< under mutex
+    bool started = false;
+
+    void Run() {
+        Common::SetCurrentThreadName("b4s:gpuwatch");
+        for (;;) {
+            Item item;
+            {
+                std::unique_lock lock{mutex};
+                cv.wait(lock, [this] { return head != tail; });
+                item = items[tail % items.size()];
+                ++tail;
+            }
+            const vk::Device device{item.device};
+            const vk::Semaphore semaphore{item.semaphore};
+            const vk::SemaphoreWaitInfo info = {
+                .semaphoreCount = 1,
+                .pSemaphores = &semaphore,
+                .pValues = &item.tick,
+            };
+            // A frame's GPU work takes a few ms to a few hundred; one over 2 s is the stall watch's business.
+            if (device.waitSemaphores(&info, 2'000'000'000ull) == vk::Result::eSuccess) {
+                b4s_lat_note_gpu_done(item.seq, NowNs());
+            }
+        }
+    }
+};
+GpuWatch g_watch;
+} // namespace
+
+void SetPresenting(uint32_t seq) {
+    g_presenting.store(seq, std::memory_order_relaxed);
+}
+
+void WatchGpu(void* device, uint64_t semaphore, uint64_t tick, bool game_frame) {
+    const uint32_t seq = g_presenting.load(std::memory_order_relaxed);
+    if (!game_frame || !seq || !device || !semaphore || !b4s_lat_jit_enabled()) {
+        return;
+    }
+    {
+        std::scoped_lock lock{g_watch.mutex};
+        if (!g_watch.started) {
+            g_watch.started = true;
+            std::thread([] { g_watch.Run(); }).detach();
+        }
+        if (g_watch.head - g_watch.tail >= g_watch.items.size()) {
+            ++g_watch.tail; // the oldest is dropped (the watch fell behind)
+        }
+        g_watch.items[g_watch.head % g_watch.items.size()] = {seq, static_cast<VkDevice>(device),
+                                                              reinterpret_cast<VkSemaphore>(semaphore), tick};
+        ++g_watch.head;
+    }
+    g_watch.cv.notify_one();
 }
 
 } // namespace B4sPacing
@@ -515,6 +628,9 @@ extern "C" uint64_t bbgpu_pace_period_ns(unsigned fps) {
 extern "C" void bbgpu_pace_note_shown(uint64_t actual_present_ns, uint64_t present_returned_ns) {
     if (actual_present_ns == 0) {
         return;
+    }
+    if (present_returned_ns) {
+        b4s_lat_note_shown(int64_t(present_returned_ns), int64_t(actual_present_ns)); // B4S, 2026-12-10
     }
     if (B4sPacing::LatencyStats() && present_returned_ns && actual_present_ns > present_returned_ns) {
         B4sPacing::g_to_shown.Add(int64_t(actual_present_ns - present_returned_ns));

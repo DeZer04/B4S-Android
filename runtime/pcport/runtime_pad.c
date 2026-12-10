@@ -74,6 +74,13 @@ _Static_assert(sizeof(ControllerInfo)==28,"OrbisPadControllerInformation layout"
 
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 static int initialized, opened, sdl_ready;
+
+/* B4S, 2026-12-10 (agent INPUTLAT, b4s/input_latency.h; docs/research/input-latency-2026-12-10.md): the read ->
+ * screen latency per frame ("Input latency:" line) and B4S_INPUT_JIT. Weak: the host tests build this file alone. */
+int64_t b4s_lat_read_begin(void) __attribute__((weak));
+void b4s_lat_note_read(int64_t read_ns, const int64_t *press_event_ns, int presses) __attribute__((weak));
+int64_t b4s_lat_take_event_time(int64_t now_ns) __attribute__((weak));
+void b4s_lat_exit_report(void) __attribute__((weak));
 static SDL_Gamepad *gamepad;
 /* Controller ports 2..4 for split screen: the gamepad named in basara.ini (port.N=), opened while
  * connected; the game sees user N logged in while the port has its gamepad. Port 1 is `gamepad`.
@@ -774,10 +781,14 @@ static struct {
     uint32_t down, up;                /* went down / up since the game's last read (latched) */
     uint32_t fresh, counted;          /* down set by the latest press / the latest press counted */
     uint64_t down_at[32], up_at[32];  /* when each button last went down / up (us, CLOCK_MONOTONIC) */
+    uint64_t event_at[32];            /* B4S, 2026-12-10: when its press happened (the app's event time, us) */
     unsigned received[SRC_COUNT], presses, blips;
 } edges;
 static void edge_note_locked(int src, uint32_t buttons, uint64_t now) {
     const uint32_t before=edges.src[src];
+    /* B4S, 2026-12-10: the app's MotionEvent/KeyEvent time for this change, set on this thread just before (JNI
+     * nativeNoteInputTime); else now. Taken (cleared) on every call. */
+    const uint64_t event=b4s_lat_take_event_time ? (uint64_t)(b4s_lat_take_event_time((int64_t)now*1000)/1000) : now;
     if (buttons==before) return;
     edges.src[src]=buttons;
     edges.received[src]+=(unsigned)__builtin_popcount(buttons & ~before);
@@ -792,6 +803,7 @@ static void edge_note_locked(int src, uint32_t buttons, uint64_t now) {
         } else {
             ++edges.presses; edges.counted|=bit;
             if (edges.down & bit) edges.fresh&=~bit; else { edges.down|=bit; edges.fresh|=bit; }
+            edges.event_at[b]=event<=now ? event : now;
         }
         edges.down_at[b]=now;
     }
@@ -902,6 +914,9 @@ static void pad_watch_track(SDL_Gamepad *g) {
 
 /* The game's view: what user 1's last read reported, and the stats of the "Pad input" line (under lock). */
 static uint32_t latch_reported;
+/* B4S, 2026-12-10: the presses the last read of user 1 reported first, with their event times (ns), under lock. */
+static int64_t read_press_events[32];
+static int read_presses;
 static struct {
     uint64_t start, last_read, gap_sum, gap_max, age_sum, age_max;
     unsigned reads, gaps, seen, kept_press, kept_release, missed, age_n;
@@ -912,12 +927,16 @@ static struct { unsigned long long received, seen, kept, missed; } pad_totals;
 static void pad_latch(PadData *d, int neutral) {
     const uint64_t now=now_us();
     uint32_t pressed=0, released=0;
-    uint64_t pressed_at[32];
+    uint64_t pressed_at[32], pressed_event[32];
+    read_presses=0;
     if (pad_buffered>=0) {
         pthread_mutex_lock(&edge_lock);
         pressed=edges.down; released=edges.up;
         edges.down=edges.up=edges.fresh=edges.counted=0;
-        for (uint32_t m=pressed; m; m&=m-1) pressed_at[__builtin_ctz(m)]=edges.down_at[__builtin_ctz(m)];
+        for (uint32_t m=pressed; m; m&=m-1) {
+            pressed_at[__builtin_ctz(m)]=edges.down_at[__builtin_ctz(m)];
+            pressed_event[__builtin_ctz(m)]=edges.event_at[__builtin_ctz(m)];
+        }
         pthread_mutex_unlock(&edge_lock);
     }
     if (neutral) { latch_reported=0; return; }
@@ -941,6 +960,8 @@ static void pad_latch(PadData *d, int neutral) {
     for (uint32_t m=shown & pressed; m; m&=m-1) { /* how old the press is when the game gets it */
         const uint64_t age=now-pressed_at[__builtin_ctz(m)];
         pst.age_sum+=age; if (age>pst.age_max) pst.age_max=age; ++pst.age_n;
+        const uint64_t ev=pressed_event[__builtin_ctz(m)];
+        read_press_events[read_presses++]=(int64_t)(ev && ev<=now ? ev : pressed_at[__builtin_ctz(m)])*1000;
     }
     latch_reported=out;
 }
@@ -1337,10 +1358,18 @@ static ABI int32_t pad_read_state(int32_t handle, PadData *data) {
     if (!data) return ERR_INVALID_ARG;
     char line[512];
     line[0]=0;
+    /* B4S, 2026-12-10 (b4s/input_latency.h): user 1's read, the one the game makes once per pass of its main loop:
+     * B4S_INPUT_JIT may wait here first (no lock held), so the sample is as late as the frame's cap slot allows. */
+    const int64_t read_ns=handle==PAD_HANDLE && b4s_lat_read_begin ? b4s_lat_read_begin() : 0;
+    int64_t presses[32]; int npresses=0;
     pthread_mutex_lock(&lock);
-    if (handle==PAD_HANDLE) { sample(data); pad_stats_read(line,sizeof line); } else sample_port(data,handle-1);
+    if (handle==PAD_HANDLE) {
+        sample(data); pad_stats_read(line,sizeof line);
+        npresses=read_presses; memcpy(presses,read_press_events,sizeof(int64_t)*(size_t)npresses);
+    } else sample_port(data,handle-1);
     ++reads;
     pthread_mutex_unlock(&lock);
+    if (read_ns && b4s_lat_note_read) b4s_lat_note_read(read_ns,presses,npresses);
     if (line[0]) fputs(line,stdout);
     flush_port_notifications();
     return 0;
@@ -1395,6 +1424,7 @@ static const RuntimeExport exports[]={
 };
 uintptr_t runtime_pad_resolve(const char *name) { return RUNTIME_LOOKUP(exports,name); }
 void runtime_pad_report(void) {
+    if (b4s_lat_exit_report) b4s_lat_exit_report(); /* B4S, 2026-12-10 */
     printf("Runtime: pad reads=%zu, gamepad=%s; presses received %llu, seen by the game %llu, kept by the latch %llu, "
            "missed %llu (whole 10 s windows)\n",reads,gamepad ? pad_name_of(gamepad) : "none",pad_totals.received,
            pad_totals.seen,pad_totals.kept,pad_totals.missed);

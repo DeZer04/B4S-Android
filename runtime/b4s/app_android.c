@@ -24,6 +24,7 @@
 
 void runtime_memory_reserve(void);                                  /* pcport/runtime_memory.c */
 void runtime_pad_set_touch(uint32_t buttons, int lx, int ly, int rx, int ry); /* pcport/runtime_pad.c */
+void b4s_lat_set_event_time(int64_t event_ns);                     /* b4s/input_latency.c */
 void bbgpu_android_set_surface(void *native_window);                /* gpu/shim/window.cpp */
 int b4s_loader_main(int argc, char **argv);                         /* b4s/loader.c */
 void b4s_thread_budget_init(void);                                  /* b4s/thread_placement.c */
@@ -73,6 +74,15 @@ JNIEXPORT void JNICALL Java_io_github_dezer04_b4s_GameActivity_nativeSetTouchSta
     (void)env;
     (void)cls;
     runtime_pad_set_touch((uint32_t)buttons, lx, ly, rx, ry);
+}
+
+/* B4S, 2026-12-10 (b4s/input_latency.h; docs/research/input-latency-2026-12-10.md): the time the input event that
+ * follows on this thread happened (MotionEvent/KeyEvent event time, CLOCK_MONOTONIC ns): the touch state above, or a
+ * gamepad key or axis SDL passes on next. The "Input latency:" line counts a press from there. */
+JNIEXPORT void JNICALL Java_io_github_dezer04_b4s_GameActivity_nativeNoteInputTime(JNIEnv *env, jclass cls, jlong event_ns) {
+    (void)env;
+    (void)cls;
+    b4s_lat_set_event_time((int64_t)event_ns);
 }
 
 /* B4S, 2026-12-07: GameActivity's in-game menu (PauseMenu.java), in place of the ImGui one on Android. It opens from the

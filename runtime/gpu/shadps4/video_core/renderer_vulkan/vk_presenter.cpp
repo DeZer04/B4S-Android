@@ -1554,6 +1554,10 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     const u64 latency_id = !is_reusing_frame && is_game_frame ? frame->latency_id : 0;
     LowLatency::WatchGpu(latency_id, frame->ready_semaphore, frame->ready_tick);
 #ifdef B4S_ANDROID
+    // B4S, 2026-12-10: B4S_INPUT_JIT only: when the game frame's own GPU work ends (b4s_pacing.h WatchGpu).
+    B4sPacing::WatchGpu(static_cast<VkDevice>(instance.GetDevice()),
+                        reinterpret_cast<uint64_t>(static_cast<VkSemaphore>(frame->ready_semaphore)), frame->ready_tick,
+                        !is_reusing_frame && is_game_frame);
     ReadDisplayRefresh(instance.GetDevice(), swapchain.GetHandle()); // B4S_PACE_VSYNC only
 #endif
     // B4S (BB_PRESENT_UNLOCKED=1): vkQueuePresentKHR took 13 ms in menus and 30-50 ms in battle on

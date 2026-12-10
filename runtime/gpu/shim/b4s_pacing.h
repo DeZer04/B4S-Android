@@ -23,8 +23,18 @@
 // the swapchain gets its minimum image count and MAILBOX (else FIFO_RELAXED) when the surface offers it, and no
 // desired present time delays a frame. The 30 fps cap and B4S_PACE_VSYNC keep working.
 //
+// B4S, 2026-12-10 (agent INPUTLAT, docs/research/input-latency-2026-12-10.md): the mode in parts, each on unless
+// B4S_LOW_LATENCY_OFF lists it (comma-separated): `hold` (the GPU path holds the next flip until the previous one
+// was presented), `ahead` (BB_FRAMES_AHEAD 1), `swapchain` (minimum images, MAILBOX or FIFO_RELAXED), `timing` (no
+// desired present time hold). The launcher turns `swapchain` off for Malis on PanVK older than the G720 MC6 (the
+// hangs were with MAILBOX and the minimum image count) instead of the whole mode. The hold is off with frame
+// generation (its presents wait for the display: with the hold a 60 Hz phone ran its real frames at 20 fps), and it
+// gives up once the previous flip has been released for half a cap period (a present that blocks is not waited for).
+//
 // The "Latency:" line (every 5 s with BB_FRAME_STATS=1, B4S_LOW_LATENCY=1 or B4S_PACE_VSYNC=1): flips queued
 // at each flip, flip -> cap release -> present returned -> shown (display timing), in ms and in frames.
+// The "Input latency:" line (b4s/input_latency.c, same 5 s; B4S_INPUT_STATS=0 silences it): the game's pad read ->
+// its frame's submit -> GPU path -> hold -> cap -> present -> shown, and B4S_INPUT_JIT.
 
 #pragma once
 
@@ -34,8 +44,17 @@ namespace B4sPacing {
 
 /// B4S_PACE_VSYNC=1.
 bool Enabled();
-/// B4S_LOW_LATENCY: on unless it is 0.
+/// B4S_LOW_LATENCY: on unless it is 0 (any of its parts on).
 bool LowLatency();
+/// B4S, 2026-12-10: its flip hold (not with frame generation, not in B4S_LOW_LATENCY_OFF).
+bool LowLatencyHold();
+/// B4S, 2026-12-10: the "Input latency:" line (B4S_INPUT_STATS=0 silences it).
+bool InputStats();
+/// B4S, 2026-12-10: B4S_INPUT_JIT's GPU watch. The swap thread names the game frame it presents (driver.cpp, 0 after
+/// it); the presenter hands over that frame's GPU work (its ready semaphore and tick, vk_presenter.cpp), and a thread of
+/// its own waits for it and notes when it finished (b4s_lat_note_gpu_done). Nothing runs without B4S_INPUT_JIT.
+void SetPresenting(uint32_t seq);
+void WatchGpu(void* device, uint64_t semaphore, uint64_t tick, bool game_frame);
 /// The "Latency:" line: BB_FRAME_STATS=1, B4S_LOW_LATENCY=1 or B4S_PACE_VSYNC=1.
 bool LatencyStats();
 /// vk_swapchain.cpp: the desired present time is the present itself (no hold) with B4S_LOW_LATENCY or

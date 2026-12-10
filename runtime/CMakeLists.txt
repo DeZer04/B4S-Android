@@ -99,7 +99,8 @@ add_library(b4s_core STATIC
   b4s/job_guard.cpp # B4S_JOB_GUARD: the 1.1.0 JobThread crash sites (docs/research/jobcrash-2026-12-10.md)
   b4s/pkgfs.c # the game read straight from its .pkg files: B4S_PKG_INDEX (docs/research/launcher-pkg.md)
   b4s/dedupfs.c # a deduplicated game folder (B4S Lite stage 2): B4S_DEDUP (docs/research/lite-edition-2026-12-09.md C8)
-  b4s/gpu_stall.c) # "GPU macet": waits for the GPU over 3 s, noted for the launcher
+  b4s/gpu_stall.c # "GPU macet": waits for the GPU over 3 s, noted for the launcher
+  b4s/input_latency.c) # the "Input latency:" line and B4S_INPUT_JIT (docs/research/input-latency-2026-12-10.md)
 target_include_directories(b4s_core PUBLIC b4s pcport)
 target_include_directories(b4s_core PRIVATE recomp/include)
 target_link_libraries(b4s_core PUBLIC fexcore z)

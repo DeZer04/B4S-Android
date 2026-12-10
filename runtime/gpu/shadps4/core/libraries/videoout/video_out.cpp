@@ -12,6 +12,9 @@
 #include "core/libraries/videoout/videoout_error.h"
 #include "core/platform.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
+#ifdef B4S_ANDROID
+#include "../../../../../b4s/input_latency.h" // B4S, 2026-12-10: each game frame numbered at its SubmitAndFlip
+#endif
 
 extern std::unique_ptr<Vulkan::Presenter> presenter;
 namespace Frontend { class WindowSDL; }
@@ -371,11 +374,22 @@ s32 sceVideoOutSubmitEopFlip(s32 handle, u32 buf_id, u32 mode, s64 flip_arg, voi
         return ORBIS_VIDEO_OUT_ERROR_INVALID_HANDLE;
     }
 
+#ifdef B4S_ANDROID
+    // B4S, 2026-12-10 (b4s/input_latency.h): the frame's number, handed to SubmitFlipInternal on the thread that
+    // signals the flip (the game's read -> its frame's flip -> present -> screen).
+    const u32 b4s_seq = b4s_lat_note_submit();
+#endif
     Platform::IrqC::Instance()->RegisterOnce(
         Platform::InterruptId::GfxFlip, [=](Platform::InterruptId irq) {
             ASSERT_MSG(irq == Platform::InterruptId::GfxFlip, "An unexpected IRQ occured");
             ASSERT_MSG(port->buffer_labels[buf_id] == 1, "Out of order flip IRQ");
+#ifdef B4S_ANDROID
+            b4s_lat_set_flip(b4s_seq);
+#endif
             const auto result = driver->SubmitFlip(port, buf_id, flip_arg, true);
+#ifdef B4S_ANDROID
+            b4s_lat_set_flip(0);
+#endif
             ASSERT_MSG(result, "EOP flip submission failed");
         });
 
