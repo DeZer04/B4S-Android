@@ -105,7 +105,9 @@ elseif(B4S_PGO STREQUAL "use")
   # (build_native_linux.sh counts them: the profile's match rate). Not -fsplit-machine-functions: NDK r28c's clang
   # writes the split-off .cold parts an empty unwind entry, which aborted B2H's build at its first C++ exception
   # through one (Utage runtime/cmake/PublicProducts.cmake, MKW_SPLIT_FUNCTIONS).
-  list(APPEND B4S_OPT_CFLAGS "-fprofile-use=${B4S_PGO_PROFILE}" -Wno-profile-instr-unprofiled
+  # The warnings stay warnings in the targets built with -Werror (sirit). "Not in the profile" also names the functions
+  # the generate build's linker dropped as unused (--gc-sections takes their counters along): dead code, no loss.
+  list(APPEND B4S_OPT_CFLAGS "-fprofile-use=${B4S_PGO_PROFILE}" -Wno-profile-instr-unprofiled -Wno-error=backend-plugin
        "SHELL:-mllvm -pgo-warn-missing-function" "SHELL:-mllvm -no-pgo-warn-mismatch-comdat-weak=false")
   # Whole functions marked hot or unlikely by the profile go to .text.hot / .text.unlikely, kept apart by the linker:
   # the battle's code in fewer pages (i-cache, iTLB).
