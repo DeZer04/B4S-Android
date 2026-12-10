@@ -51,13 +51,73 @@ endif()
 # --gc-sections (the NDK's default) can drop what only the export list kept. Off: ~12,400 exported symbols, as
 # before. With it on, tombstones name only those few functions: symbolize with the unstripped libmain.so.
 option(B4S_HIDDEN_VISIBILITY "Export only JNI_OnLoad, Java_* and SDL_main from libmain.so" OFF)
-# B4S_THINLTO (off): ThinLTO (-flto=thin) for everything built here: inlining across files in the renderer and the
+# B4S_THINLTO (off): ThinLTO (-flto=thin) for libmain.so's code: inlining across files in the renderer and the
 # HLE runtime, and with B4S_HIDDEN_VISIBILITY the removal of functions nothing calls. Objects and archives then
 # hold LLVM bitcode; the link does the code generation (longer, all cores).
+# B4S_PGO (off; B4S, 2026-12-10, docs/research/pgo-thinlto-2026-12-10.md): profile-guided optimization of the same
+# code. generate = an instrumented build that writes its counters on the phone (b4s/pgo_dump.c, into
+# <B4S_WORKDIR>/pgo); use = a build with the merged profile B4S_PGO_PROFILE, whose file names must be this tree's
+# (tools/app/build_native_linux.sh PGO=use puts tools/phone/pgo_collect.sh's merged profile into them). A build-time
+# switch only: there is no environment switch.
+# Both leave libadrenotools and its hook libraries as they were (no LTO, no counters: the hooks are loaded into the
+# GPU driver's linker namespace and have no profile runtime); see the B4S_APP block below.
 option(B4S_THINLTO "ThinLTO (-flto=thin)" OFF)
+set(B4S_PGO "off" CACHE STRING "Profile-guided optimization of libmain: off, generate or use")
+set_property(CACHE B4S_PGO PROPERTY STRINGS off generate use)
+set(B4S_PGO_PROFILE "" CACHE FILEPATH "B4S_PGO=use: the merged .profdata, with this tree's file names")
+# The instrumented build's cost (docs/research/pgo-thinlto-2026-12-10.md §3; testers' weak phones must stay playable):
+# B4S_PGO_UPDATE single (default) = plain counter increments, which the compiler keeps in registers inside loops;
+# a few counts are lost where threads run the same code at once, which PGO tolerates. atomic = exact counts, but every
+# increment is a memory atomic (an outline call on the ARMv8.0 build) and no loop promotion.
+# B4S_PGO_VALUE_PROFILE (off): value profiling, i.e. a runtime call at every indirect call (the Vulkan dispatch table,
+# virtual calls) and at every memcpy/memset of a variable size; it feeds indirect-call promotion and memcpy size
+# specialization. Off in both the generate and the use build (they must agree, or the use build warns at every function
+# with such a site).
+set(B4S_PGO_UPDATE "single" CACHE STRING "B4S_PGO=generate: counter updates, single or atomic")
+set_property(CACHE B4S_PGO_UPDATE PROPERTY STRINGS single atomic)
+option(B4S_PGO_VALUE_PROFILE "B4S_PGO: value profiling (indirect calls, memcpy sizes)" OFF)
+set(B4S_OPT_CFLAGS "") # C and C++ only; the .S files are assembled as before
+set(B4S_OPT_LDFLAGS "")
 if(B4S_THINLTO)
-  add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-flto=thin>)
-  add_link_options(-flto=thin)
+  list(APPEND B4S_OPT_CFLAGS -flto=thin)
+  # lld's ThinLTO cache: a module whose bitcode did not change is not compiled again at the next link (pruned past
+  # 4 GB or two weeks unused).
+  list(APPEND B4S_OPT_LDFLAGS -flto=thin "LINKER:--thinlto-cache-dir=${CMAKE_BINARY_DIR}/thinlto-cache"
+       "LINKER:--thinlto-cache-policy=cache_size_bytes=4g:prune_after=1209600s")
+endif()
+if(NOT B4S_PGO STREQUAL "off" AND NOT B4S_PGO_VALUE_PROFILE)
+  list(APPEND B4S_OPT_CFLAGS "SHELL:-mllvm -disable-vp=true")
+endif()
+if(B4S_PGO STREQUAL "generate")
+  if(NOT B4S_PGO_UPDATE MATCHES "^(single|atomic)$")
+    message(FATAL_ERROR "B4S_PGO_UPDATE is single or atomic (not ${B4S_PGO_UPDATE})")
+  endif()
+  list(APPEND B4S_OPT_CFLAGS -fprofile-generate -fprofile-update=${B4S_PGO_UPDATE})
+  list(APPEND B4S_OPT_LDFLAGS -fprofile-generate)
+  add_compile_definitions(B4S_PGO_GENERATE=1)
+elseif(B4S_PGO STREQUAL "use")
+  if(NOT EXISTS "${B4S_PGO_PROFILE}")
+    message(FATAL_ERROR "B4S_PGO=use needs B4S_PGO_PROFILE: the merged .profdata with this tree's file names "
+                        "(tools/app/build_native_linux.sh PGO=use PGO_PROFILE=... makes it)")
+  endif()
+  # A function whose code changed since the profile (hash mismatch, inline and template functions included) or
+  # that the profile does not have is built as without a profile; the use pass names each one in a warning
+  # (build_native_linux.sh counts them: the profile's match rate). Not -fsplit-machine-functions: NDK r28c's clang
+  # writes the split-off .cold parts an empty unwind entry, which aborted B2H's build at its first C++ exception
+  # through one (Utage runtime/cmake/PublicProducts.cmake, MKW_SPLIT_FUNCTIONS).
+  list(APPEND B4S_OPT_CFLAGS "-fprofile-use=${B4S_PGO_PROFILE}" -Wno-profile-instr-unprofiled
+       "SHELL:-mllvm -pgo-warn-missing-function" "SHELL:-mllvm -no-pgo-warn-mismatch-comdat-weak=false")
+  # Whole functions marked hot or unlikely by the profile go to .text.hot / .text.unlikely, kept apart by the linker:
+  # the battle's code in fewer pages (i-cache, iTLB).
+  list(APPEND B4S_OPT_LDFLAGS "LINKER:-z,keep-text-section-prefix")
+elseif(NOT B4S_PGO STREQUAL "off")
+  message(FATAL_ERROR "B4S_PGO is off, generate or use (not ${B4S_PGO})")
+endif()
+foreach(flag IN LISTS B4S_OPT_CFLAGS)
+  add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:${flag}>")
+endforeach()
+if(B4S_OPT_LDFLAGS)
+  add_link_options(${B4S_OPT_LDFLAGS})
 endif()
 
 set(B4S_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/..)
@@ -166,7 +226,23 @@ if(B4S_APP)
   set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
   set(SDL_DISABLE_INSTALL ON CACHE BOOL "" FORCE)
   add_subdirectory(${SDL3_SOURCE} ${CMAKE_BINARY_DIR}/SDL3 EXCLUDE_FROM_ALL)
+  # B4S, 2026-12-10: libadrenotools (its static part in libmain.so, the hook libraries beside it) without
+  # B4S_THINLTO's and B4S_PGO's flags: the hooks run in the GPU driver's linker namespace, with no profile runtime
+  # (instrumented, they would not link: -Wl,--no-undefined), and stay the same libraries as in the normal build.
+  # The folder's options are set aside while the subdirectory is read (it copies them), then put back.
+  get_directory_property(b4s_copts COMPILE_OPTIONS)
+  get_directory_property(b4s_lopts LINK_OPTIONS)
+  set(b4s_copts_plain ${b4s_copts})
+  foreach(flag IN LISTS B4S_OPT_CFLAGS)
+    list(REMOVE_ITEM b4s_copts_plain "$<$<COMPILE_LANGUAGE:C,CXX>:${flag}>")
+  endforeach()
+  set(b4s_lopts_plain ${b4s_lopts})
+  if(B4S_OPT_LDFLAGS)
+    list(REMOVE_ITEM b4s_lopts_plain ${B4S_OPT_LDFLAGS})
+  endif()
+  set_directory_properties(PROPERTIES COMPILE_OPTIONS "${b4s_copts_plain}" LINK_OPTIONS "${b4s_lopts_plain}")
   add_subdirectory(${ADRENOTOOLS_SOURCE} ${CMAKE_BINARY_DIR}/adrenotools EXCLUDE_FROM_ALL)
+  set_directory_properties(PROPERTIES COMPILE_OPTIONS "${b4s_copts}" LINK_OPTIONS "${b4s_lopts}")
 
   add_library(b4s_main SHARED b4s/app_android.c b4s/loader.c b4s/vk_driver.c
     b4s/kbase_import_hook.c # B4S_KBASE_IMPORT (docs/research/mali-0x88-root-cause-2026-12-09.md)
@@ -184,6 +260,14 @@ if(B4S_APP)
   # Nothing interposes them (the adrenotools hooks live in the driver's namespace).
   target_link_options(b4s_main PRIVATE -Wl,-z,max-page-size=16384 -Wl,--error-limit=0 -Wl,-Bsymbolic-functions)
   add_dependencies(b4s_main main_hook file_redirect_hook gsl_alloc_hook hook_impl)
+  # B4S_PGO=generate: the writer of the counters (b4s/pgo_dump.c, started from SDL_main). The game's clean ends are
+  # _Exit(0) (the SDL quit, gpu/shim/bbgpu.cpp) and _exit(0) (runtime_restart, b4s/loader.c), which skip the profile
+  # runtime's write at exit: the linker sends exit, _exit and _Exit through pgo_dump.c's wrappers instead, so those
+  # files stay as in the other builds.
+  if(B4S_PGO STREQUAL "generate")
+    target_sources(b4s_main PRIVATE b4s/pgo_dump.c)
+    target_link_options(b4s_main PRIVATE "LINKER:--wrap=exit,--wrap=_exit,--wrap=_Exit")
+  endif()
 endif()
 
 # B4S_HIDDEN_VISIBILITY (above): our code hidden, and libmain.so's export list. --no-undefined-version (the NDK's)

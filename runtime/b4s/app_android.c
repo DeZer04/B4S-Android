@@ -28,6 +28,9 @@ void b4s_lat_set_event_time(int64_t event_ns);                     /* b4s/input_
 void bbgpu_android_set_surface(void *native_window);                /* gpu/shim/window.cpp */
 int b4s_loader_main(int argc, char **argv);                         /* b4s/loader.c */
 void b4s_thread_budget_init(void);                                  /* b4s/thread_placement.c */
+#ifdef B4S_PGO_GENERATE
+void b4s_pgo_start(void); /* b4s/pgo_dump.c, in the instrumented build only (runtime/CMakeLists.txt B4S_PGO) */
+#endif
 
 #define TAG "B4S/app"
 
@@ -60,6 +63,10 @@ __attribute__((visibility("default"))) int SDL_main(int argc, char *argv[]) {
     const char *device = getenv("B4S_DEVICE_INFO");
     if (device && *device) fprintf(stderr, "B4S: device: %s\n", device);
     __android_log_print(ANDROID_LOG_INFO, TAG, "starting the game (log: %s)", log && *log ? log : "logcat only");
+#ifdef B4S_PGO_GENERATE
+    /* B4S, 2026-12-10 (docs/research/pgo-thinlto-2026-12-10.md): the counters to <B4S_WORKDIR>/pgo. */
+    b4s_pgo_start();
+#endif
     /* B4S, 2026-12-06: B4S_THREAD_BUDGET sets the helper pools' sizes in the environment before the GPU starts
      * (docs/research/thread-budget.md); its start line goes to the log. */
     b4s_thread_budget_init();

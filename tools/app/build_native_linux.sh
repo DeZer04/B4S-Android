@@ -22,6 +22,15 @@
 # at TUNE_ARCH=generic (-march=armv8-a+crc), the runtime with -DB4S_APP=ON -DB4S_ARMV80=ON, in their own trees
 # ($WS/build/{fex-android,app-android}-armv80) with the libraries in $WS/out-armv80. The module is built apart
 # (tools/recomp/build_module.sh MARCH=armv8-a).
+# LTO=thin and PGO=generate|use (B4S, 2026-12-10; docs/research/pgo-thinlto-2026-12-10.md): -DB4S_THINLTO=ON and
+# -DB4S_PGO, each combination in its own tree and output folder ($WS/build/app-android<cpu><variant>,
+# $WS/out<cpu><variant>; variant -thinlto, -pgogen, -pgouse, -thinlto-pgouse); FEXCore is shared. The default (no
+# LTO, no PGO) is the normal build, unchanged.
+#   PGO=generate: the instrumented libmain.so; $WS/out<cpu>-pgogen/pgo-roots.txt names the source trees, which
+#     tools/phone/pgo_collect.sh merge turns into tokens (@B4S@, @SDL@, @PCPORT@, @BUILD@) in the merged profile.
+#   PGO=use PGO_PROFILE=<merged .profdata>: the tokens become this build's trees (the profile's key of a file-local
+#     function is its source file's full path), a fresh tree every time and no ccache (neither sees a new profile);
+#     the log's use-pass warnings are counted: functions whose code changed since the profile, functions it lacks.
 set -euo pipefail
 WS=${WS:?workspace}
 JOBS=${JOBS:-8}
@@ -43,12 +52,45 @@ v82) SFX=; FEX_ARCH=armv8.2-a; APP_CPU=() ;;
 v80) SFX=-armv80; FEX_ARCH=generic; APP_CPU=(-DB4S_ARMV80=ON) ;;
 *) echo "CPU is v82 (default) or v80"; exit 1 ;;
 esac
+LTO=${LTO:-off}
+PGO=${PGO:-off}
+VAR=
+case "$LTO" in
+off) ;;
+thin) VAR=$VAR-thinlto; APP_CPU+=(-DB4S_THINLTO=ON) ;;
+*) echo "LTO is off (default) or thin"; exit 1 ;;
+esac
+case "$PGO" in
+off) ;;
+generate) VAR=$VAR-pgogen; APP_CPU+=(-DB4S_PGO=generate) ;;
+use) VAR=$VAR-pgouse; [ -f "${PGO_PROFILE:-}" ] || { echo "PGO=use needs PGO_PROFILE=<merged .profdata>"; exit 1; } ;;
+*) echo "PGO is off (default), generate or use"; exit 1 ;;
+esac
 FEX_OUT=$WS/build/fex-android$SFX
-APP_OUT=$WS/build/app-android$SFX
-OUT=$WS/out$SFX/jniLibs/arm64-v8a
+APP_OUT=$WS/build/app-android$SFX$VAR
+OUT=$WS/out$SFX$VAR/jniLibs/arm64-v8a
 TOOLCHAIN=$NDK/build/cmake/android.toolchain.cmake
+PROFDATA=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-profdata
 LAUNCHER=()
 command -v ccache >/dev/null && LAUNCHER=(-DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache)
+# The profile's keys hold the source files' paths as the compiler saw them (CMake's, symlinks not resolved). No
+# ccache in the PGO builds: with base_dir set (rn4qsla) it hands the compiler relative paths, which would put the
+# build folder's place in the keys; and in a use build it would not see a new profile under the same file name.
+norm() { realpath -s -m "$1"; }
+[ "$PGO" = off ] || LAUNCHER=()
+if [ "$PGO" = use ]; then
+  rm -rf "$APP_OUT"
+  mkdir -p "$WS/build"
+  LOCAL_PROFILE=$WS/build/libmain$SFX$VAR.profdata
+  "$PROFDATA" merge --text "$PGO_PROFILE" -o "$LOCAL_PROFILE.txt"
+  sed -i -e "s#@B4S@/#$(norm "$B")/#g" -e "s#@SDL@/#$(norm "$SDL")/#g" -e "s#@PCPORT@/#$(norm "$PCPORT")/#g" \
+    -e "s#@BUILD@/#$(norm "$APP_OUT")/#g" "$LOCAL_PROFILE.txt"
+  "$PROFDATA" merge -o "$LOCAL_PROFILE" "$LOCAL_PROFILE.txt"
+  rm -f "$LOCAL_PROFILE.txt"
+  echo "profile: $PGO_PROFILE -> $LOCAL_PROFILE (this tree's paths)"
+  "$PROFDATA" show "$LOCAL_PROFILE" | grep -E "^Total functions|^Maximum function count"
+  APP_CPU+=(-DB4S_PGO=use "-DB4S_PGO_PROFILE=$LOCAL_PROFILE")
+fi
 start=$(date +%s)
 mkdir -p "$WS/build" # the logs below go there before cmake creates anything
 
@@ -92,12 +134,22 @@ if [ ! -f "$APP_OUT/build.ninja" ]; then
     -DSDL3_SOURCE="$SDL" \
     -DADRENOTOOLS_SOURCE="$ADRENOTOOLS" \
     -DFEX_BUILD="$FEX_OUT" \
-    "${LAUNCHER[@]}" > "$WS/build/app-configure$SFX.log" 2>&1 || { tail -40 "$WS/build/app-configure$SFX.log"; exit 1; }
+    "${LAUNCHER[@]}" > "$WS/build/app-configure$SFX$VAR.log" 2>&1 || { tail -40 "$WS/build/app-configure$SFX$VAR.log"; exit 1; }
 fi
 ninja -C "$APP_OUT" -j "$JOBS" b4s_main main_hook file_redirect_hook gsl_alloc_hook hook_impl \
-  > "$WS/build/app-build$SFX.log" 2>&1 || { grep -E "error|FAILED" "$WS/build/app-build$SFX.log" | head -40; exit 1; }
-tail -1 "$WS/build/app-build$SFX.log"
-echo "warnings: $(grep -c 'warning:' "$WS/build/app-build$SFX.log" || true) (log $WS/build/app-build$SFX.log)"
+  > "$WS/build/app-build$SFX$VAR.log" 2>&1 || { grep -E "error|FAILED" "$WS/build/app-build$SFX$VAR.log" | head -40; exit 1; }
+LOG=$WS/build/app-build$SFX$VAR.log
+tail -1 "$LOG"
+PGO_WARN='hash mismatch|no profile data available for function'
+echo "warnings: $(grep 'warning:' "$LOG" | grep -Evc "$PGO_WARN" || true) (log $LOG)"
+if [ "$PGO" = use ]; then
+  # Each function once (an inline or template function is compiled in many files).
+  total=$("$PROFDATA" show "$LOCAL_PROFILE" | awk '/^Total functions/ {print $NF}')
+  changed=$({ grep -oE 'hash mismatch\) [^ ]+' "$LOG" || true; } | awk '{print $NF}' | sort -u | wc -l)
+  missing=$({ grep -oE 'no profile data available for function [^ ]+' "$LOG" || true; } | awk '{print $NF}' | sort -u | wc -l)
+  echo "profile match: $total functions in the profile; built without it: $changed changed since the profile" \
+    "(hash mismatch), $missing not in it"
+fi
 
 echo "== stripped libraries ($OUT)"
 STRIP=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip
@@ -109,6 +161,12 @@ for h in libhook_impl.so libmain_hook.so libfile_redirect_hook.so libgsl_alloc_h
   [ -n "$src" ] || { echo "missing hook $h"; exit 1; }
   "$STRIP" --strip-unneeded -o "$OUT/$h" "$src"
 done
+if [ "$PGO" = generate ]; then
+  # For pgo_collect.sh merge: the trees whose paths are in this build's profile keys.
+  printf 'B4S=%s\nSDL=%s\nPCPORT=%s\nBUILD=%s\n' "$(norm "$B")" "$(norm "$SDL")" "$(norm "$PCPORT")" \
+    "$(norm "$APP_OUT")" > "$OUT/../../pgo-roots.txt"
+  cat "$OUT/../../pgo-roots.txt"
+fi
 ls -la "$OUT"
 sha256sum "$OUT"/*.so
 echo "built in $(( $(date +%s) - start )) s"
