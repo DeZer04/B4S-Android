@@ -23,6 +23,9 @@
 #            ARMv8.0 build, B4S_ARMV80: lock ops become calls to compiler-rt's outline helpers, LSE or LDAXR/STLXR by
 #            HWCAP, and an unaligned one is emulated by FEX like the inline ones, docs/research/armv80-2026-12-10.md)
 #   RECOMP_INC    the contract headers (b4s_recomp.h, the lifter's b4s_x86_ops.h; default runtime/recomp/include)
+#   NOINLINE "<hex image offsets>": generated functions clang must not inline into their callers, so that every
+#            native call reaches them through a `bl`/`b` the runtime's host wrappers redirect
+#            (b4s_recomp_bridge_wrap; B4S_JOB_GUARD wraps 0x71bd0 and 0x179f90, docs/research/jobcrash-2026-12-10.md)
 # Output: out.so (stripped; default <dir>/recomp.so), out.unstripped.so (symbols: simpleperf --symfs,
 # addr2line), objects in out.obj/ (reused while a source, the headers and the flags are unchanged).
 #
@@ -167,6 +170,7 @@ CFLAGS=("${ARCH[@]}" "$OPT" -g0 -std=gnu11 -fPIC -fvisibility=hidden -DB4S_RECOM
   -Wall -Wno-unused-function -Wno-unused-variable -Wno-unused-label -Wno-unused-but-set-variable
   -I"$INC" -I"$SRC" -include "$OBJ/b4s_recomp_module.h" ${CFLAGS_EXTRA:-})
 STAMP="${CC[*]} ${CFLAGS[*]} EXCLUDE=${EXCLUDE:-}"
+[ -n "${NOINLINE:-}" ] && STAMP+=" NOINLINE=$NOINLINE"
 if [ "$(cat "$OBJ/flags.txt" 2>/dev/null)" != "$STAMP" ]; then
   rm -f "$OBJ"/*.o
   printf '%s' "$STAMP" > "$OBJ/flags.txt"
@@ -249,6 +253,31 @@ PY
   SOURCES+=("$OBJ/excluded.c")
   echo "EXCLUDE: $(grep -c '^void g_' "$OBJ/excluded.c") functions run under FEX instead ($EXCLUDE)"
 fi
+# NOINLINE="<hex image offsets>": the definitions get __attribute__((noinline)) (edited copies in out.obj/patched/,
+# like EXCLUDE's): clang inlines small generated functions into callers in the same file, and a host wrapper
+# (b4s_recomp_bridge_wrap) only sees calls. An excluded offset has no lifted body left under its name (skipped).
+if [ -n "${NOINLINE:-}" ]; then
+  mkdir -p "$OBJ/patched"
+  noinlined=0
+  for x in $NOINLINE; do
+    x=$(printf '%x' "$((16#${x#0x}))")
+    def=""
+    for f in "${SOURCES[@]}"; do
+      if grep -q -x "void g_$x(B4SRecompCtx \*c)" "$f"; then def=$f; break; fi
+    done
+    if [ -z "$def" ]; then echo "NOINLINE: g_$x is not defined (or EXCLUDE took it): skipped"; continue; fi
+    out=$OBJ/patched/$(basename "$def")
+    sed -E "s/^void g_$x\(B4SRecompCtx \*c\)\$/__attribute__((noinline)) void g_$x(B4SRecompCtx *c)/" "$def" > "$out.new"
+    if [ "$def" = "$out" ]; then
+      mv "$out.new" "$out" # already an edited copy (EXCLUDE): edited again
+    else
+      cmp -s "$out.new" "$out" 2>/dev/null && rm "$out.new" || mv "$out.new" "$out"
+    fi
+    for i in "${!SOURCES[@]}"; do [ "${SOURCES[$i]}" = "$def" ] && SOURCES[$i]=$out; done
+    noinlined=$((noinlined + 1))
+  done
+  echo "NOINLINE: $noinlined functions kept out of their callers ($NOINLINE)"
+fi
 export OBJ
 compile_one() { # <source> <compiler and flags...>
   local src=$1 name obj
@@ -288,4 +317,5 @@ printf 'module %s: %s bytes (unstripped %s), %s generated functions from %d file
 seconds() { awk -v a="$1" -v b="$2" 'BEGIN { printf "%.1f", b - a }'; }
 printf 'compile %s s, link+strip %s s (%s, %s jobs); warnings: %s (logs %s/log)\n' \
   "$(seconds "$start" "$compiled")" "$(seconds "$compiled" "$end")" "$OPT" "$JOBS" "$warnings" "$OBJ"
-printf 'exports: %s\nundefined (libc/libm): %s\nSTACK_TSO=%s EXCLUDE=%s\n' "$exports" "$undefined" "$STACK_TSO" "${EXCLUDE:-}"
+printf 'exports: %s\nundefined (libc/libm): %s\nSTACK_TSO=%s EXCLUDE=%s NOINLINE=%s\n' "$exports" "$undefined" "$STACK_TSO" \
+  "${EXCLUDE:-}" "${NOINLINE:-}"

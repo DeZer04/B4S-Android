@@ -2170,4 +2170,7 @@ extern "C" void b4s_recomp_bridge_init(void) {
   if (b4s_diag_init) { // LIFT, 2026-12-03: B4S_DIAG_22690 (b4s/diag_22690.cpp)
     b4s_diag_init();
   }
+  if (b4s_job_guard_init) { // JOBCRASH, 2026-12-10: B4S_JOB_GUARD (b4s/job_guard.cpp)
+    b4s_job_guard_init();
+  }
 }

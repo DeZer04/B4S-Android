@@ -96,6 +96,7 @@ add_library(b4s_core STATIC
   b4s/recomp_bridge.cpp b4s/recomp_bridge.S # static recompilation: B4S_RECOMP (docs/research/recomp-bridge.md)
   b4s/ndraw_stats.cpp # B4S_NDRAW_STATS (docs/research/ndraw-native-feasibility.md, Phase 1)
   b4s/diag_22690.cpp # B4S_DIAG_22690: near-miss telemetry for the all7d crash (LIFT, 2026-12-03)
+  b4s/job_guard.cpp # B4S_JOB_GUARD: the 1.1.0 JobThread crash sites (docs/research/jobcrash-2026-12-10.md)
   b4s/pkgfs.c # the game read straight from its .pkg files: B4S_PKG_INDEX (docs/research/launcher-pkg.md)
   b4s/dedupfs.c # a deduplicated game folder (B4S Lite stage 2): B4S_DEDUP (docs/research/lite-edition-2026-12-09.md C8)
   b4s/gpu_stall.c) # "GPU macet": waits for the GPU over 3 s, noted for the launcher
@@ -105,7 +106,8 @@ target_link_libraries(b4s_core PUBLIC fexcore z)
 include(b4s/pkgfs.cmake) # libdeflate for the .pkg reader when fetched (PKGFAST, docs/research/pkg-fast-read.md)
 # The bridge calls b4s_ndraw_init through a weak reference (its tests leave ndraw_stats.cpp out), which alone
 # does not pull the object out of the archive.
-target_link_options(b4s_core INTERFACE "LINKER:--undefined=b4s_ndraw_init" "LINKER:--undefined=b4s_diag_init")
+target_link_options(b4s_core INTERFACE "LINKER:--undefined=b4s_ndraw_init" "LINKER:--undefined=b4s_diag_init"
+  "LINKER:--undefined=b4s_job_guard_init")
 
 # The PC port's runtime sources (probe.c, the x86 loader, is replaced by b4s/loader.c).
 file(GLOB B4S_PCPORT CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/pcport/*.c)

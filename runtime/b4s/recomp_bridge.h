@@ -98,6 +98,9 @@ int b4s_recomp_bridge_wrap(uint64_t image_offset, void (*wrapper)(struct B4SReco
 void b4s_ndraw_init(void) __attribute__((weak));
 /* b4s/diag_22690.cpp: B4S_DIAG_22690 near-miss telemetry, after b4s_ndraw_init (weak, as that one). */
 void b4s_diag_init(void) __attribute__((weak));
+/* b4s/job_guard.cpp: B4S_JOB_GUARD, guards for the 1.1.0 JobThread crash sites (docs/research/jobcrash-2026-12-10.md),
+ * after b4s_diag_init (weak, as those). */
+void b4s_job_guard_init(void) __attribute__((weak));
 
 /* Implemented in cpu_fex.cpp (kept out of b4s_cpu.h, which every runtime file includes): HLE imports
  * called from recompiled native code instead of through the stub's syscall.
