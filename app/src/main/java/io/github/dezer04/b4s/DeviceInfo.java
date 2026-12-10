@@ -207,23 +207,79 @@ final class DeviceInfo {
     }
 
     /**
-     * B4S, 2026-12-07: whether every core has the ARMv8.1 atomics (LSE) the native libraries are built with
-     * (-march=armv8.2-a). A Snapdragon 680 (Cortex-A73/A53, ARMv8.0) died with SIGILL in libmain as the game started.
-     * True when /proc/cpuinfo cannot be read or names no features (unknown: let it try). The ARMv8.0 build
-     * (BuildConfig.CPU_V80) runs on both and does not ask.
+     * The CPU feature the native code needs and this phone lacks, as /proc/cpuinfo names it, or null when it can run
+     * (also when /proc/cpuinfo cannot be read or names no features: unknown, let it try; the bridge checks the module
+     * again with getauxval). Every "Features" line must have it. The ARMv8.0 build (BuildConfig.CPU_V80) does not ask.
+     * - B4S, 2026-12-07: "atomics" (LSE, ARMv8.1): libmain, FEXCore and the module are built with -march=armv8.2-a. A
+     *   Snapdragon 680 (Cortex-A73/A53, ARMv8.0) died with SIGILL in libmain as the game started.
+     * - B4S, 2026-12-10 (docs/research/rcpc-2026-12-10.md): what librecomp.so declares (moduleNeeds): "lrcpc" for a module
+     *   built with MARCH=armv8.2-a+rcpc (LDAPR, ARMv8.3 RCpc). Cortex-A55/A75 and every later Cortex core have it;
+     *   Samsung's own cores (CPU implementer 0x53: Exynos 9810/9820/9825/990) do not, so a core of theirs counts as
+     *   missing it even if the kernel were to report the little cores' features.
      */
-    static boolean cpuSupported() {
+    static String cpuMissing(Context c) {
+        final java.util.List<String> need = new java.util.ArrayList<>();
+        need.add("atomics");
+        need.addAll(moduleNeeds(new File(c.getApplicationInfo().nativeLibraryDir, "librecomp.so")));
         try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader("/proc/cpuinfo"))) {
-            boolean seen = false;
+            boolean samsungCore = false;
             for (String line; (line = r.readLine()) != null; ) {
+                final String value = line.substring(line.indexOf(':') + 1).trim();
+                if (line.startsWith("CPU implementer") && value.equalsIgnoreCase("0x53")) samsungCore = true;
                 if (!line.startsWith("Features")) continue;
-                seen = true;
-                if (!(" " + line.substring(line.indexOf(':') + 1) + " ").contains(" atomics ")) return false;
+                for (String n : need) {
+                    if (!(" " + value + " ").contains(" " + n + " ")) return n;
+                }
             }
-            return true;
+            return samsungCore && need.contains("lrcpc") ? "lrcpc" : null;
         } catch (java.io.IOException | RuntimeException e) {
-            return true;
+            return null;
         }
+    }
+
+    /**
+     * B4S, 2026-12-10 (docs/research/rcpc-2026-12-10.md): the CPU features a module declares it needs beyond LSE:
+     * tools/recomp/build_module.sh exports one b4s_recomp_needs_NAME per feature (MARCH=armv8.2-a+rcpc:
+     * b4s_recomp_needs_lrcpc), NAME as /proc/cpuinfo spells it. Read from the module's dynamic string table (ELF64
+     * little-endian: the section headers, then the SHT_DYNSYM section's sh_link), a few KB at the start and end of the
+     * file. Empty when there is no module or it cannot be read.
+     */
+    static java.util.List<String> moduleNeeds(File so) {
+        final java.util.List<String> out = new java.util.ArrayList<>();
+        if (!so.isFile()) return out;
+        try (java.io.RandomAccessFile f = new java.io.RandomAccessFile(so, "r")) {
+            final byte[] eh = new byte[64];
+            f.readFully(eh);
+            final java.nio.ByteBuffer h = java.nio.ByteBuffer.wrap(eh).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            if (h.getInt(0) != 0x464c457f || eh[4] != 2 || eh[5] != 1) return out; // \x7fELF, ELFCLASS64, little-endian
+            final long shoff = h.getLong(0x28);
+            final int shentsize = h.getShort(0x3a) & 0xffff, shnum = h.getShort(0x3c) & 0xffff;
+            if (shoff <= 0 || shoff >= f.length() || shentsize != 64 || shnum == 0 || shnum > 4096) return out;
+            final byte[] sh = new byte[shentsize * shnum];
+            f.seek(shoff);
+            f.readFully(sh);
+            final java.nio.ByteBuffer s = java.nio.ByteBuffer.wrap(sh).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            for (int i = 0; i < shnum; i++) {
+                if (s.getInt(i * shentsize + 4) != 11) continue; // sh_type SHT_DYNSYM
+                final int link = s.getInt(i * shentsize + 40);   // sh_link: its string table
+                if (link <= 0 || link >= shnum) break;
+                final long off = s.getLong(link * shentsize + 24), size = s.getLong(link * shentsize + 32);
+                if (off <= 0 || size <= 0 || size > (1 << 20)) break;
+                final byte[] str = new byte[(int) size];
+                f.seek(off);
+                f.readFully(str);
+                for (int k = 0, start = 0; k < str.length; k++) {
+                    if (str[k] != 0) continue;
+                    final String name = new String(str, start, k - start, java.nio.charset.StandardCharsets.US_ASCII);
+                    if (name.startsWith("b4s_recomp_needs_") && name.length() > 17) out.add(name.substring(17));
+                    start = k + 1;
+                }
+                break;
+            }
+        } catch (java.io.IOException | RuntimeException e) {
+            out.clear();
+        }
+        return out;
     }
 
     /**
@@ -365,8 +421,10 @@ final class DeviceInfo {
         s.append("display: ").append(Lang.indonesian(AppFiles.DISPLAY_NAMES[AppFiles.display(c)])).append("; fit: ").append(AppFiles.fitDescription(c))
                 .append('\n');
         s.append("texture quality: ").append(AppFiles.texMemDescription(c)).append('\n');
+        final java.util.List<String> needs = moduleNeeds(recomp); // B4S, 2026-12-10: "needs lrcpc" (docs/research/rcpc-2026-12-10.md)
         s.append("native code: ").append(AppFiles.safeMode(c) ? "OFF (Mode aman: FEX only)" : "on")
-                .append(", librecomp.so ").append(recomp.isFile() ? recomp.length() + " bytes" : "missing").append('\n');
+                .append(", librecomp.so ").append(recomp.isFile() ? recomp.length() + " bytes" : "missing")
+                .append(needs.isEmpty() ? "" : ", needs " + String.join(" ", needs)).append('\n');
         s.append("game source: ").append(GameSource.load(c).describeForLog(c)).append('\n');
         if (AppFiles.hasFileAccess()) {
             s.append("free space: /sdcard ").append(String.format(Locale.ROOT, "%.1f GB",

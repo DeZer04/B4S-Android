@@ -253,6 +253,7 @@
     <string name="launch_pkg_missing_text">%1$s Choose the file again in Settings > Game data, then prepare the game again.</string>
     <string name="launch_cpu_v80_title">This phone\'s CPU needs the ARMv8.0 APK</string>
     <string name="launch_cpu_v80_text">This phone\'s processor (ARMv8.0, e.g. Snapdragon 460/662/665/680/685 or Helio G35/G37) lacks instructions this APK uses, so the game closes as soon as it opens.</string>
+    <string name="launch_cpu_rcpc_text">This phone\'s processor lacks the LRCPC instructions (ARMv8.3) the game code in this APK uses (e.g. the Exynos 9820/9825/990 in the Galaxy S10, Note10 and S20), so the game closes as soon as it opens. The ARMv8.0 edition APK does not use them and runs on this phone.</string>
     <string name="launch_cpu_v80_install">Install the ARMv8.0 edition APK from the releases page: the file whose name ends in -android-armv8.0.apk. It installs over this one; saves and settings stay.</string>
     <string name="launch_soulexit_title">The soulexit driver is a poor fit</string>
     <string name="launch_soulexit_text">On the Mali-G52, the soulexit driver draws character models broken (stretched into spikes). PanVK faux123 v1.1.9 draws them correctly.</string>

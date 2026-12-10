@@ -1359,6 +1359,7 @@ public final class LauncherActivity extends Activity {
                 }
             }
             final String gpu = DeviceInfo.gpuName(this);
+            final String cpuMissing = BuildConfig.CPU_V80 ? null : DeviceInfo.cpuMissing(this);
             final String problem = missing;
             main.post(() -> {
                 busy = false;
@@ -1371,9 +1372,11 @@ public final class LauncherActivity extends Activity {
                 }
                 // B4S, 2026-12-07: an ARMv8.0 CPU (Snapdragon 680 class) cannot run the native code at all (SIGILL).
                 // B4S, 2026-12-10: the ARMv8.0 build (BuildConfig.CPU_V80, docs/research/armv80-2026-12-10.md) runs there;
-                // the normal one points to it.
-                if (!BuildConfig.CPU_V80 && !DeviceInfo.cpuSupported()) {
-                    new Sheet(this, Lang.t(R.string.launch_cpu_v80_title), Lang.t(R.string.launch_cpu_v80_text))
+                // the normal one points to it. Also when the APK's librecomp.so needs LRCPC (LDAPR) and the CPU lacks it
+                // (Exynos 9820/9825/990; docs/research/rcpc-2026-12-10.md): the ARMv8.0 build has no LDAPR either.
+                if (cpuMissing != null) {
+                    new Sheet(this, Lang.t(R.string.launch_cpu_v80_title),
+                            Lang.t("lrcpc".equals(cpuMissing) ? R.string.launch_cpu_rcpc_text : R.string.launch_cpu_v80_text))
                             .paragraph(Lang.t(R.string.launch_cpu_v80_install))
                             .action(Lang.t(R.string.launch_button_open_releases), null, true, false, () -> {
                                 try {

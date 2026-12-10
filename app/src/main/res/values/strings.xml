@@ -270,6 +270,7 @@
     <string name="launch_pkg_missing_text">%1$s Pilih file-nya lagi di Pengaturan > Data game, lalu siapkan ulang.</string>
     <string name="launch_cpu_v80_title">CPU HP ini butuh APK ARMv8.0</string>
     <string name="launch_cpu_v80_text">Prosesor HP ini (ARMv8.0, misalnya Snapdragon 460/662/665/680/685 atau Helio G35/G37) tidak punya instruksi yang dipakai APK ini, jadi game langsung tertutup saat dibuka.</string>
+    <string name="launch_cpu_rcpc_text">Prosesor HP ini tidak punya instruksi LRCPC (ARMv8.3) yang dipakai kode game di APK ini (misalnya Exynos 9820/9825/990 di Galaxy S10, Note10 dan S20), jadi game langsung tertutup saat dibuka. APK edisi ARMv8.0 tidak memakai instruksi itu dan jalan di HP ini.</string>
     <string name="launch_cpu_v80_install">Pasang APK edisi ARMv8.0 dari halaman rilis: file yang namanya berakhiran -android-armv8.0.apk. APK itu terpasang di atas yang ini; save dan setelan tetap ada.</string>
     <string name="launch_soulexit_title">Driver soulexit kurang cocok</string>
     <string name="launch_soulexit_text">Di Mali-G52, driver soulexit membuat model karakter tampil rusak (melar seperti duri). PanVK faux123 v1.1.9 menampilkannya dengan benar.</string>
