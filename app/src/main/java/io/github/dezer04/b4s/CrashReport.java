@@ -22,6 +22,8 @@ import java.util.Locale;
  * loader (exit 1 after "ERROR: ..."), or Android ending it for memory. Written to last_crash.txt (and the
  * native crash's tombstone) in the app's files, which "Kirim log" includes; the launcher shows a notice once.
  * The game leaving on purpose (Keluar, the end of SDL) is told apart by the pid it stores first.
+ * B4S, 2026-12-10 (agent I18N): the player's texts are string resources (crash_*, Lang), in the launcher's language; the
+ * report file's own lines stay English.
  */
 final class CrashReport {
     private static final String TAG = "B4S/app";
@@ -60,7 +62,7 @@ final class CrashReport {
 
     /** How the last run ended, for the launcher's notice. */
     static final class Report {
-        /** The abnormal end (Indonesian), or null when it ended normally but stalled. */
+        /** The abnormal end for the player (the launcher's language), or null when it ended normally but stalled. */
         String what;
         /** The run's GPU stall note (b4s/gpu_stall.c): its driver kind ("turnip", "custom", "system"), or null. */
         String stallDriver;
@@ -72,6 +74,8 @@ final class CrashReport {
         boolean nativeCrash;
         /** The driver in use had no Vulkan 1.3 ("Vulkan 1.3 is required" in the log): only Turnip helps. */
         boolean vulkanTooOld;
+        /** B4S, 2026-12-10 (agent I18N): the end was the GPU no longer responding (the log's Vulkan device lost). */
+        boolean deviceLost;
     }
 
     /**
@@ -118,16 +122,17 @@ final class CrashReport {
             if (newest == null || newest.getTimestamp() <= prefs.getLong("crash_seen_ms", 0)) return null;
             prefs.edit().putLong("crash_seen_ms", newest.getTimestamp()).apply();
             final Report r = new Report();
-            final String hint = logHint();
-            r.vulkanTooOld = hint != null && hint.startsWith(VULKAN_TOO_OLD);
+            final String tail = AppFiles.hasFileAccess() ? AppFiles.logTail(80) : null;
+            final String hint = logHint(tail);
+            r.vulkanTooOld = tail != null && VULKAN_TOO_OLD.matcher(tail).find();
             r.what = describe(newest, leftPid(c), hint);
+            // The end's text is the device-lost hint (LauncherActivity offers a driver that held there); either language.
+            r.deviceLost = r.what != null && r.what.contains(Lang.t(R.string.crash_hint_device_lost));
             // Android destroyed the game's activity (0.1.1 lost games this way after a trip to the background):
             // its exit looks normal (SDL's quit, exit 0), so the note says what happened.
             final String destroyed = destroyedNote(c, newest.getPid());
             if (destroyed != null && r.what == null) {
-                r.what = destroyed.equals("config")
-                        ? "Android membuat ulang layar game (perubahan konfigurasi), dan game ikut berhenti. Kirim log supaya bisa diperbaiki."
-                        : "Android menutup layar game saat di latar belakang, dan game ikut berhenti. Kirim log supaya bisa diperbaiki.";
+                r.what = Lang.t(destroyed.equals("config") ? R.string.crash_destroyed_config : R.string.crash_destroyed_system);
             }
             // B4S, 2026-12-07: a kill by the system (SIGKILL, low memory) is not the game's code failing, so the
             // notice does not offer Mode aman for it. A Helio G99 tester took it after a SIGKILL at 2.1 GB PSS and
@@ -212,11 +217,9 @@ final class CrashReport {
         if (!f.delete()) Log.w(TAG, "cannot delete " + f);
     }
 
-    /**
-     * What the end of game.log says about an error exit, for the player; null when nothing known is there.
-     * The run's log is still game.log here (GameActivity rotates it at the next start).
-     */
-    static final String VULKAN_TOO_OLD = "Driver GPU yang dipakai hanya";
+    /** "Vulkan 1.3 is required, but only 1.1 is supported by device!" (vk_instance.cpp): the driver's version in group 1. */
+    private static final java.util.regex.Pattern VULKAN_TOO_OLD =
+            java.util.regex.Pattern.compile("Vulkan 1\\.3 is required, but only ([0-9.]+)");
 
     /** The player-facing note when the last game.log has pkgfs read failures (runtime/b4s/pkgfs.c), else null. */
     static String damagedPackage() {
@@ -231,9 +234,7 @@ final class CrashReport {
                 read += line.length() + 1;
                 if (line.startsWith("pkgfs: ") && (line.contains(" inflates to -1") || (line.contains("failed at")
                         && line.contains("I/O error")))) {
-                    return "File game (.pkg) rusak: sebagian isinya tidak bisa dibaca, jadi game tertahan di layar hitam. "
-                            + "Biasanya karena unduhan atau salinan belum selesai. Unduh atau salin ulang file .pkg game "
-                            + "dasar (cocokkan hash-nya kalau ada), lalu pilih lagi di Pengaturan > Data game.";
+                    return Lang.t(R.string.crash_damaged_pkg);
                 }
             }
         } catch (IOException e) {
@@ -242,48 +243,37 @@ final class CrashReport {
         return null;
     }
 
-    private static String logHint() {
-        if (!AppFiles.hasFileAccess()) return null;
-        final String tail = AppFiles.logTail(80);
+    /**
+     * What the end of game.log (`tail`, its last lines) says about an error exit, for the player; null when nothing known is
+     * there. The run's log is still game.log here (GameActivity rotates it at the next start).
+     */
+    private static String logHint(String tail) {
         if (tail == null) return null;
-        // "Vulkan 1.3 is required, but only 1.1 is supported by device!" (vk_instance.cpp)
-        final java.util.regex.Matcher vk = java.util.regex.Pattern.compile("Vulkan 1\\.3 is required, but only ([0-9.]+)").matcher(tail);
-        if (vk.find()) {
-            return VULKAN_TOO_OLD + " Vulkan " + vk.group(1) + "; game butuh Vulkan 1.3. Pakai driver custom (Pengaturan > "
-                    + "Driver GPU): Turnip untuk Adreno, PanVK untuk Mali.";
-        }
+        final java.util.regex.Matcher vk = VULKAN_TOO_OLD.matcher(tail);
+        if (vk.find()) return Lang.t(R.string.crash_hint_vulkan_old, vk.group(1));
         // B4S, 2026-12-07: the phone's own Mali driver (r44, Vulkan 1.3) has no VK_KHR_push_descriptor (Mali-G615 tester).
         final java.util.regex.Matcher ext = java.util.regex.Pattern.compile("Required Vulkan extension unavailable: ([A-Za-z0-9_]+)").matcher(tail);
-        if (ext.find()) {
-            return "Driver GPU yang dipakai tidak punya ekstensi Vulkan yang dibutuhkan game (" + ext.group(1) + "). Pakai "
-                    + "driver custom: PanVK untuk Mali, Turnip untuk Adreno (Pengaturan > Driver GPU).";
-        }
+        if (ext.find()) return Lang.t(R.string.crash_hint_vulkan_extension, ext.group(1));
         // B4S, 2026-12-07 (vk_instance.cpp, vk_swapchain.cpp): a driver that cannot make the device or any swapchain.
-        if (tail.contains("Failed to create the Vulkan device")) {
-            return "Driver GPU ini tidak mendukung fitur Vulkan yang dibutuhkan game. Coba driver GPU lain (Pengaturan > "
-                    + "Driver GPU).";
-        }
-        if (tail.contains("cannot create a swapchain")) {
-            return "Driver GPU ini tidak bisa menampilkan gambar ke layar (Vulkan swapchain ditolak). Coba driver GPU lain "
-                    + "(Pengaturan > Driver GPU).";
-        }
+        if (tail.contains("Failed to create the Vulkan device")) return Lang.t(R.string.crash_hint_no_device);
+        if (tail.contains("cannot create a swapchain")) return Lang.t(R.string.crash_hint_no_swapchain);
         if (tail.contains("ErrorSurfaceLostKHR") || tail.contains("Failed to create swapchain")
                 || tail.contains("Swapchain presentation failed")) {
-            return "Layar game hilang saat pindah aplikasi dan renderer (Vulkan swapchain) berhenti. Versi ini mestinya "
-                    + "sudah tahan; kalau masih terjadi, kirim log.";
+            return Lang.t(R.string.crash_hint_surface_lost);
         }
-        if (tail.contains("ErrorDeviceLost") || tail.contains("Device lost")) {
-            return "GPU berhenti merespons (Vulkan device lost). Coba driver GPU yang lain.";
-        }
+        if (deviceLost(tail)) return Lang.t(R.string.crash_hint_device_lost);
         if (tail.contains("ErrorOutOfHostMemory") || tail.contains("ErrorOutOfDeviceMemory")) {
-            return "Driver GPU menolak permintaan memori (Vulkan out of memory). Coba driver GPU yang lain.";
+            return Lang.t(R.string.crash_hint_out_of_memory);
         }
-        if (tail.contains("cannot read the game from its .pkg")) {
-            return "File .pkg tidak bisa dibaca saat game mulai. Siapkan ulang game di tab Game.";
-        }
-        if (tail.contains("STOP: GPU library assertion")) return "Renderer (Vulkan) berhenti karena error.";
-        if (tail.contains("debug exception")) return "Game memicu error internal.";
+        if (tail.contains("cannot read the game from its .pkg")) return Lang.t(R.string.crash_hint_pkg_unreadable);
+        if (tail.contains("STOP: GPU library assertion")) return Lang.t(R.string.crash_hint_gpu_assert);
+        if (tail.contains("debug exception")) return Lang.t(R.string.crash_hint_debug_exception);
         return null;
+    }
+
+    /** The log's device lost (Vulkan): the GPU stopped responding. */
+    private static boolean deviceLost(String tail) {
+        return tail.contains("ErrorDeviceLost") || tail.contains("Device lost");
     }
 
     /** SIGKILL or Android's low-memory kill: the system ended the game, its code did not fail. */
@@ -292,42 +282,39 @@ final class CrashReport {
                 || (e.getReason() == ApplicationExitInfo.REASON_SIGNALED && e.getStatus() == 9);
     }
 
-    /** For the player (Indonesian), or null when the exit was normal. */
+    /** For the player (the launcher's language), or null when the exit was normal. */
     private static String describe(ApplicationExitInfo e, int leftPid, String hint) {
         switch (e.getReason()) {
             case ApplicationExitInfo.REASON_CRASH_NATIVE:
-                return "Game crash (native, sinyal " + e.getStatus() + ").";
+                return Lang.t(R.string.crash_native, e.getStatus());
             case ApplicationExitInfo.REASON_CRASH:
-                return "Game crash (Java).";
+                return Lang.t(R.string.crash_java);
             case ApplicationExitInfo.REASON_ANR:
-                return "Game tidak merespons (ANR) dan ditutup Android.";
+                return Lang.t(R.string.crash_anr);
             case ApplicationExitInfo.REASON_INITIALIZATION_FAILURE:
-                return "Game gagal dimulai.";
+                return Lang.t(R.string.crash_start_failed);
             case ApplicationExitInfo.REASON_EXIT_SELF: {
                 if (e.getStatus() == 0) return null;
-                final String why = hint != null ? hint : e.getStatus() == 1 ? "Game gagal dimulai."
-                        : e.getStatus() == 21 ? "Game memakai fungsi PS4 yang belum didukung."
-                        : e.getStatus() == 22 ? "Game memanggil fungsi PS4 yang belum ada di port ini."
-                        : e.getStatus() == 23 ? "Renderer atau game berhenti karena error."
-                        : "Game berhenti dengan error.";
-                return why + " (kode " + e.getStatus() + ")";
+                final String why = hint != null ? hint : Lang.t(e.getStatus() == 1 ? R.string.crash_start_failed
+                        : e.getStatus() == 21 ? R.string.crash_exit_unsupported
+                        : e.getStatus() == 22 ? R.string.crash_exit_missing_function
+                        : e.getStatus() == 23 ? R.string.crash_exit_renderer
+                        : R.string.crash_exit_error);
+                return Lang.t(R.string.crash_with_code, why, e.getStatus());
             }
             case ApplicationExitInfo.REASON_SIGNALED:
                 if (e.getPid() == leftPid) return null;
-                return e.getStatus() == 9
-                        ? "Game dihentikan paksa oleh sistem (sinyal 9), biasanya karena memori HP penuh atau aplikasi "
-                                + "pembersih/penghemat baterai. Tutup aplikasi lain, pakai preset Ringan, lalu coba lagi."
-                        : "Game dihentikan oleh sinyal " + e.getStatus() + ".";
+                return e.getStatus() == 9 ? Lang.t(R.string.crash_killed_by_system) : Lang.t(R.string.crash_killed_signal, e.getStatus());
             case ApplicationExitInfo.REASON_LOW_MEMORY:
                 return e.getImportance() > ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE ? null
-                        : "Android menutup game karena memori HP penuh. Tutup aplikasi lain lalu coba lagi.";
+                        : Lang.t(R.string.crash_low_memory);
             case ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE:
-                return "Android menutup game karena memakai terlalu banyak sumber daya.";
+                return Lang.t(R.string.crash_excessive_use);
             case ApplicationExitInfo.REASON_OTHER: {
                 final String d = String.valueOf(e.getDescription()).toLowerCase(Locale.ROOT);
                 // HyperOS/MIUI: swiped out of Recents or a clean-up button
                 return d.contains("swipe") || d.contains("clean") || d.contains("remove task") || d.contains("recent") ? null
-                        : "Game ditutup oleh sistem (" + e.getDescription() + ").";
+                        : Lang.t(R.string.crash_closed_by_system, e.getDescription());
             }
             default:
                 return null; // user requested, package updated, permission change, dependency died

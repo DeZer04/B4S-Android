@@ -27,6 +27,7 @@ import java.util.zip.ZipOutputStream;
  * "Kirim log": one zip for a bug report, through the share sheet or to the developer's Telegram (choose): device.txt (the phone,
  * the app version and every setting), the last two game logs, prepare.log, savedata.log, the last crash's report
  * and tombstone, env.txt. LogProvider hands the zip out with a one-off read grant (and a save backup, shareFile).
+ * B4S, 2026-12-10 (agent I18N): the player's texts are string resources (log_*, Lang); the zip's files stay as they are.
  */
 final class LogShare {
     /** Larger logs keep their last part. */
@@ -35,7 +36,7 @@ final class LogShare {
     private LogShare() {}
 
     static void share(Activity a) {
-        Toast.makeText(a, "Menyiapkan log…", Toast.LENGTH_SHORT).show();
+        Toast.makeText(a, Lang.t(R.string.log_preparing), Toast.LENGTH_SHORT).show();
         final Handler main = new Handler(Looper.getMainLooper());
         new Thread(() -> {
             File zip = null;
@@ -50,7 +51,8 @@ final class LogShare {
             main.post(() -> {
                 if (a.isFinishing()) return;
                 if (done == null) {
-                    new Sheet(a, "Kirim log", "Log tidak bisa dikemas: " + error).action("OK", null, true, false, null).show();
+                    new Sheet(a, Lang.t(R.string.log_title), Lang.t(R.string.log_pack_failed, error))
+                            .action(Lang.t(R.string.common_ok), null, true, false, null).show();
                     return;
                 }
                 choose(a, done, caption(a));
@@ -63,13 +65,17 @@ final class LogShare {
      * Drive, Telegram...); the developer's Telegram chat (toTelegram's two steps) is the second choice.
      */
     private static void choose(Activity a, File zip, String caption) {
-        new Sheet(a, "Kirim log", "Log sudah dikemas: " + zip.getName() + ". Bagikan file-nya lewat aplikasi apa saja, atau kirim ke "
-                + "Telegram pengembang (" + TELEGRAM_URL + ").")
-                .action("Bagikan File Log", "WhatsApp, Telegram, Drive, email, atau aplikasi lain", true, false,
-                        () -> send(a, zip, "B4S-Android " + BuildConfig.VERSION_NAME + " log", caption, "Kirim log B4S"))
-                .action("Telegram Pengembang", "Buka chat " + TELEGRAM_URL + ", lalu kirim file log ke sana", false, false,
+        new Sheet(a, Lang.t(R.string.log_title), Lang.t(R.string.log_packed, zip.getName(), TELEGRAM_URL))
+                .action(Lang.t(R.string.log_share_file), Lang.t(R.string.log_share_file_about), true, false,
+                        () -> send(a, zip, subject(), caption, Lang.t(R.string.log_chooser)))
+                .action(Lang.t(R.string.log_telegram), Lang.t(R.string.log_telegram_about, TELEGRAM_URL), false, false,
                         () -> toTelegram(a, zip, caption))
-                .action("Batal", null, false, false, null).show();
+                .action(Lang.t(R.string.common_cancel), null, false, false, null).show();
+    }
+
+    /** The share's subject line (an e-mail's): the app and its version, the same in both languages. */
+    private static String subject() {
+        return "B4S-Android " + BuildConfig.VERSION_NAME + " log";
     }
 
     // --- Telegram (as SB3Utage's LogShare) -----------------------------------------------------------------
@@ -85,7 +91,7 @@ final class LogShare {
     private static String caption(Context c) {
         return "B4S-Android " + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + "), " + android.os.Build.MANUFACTURER
                 + " " + android.os.Build.MODEL + "\nGPU: " + AppFiles.prefs(c).getString("gpu_name", "?")
-                + "\nCeritakan apa yang terjadi: ";
+                + "\n" + Lang.t(R.string.log_caption_story) + " ";
     }
 
     /**
@@ -98,14 +104,13 @@ final class LogShare {
      * Android had closed meanwhile, sent the text without the file. Without Telegram: the share sheet, as before.
      */
     private static void toTelegram(Activity a, File zip, String caption) {
-        final Sheet s = new Sheet(a, "Kirim log ke Telegram", "Ke pengembang (" + TELEGRAM_URL + "), dua langkah:");
-        s.step("1", "Buka Chat", "Chat deoexp terbuka dengan info HP sudah terisi. Tulis ceritanya, lalu tekan Kirim di Telegram.");
-        s.step("2", "Kirim File Log", "Kembali ke sini dan tekan Kirim File Log, pilih deoexp di paling atas, lalu kirim. "
-                + "Tanpa file ini log tidak sampai.");
+        final Sheet s = new Sheet(a, Lang.t(R.string.log_telegram_title), Lang.t(R.string.log_telegram_intro, TELEGRAM_URL));
+        s.step("1", Lang.t(R.string.log_telegram_open_chat), Lang.t(R.string.log_telegram_step1_about));
+        s.step("2", Lang.t(R.string.log_telegram_send_file), Lang.t(R.string.log_telegram_step2_about));
         s.note(zip.getName());
-        s.actionStay("Buka Chat", false, b -> openChat(a, zip, caption));
-        s.actionStay("Kirim File Log", false, b -> sendFile(a, zip, caption));
-        s.action("Selesai", null, false, false, null).show();
+        s.actionStay(Lang.t(R.string.log_telegram_open_chat), false, b -> openChat(a, zip, caption));
+        s.actionStay(Lang.t(R.string.log_telegram_send_file), false, b -> sendFile(a, zip, caption));
+        s.action(Lang.t(R.string.common_done), null, false, false, null).show();
     }
 
     /** Step 1: the developer's chat with the details typed in; without Telegram, the zip through the share sheet. */
@@ -120,8 +125,8 @@ final class LogShare {
                 // the next fork
             }
         }
-        Toast.makeText(a, "Telegram tidak terpasang: kirim log ke " + TELEGRAM_URL + " lewat aplikasi lain.", Toast.LENGTH_LONG).show();
-        send(a, zip, "B4S-Android " + BuildConfig.VERSION_NAME + " log", caption, "Kirim log B4S");
+        Toast.makeText(a, Lang.t(R.string.log_no_telegram, TELEGRAM_URL), Toast.LENGTH_LONG).show();
+        send(a, zip, subject(), caption, Lang.t(R.string.log_chooser));
     }
 
     /** Step 2: the zip to Telegram's own chat list, the details as its caption; without Telegram, the share sheet. */
@@ -133,13 +138,13 @@ final class LogShare {
             send.setClipData(ClipData.newRawUri(zip.getName(), uri));
             try {
                 a.startActivity(send);
-                Toast.makeText(a, "Pilih deoexp di paling atas, lalu kirim.", Toast.LENGTH_LONG).show();
+                Toast.makeText(a, Lang.t(R.string.log_telegram_pick_chat), Toast.LENGTH_LONG).show();
                 return;
             } catch (ActivityNotFoundException ignored) {
                 // the next fork
             }
         }
-        send(a, zip, "B4S-Android " + BuildConfig.VERSION_NAME + " log", caption, "Kirim log B4S");
+        send(a, zip, subject(), caption, Lang.t(R.string.log_chooser));
     }
 
     /** A zip in LogProvider's folder through the share sheet, with a one-off read grant. */
@@ -155,7 +160,7 @@ final class LogShare {
         try {
             a.startActivity(Intent.createChooser(send, chooser));
         } catch (RuntimeException e) {
-            Toast.makeText(a, "Tidak ada aplikasi untuk berbagi file.", Toast.LENGTH_LONG).show();
+            Toast.makeText(a, Lang.t(R.string.log_no_share_app), Toast.LENGTH_LONG).show();
         }
     }
 
@@ -187,7 +192,7 @@ final class LogShare {
             main.post(() -> {
                 if (a.isFinishing()) return;
                 if (done == null) {
-                    Toast.makeText(a, "Tidak bisa dibagikan: " + error, Toast.LENGTH_LONG).show();
+                    Toast.makeText(a, Lang.t(R.string.log_share_failed, error), Toast.LENGTH_LONG).show();
                     return;
                 }
                 send(a, done, subject, text, chooser);
@@ -272,7 +277,7 @@ final class LogShare {
             a.runOnUiThread(() -> {
                 final ClipboardManager clip = a.getSystemService(ClipboardManager.class);
                 if (clip != null) clip.setPrimaryClip(ClipData.newPlainText("B4S device info", text));
-                Toast.makeText(a, "Info perangkat disalin.", Toast.LENGTH_SHORT).show();
+                Toast.makeText(a, Lang.t(R.string.log_device_info_copied), Toast.LENGTH_SHORT).show();
             });
         }, "b4s:deviceinfo").start();
     }
@@ -281,6 +286,7 @@ final class LogShare {
     static Sheet errorSheet(Activity a, String title, String message, String detail) {
         final Sheet s = new Sheet(a, title, message);
         if (detail != null && !detail.isEmpty()) s.note(detail);
-        return s.action("OK", null, true, false, null).action("Kirim Log", null, false, false, () -> share(a));
+        return s.action(Lang.t(R.string.common_ok), null, true, false, null)
+                .action(Lang.t(R.string.log_send), null, false, false, () -> share(a));
     }
 }

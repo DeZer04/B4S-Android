@@ -74,6 +74,8 @@ import java.util.regex.Pattern;
  * <li><b>Install:</b> the APK is downloaded to the app's cache, checked (SHA-256, package name, versionCode, the same
  *     signing key as the installed app), then handed to a PackageInstaller session; UpdateReceiver hears the result.</li>
  * </ul>
+ * B4S, 2026-12-10 (agent I18N): the player's sentences are string resources (update_*, Lang); the logcat lines stay English.
+ * What the last check said is kept as a code (NOTE_CODE_KEY) and worded in the launcher's language when shown (lastNote).
  */
 final class Updater {
     static final String TAG = "B4S/update";
@@ -89,6 +91,14 @@ final class Updater {
     static final String AUTO_KEY = "update_auto";
     private static final String CHECKED_KEY = "update_checked_at", FOUND_CODE_KEY = "update_found_code",
             FOUND_VERSION_KEY = "update_found_version", NOTE_KEY = "update_last_note";
+    /**
+     * B4S, 2026-12-10 (agent I18N): the last check's outcome as a code, worded when shown (lastNote): "none", "found:<label>",
+     * "problem:<reason>" (REASON_*, or "http <status>"). NOTE_KEY held the words (Indonesian) before; read only without it.
+     */
+    private static final String NOTE_CODE_KEY = "update_note_code";
+    /** Check.reason's codes (a few words for Tentang's line: reasonText). */
+    static final String REASON_BLOCKED = "blocked", REASON_OFFLINE = "offline", REASON_UNREADABLE = "unreadable",
+            REASON_PRIVATE = "private", REASON_RATE_LIMIT = "rate-limit", REASON_REFUSED = "refused";
     /** The quiet check runs at most this often (when the launcher opens). */
     static final long AUTO_INTERVAL_MS = 12L * 60 * 60 * 1000;
 
@@ -144,7 +154,7 @@ final class Updater {
         final List<Release> newer = new ArrayList<>();
         /** Why the list could not be read, a sentence for "Cek Update"'s sheet; null when it was read. */
         String problem;
-        /** The same in a few words ("repositori belum publik"), for Tentang's line. */
+        /** The same as a code (REASON_*, "http 500"; reasonText words it for Tentang's line), also in the log lines. */
         String reason;
 
         Release best() {
@@ -175,7 +185,7 @@ final class Updater {
     }
 
     interface Progress {
-        /** A step without a size ("Memeriksa paket…"). */
+        /** A step without a size ("Memeriksa SHA-256…"), in the launcher's language. */
         void step(String text);
 
         /** Bytes of the APK so far, and in all (-1: unknown). */
@@ -220,16 +230,16 @@ final class Updater {
                     + (best != null ? "; newer: " + best.tag + " code " + best.code + " " + best.apkName
                     + (best.hasChecksum() ? "" : " (no SHA-256)") : "; none newer than code " + BuildConfig.VERSION_CODE));
         } catch (Blocked e) {
-            out.problem = "Alamat daftar rilis ditolak (" + e.getMessage() + ").";
-            out.reason = "alamat ditolak";
+            out.problem = Lang.t(R.string.update_problem_blocked, e.getMessage());
+            out.reason = REASON_BLOCKED;
             logOnce("check " + url + ": " + e.getMessage());
         } catch (UnknownHostException | SocketException | SocketTimeoutException | javax.net.ssl.SSLException e) {
-            out.problem = "Tidak bisa terhubung ke GitHub. Periksa koneksi internet.";
-            out.reason = "tidak ada koneksi";
+            out.problem = Lang.t(R.string.update_problem_offline);
+            out.reason = REASON_OFFLINE;
             logOnce("check " + url + ": offline (" + e.getClass().getSimpleName() + ")");
         } catch (IOException | JSONException | RuntimeException e) {
-            out.problem = "Jawaban GitHub tidak bisa dibaca. Coba lagi nanti.";
-            out.reason = "jawaban tidak terbaca";
+            out.problem = Lang.t(R.string.update_problem_unreadable);
+            out.reason = REASON_UNREADABLE;
             logOnce("check " + url + ": " + e);
         } finally {
             if (http != null) http.disconnect();
@@ -240,32 +250,32 @@ final class Updater {
     /** A list GitHub did not give: private or missing repository, the rate limit, a server error. */
     private static void quiet(Check out, HttpURLConnection http, int status) {
         if (status == HttpURLConnection.HTTP_NOT_FOUND || status == HttpURLConnection.HTTP_UNAUTHORIZED) {
-            out.problem = "Daftar rilis belum bisa dibaca (repositori belum publik).";
-            out.reason = "repositori belum publik";
+            out.problem = Lang.t(R.string.update_problem_private);
+            out.reason = REASON_PRIVATE;
             return;
         }
         if (status == HttpURLConnection.HTTP_FORBIDDEN || status == 429) {
             final String left = http.getHeaderField("X-RateLimit-Remaining");
             final String reset = http.getHeaderField("X-RateLimit-Reset");
             if ("0".equals(left) || status == 429) {
-                String at = "";
+                String at = null;
                 try {
                     if (reset != null) {
-                        at = " setelah jam " + new SimpleDateFormat("HH:mm", Locale.ROOT).format(new Date(Long.parseLong(reset.trim()) * 1000));
+                        at = new SimpleDateFormat("HH:mm", Locale.ROOT).format(new Date(Long.parseLong(reset.trim()) * 1000));
                     }
                 } catch (NumberFormatException ignored) {
                     // no time then
                 }
-                out.problem = "Batas akses GitHub habis (60 per jam tanpa akun). Coba lagi" + (at.isEmpty() ? " nanti" : at) + ".";
-                out.reason = "batas akses GitHub habis";
+                out.problem = at == null ? Lang.t(R.string.update_problem_rate_limit) : Lang.t(R.string.update_problem_rate_limit_at, at);
+                out.reason = REASON_RATE_LIMIT;
                 return;
             }
-            out.problem = "Daftar rilis belum bisa dibaca (GitHub menolak, HTTP 403).";
-            out.reason = "GitHub menolak";
+            out.problem = Lang.t(R.string.update_problem_refused);
+            out.reason = REASON_REFUSED;
             return;
         }
-        out.problem = "GitHub menjawab HTTP " + status + ". Coba lagi nanti.";
-        out.reason = "HTTP " + status;
+        out.problem = Lang.t(R.string.update_problem_http, status);
+        out.reason = "http " + status;
     }
 
     /** One GitHub release, or null for a draft or one without our APK. */
@@ -390,15 +400,15 @@ final class Updater {
 
     /** Keeps what a check found for Beranda's row and Tentang's line; a list it could not read keeps the earlier find. */
     static void remember(Context c, Check check) {
-        final SharedPreferences.Editor e = AppFiles.prefs(c).edit();
+        final SharedPreferences.Editor e = AppFiles.prefs(c).edit().remove(NOTE_KEY);
         final Release best = check.best();
         if (check.problem != null) {
-            e.putString(NOTE_KEY, "belum ada update (" + check.reason + ").");
+            e.putString(NOTE_CODE_KEY, "problem:" + check.reason);
         } else if (best != null) {
             e.putInt(FOUND_CODE_KEY, best.code).putString(FOUND_VERSION_KEY, best.version)
-                    .putString(NOTE_KEY, "update tersedia: " + best.label() + ".");
+                    .putString(NOTE_CODE_KEY, "found:" + best.label());
         } else {
-            e.remove(FOUND_CODE_KEY).remove(FOUND_VERSION_KEY).putString(NOTE_KEY, "belum ada update.");
+            e.remove(FOUND_CODE_KEY).remove(FOUND_VERSION_KEY).putString(NOTE_CODE_KEY, "none");
         }
         e.apply();
     }
@@ -411,9 +421,30 @@ final class Updater {
         return "v" + p.getString(FOUND_VERSION_KEY, "?") + " (build " + code + ")";
     }
 
-    /** What the last check said, a few words for Tentang ("belum ada update."), or null before the first one. */
+    /**
+     * What the last check said, a few words for Tentang ("belum ada update.", "no update yet.") in the launcher's language, or
+     * null before the first one. A note from before NOTE_CODE_KEY (Indonesian words) is shown only in Bahasa Indonesia.
+     */
     static String lastNote(Context c) {
-        return AppFiles.prefs(c).getString(NOTE_KEY, null);
+        final SharedPreferences p = AppFiles.prefs(c);
+        final String code = p.getString(NOTE_CODE_KEY, null);
+        if (code == null) return Lang.english() ? null : p.getString(NOTE_KEY, null);
+        if (code.startsWith("found:")) return Lang.t(R.string.update_note_found, code.substring(6));
+        if (code.startsWith("problem:")) return Lang.t(R.string.update_note_problem, reasonText(code.substring(8)));
+        return Lang.t(R.string.update_note_none);
+    }
+
+    /** A Check.reason code in a few words ("tidak ada koneksi", "no connection"); "http 500" as "HTTP 500". */
+    static String reasonText(String reason) {
+        switch (reason) {
+            case REASON_BLOCKED: return Lang.t(R.string.update_reason_blocked);
+            case REASON_OFFLINE: return Lang.t(R.string.update_reason_offline);
+            case REASON_UNREADABLE: return Lang.t(R.string.update_reason_unreadable);
+            case REASON_PRIVATE: return Lang.t(R.string.update_reason_private);
+            case REASON_RATE_LIMIT: return Lang.t(R.string.update_reason_rate_limit);
+            case REASON_REFUSED: return Lang.t(R.string.update_reason_refused);
+            default: return reason.toUpperCase(Locale.ROOT);
+        }
     }
 
     // --- download, check, install -------------------------------------------------------------------------------------
@@ -444,49 +475,49 @@ final class Updater {
     static File download(Context c, Release r, Progress progress, AtomicBoolean cancel) throws IOException {
         final File dir = cacheDir(c);
         clearCache(c);
-        if (!dir.isDirectory() && !dir.mkdirs()) throw new Failure("Folder sementara untuk update tidak bisa dibuat.");
-        if (r.size > MAX_APK) throw new Failure("File di rilis ini terlalu besar untuk sebuah APK.");
+        if (!dir.isDirectory() && !dir.mkdirs()) throw new Failure(Lang.t(R.string.update_fail_temp_folder));
+        if (r.size > MAX_APK) throw new Failure(Lang.t(R.string.update_fail_too_large));
         final long free = dir.getUsableSpace();
         if (r.size > 0 && free < r.size + SPACE_MARGIN) {
-            throw new Failure("Ruang penyimpanan tidak cukup: update butuh " + mb(r.size + SPACE_MARGIN) + ", tersedia " + mb(free) + ".");
+            throw new Failure(Lang.t(R.string.update_fail_space, mb(r.size + SPACE_MARGIN), mb(free)));
         }
         final Set<String> expected = new LinkedHashSet<>();
         if (r.sha256Url != null) {
-            progress.step("Mengambil SHA-256 rilis…");
+            progress.step(Lang.t(R.string.update_step_sha_fetch));
             expected.add(fetchSha256(c, r));
         }
         if (r.textSha256 != null) expected.add(r.textSha256);
         if (r.digestSha256 != null) expected.add(r.digestSha256);
         if (expected.size() > 1) {
             logOnce("release " + r.tag + ": SHA-256 values differ: " + expected);
-            throw new Failure("SHA-256 di rilis ini tidak sama satu sama lain (file .sha256, teks rilis, GitHub). Update tidak dipasang.");
+            throw new Failure(Lang.t(R.string.update_fail_sha_sources));
         }
         final File part = new File(dir, "b4s-update.apk.part");
         final MessageDigest sha = sha256();
         long done = 0;
-        progress.step("Menyambung ke GitHub…");
+        progress.step(Lang.t(R.string.update_step_connecting));
         try {
             final HttpURLConnection http;
             try {
                 http = connect(c, r.apkUrl, false);
             } catch (Blocked e) {
-                throw new Failure("Alamat unduhan di luar GitHub ditolak (" + e.getMessage() + ").");
+                throw new Failure(Lang.t(R.string.update_fail_download_blocked, e.getMessage()));
             }
             try {
                 final int status = http.getResponseCode();
-                if (status != HttpURLConnection.HTTP_OK) throw new Failure("Unduhan gagal (HTTP " + status + "). Coba lagi nanti.");
+                if (status != HttpURLConnection.HTTP_OK) throw new Failure(Lang.t(R.string.update_fail_http, status));
                 final long total = r.size > 0 ? r.size : http.getContentLengthLong();
-                if (total > MAX_APK) throw new Failure("File di rilis ini terlalu besar untuk sebuah APK.");
+                if (total > MAX_APK) throw new Failure(Lang.t(R.string.update_fail_too_large));
                 try (InputStream in = http.getInputStream(); OutputStream out = new FileOutputStream(part)) {
                     final byte[] buf = new byte[1 << 16];
                     long shown = -1;
                     for (int n; (n = in.read(buf)) > 0; ) {
-                        if (cancel.get()) throw new Failure(Failure.CANCELLED, "Dibatalkan.");
+                        if (cancel.get()) throw new Failure(Failure.CANCELLED, Lang.t(R.string.common_cancelled));
                         out.write(buf, 0, n);
                         sha.update(buf, 0, n);
                         done += n;
                         if (done > MAX_APK || (r.size > 0 && done > r.size)) {
-                            throw new Failure("File unduhan lebih besar dari yang dicantumkan rilis. Update tidak dipasang.");
+                            throw new Failure(Lang.t(R.string.update_fail_larger));
                         }
                         if (shown < 0 || done - shown >= (256 << 10)) {
                             shown = done;
@@ -498,7 +529,7 @@ final class Updater {
             } finally {
                 http.disconnect();
             }
-            if (r.size > 0 && done != r.size) throw new Failure("Unduhan tidak lengkap (" + mb(done) + " dari " + mb(r.size) + "). Coba lagi.");
+            if (r.size > 0 && done != r.size) throw new Failure(Lang.t(R.string.update_fail_incomplete, mb(done), mb(r.size)));
         } catch (Failure e) {
             //noinspection ResultOfMethodCallIgnored
             part.delete();
@@ -506,25 +537,25 @@ final class Updater {
         } catch (UnknownHostException | SocketException | SocketTimeoutException | javax.net.ssl.SSLException e) {
             //noinspection ResultOfMethodCallIgnored
             part.delete();
-            throw new Failure("Koneksi terputus saat mengunduh. Coba lagi.");
+            throw new Failure(Lang.t(R.string.update_fail_connection_lost));
         } catch (IOException e) {
             //noinspection ResultOfMethodCallIgnored
             part.delete();
-            throw new Failure("Unduhan gagal: " + e.getMessage());
+            throw new Failure(Lang.t(R.string.update_fail_download, e.getMessage()));
         }
-        progress.step("Memeriksa SHA-256…");
+        progress.step(Lang.t(R.string.update_step_sha_check));
         final String got = hex(sha.digest());
         if (!expected.isEmpty() && !expected.contains(got)) {
             //noinspection ResultOfMethodCallIgnored
             part.delete();
             Log.w(TAG, "download " + r.apkName + ": sha256 " + got + ", the release says " + expected);
-            throw new Failure("File unduhan tidak cocok dengan SHA-256 rilis. Update tidak dipasang; coba lagi nanti.");
+            throw new Failure(Lang.t(R.string.update_fail_sha_mismatch));
         }
         final File apk = new File(dir, "b4s-update.apk");
         if (!part.renameTo(apk)) {
             //noinspection ResultOfMethodCallIgnored
             part.delete();
-            throw new Failure("File unduhan tidak bisa disimpan.");
+            throw new Failure(Lang.t(R.string.update_fail_save));
         }
         Log.i(TAG, "downloaded " + r.apkName + " (" + done + " bytes) sha256 " + got
                 + (expected.isEmpty() ? ", the release gives no SHA-256 (the player agreed)" : ", matches the release"));
@@ -537,13 +568,13 @@ final class Updater {
         try {
             http = connect(c, r.sha256Url, false);
         } catch (Blocked e) {
-            throw new Failure("Alamat SHA-256 di luar GitHub ditolak (" + e.getMessage() + ").");
+            throw new Failure(Lang.t(R.string.update_fail_sha_blocked, e.getMessage()));
         } catch (IOException e) {
-            throw new Failure("SHA-256 rilis tidak bisa diunduh. Periksa koneksi internet.");
+            throw new Failure(Lang.t(R.string.update_fail_sha_offline));
         }
         try {
             final int status = http.getResponseCode();
-            if (status != HttpURLConnection.HTTP_OK) throw new Failure("SHA-256 rilis tidak bisa diunduh (HTTP " + status + ").");
+            if (status != HttpURLConnection.HTTP_OK) throw new Failure(Lang.t(R.string.update_fail_sha_http, status));
             final String text = new String(readAll(http.getInputStream(), 64 << 10), StandardCharsets.UTF_8);
             final String apk = r.apkName.toLowerCase(Locale.ROOT);
             final Set<String> all = new LinkedHashSet<>();
@@ -555,11 +586,11 @@ final class Updater {
                 all.add(hash);
             }
             if (all.size() == 1) return all.iterator().next();
-            throw new Failure("File SHA-256 rilis tidak menyebut " + r.apkName + ".");
+            throw new Failure(Lang.t(R.string.update_fail_sha_unnamed, r.apkName));
         } catch (Failure e) {
             throw e;
         } catch (IOException e) {
-            throw new Failure("SHA-256 rilis tidak bisa diunduh. Periksa koneksi internet.");
+            throw new Failure(Lang.t(R.string.update_fail_sha_offline));
         } finally {
             http.disconnect();
         }
@@ -572,9 +603,9 @@ final class Updater {
     static void checkApk(Context c, File apk, Release r) throws Failure {
         final PackageManager pm = c.getPackageManager();
         final PackageInfo info = pm.getPackageArchiveInfo(apk.getPath(), PackageManager.GET_SIGNING_CERTIFICATES);
-        if (info == null) throw new Failure("File di rilis ini bukan APK yang bisa dibaca.");
+        if (info == null) throw new Failure(Lang.t(R.string.update_fail_not_apk));
         if (!c.getPackageName().equals(info.packageName)) {
-            throw new Failure("File di rilis ini bukan APK B4S-Android (" + info.packageName + ").");
+            throw new Failure(Lang.t(R.string.update_fail_other_package, info.packageName));
         }
         long installed = BuildConfig.VERSION_CODE;
         try {
@@ -584,14 +615,13 @@ final class Updater {
         }
         final long code = info.getLongVersionCode();
         if (code <= installed) {
-            throw new Failure("APK di rilis ini (build " + code + ") tidak lebih baru dari yang terpasang (build " + installed + ").");
+            throw new Failure(Lang.t(R.string.update_fail_not_newer, code, installed));
         }
         if (code != r.code) Log.w(TAG, "release " + r.tag + " declares code " + r.code + ", its APK has " + code);
         final Boolean same = sameSigner(c, info);
         if (Boolean.FALSE.equals(same)) {
             Log.w(TAG, "release " + r.tag + ": signed with another key");
-            throw new Failure(Failure.WRONG_KEY, "Update ini ditandatangani dengan kunci yang berbeda dari aplikasi yang terpasang, jadi "
-                    + "Android tidak bisa memasangnya di atasnya.");
+            throw new Failure(Failure.WRONG_KEY, Lang.t(R.string.update_fail_wrong_key));
         }
         if (same == null) Log.w(TAG, "release " + r.tag + ": signer not readable, the installer decides");
     }

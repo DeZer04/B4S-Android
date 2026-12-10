@@ -23,6 +23,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * when the launcher opens, "Cek Update" (Tentang, Pengaturan › Lanjutan, the row on Beranda), the release's notes before
  * anything is downloaded ("Yang baru di v…", a TextPage), "install unknown apps", the download sheet and the hand-over to
  * the system's installer.
+ * B4S, 2026-12-10 (agent I18N): its texts are string resources (update_*, Lang); a release's notes are shown as GitHub has
+ * them.
  */
 final class UpdateFlow {
     private final LauncherActivity a;
@@ -66,7 +68,7 @@ final class UpdateFlow {
         if (Updater.canInstall(a)) {
             start(r);
         } else {
-            Toast.makeText(a, "Izin memasang update belum diberikan.", Toast.LENGTH_LONG).show();
+            Toast.makeText(a, Lang.t(R.string.update_permission_missing), Toast.LENGTH_LONG).show();
         }
     }
 
@@ -77,8 +79,8 @@ final class UpdateFlow {
         final ProgressBar bar = a.progressBar();
         bar.setIndeterminate(true);
         final boolean[] gone = {false};
-        final Sheet wait = new Sheet(a, "Cek update", "Memeriksa rilis di GitHub…").view(bar);
-        wait.action("Batal", null, false, false, () -> gone[0] = true).onCancel(() -> gone[0] = true).show();
+        final Sheet wait = new Sheet(a, Lang.t(R.string.update_check_title), Lang.t(R.string.update_check_wait)).view(bar);
+        wait.action(Lang.t(R.string.common_cancel), null, false, false, () -> gone[0] = true).onCancel(() -> gone[0] = true).show();
         final android.content.Context app = a.getApplicationContext();
         new Thread(() -> {
             final Updater.Check result = Updater.check(app);
@@ -100,13 +102,12 @@ final class UpdateFlow {
             showNotes(result);
             return;
         }
-        final Sheet s = new Sheet(a, "Belum ada update", result.problem == null
-                ? "B4S-Android " + installed() + " sudah versi terbaru."
-                : "Versi sekarang: B4S-Android " + installed() + ".");
+        final Sheet s = new Sheet(a, Lang.t(R.string.update_none_title), result.problem == null
+                ? Lang.t(R.string.update_none_latest, installed()) : Lang.t(R.string.update_none_current, installed()));
         if (result.problem != null) s.note(result.problem);
         final String override = Updater.overrideUrl(a);
-        if (!override.isEmpty()) s.note("Sumber update uji: " + override);
-        s.action("OK", null, true, false, null).show();
+        if (!override.isEmpty()) s.note(Lang.t(R.string.update_test_source, override));
+        s.action(Lang.t(R.string.common_ok), null, true, false, null).show();
     }
 
     /**
@@ -117,11 +118,9 @@ final class UpdateFlow {
         final Updater.Release best = result.best();
         final List<Updater.Release> newer = result.newer;
         final StringBuilder page = new StringBuilder();
-        page.append("> Terpasang ").append(installed()).append(" · ")
-                .append(best.size > 0 ? "unduhan " + Updater.mb(best.size) : "ukuran unduhan tidak diketahui").append(" dari GitHub\n");
-        if (!best.hasChecksum()) {
-            page.append("! Rilis ini tidak mencantumkan SHA-256, jadi file unduhannya tidak bisa diperiksa.\n");
-        }
+        page.append("> ").append(best.size > 0 ? Lang.t(R.string.update_notes_installed, installed(), Updater.mb(best.size))
+                : Lang.t(R.string.update_notes_installed_size_unknown, installed())).append('\n');
+        if (!best.hasChecksum()) page.append("! ").append(Lang.t(R.string.update_notes_no_sha)).append('\n');
         final int shown = Math.min(3, newer.size());
         for (int i = 0; i < shown; i++) {
             final Updater.Release r = newer.get(i);
@@ -131,13 +130,14 @@ final class UpdateFlow {
                 if (!when.isEmpty()) page.append("> ").append(when).append('\n');
             }
             final String notes = marks(r.body);
-            page.append(notes.isEmpty() ? "- Tidak ada catatan untuk rilis ini.\n" : notes);
+            page.append(notes.isEmpty() ? "- " + Lang.t(R.string.update_notes_empty) + "\n" : notes);
         }
         if (newer.size() > shown) {
-            page.append("> Dan ").append(newer.size() - shown).append(" rilis lain sebelumnya: lihat halaman rilis di GitHub.\n");
+            page.append("> ").append(Lang.t(R.string.update_notes_more, newer.size() - shown)).append('\n');
         }
         final String right = "build " + best.code + (newer.size() > 1 ? "" : (when(best).isEmpty() ? "" : " · " + when(best)));
-        TextPage.showRelease(a, "Yang baru di v" + best.version, right, page.toString(), "Unduh & Pasang", () -> confirm(best));
+        TextPage.showRelease(a, Lang.t(R.string.update_notes_title, best.version), right, page.toString(),
+                Lang.t(R.string.update_download_install), () -> confirm(best));
     }
 
     /** "pre-release · 2026-12-09" (either part may be missing). */
@@ -152,40 +152,37 @@ final class UpdateFlow {
             start(r);
             return;
         }
-        new Sheet(a, "Pasang tanpa pemeriksaan?", "Rilis " + r.label() + " tidak mencantumkan SHA-256 (file " + r.apkName
-                + ".sha256 atau baris \"SHA-256:\" di teks rilis), jadi aplikasi tidak bisa memastikan file unduhannya utuh.")
-                .paragraph("Android tetap hanya memasang update yang ditandatangani dengan kunci yang sama dengan aplikasi ini.")
-                .action("Tetap Pasang", null, true, false, () -> start(r))
-                .action("Batal", null, false, false, null)
+        new Sheet(a, Lang.t(R.string.update_unchecked_title), Lang.t(R.string.update_unchecked_body, r.label(), r.apkName))
+                .paragraph(Lang.t(R.string.update_unchecked_signed))
+                .action(Lang.t(R.string.update_install_anyway), null, true, false, () -> start(r))
+                .action(Lang.t(R.string.common_cancel), null, false, false, null)
                 .show();
     }
 
     /** The game closed first, the install permission, then the download. */
     private void start(Updater.Release r) {
         if (a.gameRunning()) {
-            new Sheet(a, "Game masih berjalan", "Memasang update menutup game yang berjalan di latar belakang. Progres sejak save "
-                    + "terakhir hilang.")
-                    .action("Tutup Game & Update", null, true, false, () -> a.closeGameThen(() -> start(r)))
-                    .action("Nanti", null, false, false, null)
+            new Sheet(a, Lang.t(R.string.update_game_running_title), Lang.t(R.string.update_game_running_body))
+                    .action(Lang.t(R.string.update_close_game_and_update), null, true, false, () -> a.closeGameThen(() -> start(r)))
+                    .action(Lang.t(R.string.common_later), null, false, false, null)
                     .show();
             return;
         }
         if (!Updater.canInstall(a)) {
-            new Sheet(a, "Izinkan pasang update", "Supaya bisa memasang update, Android perlu izin \"Instal aplikasi tak dikenal\" "
-                    + "untuk " + a.getString(R.string.app_name) + ". Izin ini hanya dipakai untuk update dari halaman rilis B4S-Android.")
-                    .step("1", "Buka Pengaturan", "Nyalakan \"Izinkan dari sumber ini\".")
-                    .step("2", "Kembali ke sini", "Update lanjut sendiri.")
-                    .action("Buka Pengaturan", null, true, false, () -> {
+            new Sheet(a, Lang.t(R.string.update_permission_title), Lang.t(R.string.update_permission_body, Lang.t(R.string.app_name)))
+                    .step("1", Lang.t(R.string.update_permission_open_settings), Lang.t(R.string.update_permission_step1_about))
+                    .step("2", Lang.t(R.string.update_permission_step2_title), Lang.t(R.string.update_permission_step2_about))
+                    .action(Lang.t(R.string.update_permission_open_settings), null, true, false, () -> {
                         waitingPermission = r;
                         try {
                             a.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + a.getPackageName())));
                         } catch (ActivityNotFoundException e) {
                             waitingPermission = null;
-                            Toast.makeText(a, "Buka Pengaturan HP › Aplikasi › " + a.getString(R.string.app_name) + " › Instal aplikasi tak dikenal.",
+                            Toast.makeText(a, Lang.t(R.string.update_permission_manual, Lang.t(R.string.app_name)),
                                     Toast.LENGTH_LONG).show();
                         }
                     })
-                    .action("Nanti", null, false, false, null)
+                    .action(Lang.t(R.string.common_later), null, false, false, null)
                     .show();
             return;
         }
@@ -196,16 +193,17 @@ final class UpdateFlow {
     private void download(Updater.Release r) {
         final ProgressBar bar = a.progressBar();
         bar.setIndeterminate(true);
-        final TextView label = Ui.text(a, "Mulai…", 13.5f, Ui.SECONDARY);
+        final TextView label = Ui.text(a, Lang.t(R.string.update_download_starting), 13.5f, Ui.SECONDARY);
         final LinearLayout box = new LinearLayout(a);
         box.setOrientation(LinearLayout.VERTICAL);
         box.addView(bar, Ui.matchWidth(0));
         box.addView(label, Ui.matchWidth(a.dp(6)));
         final AtomicBoolean cancel = new AtomicBoolean();
-        final Sheet sheet = new Sheet(a, "Update ke v" + r.version, "Setelan, save dan cache shader tetap ada.").view(box).cancelable(false);
-        final TextView stop = sheet.actionStay("Batal", true, b -> {
+        final Sheet sheet = new Sheet(a, Lang.t(R.string.update_download_title, r.version), Lang.t(R.string.update_download_keeps))
+                .view(box).cancelable(false);
+        final TextView stop = sheet.actionStay(Lang.t(R.string.common_cancel), true, b -> {
             cancel.set(true);
-            b.setText("Menghentikan…");
+            b.setText(Lang.t(R.string.common_stopping));
         });
         sheet.show();
         a.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -230,24 +228,25 @@ final class UpdateFlow {
                             if (cancel.get()) return;
                             bar.setIndeterminate(total <= 0);
                             if (total > 0) bar.setProgress((int) Math.min(1000, done * 1000 / total));
-                            label.setText("Mengunduh… " + (done >> 20) + (total > 0 ? " / " + (total >> 20) : "") + " MB");
+                            label.setText(total > 0 ? Lang.t(R.string.update_downloading_of, done >> 20, total >> 20)
+                                    : Lang.t(R.string.update_downloading, done >> 20));
                         });
                     }
                 }, cancel);
-                if (cancel.get()) throw new Updater.Failure(Updater.Failure.CANCELLED, "Dibatalkan."); // Batal at the last byte
+                if (cancel.get()) throw new Updater.Failure(Updater.Failure.CANCELLED, Lang.t(R.string.common_cancelled)); // Batal at the last byte
                 main.post(() -> {
                     stop.setVisibility(View.GONE); // past this point it goes to the installer
                     bar.setIndeterminate(true);
-                    label.setText("Memeriksa paket…");
+                    label.setText(Lang.t(R.string.update_checking_package));
                 });
                 Updater.checkApk(app, apk, r);
-                main.post(() -> label.setText("Menyerahkan ke pemasang Android…"));
+                main.post(() -> label.setText(Lang.t(R.string.update_handing_over)));
                 Updater.install(app, apk);
             } catch (Updater.Failure e) {
                 error = e.getMessage();
                 kind = e.kind;
             } catch (IOException | RuntimeException e) {
-                error = "Update gagal: " + e.getMessage();
+                error = Lang.t(R.string.update_failed_because, e.getMessage());
                 detail = String.valueOf(e);
                 android.util.Log.w(Updater.TAG, "update", e);
             } finally {
@@ -263,11 +262,11 @@ final class UpdateFlow {
                 }
                 sheet.dismiss();
                 if (failure == Updater.Failure.CANCELLED) {
-                    Toast.makeText(a, "Update dibatalkan.", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(a, Lang.t(R.string.update_cancelled), Toast.LENGTH_SHORT).show();
                 } else if (failure == Updater.Failure.WRONG_KEY) {
                     wrongKey(r, message);
                 } else {
-                    LogShare.errorSheet(a, "Update gagal", message, why).show();
+                    LogShare.errorSheet(a, Lang.t(R.string.update_failed_title), message, why).show();
                 }
             });
         }, "b4s:update-download").start();
@@ -277,10 +276,9 @@ final class UpdateFlow {
     private void waitForInstaller(Sheet sheet, ProgressBar bar, TextView label, TextView stop) {
         bar.setIndeterminate(false);
         bar.setProgress(1000);
-        label.setText("Konfirmasi pemasangan di layar Android. Setelah update terpasang aplikasi tertutup sendiri: buka lagi "
-                + a.getString(R.string.app_name) + ".");
+        label.setText(Lang.t(R.string.update_confirm_on_screen, Lang.t(R.string.app_name)));
         // Closable now: should the system's confirmation not come up, the sheet must not hold the launcher.
-        stop.setText("Tutup");
+        stop.setText(Lang.t(R.string.common_close));
         stop.setOnClickListener(v -> {
             installing = null;
             sheet.dismiss();
@@ -292,18 +290,17 @@ final class UpdateFlow {
 
     /** The release's APK is signed with another key: what that means, and the release page to install it by hand. */
     private void wrongKey(Updater.Release r, String message) {
-        final Sheet s = new Sheet(a, "Update tidak bisa dipasang di atas versi ini", message)
-                .paragraph("Untuk memakai versi ini: uninstall " + a.getString(R.string.app_name) + ", lalu pasang APK dari halaman rilis. File di "
-                        + AppFiles.dataDir() + " (termasuk save) tetap ada; setelan dan cache shader di dalam aplikasi hilang.");
+        final Sheet s = new Sheet(a, Lang.t(R.string.update_wrong_key_title), message)
+                .paragraph(Lang.t(R.string.update_wrong_key_body, Lang.t(R.string.app_name), AppFiles.dataDir()));
         final String page = !r.pageUrl.isEmpty() ? r.pageUrl : Updater.RELEASES_PAGE;
-        s.action("Buka Halaman Rilis", null, true, false, () -> {
+        s.action(Lang.t(R.string.update_open_release_page), null, true, false, () -> {
             try {
                 a.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(page)));
             } catch (RuntimeException e) {
                 Toast.makeText(a, page, Toast.LENGTH_LONG).show();
             }
         });
-        s.action("Tutup", null, false, false, null).show();
+        s.action(Lang.t(R.string.common_close), null, false, false, null).show();
     }
 
     /** UpdateReceiver: the install failed or was cancelled. Main thread. */
