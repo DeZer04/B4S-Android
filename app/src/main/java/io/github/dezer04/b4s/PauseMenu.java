@@ -262,14 +262,14 @@ final class PauseMenu {
         for (int k = 0; k < AppFiles.CHEAT_NAMES.length; k++) {
             final int which = k;
             if (modes && AppFiles.CHEAT_HAS_MODES[k]) {
-                choiceRow(AppFiles.CHEAT_NAMES[k], AppFiles.CHEAT_ABOUT[k], AppFiles.CHEAT_MODES,
+                choiceRow(Lang.t(AppFiles.CHEAT_NAMES[k]), Lang.t(AppFiles.CHEAT_ABOUT[k]), Lang.texts(AppFiles.CHEAT_MODES),
                         GameActivity.cheatMode(flags, k), mode -> {
                             a.setCheat(which, mode);
                             return GameActivity.cheatMode(a.cheats(), which);
                         });
                 continue;
             }
-            toggleRow(AppFiles.CHEAT_NAMES[k], AppFiles.CHEAT_ABOUT[k], GameActivity.cheatMode(flags, k) != 0, on -> {
+            toggleRow(Lang.t(AppFiles.CHEAT_NAMES[k]), Lang.t(AppFiles.CHEAT_ABOUT[k]), GameActivity.cheatMode(flags, k) != 0, on -> {
                 a.setCheat(which, on ? AppFiles.CHEAT_UNLIMITED : AppFiles.CHEAT_OFF);
                 return GameActivity.cheatMode(a.cheats(), which) != 0;
             });
@@ -481,7 +481,7 @@ final class PauseMenu {
     private void generalRows() {
         liteHudRow();
         infoRow("Versi aplikasi", BuildConfig.VERSION_NAME);
-        infoRow("Preset grafis", AppFiles.PRESET_NAMES[AppFiles.preset(a)] + (AppFiles.shadows(a) ? "" : ", tanpa bayangan"));
+        infoRow("Preset grafis", AppFiles.presetName(AppFiles.preset(a)) + (AppFiles.shadows(a) ? "" : ", tanpa bayangan"));
         // B4S, 2026-12-09 (custom FPS lock): the lock in force (changed in Performa), and the governor's step under it.
         final int capNow = a.frameCapNow();
         infoRow("Batas FPS", (a.startedInFps30() ? "30 FPS (mode 30 fps bawaan game)" : a.lockInForce() + " FPS")
@@ -502,7 +502,7 @@ final class PauseMenu {
             notice("HUD minimal tidak terpasang di sesi ini. Tutup game lalu mulai lagi dari launcher.");
             return;
         }
-        toggleRow("HUD minimal", AppFiles.LITE_HUD_ABOUT + " Langsung berlaku. Saat game dimulai lagi, pilihan di launcher "
+        toggleRow("HUD minimal", Lang.t(AppFiles.LITE_HUD_ABOUT) + " Langsung berlaku. Saat game dimulai lagi, pilihan di launcher "
                 + "(Pengaturan › Grafis) yang dipakai.", bits != 0, on -> {
             a.setLiteHud(on);
             return a.liteHud() > 0;

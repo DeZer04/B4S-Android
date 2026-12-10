@@ -28,6 +28,8 @@ import java.nio.charset.StandardCharsets;
  * ReleaseNotes): "Yang baru" (assets/teks/yang-baru.txt, from Tentang, and once per versionCode on the launcher's first
  * open after an update) and "Panduan game" (assets/teks/panduan-game.txt, from Tentang and the in-game menu's Umum).
  * Also (2026-12-08, UpdateFlow) a newer release's notes from GitHub before its download, "Yang baru di v…" (showRelease).
+ * B4S, 2026-12-10 (agent I18N): in English (Lang.english) the pages are read from assets/teks-en/ (the same names and marks),
+ * else, or when a file is missing there, from assets/teks/. A release's notes are shown as GitHub has them.
  *
  * The files' lines, UTF-8:
  * <pre>
@@ -44,7 +46,9 @@ import java.nio.charset.StandardCharsets;
  * </pre>
  */
 final class TextPage {
-    static final String WHATS_NEW = "teks/yang-baru.txt", GUIDE = "teks/panduan-game.txt";
+    static final String WHATS_NEW = "yang-baru.txt", GUIDE = "panduan-game.txt";
+    /** The folders of the pages: Bahasa Indonesia, English (B4S, 2026-12-10, agent I18N). */
+    static final String DIR = "teks/", DIR_EN = "teks-en/";
     /** The versionCode whose "Yang baru" was shown (or a fresh install's, which is not). */
     static final String NOTES_SEEN_KEY = "notes_seen";
 
@@ -54,13 +58,14 @@ final class TextPage {
 
     /** "Yang baru" from Tentang (the guide one tap away). */
     static void showWhatsNew(Activity a) {
-        new TextPage(a, "Yang baru", "v" + BuildConfig.VERSION_NAME, read(a, WHATS_NEW), false, "Panduan game", () -> showGuide(a, false),
-                "Tutup", null).show();
+        new TextPage(a, Lang.t(R.string.text_whats_new_title), "v" + BuildConfig.VERSION_NAME, read(a, WHATS_NEW), false,
+                Lang.t(R.string.text_guide_title), () -> showGuide(a, false), Lang.t(R.string.common_close), null).show();
     }
 
     /** "Panduan game", from Tentang or over the game (`inGame`: the in-game menu). */
     static void showGuide(Activity a, boolean inGame) {
-        new TextPage(a, "Panduan game", "untuk menu berbahasa Jepang", read(a, GUIDE), inGame, null, null, "Tutup", null).show();
+        new TextPage(a, Lang.t(R.string.text_guide_title), Lang.t(R.string.text_guide_subtitle), read(a, GUIDE), inGame, null, null,
+                Lang.t(R.string.common_close), null).show();
     }
 
     /**
@@ -68,7 +73,7 @@ final class TextPage {
      * "Nanti" and `action` (the accent button: "Unduh & Pasang") at the bottom.
      */
     static void showRelease(Activity a, String title, String right, String text, String action, Runnable onAction) {
-        new TextPage(a, title, right, text, false, "Nanti", null, action, onAction).show();
+        new TextPage(a, title, right, text, false, Lang.t(R.string.common_later), null, action, onAction).show();
     }
 
     /**
@@ -165,14 +170,24 @@ final class TextPage {
         return p;
     }
 
-    private static String read(Activity a, String asset) {
+    /** A page in the launcher's language: assets/teks-en/ in English when it has the file, else assets/teks/. */
+    private static String read(Activity a, String name) {
+        if (Lang.english()) {
+            final String en = readAsset(a, DIR_EN + name);
+            if (en != null) return en;
+        }
+        final String id = readAsset(a, DIR + name);
+        return id != null ? id : "! " + Lang.t(R.string.text_asset_missing, DIR + name);
+    }
+
+    private static String readAsset(Activity a, String asset) {
         try (InputStream in = a.getAssets().open(asset)) {
             final ByteArrayOutputStream out = new ByteArrayOutputStream();
             final byte[] buf = new byte[8192];
             for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
             return out.toString(StandardCharsets.UTF_8.name());
         } catch (IOException e) {
-            return "! " + asset + " tidak ada di APK ini.";
+            return null;
         }
     }
 

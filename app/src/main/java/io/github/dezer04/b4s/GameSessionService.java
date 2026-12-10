@@ -48,6 +48,12 @@ public final class GameSessionService extends Service {
         }
     }
 
+    /** B4S, 2026-12-10 (agent I18N): the launcher's language for this service's texts (Lang). */
+    @Override
+    protected void attachBaseContext(android.content.Context base) {
+        super.attachBaseContext(Lang.wrap(base));
+    }
+
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         try {

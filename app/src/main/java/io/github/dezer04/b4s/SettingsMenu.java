@@ -18,17 +18,15 @@ import android.widget.TextView;
  */
 final class SettingsMenu {
     static final int GRAPHICS = 0, PERFORMANCE = 1, CONTROLS = 2, DRIVER = 3, DATA = 4, ADVANCED = 5;
-    private static final String[] NAMES = {"Grafis", "Performa", "Kontrol", "Driver GPU", "Data game", "Lanjutan"};
+    // B4S, 2026-12-10 (agent I18N): string resources (Lang), read when drawn, so a language change shows at once.
+    private static final int[] NAMES = {R.string.nav_section_graphics, R.string.nav_section_performance,
+            R.string.nav_section_controls, R.string.nav_section_driver, R.string.nav_section_data, R.string.nav_section_advanced};
     private static final int[] ICONS = {R.drawable.ic_graphics, R.drawable.ic_performance, R.drawable.ic_controls,
             R.drawable.ic_gpu, R.drawable.ic_folder, R.drawable.ic_tool};
     /** A line over each section's rows: what is in it. */
-    private static final String[] ABOUT = {
-            "Preset, resolusi dan efek gambar. Berlaku saat game dimulai berikutnya.",
-            "Frame rate, panas HP dan memori.",
-            "Tombol sentuh di layar dan gamepad.",
-            "Driver Vulkan yang dipakai game: bawaan aplikasi, bawaan HP, atau unduhan.",
-            "File .pkg game milikmu, cara memuatnya, Reset & Bersihkan, save data (backup, impor, reset), dan menyiapkan ulang.",
-            "Cheat, update aplikasi, dan untuk masalah dan pengujian: Mode aman, log, env.txt."};
+    private static final int[] ABOUT = {R.string.nav_section_graphics_about, R.string.nav_section_performance_about,
+            R.string.nav_section_controls_about, R.string.nav_section_driver_about, R.string.nav_section_data_about,
+            R.string.nav_section_advanced_about};
 
     private final LauncherActivity a;
     private final SettingsPage page;
@@ -48,7 +46,7 @@ final class SettingsMenu {
     }
 
     static String name(int section) {
-        return NAMES[section];
+        return Lang.t(NAMES[section]);
     }
 
     /**
@@ -96,7 +94,7 @@ final class SettingsMenu {
 
     private void select(int which, boolean scrollToRows) {
         section = which;
-        about.setText(ABOUT[which]);
+        about.setText(Lang.t(ABOUT[which]));
         page.show(which);
         drawNav();
         if (rowsScroll == null) return;
@@ -130,7 +128,7 @@ final class SettingsMenu {
             item.setBackground(open ? Ui.box(a, Ui.ACCENT_SUBTLE, Ui.ACCENT, Ui.RADIUS_CONTROL)
                     : Ui.touchBox(a, landscape ? 0 : Ui.CARD, landscape ? 0 : Ui.BORDER, Ui.RADIUS_CONTROL));
             item.addView(Ui.icon(a, ICONS[i], open ? Ui.ACCENT_PRESSED : Ui.SECONDARY, landscape ? 18 : 20));
-            final TextView name = Ui.text(a, NAMES[i], landscape ? 13.5f : 12.5f, open ? Ui.TEXT : Ui.SECONDARY);
+            final TextView name = Ui.text(a, Lang.t(NAMES[i]), landscape ? 13.5f : 12.5f, open ? Ui.TEXT : Ui.SECONDARY);
             name.setTypeface(open ? Typeface.DEFAULT_BOLD : Ui.MEDIUM);
             name.setSingleLine(true);
             name.setEllipsize(TextUtils.TruncateAt.END);
@@ -156,7 +154,7 @@ final class SettingsMenu {
                 if (i % 3 != 0) ip.leftMargin = a.dp(8);
                 line.addView(item, ip);
             }
-            item.setContentDescription(NAMES[i]);
+            item.setContentDescription(name.getText());
             if (!open) item.setOnClickListener(v -> show(id));
         }
     }

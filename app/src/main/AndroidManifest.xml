@@ -25,7 +25,9 @@
          asks the player once to allow installs from this app. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
+    <!-- B4S, 2026-12-10 (agent I18N): B4SApp sets the launcher's language (Lang) at each process's start. -->
     <application
+        android:name=".B4SApp"
         android:allowBackup="false"
         android:appCategory="game"
         android:isGame="true"

@@ -73,7 +73,7 @@ public final class LauncherActivity extends Activity {
     private static final int REQUEST_DLC_FOLDER = 10; // B4S, 2026-12-09: Tambah DLC › Pilih Folder DLC, unpacked add-ons
     /** The pages: the bar at the top in portrait, the rail on the left in landscape. */
     static final int TAB_HOME = 0, TAB_SETTINGS = 1, TAB_ABOUT = 2;
-    private static final String[] TAB_NAMES = {"Beranda", "Pengaturan", "Tentang"};
+    private static final int[] TAB_NAMES = {R.string.nav_tab_home, R.string.nav_tab_settings, R.string.nav_tab_about};
     private static final int[] TAB_ICONS = {R.drawable.ic_home, R.drawable.ic_sliders, R.drawable.ic_info};
     /** The public repository (since 2026-12-08): its releases and the GPL source. */
     static final String SOURCE_URL = "https://github.com/PotatoRecomp/B4S-Android";
@@ -132,6 +132,14 @@ public final class LauncherActivity extends Activity {
     private UpdateFlow updates;
     /** Started by the scripted tests (autostart): no quiet update check for this launcher. */
     private boolean scripted;
+    /** B4S, 2026-12-10 (agent I18N): the open page and settings section kept across recreate() (setLanguage). */
+    private static final String STATE_TAB = "b4s_tab", STATE_SECTION = "b4s_section";
+
+    /** B4S, 2026-12-10 (agent I18N): the launcher's language for this screen (Lang; setLanguage changes it). */
+    @Override
+    protected void attachBaseContext(android.content.Context base) {
+        super.attachBaseContext(Lang.wrap(base));
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -139,13 +147,39 @@ public final class LauncherActivity extends Activity {
         updates = new UpdateFlow(this);
         Updater.clearCache(this); // what a download stopped by the process ending left
         applyOrientation();
+        // B4S, 2026-12-10 (agent I18N): the page and settings section open before Android made this screen again (a
+        // language chosen in Pengaturan › Lanjutan, the phone's language changed).
+        if (savedInstanceState != null) tab = savedInstanceState.getInt(STATE_TAB, TAB_HOME);
         setContentView(page());
+        if (savedInstanceState != null && tab == TAB_SETTINGS) {
+            settingsMenu.show(savedInstanceState.getInt(STATE_SECTION, SettingsMenu.GRAPHICS));
+        }
         // The GPU's name, for the driver choice and the notices (a GLES context: off the main thread, once); Beranda
         // shows the driver it gives once it is known.
         new Thread(() -> {
             DeviceInfo.gpuName(this);
             runOnUiThread(this::refresh);
         }, "b4s:gpu-name").start();
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putInt(STATE_TAB, tab);
+        if (settingsMenu != null) out.putInt(STATE_SECTION, settingsMenu.section());
+    }
+
+    /**
+     * B4S, 2026-12-10 (agent I18N): Pengaturan › Lanjutan › Bahasa / Language: the choice saved (Lang.choose), then this
+     * screen made again in it, at the same section (onSaveInstanceState). Not while a preparation or a check runs.
+     */
+    void setLanguage(String which) {
+        if (busy) {
+            Toast.makeText(this, Lang.t(R.string.common_wait_busy), Toast.LENGTH_LONG).show();
+            return;
+        }
+        Lang.choose(this, which);
+        recreate();
     }
 
     @Override
@@ -393,7 +427,7 @@ public final class LauncherActivity extends Activity {
             item.setBackground(open ? Ui.box(this, Ui.ACCENT, 0, radius) : Ui.touchBox(this, 0, 0, radius));
             final int color = open ? Ui.ON_ACCENT : Ui.SECONDARY;
             item.addView(Ui.icon(this, TAB_ICONS[i], color, 18));
-            final TextView name = Ui.text(this, TAB_NAMES[i], landscapeLayout ? 11 : 13, color);
+            final TextView name = Ui.text(this, Lang.t(TAB_NAMES[i]), landscapeLayout ? 11 : 13, color);
             name.setTypeface(open ? Typeface.DEFAULT_BOLD : Ui.MEDIUM);
             name.setSingleLine(true);
             final LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -401,7 +435,7 @@ public final class LauncherActivity extends Activity {
             if (landscapeLayout) np.topMargin = dp(4);
             else np.leftMargin = dp(7);
             item.addView(name, np);
-            item.setContentDescription(TAB_NAMES[i]);
+            item.setContentDescription(name.getText());
             item.setOnClickListener(v -> {
                 if (which != tab) showTab(which);
             });

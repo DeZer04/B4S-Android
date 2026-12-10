@@ -1,4 +1,152 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+    B4S, 2026-12-10 (agent I18N, docs/research/i18n-2026-12-10.md): the launcher's texts in Bahasa Indonesia, the default
+    (values-en/strings.xml has the same names in English; tools/app/check_strings.py keeps the two in step). Read with
+    Lang.t(R.string.x) or Lang.t(R.string.x, args); values go in as format args (%1$s, %2$d, %1$.1f), a literal percent
+    in a string with args as %%, and a string without args that has a % sign carries formatted="false".
+    Names: <screen or group>_<item>: common_ (shared buttons and words), lang_, nav_ (pages, settings sections), opt_ (the
+    settings' values, AppFiles), text_ (TextPage), then each screen's own prefix (home_, set_gfx_, set_adv_, launch_, ...).
+-->
 <resources>
-    <string name="app_name">B4S Sumeragi</string>
+    <string name="app_name" translatable="false">B4S Sumeragi</string>
+
+    <!-- common: buttons and words used on many screens -->
+    <string name="common_close">Tutup</string>
+    <string name="common_cancel">Batal</string>
+    <string name="common_later">Nanti</string>
+    <string name="common_ok">OK</string>
+    <string name="common_save">Simpan</string>
+    <string name="common_delete">Hapus</string>
+    <string name="common_apply">Terapkan</string>
+    <string name="common_done">Selesai</string>
+    <string name="common_stopping">Menghentikan…</string>
+    <string name="common_working">Sedang bekerja…</string>
+    <string name="common_cancelled">Dibatalkan.</string>
+    <string name="common_yes">ya</string>
+    <string name="common_no">tidak</string>
+    <string name="common_not_applicable">Tidak berlaku</string>
+    <string name="common_no_file_picker">HP ini tidak punya pemilih file.</string>
+    <string name="common_no_folder_picker">HP ini tidak punya pemilih folder.</string>
+    <string name="common_wait_busy">Tunggu sampai proses yang berjalan selesai.</string>
+
+    <!-- lang: Pengaturan › Lanjutan › Tampilan launcher › Bahasa / Language (Lang) -->
+    <string name="lang_choice_auto">Otomatis (ikuti HP)</string>
+    <string name="lang_choice_id" translatable="false">Bahasa Indonesia</string>
+    <string name="lang_choice_en" translatable="false">English</string>
+    <string name="set_adv_language_title" translatable="false">Bahasa / Language</string>
+    <string name="set_adv_language_about">Bahasa launcher dan menu dalam game. Otomatis: Bahasa Indonesia kalau bahasa HP Indonesia, selain itu English. Menu dalam game ikut berganti saat game dimulai berikutnya.</string>
+    <string name="set_adv_language_value_auto">Otomatis: %1$s</string>
+
+    <!-- nav: the launcher's pages and Pengaturan's sections (LauncherActivity, SettingsMenu) -->
+    <string name="nav_tab_home">Beranda</string>
+    <string name="nav_tab_settings">Pengaturan</string>
+    <string name="nav_tab_about">Tentang</string>
+    <string name="nav_section_graphics">Grafis</string>
+    <string name="nav_section_performance">Performa</string>
+    <string name="nav_section_controls">Kontrol</string>
+    <string name="nav_section_driver">Driver GPU</string>
+    <string name="nav_section_data">Data game</string>
+    <string name="nav_section_advanced">Lanjutan</string>
+    <string name="nav_section_graphics_about">Preset, resolusi dan efek gambar. Berlaku saat game dimulai berikutnya.</string>
+    <string name="nav_section_performance_about">Frame rate, panas HP dan memori.</string>
+    <string name="nav_section_controls_about">Tombol sentuh di layar dan gamepad.</string>
+    <string name="nav_section_driver_about">Driver Vulkan yang dipakai game: bawaan aplikasi, bawaan HP, atau unduhan.</string>
+    <string name="nav_section_data_about">File .pkg game milikmu, cara memuatnya, Reset &amp; Bersihkan, save data (backup, impor, reset), dan menyiapkan ulang.</string>
+    <string name="nav_section_advanced_about">Cheat, Bahasa / Language, update aplikasi, dan untuk masalah dan pengujian: Mode aman, log, env.txt.</string>
+
+    <!-- opt: the settings' values (AppFiles' tables) -->
+    <string name="opt_patch_540p_shadow512">540p + bayangan 512 (tercepat; tanah hitam di beberapa stage)</string>
+    <string name="opt_patch_540p_shadow1024">540p + bayangan 1024</string>
+    <string name="opt_patch_540p_views">540p + scene views (eksperimen: nama musuh bergeser)</string>
+    <string name="opt_patch_540p" translatable="false">540p</string>
+    <string name="opt_patch_720p" translatable="false">720p</string>
+    <string name="opt_patch_480p" translatable="false">480p</string>
+    <string name="opt_patch_none">Tanpa patch (1080p)</string>
+
+    <string name="opt_preset_kualitas_name">Kualitas</string>
+    <string name="opt_preset_seimbang_name">Seimbang</string>
+    <string name="opt_preset_ringan_name">Ringan</string>
+    <string name="opt_preset_kustom_name">Kustom</string>
+    <string name="opt_preset_tinggi_name">Tinggi</string>
+    <string name="opt_preset_superringan_name">Super Ringan</string>
+    <string name="opt_preset_ultraringan_name">Ultra Ringan</string>
+    <string name="opt_preset_1080p_name">1080p</string>
+    <string name="opt_preset_2k_name">2K (eksperimen)</string>
+    <string name="opt_preset_kentang_name">Kentang</string>
+    <string name="opt_preset_kualitas_about">540p, bayangan 512, semua efek. Untuk HP kelas atas (Snapdragon 8 Gen 1 ke atas).</string>
+    <string name="opt_preset_seimbang_about">Kualitas dengan motion blur sederhana dan pantulan air lebih ringan (¼ layar). Untuk Snapdragon 7s Gen 2 (Poco X6) dan sekelasnya.</string>
+    <string name="opt_preset_ringan_about">Seimbang di 480p, tanpa motion blur, depth of field, bloom dan god rays. Untuk HP yang lebih lemah atau cepat panas.</string>
+    <string name="opt_preset_ringan_about_gsr">Nyalakan Penajam gambar (GSR) supaya 480p tidak terlalu buram; biayanya kecil.</string>
+    <string name="opt_preset_kustom_about">Pilih sendiri resolusi game dan patch-nya (untuk penguji).</string>
+    <string name="opt_preset_tinggi_about">720p, bayangan penuh 2048 seperti di PS4, semua efek. Untuk HP paling kuat (Snapdragon 8 Gen 2 ke atas).</string>
+    <string name="opt_preset_superringan_about">Ringan di 360p: gambar lebih lembut (kurang tajam), tapi GPU jauh lebih ringan. Untuk HP kelas Snapdragon 7xx lama (mis. 732G) / Helio G99.</string>
+    <string name="opt_preset_superringan_about_gsr">Penajam gambar (GSR) membantu supaya tidak terlalu buram.</string>
+    <string name="opt_preset_ultraringan_about">Super Ringan di 270p (500x280): gambar paling lembut, GPU paling ringan. Untuk HP di bawah Helio G99 (Mali-G52, G76) atau yang masih patah-patah di Super Ringan.</string>
+    <string name="opt_preset_ultraringan_about_gsr">Nyalakan Penajam gambar (GSR).</string>
+    <string name="opt_preset_1080p_about">1920x1080 seperti di PS4, bayangan 2048, semua efek. Untuk HP flagship (Snapdragon 8 Gen 2 ke atas, Dimensity 9xxx, Exynos 2400 ke atas). Sekitar 2x beban GPU Tinggi: HP lebih cepat panas.</string>
+    <string name="opt_preset_2k_about">2560x1440, bayangan 2048, semua efek. Untuk HP kelas Snapdragon 8 Gen 3 / 8 Elite dengan RAM 12 GB. Peringatan: sangat berat untuk GPU (sekitar 7x piksel Kualitas, 1,8x 1080p), HP cepat panas, memori GPU sekitar 0,5-0,9 GB lebih besar; battle bisa di bawah 30 fps. Latar 3D menu tetap 1080p (tanpa Layar lebar). Gambar selalu dikirim ke layar seukuran game. Di layar HP 1080 baris hasilnya lebih halus, bukan lebih tajam.</string>
+    <string name="opt_preset_kentang_about">Ultra Ringan dipangkas lagi, untuk HP paling lemah (Mali-G52, G57 MC2, G76, Adreno 610/618): efek jauh (lebih dari 30 m) tidak digambar, detail efek dan model panggung turun lebih dekat, lapisan warna layar panggung mati, bayangan selalu mati. Gambar lebih sederhana, tapi beban GPU dan CPU paling kecil.</string>
+
+    <string name="opt_cheat_onehit_name" translatable="false">1 Hit Kill</string>
+    <string name="opt_cheat_basara_name">Gauge BASARA</string>
+    <string name="opt_cheat_drive_name" translatable="false">Ulti / Sengoku Drive</string>
+    <string name="opt_cheat_mode_off">Mati</string>
+    <string name="opt_cheat_mode_unlimited" translatable="false">Unlimited</string>
+    <string name="opt_cheat_mode_trigger" translatable="false">Trigger</string>
+    <string name="opt_cheat_onehit_about">Musuh mati sekali pukul. Pemain, pasukan sekutu dan unit yang dilindungi cerita tidak terpengaruh.</string>
+    <string name="opt_cheat_basara_about">Gauge BASARA pemain (1P dan 2P). Unlimited: selalu penuh. Trigger: terpakai seperti biasa, lalu penuh lagi setiap pemain mengalahkan satu musuh (prajurit, komandan atau jenderal).</string>
+    <string name="opt_cheat_drive_about">Gauge Boost (Iki / Sengoku Drive). Unlimited: selalu penuh dan waktunya tidak habis. Trigger: terpakai seperti biasa, lalu penuh lagi saat pemain memukul musuh atau terkena serangan musuh.</string>
+    <string name="opt_cheat_basara_mode_off_about">Gauge BASARA seperti biasa.</string>
+    <string name="opt_cheat_basara_mode_unlimited_about">Gauge BASARA pemain (1P dan 2P) selalu penuh.</string>
+    <string name="opt_cheat_basara_mode_trigger_about">Gauge terpakai seperti biasa oleh jurus BASARA, lalu penuh lagi setiap pemain mengalahkan satu musuh: prajurit, komandan atau jenderal. Musuh yang kalah oleh jurus BASARA itu sendiri tidak dihitung.</string>
+    <string name="opt_cheat_drive_mode_off_about">Gauge Sengoku Drive seperti biasa.</string>
+    <string name="opt_cheat_drive_mode_unlimited_about">Gauge Boost (Iki / Sengoku Drive) selalu penuh dan waktunya tidak habis.</string>
+    <string name="opt_cheat_drive_mode_trigger_about">Gauge terpakai seperti biasa selama Sengoku Drive, lalu penuh lagi saat pemain memukul musuh atau terkena serangan musuh (tidak selama Sengoku Drive berjalan).</string>
+
+    <string name="opt_hud_minimal_about">Saat battle, kotak dialog berpotret, laporan battle, pesan \"tercapai\" dan notifikasi (naik level, jurus baru, item, uang, parameter naik, gerbang terbuka) tidak ditampilkan. Suara dialog tetap terdengar. Nama dan bar HP di atas kepala, bar jenderal, gauge pemain, kill, combo, minimap, misi dan tutorial tetap tampil.</string>
+
+    <string name="opt_display_720p" translatable="false">720p</string>
+    <string name="opt_display_540p" translatable="false">540p</string>
+    <string name="opt_display_1080p" translatable="false">1080p</string>
+    <string name="opt_display_screen">Resolusi layar HP</string>
+    <string name="opt_display_game">Sama dengan game (tercepat)</string>
+
+    <string name="opt_fps_game">Bawaan game (menu 60, battle 30)</string>
+    <string name="opt_fps_lock30">Kunci 30 FPS (batas tampilan; kecepatan game tetap normal)</string>
+
+    <string name="opt_shadow_quality_auto">Otomatis</string>
+    <string name="opt_shadow_quality_low">Rendah (512²)</string>
+    <string name="opt_shadow_quality_medium">Sedang (1024²)</string>
+    <string name="opt_shadow_quality_high">Tinggi (2048²)</string>
+    <string name="opt_shadow_quality_auto_about">Ikut preset: Tinggi, 1080p dan 2K memakai 2048², preset lain 512².</string>
+    <string name="opt_shadow_quality_low_about">Peta bayangan 512². Paling ringan; tepi bayangan kasar (terlihat berpiksel), terutama di 540p ke bawah.</string>
+    <string name="opt_shadow_quality_medium_about">Peta bayangan 1024². Tepi bayangan jauh lebih halus. Sekitar +1,5–2 ms GPU per frame dibanding Rendah (Poco X6).</string>
+    <string name="opt_shadow_quality_high_about">Peta bayangan 2048² seperti di PS4. Paling halus, sekitar +8 ms GPU per frame dibanding Rendah dan memori GPU lebih besar. Untuk HP flagship.</string>
+
+    <string name="opt_wide_tier_preset">Sesuai preset</string>
+    <string name="opt_wide_tier_lower">Lebih ringan</string>
+    <string name="opt_wide_tier_preset_about" formatted="false">Tinggi gambar sama dengan preset, lebarnya selebar layar. Paling tajam; GPU sekitar 20-25 % lebih berat daripada tanpa Layar lebar.</string>
+    <string name="opt_wide_tier_lower_about">Tinggi gambar satu tingkat di bawah preset (720 → 540, 540 → 480, 480 → 360, 360 → 280 baris), lebarnya selebar layar. Sedikit lebih lembut, tapi GPU lebih ringan: di Kualitas dan Seimbang jumlah pikselnya hampir sama dengan tanpa Layar lebar.</string>
+
+    <string name="opt_fit_bars">Pas (bar hitam)</string>
+    <string name="opt_fit_stretch">Regang penuh</string>
+    <string name="opt_fit_bars_about">Bentuk asli 16:9, bar hitam di kiri dan kanan layar HP yang lebih lebar.</string>
+    <string name="opt_fit_stretch_about">Gambar memenuhi seluruh layar tanpa bar hitam, tapi sedikit melebar (ditarik ke samping).</string>
+
+    <string name="opt_launcher_orientation_follow">Ikuti HP (rotasi otomatis)</string>
+    <string name="opt_launcher_orientation_landscape" translatable="false">Landscape</string>
+    <string name="opt_launcher_orientation_portrait" translatable="false">Portrait</string>
+
+    <string name="opt_tex_mem_auto">Otomatis</string>
+    <string name="opt_tex_mem_low">Rendah</string>
+    <string name="opt_tex_mem_full">Penuh</string>
+    <string name="opt_tex_mem_auto_about">Disarankan. Rendah hanya di HP yang drivernya menyimpan tekstur tanpa kompresi (mis. Mali dengan driver PanVK); Penuh di Adreno.</string>
+    <string name="opt_tex_mem_low_about">Tekstur besar dimuat satu tingkat lebih kecil: memori jauh lebih hemat dan battle lebih lancar di HP Mali / RAM kecil. Tekstur sedikit lebih buram kalau dilihat dari dekat.</string>
+    <string name="opt_tex_mem_full_about">Semua tekstur ukuran asli. Paling tajam, paling boros memori.</string>
+
+    <!-- text: TextPage (Yang baru, Panduan game) -->
+    <string name="text_whats_new_title">Yang baru</string>
+    <string name="text_guide_title">Panduan game</string>
+    <string name="text_guide_subtitle">untuk menu berbahasa Jepang</string>
+    <string name="text_asset_missing">%1$s tidak ada di APK ini.</string>
 </resources>

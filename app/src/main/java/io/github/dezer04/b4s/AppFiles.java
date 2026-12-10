@@ -55,8 +55,10 @@ final class AppFiles {
     // B4S, 2026-12-02: with 512 shadows the ground of a flooded story stage (Hanbei's dialogue) renders near
     // black; "540p" renders it (user's A/B). Labelled until the cause is found.
     // B4S, 2026-12-06: the choices of the Kustom graphics preset (PRESET_NAMES below).
-    static final String[] PATCH_NAMES = {"540p + bayangan 512 (tercepat; tanah hitam di beberapa stage)", "540p + bayangan 1024",
-            "540p + scene views (eksperimen: nama musuh bergeser)", "540p", "720p", "480p", "Tanpa patch (1080p)"};
+    // B4S, 2026-12-10 (agent I18N): the names on screen are string resources (Lang.t), as every table of names below.
+    static final int[] PATCH_NAMES = {R.string.opt_patch_540p_shadow512, R.string.opt_patch_540p_shadow1024,
+            R.string.opt_patch_540p_views, R.string.opt_patch_540p, R.string.opt_patch_720p, R.string.opt_patch_480p,
+            R.string.opt_patch_none};
     static final String[] PATCH_FILES = {"patches-540p-shadow512.bin", "patches-540p-shadow1024.bin",
             "patches-540p-views.bin", "patches-540p.bin", "patches-720p.bin", "patches-480p.bin", ""};
 
@@ -95,28 +97,34 @@ final class AppFiles {
     // renderer's pass-merging upload switches (GameActivity, potato()). In B4S Lite too.
     static final String[] PRESET_NAMES = {"Kualitas", "Seimbang", "Ringan", "Kustom", "Tinggi", "Super Ringan", "Ultra Ringan",
             "1080p", "2K (eksperimen)", "Kentang"};
-    static final String[] PRESET_ABOUT = {
-            "540p, bayangan 512, semua efek. Untuk HP kelas atas (Snapdragon 8 Gen 1 ke atas).",
-            "Kualitas dengan motion blur sederhana dan pantulan air lebih ringan (¼ layar). Untuk Snapdragon 7s Gen 2 (Poco X6) dan sekelasnya.",
-            "Seimbang di 480p, tanpa motion blur, depth of field, bloom dan god rays. Untuk HP yang lebih lemah atau cepat panas."
-                    + (BuildConfig.LITE ? "" : " Nyalakan Penajam gambar (GSR) supaya 480p tidak terlalu buram; biayanya kecil."),
-            "Pilih sendiri resolusi game dan patch-nya (untuk penguji).",
-            "720p, bayangan penuh 2048 seperti di PS4, semua efek. Untuk HP paling kuat (Snapdragon 8 Gen 2 ke atas).",
-            "Ringan di 360p: gambar lebih lembut (kurang tajam), tapi GPU jauh lebih ringan. Untuk HP kelas Snapdragon 7xx "
-                    + "lama (mis. 732G) / Helio G99."
-                    + (BuildConfig.LITE ? "" : " Penajam gambar (GSR) membantu supaya tidak terlalu buram."),
-            "Super Ringan di 270p (500x280): gambar paling lembut, GPU paling ringan. Untuk HP di bawah Helio G99 "
-                    + "(Mali-G52, G76) atau yang masih patah-patah di Super Ringan."
-                    + (BuildConfig.LITE ? "" : " Nyalakan Penajam gambar (GSR)."),
-            "1920x1080 seperti di PS4, bayangan 2048, semua efek. Untuk HP flagship (Snapdragon 8 Gen 2 ke atas, Dimensity "
-                    + "9xxx, Exynos 2400 ke atas). Sekitar 2x beban GPU Tinggi: HP lebih cepat panas.",
-            "2560x1440, bayangan 2048, semua efek. Untuk HP kelas Snapdragon 8 Gen 3 / 8 Elite dengan RAM 12 GB. Peringatan: "
-                    + "sangat berat untuk GPU (sekitar 7x piksel Kualitas, 1,8x 1080p), HP cepat panas, memori GPU sekitar "
-                    + "0,5-0,9 GB lebih besar; battle bisa di bawah 30 fps. Latar 3D menu tetap 1080p (tanpa Layar lebar). Gambar "
-                    + "selalu dikirim ke layar seukuran game. Di layar HP 1080 baris hasilnya lebih halus, bukan lebih tajam.",
-            "Ultra Ringan dipangkas lagi, untuk HP paling lemah (Mali-G52, G57 MC2, G76, Adreno 610/618): efek jauh (lebih dari 30 m) "
-                    + "tidak digambar, detail efek dan model panggung turun lebih dekat, lapisan warna layar panggung mati, "
-                    + "bayangan selalu mati. Gambar lebih sederhana, tapi beban GPU dan CPU paling kecil."};
+    /**
+     * B4S, 2026-12-10 (agent I18N, docs/research/i18n-2026-12-10.md): PRESET_NAMES as the launcher shows them (presetName), in
+     * the language in force. The names stay the same in English (they are what env.txt, game.log, the guide and the testers
+     * use) but for 2K's "(eksperimen)"; each English line under a name (PRESET_ABOUT) starts with what the name means.
+     * PRESET_NAMES itself stays the logs' and the PC test's name.
+     */
+    static final int[] PRESET_LABELS = {R.string.opt_preset_kualitas_name, R.string.opt_preset_seimbang_name,
+            R.string.opt_preset_ringan_name, R.string.opt_preset_kustom_name, R.string.opt_preset_tinggi_name,
+            R.string.opt_preset_superringan_name, R.string.opt_preset_ultraringan_name, R.string.opt_preset_1080p_name,
+            R.string.opt_preset_2k_name, R.string.opt_preset_kentang_name};
+    /** What each preset does (presetAbout); PRESET_ABOUT_GSR's sentence after it outside B4S Lite (0: none). */
+    static final int[] PRESET_ABOUT = {R.string.opt_preset_kualitas_about, R.string.opt_preset_seimbang_about,
+            R.string.opt_preset_ringan_about, R.string.opt_preset_kustom_about, R.string.opt_preset_tinggi_about,
+            R.string.opt_preset_superringan_about, R.string.opt_preset_ultraringan_about, R.string.opt_preset_1080p_about,
+            R.string.opt_preset_2k_about, R.string.opt_preset_kentang_about};
+    static final int[] PRESET_ABOUT_GSR = {0, 0, R.string.opt_preset_ringan_about_gsr, 0, 0,
+            R.string.opt_preset_superringan_about_gsr, R.string.opt_preset_ultraringan_about_gsr, 0, 0, 0};
+
+    /** A preset's name on screen (PRESET_LABELS). */
+    static String presetName(int preset) {
+        return Lang.t(PRESET_LABELS[preset]);
+    }
+
+    /** A preset's line in the launcher's language, with the "Penajam gambar" hint outside B4S Lite (PRESET_ABOUT_GSR). */
+    static String presetAbout(int preset) {
+        final String about = Lang.t(PRESET_ABOUT[preset]);
+        return BuildConfig.LITE || PRESET_ABOUT_GSR[preset] == 0 ? about : about + " " + Lang.t(PRESET_ABOUT_GSR[preset]);
+    }
     // B4S, 2026-12-09: B4S Lite has no "Penajam gambar" (imageSharpener), so its texts above do not point at it.
     // B4S, 2026-12-08 (1.0): the presets below Kualitas keep the water's live reflection at a quarter of the screen
     // (--water-reflection-quarter) instead of none: without it the stages whose water has no static map drew it black
@@ -280,28 +288,18 @@ final class AppFiles {
      * Mati, Unlimited (the gauge always full, as before) or Trigger (the gauge drains as the game does and fills again on
      * an event: a defeated enemy for BASARA, a hit given or taken for Sengoku Drive). 1 Hit Kill stays one switch.
      */
-    static final String[] CHEAT_NAMES = {"1 Hit Kill", "Gauge BASARA", "Ulti / Sengoku Drive"};
+    static final int[] CHEAT_NAMES = {R.string.opt_cheat_onehit_name, R.string.opt_cheat_basara_name, R.string.opt_cheat_drive_name};
     static final boolean[] CHEAT_HAS_MODES = {false, true, true};
     static final int CHEAT_OFF = 0, CHEAT_UNLIMITED = 1, CHEAT_TRIGGER = 2;
-    static final String[] CHEAT_MODES = {"Mati", "Unlimited", "Trigger"};
-    static final String[] CHEAT_ABOUT = {
-            "Musuh mati sekali pukul. Pemain, pasukan sekutu dan unit yang dilindungi cerita tidak terpengaruh.",
-            "Gauge BASARA pemain (1P dan 2P). Unlimited: selalu penuh. Trigger: terpakai seperti biasa, lalu penuh lagi "
-                    + "setiap pemain mengalahkan satu musuh (prajurit, komandan atau jenderal).",
-            "Gauge Boost (Iki / Sengoku Drive). Unlimited: selalu penuh dan waktunya tidak habis. Trigger: terpakai seperti "
-                    + "biasa, lalu penuh lagi saat pemain memukul musuh atau terkena serangan musuh."};
+    static final int[] CHEAT_MODES = {R.string.opt_cheat_mode_off, R.string.opt_cheat_mode_unlimited, R.string.opt_cheat_mode_trigger};
+    static final int[] CHEAT_ABOUT = {R.string.opt_cheat_onehit_about, R.string.opt_cheat_basara_about, R.string.opt_cheat_drive_about};
     /** What each mode does (CHEAT_MODES' order), for the cheats with modes. */
-    static final String[][] CHEAT_MODE_ABOUT = {
+    static final int[][] CHEAT_MODE_ABOUT = {
             null,
-            {"Gauge BASARA seperti biasa.",
-                    "Gauge BASARA pemain (1P dan 2P) selalu penuh.",
-                    "Gauge terpakai seperti biasa oleh jurus BASARA, lalu penuh lagi setiap pemain mengalahkan satu "
-                            + "musuh: prajurit, komandan atau jenderal. Musuh yang kalah oleh jurus BASARA itu sendiri "
-                            + "tidak dihitung."},
-            {"Gauge Sengoku Drive seperti biasa.",
-                    "Gauge Boost (Iki / Sengoku Drive) selalu penuh dan waktunya tidak habis.",
-                    "Gauge terpakai seperti biasa selama Sengoku Drive, lalu penuh lagi saat pemain memukul musuh atau "
-                            + "terkena serangan musuh (tidak selama Sengoku Drive berjalan)."}};
+            {R.string.opt_cheat_basara_mode_off_about, R.string.opt_cheat_basara_mode_unlimited_about,
+                    R.string.opt_cheat_basara_mode_trigger_about},
+            {R.string.opt_cheat_drive_mode_off_about, R.string.opt_cheat_drive_mode_unlimited_about,
+                    R.string.opt_cheat_drive_mode_trigger_about}};
 
     /**
      * B4S, 2026-12-09 (docs/research/lite-edition-2026-12-09.md part A): "HUD minimal". This bundled file
@@ -312,10 +310,7 @@ final class AppFiles {
      */
     static final String LITE_HUD_PATCH = "patches-litehud.bin";
     static final String LITE_HUD_KEY = "lite_hud";
-    static final String LITE_HUD_ABOUT = "Saat battle, kotak dialog berpotret, laporan battle, pesan \"tercapai\" dan notifikasi "
-            + "(naik level, jurus baru, item, uang, parameter naik, gerbang terbuka) tidak ditampilkan. Suara dialog tetap "
-            + "terdengar. Nama dan bar HP di atas kepala, bar jenderal, gauge pemain, kill, combo, minimap, misi dan tutorial "
-            + "tetap tampil.";
+    static final int LITE_HUD_ABOUT = R.string.opt_hud_minimal_about;
     /** The switch's default, from the edition's flavor (app/build.gradle): off in the normal app, on in B4S Lite. */
     static final boolean HUD_MINIMAL_DEFAULT = BuildConfig.HUD_MINIMAL_DEFAULT;
 
@@ -324,7 +319,8 @@ final class AppFiles {
      * -1 = the game's own render size, the surface in the game's 16:9 shape (the GPU does no scaling at
      * all: the fast present path, b4s vk_presenter.cpp). New choices go at the end: the index is saved.
      */
-    static final String[] DISPLAY_NAMES = {"720p", "540p", "1080p", "Resolusi layar HP", "Sama dengan game (tercepat)"};
+    static final int[] DISPLAY_NAMES = {R.string.opt_display_720p, R.string.opt_display_540p, R.string.opt_display_1080p,
+            R.string.opt_display_screen, R.string.opt_display_game};
     static final int[] DISPLAY_LINES = {720, 540, 1080, 0, -1};
     static final int DISPLAY_GAME = 4;
 
@@ -335,7 +331,7 @@ final class AppFiles {
      * 1/29.97 s step: slow motion on a phone that cannot hold 30, 24.7 fps = 83 % speed in a tester's log);
      * the saved 1 now means the cap only (the migration), and that mode is gameFps30's own setting.
      */
-    static final String[] FPS_NAMES = {"Bawaan game (menu 60, battle 30)", "Kunci 30 FPS (batas tampilan; kecepatan game tetap normal)"};
+    static final int[] FPS_NAMES = {R.string.opt_fps_game, R.string.opt_fps_lock30};
 
     /**
      * B4S, 2026-12-07 (agent SHADOW, docs/research/shadows-60fps-720p.md): "Batas FPS", 30 or 60, saved in the "fps" key:
@@ -686,7 +682,7 @@ final class AppFiles {
         final int[] base = baseRenderSize(c);
         return "; wide " + wide[0] + "x" + wide[1] + " (Layar lebar" + (wideFromEnv() >= 0 ? ", env.txt B4S_WIDE" : "")
                 + "; tier " + (wideTierLower(c) ? "lower" : "same") + (wideTierFromEnv() >= 0 ? " from env.txt B4S_WIDE_TIER"
-                        : ", Resolusi layar lebar " + WIDE_TIER_NAMES[wideTierChoice(c)])
+                        : ", Resolusi layar lebar " + Lang.indonesian(WIDE_TIER_NAMES[wideTierChoice(c)]))
                 + (wide[1] < base[1] ? ": one tier below the preset's " + base[0] + "x" + base[1] : ": the preset's height") + ")";
     }
 
@@ -724,14 +720,11 @@ final class AppFiles {
      * env.txt's B4S_SHADOW_SIZE (512, 1024, 2048, auto) wins (phone tests). GPU cost on the Poco X6 (Adreno 710): the
      * casters take ~2.5 ms at 512, ~4 ms at 1024 (estimated), ~11 ms at 2048 (measured).
      */
-    static final String[] SHADOW_QUALITY_NAMES = {"Otomatis", "Rendah (512²)", "Sedang (1024²)", "Tinggi (2048²)"};
+    static final int[] SHADOW_QUALITY_NAMES = {R.string.opt_shadow_quality_auto, R.string.opt_shadow_quality_low,
+            R.string.opt_shadow_quality_medium, R.string.opt_shadow_quality_high};
     static final int[] SHADOW_QUALITY_SIZES = {0, 512, 1024, 2048};
-    static final String[] SHADOW_QUALITY_ABOUT = {
-            "Ikut preset: Tinggi, 1080p dan 2K memakai 2048², preset lain 512².",
-            "Peta bayangan 512². Paling ringan; tepi bayangan kasar (terlihat berpiksel), terutama di 540p ke bawah.",
-            "Peta bayangan 1024². Tepi bayangan jauh lebih halus. Sekitar +1,5–2 ms GPU per frame dibanding Rendah (Poco X6).",
-            "Peta bayangan 2048² seperti di PS4. Paling halus, sekitar +8 ms GPU per frame dibanding Rendah dan memori GPU "
-                    + "lebih besar. Untuk HP flagship."};
+    static final int[] SHADOW_QUALITY_ABOUT = {R.string.opt_shadow_quality_auto_about, R.string.opt_shadow_quality_low_about,
+            R.string.opt_shadow_quality_medium_about, R.string.opt_shadow_quality_high_about};
     static final String SHADOW_QUALITY_KEY = "shadow_size";
     /** The layer's name, "patches-shadow1024.bin" or "patches-shadow512-bias.bin"; shadowPatch makes its bytes. */
     static final String SHADOW_PATCH_PREFIX = "patches-shadow";
@@ -800,7 +793,7 @@ final class AppFiles {
     static String shadowQualityDescription(Context c) {
         final int forced = shadowSizeFromEnv();
         final String chosen = forced >= 0 ? (forced == 0 ? "auto" : String.valueOf(forced)) + " from env.txt B4S_SHADOW_SIZE"
-                : SHADOW_QUALITY_NAMES[shadowQualityChoice(c)];
+                : Lang.indonesian(SHADOW_QUALITY_NAMES[shadowQualityChoice(c)]);
         if (!shadows(c)) return "; Kualitas bayangan " + chosen + " not applied (shadows off)";
         final int size = shadowSize(c);
         final String layer = shadowLayer(c);
@@ -877,13 +870,8 @@ final class AppFiles {
      */
     static final boolean WIDE_TIER_LOWER_DEFAULT = false;
     static final String WIDE_TIER_KEY = "wide_tier";
-    static final String[] WIDE_TIER_NAMES = {"Sesuai preset", "Lebih ringan"};
-    static final String[] WIDE_TIER_ABOUT = {
-            "Tinggi gambar sama dengan preset, lebarnya selebar layar. Paling tajam; GPU sekitar 20-25 % lebih berat daripada "
-                    + "tanpa Layar lebar.",
-            "Tinggi gambar satu tingkat di bawah preset (720 → 540, 540 → 480, 480 → 360, 360 → 280 baris), lebarnya selebar "
-                    + "layar. Sedikit lebih lembut, tapi GPU lebih ringan: di Kualitas dan Seimbang jumlah pikselnya hampir sama "
-                    + "dengan tanpa Layar lebar."};
+    static final int[] WIDE_TIER_NAMES = {R.string.opt_wide_tier_preset, R.string.opt_wide_tier_lower};
+    static final int[] WIDE_TIER_ABOUT = {R.string.opt_wide_tier_preset_about, R.string.opt_wide_tier_lower_about};
 
     /** The saved "Resolusi layar lebar" choice: 0 Sesuai preset, 1 Lebih ringan. */
     static int wideTierChoice(Context c) {
@@ -977,9 +965,8 @@ final class AppFiles {
     // --- B4S, 2026-12-09 (docs/research/fit-stretch-2026-12-09.md): "Isi layar" --------------------------------------------
 
     /** Pengaturan › Grafis › Isi layar, saved as an index under FIT_KEY. Pas: the 16:9 picture with black bars at the sides. */
-    static final String[] FIT_NAMES = {"Pas (bar hitam)", "Regang penuh"};
-    static final String[] FIT_ABOUT = {"Bentuk asli 16:9, bar hitam di kiri dan kanan layar HP yang lebih lebar.",
-            "Gambar memenuhi seluruh layar tanpa bar hitam, tapi sedikit melebar (ditarik ke samping)."};
+    static final int[] FIT_NAMES = {R.string.opt_fit_bars, R.string.opt_fit_stretch};
+    static final int[] FIT_ABOUT = {R.string.opt_fit_bars_about, R.string.opt_fit_stretch_about};
     static final int FIT_BARS = 0, FIT_STRETCH = 1;
     static final String FIT_KEY = "fit_mode";
     /** Why "Regang penuh" is not in force although chosen (stretchBlock): it applies, Layar lebar is on, a 16:9 screen. */
@@ -1178,7 +1165,8 @@ final class AppFiles {
     }
 
     /** B4S, 2026-12-09: Orientasi launcher (LauncherActivity.applyOrientation); the index is saved. The game is always landscape. */
-    static final String[] LAUNCHER_ORIENTATION_NAMES = {"Ikuti HP (rotasi otomatis)", "Landscape", "Portrait"};
+    static final int[] LAUNCHER_ORIENTATION_NAMES = {R.string.opt_launcher_orientation_follow,
+            R.string.opt_launcher_orientation_landscape, R.string.opt_launcher_orientation_portrait};
     static final int LAUNCHER_FOLLOW = 0, LAUNCHER_LANDSCAPE = 1, LAUNCHER_PORTRAIT = 2;
 
     static int launcherOrientation(Context c) {
@@ -1382,14 +1370,9 @@ final class AppFiles {
      * (Mesa PanVK on Mali: 4-12x their size, the phone swaps), full elsewhere (Adreno). Rendah: large sampled
      * textures without their top mip level. env.txt's B4S_TEX_MEM wins (phone tests).
      */
-    static final String[] TEX_MEM_NAMES = {"Otomatis", "Rendah", "Penuh"};
+    static final int[] TEX_MEM_NAMES = {R.string.opt_tex_mem_auto, R.string.opt_tex_mem_low, R.string.opt_tex_mem_full};
     static final String[] TEX_MEM_KEYS = {"auto", "low", "full"};
-    static final String[] TEX_MEM_ABOUT = {
-            "Disarankan. Rendah hanya di HP yang drivernya menyimpan tekstur tanpa kompresi (mis. Mali dengan driver "
-                    + "PanVK); Penuh di Adreno.",
-            "Tekstur besar dimuat satu tingkat lebih kecil: memori jauh lebih hemat dan battle lebih lancar di HP Mali / "
-                    + "RAM kecil. Tekstur sedikit lebih buram kalau dilihat dari dekat.",
-            "Semua tekstur ukuran asli. Paling tajam, paling boros memori."};
+    static final int[] TEX_MEM_ABOUT = {R.string.opt_tex_mem_auto_about, R.string.opt_tex_mem_low_about, R.string.opt_tex_mem_full_about};
 
     static int texMemChoice(Context c) {
         return clamp(prefs(c).getInt("tex_mem", 0), TEX_MEM_KEYS.length);
@@ -1410,7 +1393,7 @@ final class AppFiles {
     static String texMemDescription(Context c) {
         final int forced = texMemFromEnv();
         final int choice = forced >= 0 ? forced : texMemChoice(c);
-        return TEX_MEM_NAMES[choice] + " (B4S_TEX_MEM=" + TEX_MEM_KEYS[choice] + (forced >= 0 ? " from env.txt)" : ")");
+        return Lang.indonesian(TEX_MEM_NAMES[choice]) + " (B4S_TEX_MEM=" + TEX_MEM_KEYS[choice] + (forced >= 0 ? " from env.txt)" : ")");
     }
 
     /** b4s/perf_android.c: lower the frame cap as the phone nears throttling. */

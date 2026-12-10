@@ -139,7 +139,7 @@ final class LiteEdition {
     /** The status line under LauncherActivity's, the update notice and the tips again (HomePage.refresh). */
     void refresh() {
         final int preset = AppFiles.preset(a);
-        detail.setText("Driver: " + driverWords(a) + "  ·  " + AppFiles.PRESET_NAMES[preset]
+        detail.setText("Driver: " + driverWords(a) + "  ·  " + AppFiles.presetName(preset)
                 + (AppFiles.presetFromEnv() >= 0 ? " (env.txt)" : "") + "  ·  " + AppFiles.frameCap(a) + " FPS  ›");
         final String found = Updater.foundVersion(a);
         update.setVisibility(found == null ? View.GONE : View.VISIBLE);
@@ -291,7 +291,7 @@ final class LiteEdition {
     /** "Super Ringan, tanpa bayangan, 30 FPS, HUD minimal" for this GPU (AppFiles.recommendedPreset), or null: none. */
     static String suggestionLine(LauncherActivity a) {
         final int preset = AppFiles.recommendedPreset(gpu(a));
-        return preset < 0 ? null : AppFiles.PRESET_NAMES[preset] + ", tanpa bayangan, 30 FPS, HUD minimal";
+        return preset < 0 ? null : AppFiles.presetName(preset) + ", tanpa bayangan, 30 FPS, HUD minimal";
     }
 
     static boolean suggestionApplied(LauncherActivity a) {
@@ -308,7 +308,7 @@ final class LiteEdition {
             final boolean lowLatency = !DeviceInfo.isMali(gpu) || DeviceInfo.bigNewMali(gpu);
             new Sheet(a, "Setelan disarankan", "Untuk " + gpu + " di B4S Lite: satu tingkat lebih ringan dari saran B4S biasa, "
                     + "supaya lancar tanpa stutter dan HP tidak cepat panas.")
-                    .paragraph("• Preset " + AppFiles.PRESET_NAMES[preset] + ", bayangan mati"
+                    .paragraph("• Preset " + AppFiles.presetName(preset) + ", bayangan mati"
                             + "\n• Batas FPS 30, Mode 30 fps bawaan game mati (tidak slow-mo)"
                             + "\n• HUD minimal aktif"
                             + "\n• Kualitas tekstur Otomatis, Mode aman mati"
@@ -331,7 +331,7 @@ final class LiteEdition {
             final Sheet s = new Sheet(a, "Resolusi layar", about);
             for (int i : DISPLAY_ORDER) {
                 final int pick = i;
-                s.option(AppFiles.DISPLAY_NAMES[i], i == selected, () -> {
+                s.option(Lang.t(AppFiles.DISPLAY_NAMES[i]), i == selected, () -> {
                     AppFiles.prefs(a).edit().putInt("display", pick).apply();
                     a.refresh();
                 });

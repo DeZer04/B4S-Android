@@ -452,7 +452,7 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
                 .append("; low latency mode: ").append(lowLatencyInForce() ? "on" : "off")
                 .append(mali() ? " (Mali: FIFO, pixel shaders without subgroups, PanVK present thread)" : "")
                 .append("; frame generation: ").append(FrameGenSetting.description(this))
-                .append("; surface: ").append(AppFiles.DISPLAY_NAMES[AppFiles.display(this)]).append(surfaceNote());
+                .append("; surface: ").append(Lang.indonesian(AppFiles.DISPLAY_NAMES[AppFiles.display(this)])).append(surfaceNote());
         try {
             if (android.os.Build.VERSION.SDK_INT >= 31) {
                 final android.app.GameManager gm = getSystemService(android.app.GameManager.class);
@@ -489,6 +489,12 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
             s.append("; display ?");
         }
         return s.toString();
+    }
+
+    /** B4S, 2026-12-10 (agent I18N): the launcher's language for this screen's texts (Lang). */
+    @Override
+    protected void attachBaseContext(android.content.Context base) {
+        super.attachBaseContext(Lang.wrap(base));
     }
 
     @Override

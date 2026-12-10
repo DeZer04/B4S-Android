@@ -365,7 +365,7 @@ final class DeviceInfo {
         s.append("graphics preset: ").append(AppFiles.presetDescription(c)).append('\n');
         s.append("1080p/2K presets: ").append(AppFiles.highResDescription(c)).append('\n'); // B4S, 2026-12-10 (agent RES2K)
         // B4S, 2026-12-09 (docs/research/fit-stretch-2026-12-09.md): Resolusi layar and Isi layar.
-        s.append("display: ").append(AppFiles.DISPLAY_NAMES[AppFiles.display(c)]).append("; fit: ").append(AppFiles.fitDescription(c))
+        s.append("display: ").append(Lang.indonesian(AppFiles.DISPLAY_NAMES[AppFiles.display(c)])).append("; fit: ").append(AppFiles.fitDescription(c))
                 .append('\n');
         s.append("texture quality: ").append(AppFiles.texMemDescription(c)).append('\n');
         s.append("native code: ").append(AppFiles.safeMode(c) ? "OFF (Mode aman: FEX only)" : "on")

@@ -47,6 +47,12 @@ public final class LayoutEditorActivity extends Activity implements TouchControl
     private boolean barFaded;
     private float barGrabX, barGrabY;
 
+    /** B4S, 2026-12-10 (agent I18N): the launcher's language for this screen's texts (Lang). */
+    @Override
+    protected void attachBaseContext(android.content.Context base) {
+        super.attachBaseContext(Lang.wrap(base));
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);

@@ -267,11 +267,11 @@ final class HomePage {
         final int preset = AppFiles.recommendedPreset(gpu);
         if (preset < 0 || AppFiles.recommendedApplied(a, gpu)) return;
         final boolean shadows = AppFiles.recommendedShadows(gpu);
-        final String summary = AppFiles.PRESET_NAMES[preset] + (shadows ? "" : ", tanpa bayangan") + ", 30 FPS, Mode aman mati";
+        final String summary = AppFiles.presetName(preset) + (shadows ? "" : ", tanpa bayangan") + ", 30 FPS, Mode aman mati";
         infoRow(R.drawable.ic_performance, "Setelan disarankan", "Untuk " + gpu + ": " + summary,
                 "Setelanmu sekarang berbeda. Ketuk untuk melihat dan menerapkan.", Ui.PENDING,
                 () -> new Sheet(a, "Setelan disarankan", "Untuk " + gpu + ": paling lancar tanpa stutter.")
-                        .paragraph("\u2022 Preset " + AppFiles.PRESET_NAMES[preset] + (shadows ? ", bayangan aktif" : ", bayangan mati")
+                        .paragraph("\u2022 Preset " + AppFiles.presetName(preset) + (shadows ? ", bayangan aktif" : ", bayangan mati")
                                 + "\n\u2022 Kualitas tekstur Otomatis (hemat memori di HP yang butuh)"
                                 + "\n\u2022 Batas FPS 30, Mode 30 fps bawaan game mati (tidak slow-mo)"
                                 + "\n\u2022 Mode aman mati (kode native, jauh lebih cepat)"
@@ -287,16 +287,16 @@ final class HomePage {
     private void presetRow() {
         final int forced = AppFiles.presetFromEnv();
         final int preset = AppFiles.preset(a);
-        String value = AppFiles.PRESET_NAMES[preset];
-        if (preset == AppFiles.PRESET_CUSTOM) value += " · " + AppFiles.PATCH_NAMES[AppFiles.patchChoice(a)];
+        String value = AppFiles.presetName(preset);
+        if (preset == AppFiles.PRESET_CUSTOM) value += " · " + Lang.t(AppFiles.PATCH_NAMES[AppFiles.patchChoice(a)]);
         // B4S, 2026-12-07 (agent SHADOW): "Batas FPS" 30 / 60 and "Bayangan" (AppFiles.frameCap, AppFiles.shadows).
         final StringBuilder sub = new StringBuilder(AppFiles.gameFps30(a) ? "Mode 30 fps bawaan game"
                 : "Batas " + AppFiles.frameCap(a) + " FPS");
         if (!AppFiles.shadows(a)) sub.append(" · tanpa bayangan");
-        sub.append(" · layar ").append(AppFiles.DISPLAY_NAMES[AppFiles.display(a)]);
+        sub.append(" · layar ").append(Lang.t(AppFiles.DISPLAY_NAMES[AppFiles.display(a)]));
         if (AppFiles.imageSharpener(a)) sub.append(" · Penajam GSR");
         if (FrameGenSetting.active(a)) sub.append(" · Frame generation");
-        if (forced >= 0) sub.append("\nenv.txt (B4S_PRESET) memakai ").append(AppFiles.PRESET_NAMES[forced]);
+        if (forced >= 0) sub.append("\nenv.txt (B4S_PRESET) memakai ").append(AppFiles.presetName(forced));
         if (AppFiles.readEnvFile().containsKey("B4S_DISPLAY")) sub.append("\nenv.txt (B4S_DISPLAY) mengatur resolusi layar");
         infoRow(R.drawable.ic_graphics, "Preset grafis", value, sub.toString(), forced >= 0 ? Ui.PENDING : Ui.TEXT,
                 () -> a.openSettings(SettingsMenu.GRAPHICS));

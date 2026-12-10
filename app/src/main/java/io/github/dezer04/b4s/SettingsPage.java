@@ -85,7 +85,7 @@ final class SettingsPage {
         if (BuildConfig.LITE) liteSuggestionRow();
         if (AppFiles.presetChoice(a) == AppFiles.PRESET_CUSTOM) {
             card.addView(choice("Resolusi game", "Patch resolusi game untuk preset Kustom; makin kecil makin ringan.",
-                    AppFiles.PATCH_NAMES, "patch", AppFiles.patchChoice(a)));
+                    Lang.texts(AppFiles.PATCH_NAMES), "patch", AppFiles.patchChoice(a)));
         }
         // B4S, 2026-12-07 (agent SHADOW, docs/research/shadows-60fps-720p.md): AppFiles.NO_SHADOW_PATCH over any preset.
         card.addView(shadowsToggle());
@@ -94,21 +94,21 @@ final class SettingsPage {
         // B4S, 2026-12-10 (owner, plan 1.2 Q4): the wide frame's height, only while Layar lebar is switched on.
         if (AppFiles.wideOn(a)) card.addView(wideTierChoice());
         // B4S, 2026-12-09 (docs/research/lite-edition-2026-12-09.md): AppFiles.LITE_HUD_PATCH's flag at the start.
-        card.addView(toggle("HUD minimal", AppFiles.LITE_HUD_ABOUT
+        card.addView(toggle("HUD minimal", Lang.t(AppFiles.LITE_HUD_ABOUT)
                 + "\nBisa diubah langsung saat main: tombol ≡ MENU (atau L3+R3) › Umum.", AppFiles.LITE_HUD_KEY, AppFiles.liteHud(a)));
         group("Gambar");
         if (BuildConfig.LITE) { // B4S, 2026-12-09: B4S Lite lists no 1080p and no screen-sized surface (LiteEdition.displaySheet)
             final String about = "Ukuran gambar yang dikirim ke layar."
-                    + envLine("B4S_DISPLAY", AppFiles.DISPLAY_NAMES[AppFiles.display(a)]);
-            final LinearLayout display = row("Resolusi layar", AppFiles.DISPLAY_NAMES[AppFiles.displayChoice(a)], about);
+                    + envLine("B4S_DISPLAY", Lang.t(AppFiles.DISPLAY_NAMES[AppFiles.display(a)]));
+            final LinearLayout display = row("Resolusi layar", Lang.t(AppFiles.DISPLAY_NAMES[AppFiles.displayChoice(a)]), about);
             display.setOnClickListener(LiteEdition.displaySheet(a, about));
             card.addView(display);
         } else {
             card.addView(choice("Resolusi layar", "Ukuran gambar yang dikirim ke layar." + envLine("B4S_DISPLAY",
-                    AppFiles.DISPLAY_NAMES[AppFiles.display(a)])
+                    Lang.t(AppFiles.DISPLAY_NAMES[AppFiles.display(a)]))
                     // B4S, 2026-12-10 (agent RES2K): 2K presents at the game's size (AppFiles.surfaceFollowsGame)
                     + (AppFiles.surfaceFollowsGame(a) ? "\nPreset 2K selalu memakai ukuran game; pilihan ini dipakai lagi di "
-                            + "preset lain." : ""), AppFiles.DISPLAY_NAMES, "display", AppFiles.displayChoice(a)));
+                            + "preset lain." : ""), Lang.texts(AppFiles.DISPLAY_NAMES), "display", AppFiles.displayChoice(a)));
         }
         // B4S, 2026-12-09 (docs/research/fit-stretch-2026-12-09.md): Pas or Regang penuh, both editions.
         card.addView(fitChoice());
@@ -348,7 +348,8 @@ final class SettingsPage {
         group("Tampilan launcher");
         card.addView(choice("Orientasi launcher", "Posisi layar launcher. Ikuti HP: berputar sesuai HP (kunci rotasi sistem tetap "
                 + "berlaku). Landscape: selalu mendatar, berguna untuk tablet atau HP dengan gamepad. Game sendiri selalu "
-                + "landscape.", AppFiles.LAUNCHER_ORIENTATION_NAMES, "launcher_orientation", AppFiles.launcherOrientation(a)));
+                + "landscape.", Lang.texts(AppFiles.LAUNCHER_ORIENTATION_NAMES), "launcher_orientation", AppFiles.launcherOrientation(a)));
+        card.addView(languageChoice()); // B4S, 2026-12-10 (agent I18N)
         // B4S, 2026-12-09: B4S Lite's tips card on Beranda (LiteEdition), hidden there with its ×, shown again here.
         if (BuildConfig.LITE) {
             card.addView(toggle("Tips HP lemah di Beranda", "Driver yang disarankan untuk GPU ini, setelan disarankan, menutup "
@@ -399,6 +400,33 @@ final class SettingsPage {
         note("Folder data: " + AppFiles.dataDir() + " (log di logs/, save di user/)");
     }
 
+    /**
+     * B4S, 2026-12-10 (agent I18N, docs/research/i18n-2026-12-10.md): "Bahasa / Language" (Lang: Otomatis, Bahasa Indonesia,
+     * English), its name in both languages so either reader finds it. A new choice applies at once: the launcher is made
+     * again in it (LauncherActivity.setLanguage); the in-game menu takes it at the game's next start.
+     */
+    private View languageChoice() {
+        final String title = Lang.t(R.string.set_adv_language_title), about = Lang.t(R.string.set_adv_language_about);
+        final String now = Lang.choice(a);
+        int selected = 0;
+        for (int i = 0; i < Lang.CHOICES.length; i++) if (Lang.CHOICES[i].equals(now)) selected = i;
+        final String value = Lang.AUTO.equals(now) ? Lang.t(R.string.set_adv_language_value_auto,
+                Lang.t(Lang.english() ? R.string.lang_choice_en : R.string.lang_choice_id)) : Lang.t(Lang.CHOICE_NAMES[selected]);
+        final LinearLayout row = row(title, value, about);
+        final int current = selected;
+        row.setOnClickListener(v -> {
+            final Sheet s = new Sheet(a, title, about);
+            for (int i = 0; i < Lang.CHOICES.length; i++) {
+                final String pick = Lang.CHOICES[i];
+                s.option(Lang.t(Lang.CHOICE_NAMES[i]), i == current, () -> {
+                    if (!pick.equals(now)) a.setLanguage(pick);
+                });
+            }
+            s.action(Lang.t(R.string.common_close), null, false, false, null).show();
+        });
+        return row;
+    }
+
     /** A setting with several values: its name, the current value under it; a tap opens the choices. */
     private View choice(String title, String about, String[] names, String key, int selected) {
         final LinearLayout row = row(title, names[selected], about);
@@ -427,14 +455,14 @@ final class SettingsPage {
         final int forced = AppFiles.presetFromEnv();
         final String gpu = AppFiles.prefs(a).getString("gpu_name", "");
         final int suggested = AppFiles.recommendedPreset(gpu);
-        final StringBuilder about = new StringBuilder(AppFiles.PRESET_ABOUT[selected]);
+        final StringBuilder about = new StringBuilder(AppFiles.presetAbout(selected));
         if (suggested >= 0) {
-            about.append("\nDisarankan untuk HP ini (").append(gpu).append("): ").append(AppFiles.PRESET_NAMES[suggested]).append('.');
+            about.append("\nDisarankan untuk HP ini (").append(gpu).append("): ").append(AppFiles.presetName(suggested)).append('.');
         }
-        if (forced >= 0) about.append("\nenv.txt (B4S_PRESET) memakai ").append(AppFiles.PRESET_NAMES[forced]).append('.');
+        if (forced >= 0) about.append("\nenv.txt (B4S_PRESET) memakai ").append(AppFiles.presetName(forced)).append('.');
         // B4S, 2026-12-10 (owner): a saved 2K on a Mali without the PanVK G925 driver plays as 1080p.
         if (AppFiles.twoKBlocked(a) != null) about.append("\n2K tersimpan, dipakai 1080p: di Mali, 2K hanya dengan driver PanVK G925.");
-        final LinearLayout row = row("Preset grafis", AppFiles.PRESET_NAMES[selected], about.toString());
+        final LinearLayout row = row("Preset grafis", AppFiles.presetName(selected), about.toString());
         row.setOnClickListener(v -> {
             final Sheet s = new Sheet(a, "Preset grafis", "Berlaku saat game dimulai berikutnya. Preset yang lebih ringan membuat "
                     + "battle lebih lancar dan HP lebih lambat panas, dengan efek grafis yang lebih sedikit.");
@@ -442,7 +470,7 @@ final class SettingsPage {
                 // B4S, 2026-12-10 (agent RES2K): 2K and 1080p only on a flagship GPU (or Lanjutan's switch, or chosen already)
                 if (!AppFiles.presetListed(a, i, selected)) continue;
                 final int pick = i;
-                s.option(AppFiles.PRESET_NAMES[i] + (i == suggested ? " (disarankan untuk HP ini)" : ""), AppFiles.PRESET_ABOUT[i],
+                s.option(AppFiles.presetName(i) + (i == suggested ? " (disarankan untuk HP ini)" : ""), AppFiles.presetAbout(i),
                         i == selected, () -> {
                             AppFiles.prefs(a).edit().putInt("preset", pick).apply();
                             a.refresh();
@@ -502,16 +530,16 @@ final class SettingsPage {
             about.append('\n').append(why);
         } else {
             about.append("\nUkuran game di HP ini: ").append(wideSizeText(sizes[lower ? 1 : 0], base)).append(" (")
-                    .append(AppFiles.PRESET_NAMES[preset]).append("; ").append(AppFiles.WIDE_TIER_NAMES[lower ? 0 : 1]).append(": ")
+                    .append(AppFiles.presetName(preset)).append("; ").append(Lang.t(AppFiles.WIDE_TIER_NAMES[lower ? 0 : 1])).append(": ")
                     .append(wideSizeText(sizes[lower ? 0 : 1], base)).append("; tanpa Layar lebar: ").append(base[0]).append('x')
                     .append(base[1]).append(").");
             if (AppFiles.wideTier(base, true)[1] == base[1]) {
-                about.append('\n').append(AppFiles.PRESET_NAMES[preset]).append(" tidak punya tingkat di bawahnya: Lebih ringan "
+                about.append('\n').append(AppFiles.presetName(preset)).append(" tidak punya tingkat di bawahnya: Lebih ringan "
                         + "sama dengan Sesuai preset.");
             }
         }
-        about.append(envLine("B4S_WIDE_TIER", AppFiles.WIDE_TIER_NAMES[lower ? 1 : 0]));
-        final LinearLayout row = row("Resolusi layar lebar", why != null ? "Tidak berlaku" : AppFiles.WIDE_TIER_NAMES[selected],
+        about.append(envLine("B4S_WIDE_TIER", Lang.t(AppFiles.WIDE_TIER_NAMES[lower ? 1 : 0])));
+        final LinearLayout row = row("Resolusi layar lebar", why != null ? "Tidak berlaku" : Lang.t(AppFiles.WIDE_TIER_NAMES[selected]),
                 about.toString());
         if (why != null) {
             row.setAlpha(0.55f);
@@ -523,7 +551,7 @@ final class SettingsPage {
                     + "game mulai, tidak bisa diubah dari ≡ MENU).");
             for (int i = 0; i < AppFiles.WIDE_TIER_NAMES.length; i++) {
                 final int pick = i;
-                s.option(AppFiles.WIDE_TIER_NAMES[i] + " (" + wideSizeText(sizes[i], base) + ")", AppFiles.WIDE_TIER_ABOUT[i],
+                s.option(Lang.t(AppFiles.WIDE_TIER_NAMES[i]) + " (" + wideSizeText(sizes[i], base) + ")", Lang.t(AppFiles.WIDE_TIER_ABOUT[i]),
                         i == selected, () -> {
                             AppFiles.prefs(a).edit().putInt(AppFiles.WIDE_TIER_KEY, pick).apply();
                             a.refresh();
@@ -555,8 +583,8 @@ final class SettingsPage {
         final String about = "Regang penuh: gambar memenuhi seluruh layar tanpa bar hitam, tapi terlihat sedikit melebar "
                 + "(ditarik ke samping). Layar lebar juga memenuhi layar tanpa regang, tapi GPU bekerja sedikit lebih berat."
                 + (why != null ? "\n" + why : "")
-                + (forced >= 0 ? "\nenv.txt (B4S_FIT) memakai " + AppFiles.FIT_NAMES[forced] + "." : "");
-        final LinearLayout row = row("Isi layar", why != null ? "Tidak berlaku" : AppFiles.FIT_NAMES[selected], about);
+                + (forced >= 0 ? "\nenv.txt (B4S_FIT) memakai " + Lang.t(AppFiles.FIT_NAMES[forced]) + "." : "");
+        final LinearLayout row = row("Isi layar", why != null ? "Tidak berlaku" : Lang.t(AppFiles.FIT_NAMES[selected]), about);
         if (why != null) {
             row.setAlpha(0.55f);
             row.setOnClickListener(v -> Toast.makeText(a, why, Toast.LENGTH_SHORT).show());
@@ -566,7 +594,7 @@ final class SettingsPage {
             final Sheet s = new Sheet(a, "Isi layar", "Berlaku saat game dimulai berikutnya.");
             for (int i = 0; i < AppFiles.FIT_NAMES.length; i++) {
                 final int pick = i;
-                s.option(AppFiles.FIT_NAMES[i], AppFiles.FIT_ABOUT[i], i == selected, () -> {
+                s.option(Lang.t(AppFiles.FIT_NAMES[i]), Lang.t(AppFiles.FIT_ABOUT[i]), i == selected, () -> {
                     AppFiles.prefs(a).edit().putInt(AppFiles.FIT_KEY, pick).apply();
                     a.refresh();
                     refresh();
@@ -607,17 +635,17 @@ final class SettingsPage {
     private View shadowQualityChoice() {
         final int selected = AppFiles.shadowQualityChoice(a);
         final int forced = AppFiles.shadowSizeFromEnv();
-        final StringBuilder about = new StringBuilder(AppFiles.SHADOW_QUALITY_ABOUT[selected]);
+        final StringBuilder about = new StringBuilder(Lang.t(AppFiles.SHADOW_QUALITY_ABOUT[selected]));
         if (selected == 0) about.append(" Preset ini: ").append(AppFiles.presetShadowSize(AppFiles.patchName(a))).append("².");
         if (forced >= 0) about.append("\nenv.txt (B4S_SHADOW_SIZE) memakai ").append(forced == 0 ? "Otomatis" : forced + "²").append('.');
         if (!AppFiles.shadows(a)) about.append("\nBayangan Mati: pilihan ini tidak dipakai.");
-        final LinearLayout row = row("Kualitas bayangan", AppFiles.SHADOW_QUALITY_NAMES[selected], about.toString());
+        final LinearLayout row = row("Kualitas bayangan", Lang.t(AppFiles.SHADOW_QUALITY_NAMES[selected]), about.toString());
         row.setOnClickListener(v -> {
             final Sheet s = new Sheet(a, "Kualitas bayangan", "Berlaku saat game dimulai berikutnya. Makin besar peta bayangan, "
                     + "makin halus tepi bayangan dan makin berat untuk GPU. Tidak dipakai kalau Bayangan Mati.");
             for (int i = 0; i < AppFiles.SHADOW_QUALITY_NAMES.length; i++) {
                 final int pick = i;
-                s.option(AppFiles.SHADOW_QUALITY_NAMES[i], AppFiles.SHADOW_QUALITY_ABOUT[i], i == selected, () -> {
+                s.option(Lang.t(AppFiles.SHADOW_QUALITY_NAMES[i]), Lang.t(AppFiles.SHADOW_QUALITY_ABOUT[i]), i == selected, () -> {
                     AppFiles.prefs(a).edit().putInt(AppFiles.SHADOW_QUALITY_KEY, pick).apply();
                     a.refresh();
                     refresh();
@@ -653,10 +681,10 @@ final class SettingsPage {
         if (!on) return;
         for (int k = 0; k < AppFiles.CHEAT_KEYS.length; k++) {
             final int which = k;
-            final String key = "cheat_" + AppFiles.CHEAT_KEYS[k], name = AppFiles.CHEAT_NAMES[k];
+            final String key = "cheat_" + AppFiles.CHEAT_KEYS[k], name = Lang.t(AppFiles.CHEAT_NAMES[k]);
             final int mode = AppFiles.cheatMode(a, k);
             if (!AppFiles.CHEAT_HAS_MODES[k]) {
-                final View cheat = toggle(name, AppFiles.CHEAT_ABOUT[k], key, mode != AppFiles.CHEAT_OFF);
+                final View cheat = toggle(name, Lang.t(AppFiles.CHEAT_ABOUT[k]), key, mode != AppFiles.CHEAT_OFF);
                 cheat.setOnClickListener(v -> {
                     AppFiles.setCheatMode(a, which,
                             mode != AppFiles.CHEAT_OFF ? AppFiles.CHEAT_OFF : AppFiles.CHEAT_UNLIMITED);
@@ -668,12 +696,12 @@ final class SettingsPage {
                 continue;
             }
             // B4S, 2026-12-09 (docs/research/cheats.md "Trigger"): BASARA and Sengoku Drive: Mati / Unlimited / Trigger.
-            final LinearLayout cheat = row(name, AppFiles.CHEAT_MODES[mode], AppFiles.CHEAT_ABOUT[k]);
+            final LinearLayout cheat = row(name, Lang.t(AppFiles.CHEAT_MODES[mode]), Lang.t(AppFiles.CHEAT_ABOUT[k]));
             cheat.setOnClickListener(v -> {
                 final Sheet s = new Sheet(a, name, "Mode saat game dimulai. Saat main, bisa diganti di ≡ MENU › Cheat.");
                 for (int i = 0; i < AppFiles.CHEAT_MODES.length; i++) {
                     final int pick = i;
-                    s.option(AppFiles.CHEAT_MODES[i], AppFiles.CHEAT_MODE_ABOUT[which][i], i == mode, () -> {
+                    s.option(Lang.t(AppFiles.CHEAT_MODES[i]), Lang.t(AppFiles.CHEAT_MODE_ABOUT[which][i]), i == mode, () -> {
                         AppFiles.setCheatMode(a, which, pick);
                         a.refresh();
                         refresh();
@@ -782,15 +810,15 @@ final class SettingsPage {
     private View texMemChoice() {
         final int selected = AppFiles.texMemChoice(a);
         final int forced = AppFiles.texMemFromEnv();
-        final String about = AppFiles.TEX_MEM_ABOUT[selected]
-                + (forced >= 0 ? "\nenv.txt (B4S_TEX_MEM) memakai " + AppFiles.TEX_MEM_NAMES[forced] + "." : "");
-        final LinearLayout row = row("Kualitas tekstur", AppFiles.TEX_MEM_NAMES[selected], about);
+        final String about = Lang.t(AppFiles.TEX_MEM_ABOUT[selected])
+                + (forced >= 0 ? "\nenv.txt (B4S_TEX_MEM) memakai " + Lang.t(AppFiles.TEX_MEM_NAMES[forced]) + "." : "");
+        final LinearLayout row = row("Kualitas tekstur", Lang.t(AppFiles.TEX_MEM_NAMES[selected]), about);
         row.setOnClickListener(v -> {
             final Sheet s = new Sheet(a, "Kualitas tekstur", "Berlaku saat game dimulai berikutnya. Rendah: memori lebih "
                     + "hemat dan lebih lancar di HP Mali / RAM kecil; tekstur sedikit lebih buram dari dekat.");
             for (int i = 0; i < AppFiles.TEX_MEM_NAMES.length; i++) {
                 final int pick = i;
-                s.option(AppFiles.TEX_MEM_NAMES[i], AppFiles.TEX_MEM_ABOUT[i], i == selected, () -> {
+                s.option(Lang.t(AppFiles.TEX_MEM_NAMES[i]), Lang.t(AppFiles.TEX_MEM_ABOUT[i]), i == selected, () -> {
                     AppFiles.prefs(a).edit().putInt("tex_mem", pick).apply();
                     a.refresh();
                     refresh();
