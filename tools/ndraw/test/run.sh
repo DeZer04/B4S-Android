@@ -114,6 +114,10 @@ clang++ -std=c++20 -O2 -g -Wall -Wextra -Werror -Wno-unused-parameter -I"$ROOT/r
 echo "== B4S_NDRAW_NATIVE=mesh: the rings' growth (no memory back within a few frames)"
 clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -I"$ROOT/runtime/gpu/shim"   "$HERE/test_ring.cpp" -o "$OUT/test_ring"
 "$OUT/test_ring"
+echo "== B4S_SELECT_MEMO: the register-state hash, the table, the memo's contract on a model selection, the line"
+clang++ -std=c++20 -O2 -g -Wall -Wextra -Werror -Wno-unused-parameter -I"$ROOT/runtime/gpu/shim" \
+  "$HERE/test_select_memo.cpp" -o "$OUT/test_select_memo"
+"$OUT/test_select_memo"
 
 echo "== B4S_NDRAW_NATIVE: viewports and scissors against the game's own 0xdc02a0"
 if [ -n "${GAME_CODE:-}" ]; then

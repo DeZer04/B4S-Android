@@ -117,6 +117,7 @@ enum NativePath : int {
     PathPrepared,     ///< prepared pipeline, flattened user data walked and compared as in the PM4 path
     PathUnprepared,   ///< selected on the GPU command thread (RefreshGraphicsKey)
     PathSkipped,      ///< FilterDraw took it, or no pipeline
+    PathMemo,         ///< B4S_SELECT_MEMO: no prepared pipeline, the pipeline from the selection memo
     NumNativePaths
 };
 /// Why a native draw had no prepared state to use.

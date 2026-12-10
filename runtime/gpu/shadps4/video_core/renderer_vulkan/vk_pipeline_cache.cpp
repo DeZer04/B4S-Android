@@ -40,6 +40,12 @@
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 #include "bbport_toggles.h"
 #include "bbport_settings.h"
+#include "bbport_sections.h"
+#include "bbport_select_memo_sharps.h"
+#include "shader_recompiler/frontend/fetch_shader.h"
+
+// B4S B4S_SELECT_MEMO: a register's word in Regs::reg_array (as regs.cpp's GFX6_3D_REG_INDEX).
+#define B4S_MEMO_REG(field) u32(offsetof(AmdGpu::Regs, field) / sizeof(u32))
 
 namespace Vulkan {
 
@@ -383,11 +389,95 @@ private:
     bool stop = false;
 };
 
+// B4S B4S_SELECT_MEMO (shim/bbport_select_memo.h, docs/research/native-engine-2026-12-10.md §7). Defined before the
+// constructor, like PipelineCompiler: the unique_ptr's destructor needs the complete type there.
+struct PipelineCache::SelectMemo {
+    struct Entry {
+        const GraphicsPipeline* pipeline = nullptr;
+        std::array<const Program*, MaxShaderStages> programs{};
+    };
+    /// A fetch shader's parse, by code address, with the code it was parsed from (compared on every use: a scene
+    /// may load other code at the same address).
+    struct Fetch {
+        std::vector<u32> code;
+        Shader::Gcn::FetchShaderData data;
+    };
+    BbSelectMemo::Mode mode = BbSelectMemo::Mode::Off;
+    BbSelectMemo::StateHash state;
+    BbSelectMemo::Table<Entry> table;
+    BbSelectMemo::Stats stats;
+    std::unordered_map<const u32*, Fetch> fetches;
+    u32 report_frame = 0;
+    u32 differences_told = 0;
+};
+
+/// What MemoKey found for one selection.
+struct PipelineCache::MemoProbe {
+    bool keyed = false;
+    BbSelectMemo::Key key{};
+    std::array<const Program*, MaxShaderStages> programs{};
+    /// Per stage, the program Info's slot-layout state when keyed (GetSlotState reads it; a translation in the
+    /// regular path may change it, and then the result is not stored under this key).
+    std::array<std::pair<u64, bool>, MaxShaderStages> slot_state{};
+};
+
+namespace {
+/// B4S_SELECT_MEMO's clock: the generic timer's raw count on arm64 (BbSections::Now), steady_clock elsewhere.
+u64 MemoNow() {
+#if defined(__aarch64__)
+    return BbSections::Now();
+#else
+    return u64(std::chrono::steady_clock::now().time_since_epoch().count());
+#endif
+}
+double MemoTicksPerUs() {
+#if defined(__aarch64__)
+    return BbSections::TicksPerSecond(0.0) / 1e6;
+#else
+    using Period = std::chrono::steady_clock::period;
+    return double(Period::den) / double(Period::num) / 1e6;
+#endif
+}
+
+} // namespace
+
 PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
                              AmdGpu::Liverpool* liverpool_, u32 sparse_page_shift)
     : instance{instance_}, scheduler{scheduler_}, liverpool{liverpool_},
       desc_heap{instance, scheduler.GetWorkSemaphore(), DescriptorHeapSizes} {
     sel.regs = &liverpool->regs;
+    // B4S B4S_SELECT_MEMO (docs/research/native-engine-2026-12-10.md §7): unset or 0 leaves select_memo null, and the
+    // selection exactly as before.
+    if (const auto mode = BbSelectMemo::ParseMode(std::getenv("B4S_SELECT_MEMO")); mode != BbSelectMemo::Mode::Off) {
+        select_memo = std::make_unique<SelectMemo>();
+        select_memo->mode = mode;
+        auto& state = select_memo->state;
+        // Every context register, the pixel and vertex shaders' program registers (their blocks), the uconfig block
+        // of the primitive type; then the words no selection reads that change from draw to draw.
+        state.Track(AmdGpu::Regs::ContextRegWordOffset, 0x400);
+        state.Track(B4S_MEMO_REG(ps_program), sizeof(AmdGpu::ShaderProgram) / sizeof(u32));
+        state.Track(B4S_MEMO_REG(vs_program), sizeof(AmdGpu::ShaderProgram) / sizeof(u32));
+        state.Track(B4S_MEMO_REG(primitive_type), 1);
+        constexpr u32 UserDataWords = sizeof(AmdGpu::UserData) / sizeof(u32);
+        state.Exclude(B4S_MEMO_REG(ps_program.user_data), UserDataWords); // MemoKey reads what they point to
+        state.Exclude(B4S_MEMO_REG(vs_program.user_data), UserDataWords);
+        state.Exclude(B4S_MEMO_REG(index_offset));
+        state.Exclude(B4S_MEMO_REG(index_base_address), sizeof(AmdGpu::IndexBufferBase) / sizeof(u32));
+        state.Exclude(B4S_MEMO_REG(draw_initiator));
+        state.Exclude(B4S_MEMO_REG(index_size));
+        state.Exclude(B4S_MEMO_REG(max_index_size));
+        state.Exclude(B4S_MEMO_REG(index_buffer_type));
+        state.Exclude(B4S_MEMO_REG(num_indices));
+        state.Exclude(B4S_MEMO_REG(num_instances));
+        std::printf("GPU: pipeline selection memo (B4S_SELECT_MEMO=%s): draws without a prepared pipeline take the "
+                    "pipeline by the identity of the registers, programs, sharps and fetch shader the selection "
+                    "reads (%zu register blocks compared per key)%s\n",
+                    BbSelectMemo::ModeName(mode), state.Blocks(),
+                    mode == BbSelectMemo::Mode::Check ? "; check: every hit is compared with the regular selection, "
+                                                        "whose pipeline is drawn with"
+                                                      : "");
+        std::fflush(stdout);
+    }
     const auto& vk12_props = instance.GetVk12Properties();
     profile = Shader::Profile{
         .max_viewport_width = instance.GetMaxViewportWidth(),
@@ -959,14 +1049,26 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
     }
     used_prepared = nullptr;
     used_trusted_flat = false;
+    used_memo = false;
     NoteDrawTarget(liverpool->regs);
     if (prepared) {
         if (const auto* pipeline = TryPreparedPipeline(*prepared, trust_prepared_flat)) {
             used_prepared = prepared;
             used_trusted_flat = trust_prepared_flat;
+            if (select_memo) {
+                ++select_memo->stats.prepared;
+            }
             return pipeline;
         }
     }
+    // B4S B4S_SELECT_MEMO: direct draws ask the memo first (indirect ones key their runtime info on the arguments)
+    if (select_memo && !indirect) {
+        return SelectWithMemo(params);
+    }
+    return SelectGraphicsPipeline(params, indirect);
+}
+
+const GraphicsPipeline* PipelineCache::SelectGraphicsPipeline(const DrawIndirectParams params, bool indirect) {
     sel.draw_indirect_params = params;
     // B4S, 2026-12-08: GetProgram may translate a new program of this draw in the background (B4S_ASYNC_TRANSLATE)
     defer_ctx = {.active = true, .indirect = indirect};
@@ -1127,6 +1229,189 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
     return it->second.get();
 }
 
+const GraphicsPipeline* PipelineCache::SelectWithMemo(const DrawIndirectParams params) {
+    auto& memo = *select_memo;
+    auto& s = memo.stats;
+    const bool timing = BbStats::enabled;
+    const u64 start = timing ? MemoNow() : 0;
+    ++s.asked;
+    MemoProbe probe{};
+    const GraphicsPipeline* hit = nullptr;
+    if (MemoKey(probe)) {
+        if (timing) {
+            s.key_ticks += MemoNow() - start;
+        }
+        const SelectMemo::Entry* entry = memo.table.Find(probe.key);
+        if (!entry) {
+            ++s.misses;
+        } else {
+            // The same programs, and the pipeline still built from their Infos (always, short of a hash collision of
+            // the programs; checked because it costs nothing).
+            bool same = entry->programs == probe.programs && entry->pipeline && entry->pipeline->Handle();
+            if (same) {
+                const auto stages = entry->pipeline->GetStages();
+                for (u32 stage = 0; same && stage < stages.size(); ++stage) {
+                    const Program* program = probe.programs[stage];
+                    same = (program ? &program->info : nullptr) == stages[stage];
+                }
+            }
+            if (!same) {
+                ++s.stale;
+            } else {
+                ++s.hits;
+                if (memo.mode == BbSelectMemo::Mode::On) {
+                    if (timing) {
+                        s.hit_ticks += MemoNow() - start;
+                    }
+                    used_memo = true;
+                    return entry->pipeline;
+                }
+                hit = entry->pipeline; // check: compared with the regular selection below
+            }
+        }
+    } else {
+        ++s.unkeyed;
+    }
+    const u64 regular_start = timing && !hit ? MemoNow() : 0;
+    const GraphicsPipeline* pipeline = SelectGraphicsPipeline(params, false);
+    if (regular_start) {
+        s.regular_ticks += MemoNow() - regular_start;
+        ++s.regular;
+    }
+    if (hit) {
+        ++s.compared;
+        if (pipeline != hit) {
+            ++s.differed;
+            if (memo.differences_told < 8) {
+                ++memo.differences_told;
+                std::printf("Selection memo: check: the memo's pipeline %s (key %016llx) differs from the regular "
+                            "selection's %s (key %016llx); memo key %016llx%016llx\n",
+                            hit->DebugName().c_str(),
+                            static_cast<unsigned long long>(std::hash<GraphicsPipelineKey>{}(hit->GetGraphicsKey())),
+                            pipeline ? pipeline->DebugName().c_str() : "(none)",
+                            static_cast<unsigned long long>(
+                                pipeline ? std::hash<GraphicsPipelineKey>{}(pipeline->GetGraphicsKey()) : 0),
+                            static_cast<unsigned long long>(probe.key.a), static_cast<unsigned long long>(probe.key.b));
+                std::fflush(stdout);
+            }
+        }
+    }
+    // Stored only when the key still describes what the regular path read: the same programs (it looks them up by
+    // the same hashes) whose Infos' slot-layout state the selection did not change.
+    if (probe.keyed && pipeline && pipeline->Handle()) {
+        bool same = true;
+        const auto stages = pipeline->GetStages();
+        for (u32 stage = 0; same && stage < stages.size(); ++stage) {
+            const Program* program = probe.programs[stage];
+            same = (program ? &program->info : nullptr) == stages[stage] &&
+                   (!program || probe.slot_state[stage] ==
+                                    std::pair<u64, bool>{program->info.slot_iro_hash, program->info.slot_layout_failed});
+        }
+        if (same) {
+            memo.table.Put(probe.key, SelectMemo::Entry{pipeline, probe.programs});
+            ++s.stored;
+        }
+    }
+    return pipeline;
+}
+
+bool PipelineCache::MemoKey(MemoProbe& probe) {
+    auto& memo = *select_memo;
+    const auto& regs = liverpool->regs;
+    // Keyed: the VS+PS stage configuration (every draw of a battle) without the motion-vector path (it reads buffer
+    // sizes); other draws take the regular path.
+    if (regs.stage_enable.raw != AmdGpu::ShaderStageEnable::VgtStages::Vs ||
+        Shader::MotionVectors::positions_address != 0) {
+        return false;
+    }
+    memo.stats.blocks += memo.state.Update(regs.reg_array.data());
+    const BbSelectMemo::Key state = memo.state.Value();
+    BbSelectMemo::Hasher hasher{state.a};
+    hasher.Add(state.a);
+    hasher.Add(state.b);
+    // The slot layouts a front end asks for (B4S_NDRAW_NATIVE=mesh, RuntimeInfo::Initialize; equal by iro_hash)
+    if (const auto* request = Shader::slot_request) {
+        for (const Shader::SlotLayout* layout : request->stage) {
+            hasher.Add(layout ? layout->iro_hash : 0);
+        }
+    } else {
+        hasher.Add(0x5107u);
+    }
+    // In RefreshGraphicsStages' order: the pixel shader, then the vertex shader.
+    constexpr std::array<std::pair<HwStage, SwStage>, 2> Stages{
+        std::pair{HwStage::Fragment, SwStage::Fragment}, std::pair{HwStage::Vertex, SwStage::Vertex}};
+    for (const auto& [hw_stage, sw_stage] : Stages) {
+        const auto* pgm = regs.ProgramForStage(static_cast<u32>(hw_stage));
+        if (!pgm || !pgm->Address<u32*>()) {
+            hasher.Add(0xA0u + static_cast<u32>(hw_stage)); // no program: the stage is left out, as there
+            continue;
+        }
+        const auto params = AmdGpu::GetParams(*pgm);
+        const auto found = program_cache.find(params.hash); // this thread is the only writer
+        if (found == program_cache.end() || !found->second) {
+            return false; // not translated yet: the regular path translates it (or in the background)
+        }
+        Program* program = found->second.get();
+        auto& info = program->info;
+        // What GetProgram and TryPreparedPipeline do for the draw: BindResources reads the sharps through these.
+        info.pgm_base = params.Base();
+        info.user_data = params.user_data;
+        info.RefreshFlatBuf();
+        hasher.Add(params.hash);
+        hasher.Add(static_cast<u32>(hw_stage) | (u64(info.slot_layout_failed) << 8));
+        hasher.Add(info.slot_iro_hash);
+        BbSelectMemo::HashStageSharps(hasher, info);
+        if (sw_stage == SwStage::Vertex && info.has_fetch_shader && !MemoFetch(hasher, info)) {
+            return false;
+        }
+        probe.programs[static_cast<u32>(sw_stage)] = program;
+        probe.slot_state[static_cast<u32>(sw_stage)] = {info.slot_iro_hash, info.slot_layout_failed};
+    }
+    probe.key = hasher.Finish();
+    probe.keyed = true;
+    return true;
+}
+
+bool PipelineCache::MemoFetch(BbSelectMemo::Hasher& hasher, const Shader::Info& info) {
+    auto& fetches = select_memo->fetches;
+    const u32* code = Shader::Gcn::GetFetchShaderCode(info, info.fetch_shader_sgpr_base);
+    if (!code) {
+        return false;
+    }
+    auto it = fetches.find(code);
+    if (it == fetches.end() ||
+        std::memcmp(code, it->second.code.data(), it->second.code.size() * sizeof(u32)) != 0) {
+        auto parsed = Shader::Gcn::ParseFetchShader(info);
+        if (!parsed || parsed->size == 0) {
+            return false;
+        }
+        if (fetches.size() >= 4096) {
+            fetches.clear();
+        }
+        auto& slot = fetches[code];
+        // The code from its start through s_setpc_b64 (FetchShaderData::size counts bytes up to and with it): code
+        // equal word for word decodes to the same parse.
+        slot.code.assign(code, code + parsed->size / sizeof(u32));
+        slot.data = std::move(*parsed);
+        it = fetches.find(code);
+    }
+    BbSelectMemo::HashFetchAttributes(hasher, it->second.data, info);
+    return true;
+}
+
+void PipelineCache::ReportMemo() {
+    auto& memo = *select_memo;
+    const u32 frame = BbStats::frame_number.load(std::memory_order_relaxed);
+    const u32 frames = frame - memo.report_frame;
+    memo.report_frame = frame;
+    if (BbStats::enabled) {
+        const std::string line = BbSelectMemo::FormatLine(memo.stats, double(frames), MemoTicksPerUs(),
+                                                          memo.table.Size(), memo.table.Clears(), memo.mode);
+        std::printf("%s\n", line.c_str());
+    }
+    memo.stats = BbSelectMemo::Stats{};
+}
+
 void PipelineCache::EnsureCompiler() {
     if (compiler) {
         return;
@@ -1227,6 +1512,9 @@ void PipelineCache::ReportPipelineStats() {
         return;
     }
     report_second = second;
+    if (select_memo) {
+        ReportMemo(); // B4S B4S_SELECT_MEMO: the "Selection memo" line (BB_FRAME_STATS=1)
+    }
     auto& s = stats;
     const auto ms = [](u64 ns) { return double(ns) / 1e6; };
     // Background jobs still running or queued, and the oldest of them (a job that never ends drops its draws

@@ -41,3 +41,19 @@ target_compile_definitions(b4s-shaderc PRIVATE BOOST_ASIO_STANDALONE NDEBUG)
 target_compile_options(b4s-shaderc PRIVATE -Wno-deprecated-declarations -Wno-missing-field-initializers
   -Wno-unknown-attributes -Wno-ignored-attributes)
 target_link_libraries(b4s-shaderc PRIVATE sirit miniz pthread)
+
+# B4S_SELECT_MEMO's per-stage key (runtime/gpu/shim/bbport_select_memo_sharps.h) against the real StageSpecialization
+# (docs/research/native-engine-2026-12-10.md §7): not in the default build; `ninja test-select-memo-spec`.
+add_executable(test-select-memo-spec EXCLUDE_FROM_ALL test_select_memo_spec.cpp stubs.cpp ${RECOMPILER} ${COMMON}
+  ${GPU}/shadps4/video_core/amdgpu/pixel_format.cpp
+  ${GPU}/shim/common/assert.cpp ${GPU}/shim/common/logging/log.cpp
+  ${FMT}/src/format.cc ${FMT}/src/os.cc)
+target_include_directories(test-select-memo-spec BEFORE PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/stub)
+target_include_directories(test-select-memo-spec PRIVATE
+  ${GPU}/shim ${GPU}/shadps4 ${GPU}/third_party/gcn/include ${GPU}/third_party/half/include
+  ${GPU}/third_party/xbyak ${DEPS}/boost ${DEPS}/Vulkan-Headers/include ${DEPS}/robin-map/include
+  ${FMT}/include ${GPU}/third_party/magic_enum/include ${GPU}/third_party/magic_enum/include/magic_enum)
+target_compile_definitions(test-select-memo-spec PRIVATE BOOST_ASIO_STANDALONE NDEBUG)
+target_compile_options(test-select-memo-spec PRIVATE -Wno-deprecated-declarations -Wno-missing-field-initializers
+  -Wno-unknown-attributes -Wno-ignored-attributes)
+target_link_libraries(test-select-memo-spec PRIVATE sirit miniz pthread)

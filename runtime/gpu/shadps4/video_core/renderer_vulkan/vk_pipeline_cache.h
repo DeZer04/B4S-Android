@@ -11,6 +11,7 @@
 #include <variant>
 #include <boost/container/static_vector.hpp>
 #include <tsl/robin_map.h>
+#include "bbport_select_memo.h"
 #include "shader_recompiler/profile.h"
 #include "shader_recompiler/recompiler.h"
 #include "shader_recompiler/specialization.h"
@@ -163,6 +164,11 @@ public:
     [[nodiscard]] bool UsedTrustedFlat() const noexcept {
         return used_trusted_flat;
     }
+    /// B4S B4S_SELECT_MEMO (docs/research/native-engine-2026-12-10.md §7): whether the last GetGraphicsPipeline's
+    /// pipeline came from the selection memo (no prepared draw, no regular selection).
+    [[nodiscard]] bool UsedMemo() const noexcept {
+        return used_memo;
+    }
 
     /// B4S M2: the GPU thread's selection state as the last GetGraphicsPipeline left it (its stages' Infos
     /// and runtime infos: why a pipeline asked for in the slot layout was not built).
@@ -188,6 +194,18 @@ public:
     }
 
 private:
+    /// GetGraphicsPipeline's selection after the prepared draw: the key from the registers, the programs and their
+    /// permutations, the pipeline found, compiled in the background or created (the path before B4S_SELECT_MEMO).
+    const GraphicsPipeline* SelectGraphicsPipeline(const DrawIndirectParams params, bool indirect);
+    /// B4S B4S_SELECT_MEMO (shim/bbport_select_memo.h, docs/research/native-engine-2026-12-10.md §7): the pipeline
+    /// by the identity of what the selection reads; null when off (unset or 0).
+    struct SelectMemo;
+    struct MemoProbe;
+    std::unique_ptr<SelectMemo> select_memo;
+    const GraphicsPipeline* SelectWithMemo(const DrawIndirectParams params);
+    bool MemoKey(MemoProbe& probe);
+    bool MemoFetch(BbSelectMemo::Hasher& hasher, const Shader::Info& info);
+    void ReportMemo();
     bool RefreshGraphicsKey(PipelineSelection& sel);
     bool RefreshGraphicsStages(PipelineSelection& sel);
     bool RefreshComputeKey();
@@ -259,6 +277,7 @@ private:
     u64 prepared_hits = 0, prepared_misses = 0;
     const PreparedDraw* used_prepared = nullptr;
     bool used_trusted_flat = false; ///< B4S §19.4
+    bool used_memo = false;         ///< B4S B4S_SELECT_MEMO
     tsl::robin_map<ComputePipelineKey, std::unique_ptr<ComputePipeline>> compute_pipelines;
     tsl::robin_map<GraphicsPipelineKey, std::unique_ptr<GraphicsPipeline>> graphics_pipelines;
     PipelineSelection sel{}; ///< GPU thread selection state

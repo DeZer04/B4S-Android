@@ -1751,6 +1751,8 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const PreparedDraw* pre
         if (used_prepared) {
             native_timer.path =
                 pipeline_cache.UsedTrustedFlat() ? BbNdraw::PathIdentity : BbNdraw::PathPrepared;
+        } else if (pipeline_cache.UsedMemo()) {
+            native_timer.path = BbNdraw::PathMemo; // B4S B4S_SELECT_MEMO
         } else {
             native_timer.path = BbNdraw::PathUnprepared;
             const u32 state = prepared ? prepared->state.load(std::memory_order_acquire) : 0;

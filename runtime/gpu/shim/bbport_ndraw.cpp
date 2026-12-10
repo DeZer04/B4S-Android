@@ -916,11 +916,17 @@ void Report(double frames, double seconds) {
                     FastPaths() ? "" : "=0", all / frames, native_slot_layout_draws.exchange(0) / frames,
                     n[PathIdentity] / frames, us(PathIdentity), n[PathPrepared] / frames, us(PathPrepared),
                     n[PathUnprepared] / frames, us(PathUnprepared), n[PathSkipped] / frames,
-                    all ? 1e-3 * double(t[0] + t[1] + t[2] + t[3]) / double(all) : 0.0, miss[MissNone] / frames,
+                    all ? 1e-3 * double(t[0] + t[1] + t[2] + t[3] + t[PathMemo]) / double(all) : 0.0,
+                    miss[MissNone] / frames,
                     miss[MissPending] / frames, miss[MissUnavailable] / frames, miss[MissChecksum] / frames,
                     miss[MissSlot] / frames, miss[MissVerify] / frames, sets_hit / frames,
                     (sets_hit + sets_missed) / frames, stream_reused.exchange(0) / frames,
                     stream_reused_bytes.exchange(0) / frames / 1024.0, stream_copied.exchange(0) / frames);
+        if (n[PathMemo]) { // B4S B4S_SELECT_MEMO (docs/research/native-engine-2026-12-10.md §7): only with the memo on
+            std::printf("Native draw paths: of these draws, %.1f a frame had their pipeline from the selection memo "
+                        "(B4S_SELECT_MEMO) at %.2f us/draw (not in identity, prepared or not prepared above)\n",
+                        n[PathMemo] / frames, us(PathMemo));
+        }
         if (Phases()) {
 #if defined(__aarch64__)
             u64 frequency;
