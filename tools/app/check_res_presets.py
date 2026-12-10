@@ -34,6 +34,7 @@ def stubs(out, lite):
         '  public static final boolean CPU_V80 = false;\n'
         f'  public static final String DATA_DIR = "{"B4S-Lite" if lite else "B4S"}";\n'
         f'  public static final boolean HUD_MINIMAL_DEFAULT = {str(lite).lower()};\n'
+        '  public static final boolean PGO = false;\n'
         '  public static final int VERSION_CODE = 1;\n'
         '  public static final String VERSION_NAME = "test";\n}\n', encoding='utf-8')
     groups = {}
