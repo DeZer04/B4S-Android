@@ -311,6 +311,70 @@ final class Shapes {
         }
     }
 
+    /**
+     * A roster tile: a cut-corner gold frame (a top-to-bottom gold gradient) and inside it, 1 dp in, a warlord's face
+     * (the player's own art, ArtStore "roster:NNN", centre-cropped at 50 % / 30 %) or the lacquer fill when there is none.
+     */
+    static final class Face extends Drawable {
+        private final Paint frame = new Paint(Paint.ANTI_ALIAS_FLAG), inner = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.Bitmap face;
+        private final float cut, edge;
+        private final int top, bottom;
+        private final Path path = new Path();
+
+        Face(Context c, android.graphics.Bitmap face, int top, int bottom) {
+            this.face = face;
+            this.top = top;
+            this.bottom = bottom;
+            cut = Ui.dp(c, 6);
+            edge = Math.max(1f, Ui.dp(c, 1));
+        }
+
+        @Override
+        protected void onBoundsChange(Rect b) {
+            frame.setShader(new LinearGradient(0, b.top, 0, b.bottom, top, bottom, Shader.TileMode.CLAMP));
+            if (face != null && b.width() > 0 && b.height() > 0) {
+                final android.graphics.BitmapShader s = new android.graphics.BitmapShader(face, Shader.TileMode.CLAMP,
+                        Shader.TileMode.CLAMP);
+                final float w = b.width() - 2 * edge, h = b.height() - 2 * edge;
+                final float scale = Math.max(w / face.getWidth(), h / face.getHeight());
+                final android.graphics.Matrix m = new android.graphics.Matrix();
+                m.setScale(scale, scale);
+                m.postTranslate(b.left + edge + (w - face.getWidth() * scale) * 0.5f, b.top + edge + (h - face.getHeight() * scale) * 0.3f);
+                s.setLocalMatrix(m);
+                inner.setShader(s);
+            } else {
+                inner.setShader(new LinearGradient(0, b.top, 0, b.bottom, Ui.PANEL_TOP, 0xFF141012, Shader.TileMode.CLAMP));
+            }
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            final RectF r = new RectF(getBounds());
+            Plate.octagon(path, r, cut);
+            canvas.drawPath(path, frame);
+            r.inset(edge, edge);
+            Plate.octagon(path, r, cut - edge);
+            canvas.drawPath(path, inner);
+        }
+
+        @Override
+        public void setAlpha(int a) {
+            frame.setAlpha(a);
+            inner.setAlpha(a);
+        }
+
+        @Override
+        public void setColorFilter(ColorFilter cf) {
+            inner.setColorFilter(cf);
+        }
+
+        @Override
+        public int getOpacity() {
+            return PixelFormat.TRANSLUCENT;
+        }
+    }
+
     /** android.graphics.Color's alpha without the class (kept tiny for the draw loops). */
     private static final class Color2 {
         static int alpha(int c) {

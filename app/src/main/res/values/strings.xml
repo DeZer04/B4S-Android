@@ -399,6 +399,42 @@
     <string name="home_version_native">Kode game native: librecomp.so, %1$d MB</string>
     <string name="home_version_fex">Tanpa librecomp.so: semua kode game lewat FEX</string>
     <string name="home_version_safe_mode">Mode aman aktif</string>
+
+    <!-- home (dev14, direction B): the readiness chips, the Rekomendasi card, the roster strip, the warning lines -->
+    <string name="home_wordmark_sub">Port Android · v%1$s</string>
+    <string name="home_chip_game">Game</string>
+    <string name="home_chip_driver">Driver</string>
+    <string name="home_chip_settings">Setelan</string>
+    <string name="home_chip_game_ready">Siap</string>
+    <string name="home_chip_game_prepare">Belum disiapkan</string>
+    <string name="home_chip_game_none">Belum dipilih</string>
+    <string name="home_chip_game_update">Update 01.02 belum</string>
+    <string name="home_chip_game_access">Izin file</string>
+    <string name="home_chip_settings_ok">Sesuai saran</string>
+    <string name="home_chip_settings_diff">Belum cocok</string>
+    <string name="home_rec_title">Rekomendasi untuk %1$s</string>
+    <string name="home_rec_diff">Berbeda dari saran: %1$s.</string>
+    <string name="home_rec_diff_more">%1$d lainnya</string>
+    <string name="home_rec_diff_preset">preset %1$s</string>
+    <string name="home_rec_diff_shadows_on">bayangan aktif</string>
+    <string name="home_rec_diff_shadows_off">bayangan mati</string>
+    <string name="home_rec_diff_fps">batas %1$d FPS</string>
+    <string name="home_rec_diff_fps_auto">FPS otomatis</string>
+    <string name="home_rec_diff_game30">mode 30 fps bawaan game</string>
+    <string name="home_rec_diff_safe">Mode aman</string>
+    <string name="home_rec_diff_hud">HUD minimal mati</string>
+    <string name="home_rec_suggest">Saran: %1$s.</string>
+    <string name="home_rec_applied">Sudah dipakai: %1$s.</string>
+    <string name="home_rec_driver">Driver disarankan: %1$s (%2$s).</string>
+    <string name="home_rec_driver_in_use">Driver: %1$s, sesuai saran (%2$s).</string>
+    <string name="home_rec_details">Rincian</string>
+    <string name="home_rec_dismiss">Sembunyikan untuk GPU ini</string>
+    <string name="home_rec_applied_toast">Setelan disarankan dipakai.</string>
+    <string name="home_roster_title">Panglima Sumeragi</string>
+    <string name="home_roster_later">muncul setelah disiapkan</string>
+    <string name="home_roster_new">BARU</string>
+    <string name="home_ram_line">RAM tersedia %1$s dari %2$s. Tutup aplikasi lain sebelum main supaya battle tidak patah-patah.</string>
+    <string name="home_env_line">env.txt aktif (%1$d baris): isinya mengalahkan setelan di Pengaturan. Ketuk untuk melihat.</string>
     <!-- B4S, 2026-12-10: the PGO profiling build (BuildConfig.PGO; docs/research/pgo-thinlto-2026-12-10.md) -->
     <string name="pgo_label">Build profil (PGO)</string>
     <string name="pgo_value">Build pengukuran: game bisa lebih lambat dari biasa</string>

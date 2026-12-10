@@ -383,10 +383,13 @@ public final class LauncherActivity extends Activity {
         body = new FrameLayout(this);
         root = new FrameLayout(this);
         root.setBackground(Ui.backdrop(this)); // B4S, 2026-12-10 (dev14): direction B's lacquer black with a glow at the top
+        // B4S, 2026-12-10 (dev14, direction B): portrait has the tab bar at the bottom, full width, and the pages centre
+        // their own columns; landscape has the rail at the left edge and a margin at the right.
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             final android.graphics.Insets bars = insets.getInsets(android.view.WindowInsets.Type.systemBars()
                     | android.view.WindowInsets.Type.displayCutout());
-            v.setPadding(bars.left + dp(16), bars.top + dp(12), bars.right + dp(16), bars.bottom + dp(12));
+            if (landscapeLayout && wizard == null) v.setPadding(bars.left, bars.top + dp(8), bars.right + dp(16), bars.bottom + dp(8));
+            else v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
             return insets;
         });
         arrange(getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE);
@@ -407,23 +410,22 @@ public final class LauncherActivity extends Activity {
                     ViewGroup.LayoutParams.MATCH_PARENT));
             return;
         }
+        root.requestApplyInsets();
         final LinearLayout frame = new LinearLayout(this);
+        // B4S, 2026-12-10 (dev14, direction B; docs/research/launcher-ux-2026-12-10.md §5): portrait a tab bar at the bottom
+        // (thumbs), landscape a rail at the left edge with the crest (thumbs and the D-pad), each with a line at its edge.
         nav.setOrientation(landscape ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
-        nav.setPadding(dp(landscape ? 6 : 3), dp(landscape ? 6 : 3), dp(landscape ? 6 : 3), dp(landscape ? 6 : 3));
-        nav.setBackground(landscape ? Ui.panel(this, Ui.RADIUS_CARD) : Ui.panel(this, Ui.RADIUS_CARD));
+        nav.setPadding(dp(landscape ? 8 : 6), dp(landscape ? 12 : 0), dp(landscape ? 8 : 6), dp(landscape ? 8 : 2));
+        nav.setBackground(navBackground(landscape));
         if (landscape) {
-            frame.addView(nav, new LinearLayout.LayoutParams(dp(80), ViewGroup.LayoutParams.WRAP_CONTENT));
+            frame.addView(nav, new LinearLayout.LayoutParams(dp(92), ViewGroup.LayoutParams.MATCH_PARENT));
             final LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
             bp.leftMargin = dp(14);
             frame.addView(body, bp);
         } else {
             frame.setOrientation(LinearLayout.VERTICAL);
-            frame.setGravity(Gravity.CENTER_HORIZONTAL);
-            final int w = Math.min(dp(520), getResources().getDisplayMetrics().widthPixels - dp(32));
-            frame.addView(nav, new LinearLayout.LayoutParams(w, ViewGroup.LayoutParams.WRAP_CONTENT));
-            final LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-            bp.topMargin = dp(12);
-            frame.addView(body, bp);
+            frame.addView(body, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            frame.addView(nav, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(62)));
         }
         root.addView(frame, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         showTab(tab);
@@ -468,40 +470,105 @@ public final class LauncherActivity extends Activity {
         settingsMenu.show(section);
     }
 
-    /** B4S, 2026-12-09: Pengaturan › Driver GPU with "Unduh driver" open over it (B4S Lite's tips card, LiteEdition). */
+    /** B4S, 2026-12-09: Pengaturan › Driver GPU with "Unduh driver" open over it. */
     void openDriverDownloads() {
-        openSettings(SettingsMenu.DRIVER);
+        openDriverPage();
         settingsPage.showDriverDownloads();
     }
 
-    /** The pages' buttons: portrait a rounded bar (icon and name side by side), landscape a rail (icon over name). */
+    /** B4S, 2026-12-10 (dev14): the Driver GPU page (Beranda's Driver chip, the Rekomendasi card, the table's warning). */
+    void openDriverPage() {
+        openSettings(SettingsMenu.DRIVER);
+    }
+
+    /** B4S, 2026-12-10 (dev14): Diagnostik (Beranda's env.txt line): Mode aman, env.txt, logs, Reset & Bersihkan. */
+    void openDiagnostics() {
+        openSettings(SettingsMenu.ADVANCED);
+    }
+
+    /** B4S, 2026-12-10 (dev14): a recommended driver's download (Rekomendasi's Terapkan, the first-run flow). */
+    void downloadDriver(DriverManager.Remote r) {
+        settingsPage.downloadRecommended(r);
+    }
+
+    /** B4S, 2026-12-10 (dev14): Beranda (the Rekomendasi sheet for LiteEdition, the gamepad's Y). */
+    HomePage home() {
+        return home;
+    }
+
+    /** The bar's lacquer with a bronze line at its edge: the top in portrait, the right in landscape. */
+    private android.graphics.drawable.Drawable navBackground(boolean landscape) {
+        final GradientDrawable fill = new GradientDrawable(landscape ? GradientDrawable.Orientation.LEFT_RIGHT
+                : GradientDrawable.Orientation.TOP_BOTTOM, new int[] {0xFF120E10, 0xFF0D0A0B});
+        final GradientDrawable edge = new GradientDrawable();
+        edge.setColor(Ui.BORDER);
+        final android.graphics.drawable.LayerDrawable layers = new android.graphics.drawable.LayerDrawable(
+                new android.graphics.drawable.Drawable[] {fill, edge});
+        if (landscape) {
+            layers.setLayerWidth(1, Math.max(1, dp(1)));
+            layers.setLayerGravity(1, Gravity.END | Gravity.FILL_VERTICAL);
+        } else {
+            layers.setLayerHeight(1, Math.max(1, dp(1)));
+            layers.setLayerGravity(1, Gravity.TOP | Gravity.FILL_HORIZONTAL);
+        }
+        return layers;
+    }
+
+    /**
+     * The pages' buttons (icon over name). Portrait: the bottom bar, the open one in gold with a short gold line at its top.
+     * Landscape: the rail under the crest, the open one on a red banner with a gold mark (Shapes.Banner). Each one focusable
+     * (the gamepad's L1 / R1 change the tab too: GamepadNav).
+     */
     private void drawNav() {
         nav.removeAllViews();
+        if (landscapeLayout) {
+            final android.widget.ImageView crest = Ui.crest(this, Ui.GOLD, 34);
+            final LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(dp(34), dp(34));
+            cp.gravity = Gravity.CENTER_HORIZONTAL;
+            cp.bottomMargin = dp(10);
+            nav.addView(crest, cp);
+        }
         for (int i = 0; i < TAB_NAMES.length; i++) {
             final int which = i;
             final boolean open = i == tab;
             final LinearLayout item = new LinearLayout(this);
-            item.setOrientation(landscapeLayout ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+            item.setOrientation(LinearLayout.VERTICAL);
             item.setGravity(Gravity.CENTER);
-            final float radius = landscapeLayout ? Ui.RADIUS_CARD : Ui.RADIUS_PILL;
-            item.setBackground(open ? Ui.box(this, Ui.ACCENT, 0, radius) : Ui.touchBox(this, 0, 0, radius));
-            final int color = open ? Ui.ON_ACCENT : Ui.SECONDARY;
-            item.addView(Ui.icon(this, TAB_ICONS[i], color, 18));
-            final TextView name = Ui.text(this, Lang.t(TAB_NAMES[i]), landscapeLayout ? 11 : 13, color);
+            final android.graphics.drawable.Drawable touch = Ui.focusBox(this, 0, 0, Ui.RADIUS_CONTROL);
+            if (open) {
+                final android.graphics.drawable.Drawable mark;
+                if (landscapeLayout) {
+                    mark = new Shapes.Banner(this, Ui.ACCENT & 0x00FFFFFF | 0x66000000, Ui.GOLD);
+                } else {
+                    final GradientDrawable bar = new GradientDrawable();
+                    bar.setColor(Ui.GOLD);
+                    final android.graphics.drawable.LayerDrawable l = new android.graphics.drawable.LayerDrawable(
+                            new android.graphics.drawable.Drawable[] {bar});
+                    l.setLayerSize(0, dp(28), Math.max(1, dp(2)));
+                    l.setLayerGravity(0, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+                    mark = l;
+                }
+                item.setBackground(new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[] {mark, touch}));
+            } else {
+                item.setBackground(touch);
+            }
+            final int color = open ? Ui.GOLD2 : Ui.MUTED;
+            item.addView(Ui.icon(this, TAB_ICONS[i], color, 20));
+            final TextView name = Ui.text(this, Lang.t(TAB_NAMES[i]), 11, color);
             name.setTypeface(open ? Ui.BOLD : Ui.MEDIUM);
             name.setSingleLine(true);
             final LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT);
-            if (landscapeLayout) np.topMargin = dp(4);
-            else np.leftMargin = dp(7);
+            np.topMargin = dp(4);
             item.addView(name, np);
             item.setContentDescription(name.getText());
+            item.setFocusable(true);
             item.setOnClickListener(v -> {
                 if (which != tab) showTab(which);
             });
             final LinearLayout.LayoutParams ip = landscapeLayout
                     ? new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(62))
-                    : new LinearLayout.LayoutParams(0, dp(40), 1f);
+                    : new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
             if (landscapeLayout && i > 0) ip.topMargin = dp(6);
             nav.addView(item, ip);
         }

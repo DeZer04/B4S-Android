@@ -381,6 +381,42 @@
     <string name="home_version_native">Native game code: librecomp.so, %1$d MB</string>
     <string name="home_version_fex">No librecomp.so: all game code runs through FEX</string>
     <string name="home_version_safe_mode">Safe mode on</string>
+
+    <!-- home (dev14, direction B): the readiness chips, the Rekomendasi card, the roster strip, the warning lines -->
+    <string name="home_wordmark_sub">Android port · v%1$s</string>
+    <string name="home_chip_game">Game</string>
+    <string name="home_chip_driver">Driver</string>
+    <string name="home_chip_settings">Settings</string>
+    <string name="home_chip_game_ready">Ready</string>
+    <string name="home_chip_game_prepare">Not prepared</string>
+    <string name="home_chip_game_none">Not chosen</string>
+    <string name="home_chip_game_update">Update 01.02 missing</string>
+    <string name="home_chip_game_access">File access</string>
+    <string name="home_chip_settings_ok">As recommended</string>
+    <string name="home_chip_settings_diff">Differs</string>
+    <string name="home_rec_title">Recommended for %1$s</string>
+    <string name="home_rec_diff">Differs from the recommendation: %1$s.</string>
+    <string name="home_rec_diff_more">%1$d more</string>
+    <string name="home_rec_diff_preset">preset %1$s</string>
+    <string name="home_rec_diff_shadows_on">shadows on</string>
+    <string name="home_rec_diff_shadows_off">shadows off</string>
+    <string name="home_rec_diff_fps">a %1$d FPS cap</string>
+    <string name="home_rec_diff_fps_auto">automatic FPS</string>
+    <string name="home_rec_diff_game30">the game\'s own 30 fps mode</string>
+    <string name="home_rec_diff_safe">Safe mode</string>
+    <string name="home_rec_diff_hud">minimal HUD off</string>
+    <string name="home_rec_suggest">Recommended: %1$s.</string>
+    <string name="home_rec_applied">In use: %1$s.</string>
+    <string name="home_rec_driver">Recommended driver: %1$s (%2$s).</string>
+    <string name="home_rec_driver_in_use">Driver: %1$s, as recommended (%2$s).</string>
+    <string name="home_rec_details">Details</string>
+    <string name="home_rec_dismiss">Hide for this GPU</string>
+    <string name="home_rec_applied_toast">Recommended settings applied.</string>
+    <string name="home_roster_title">Sumeragi warlords</string>
+    <string name="home_roster_later">shown once prepared</string>
+    <string name="home_roster_new">NEW</string>
+    <string name="home_ram_line">%1$s of %2$s RAM free. Close other apps before playing so battles do not stutter.</string>
+    <string name="home_env_line">env.txt is active (%1$d lines): it overrides Settings. Tap to see it.</string>
     <!-- B4S, 2026-12-10: the PGO profiling build (BuildConfig.PGO; docs/research/pgo-thinlto-2026-12-10.md) -->
     <string name="pgo_label">Profiling build (PGO)</string>
     <string name="pgo_value">A measuring build: the game may run slower than usual</string>

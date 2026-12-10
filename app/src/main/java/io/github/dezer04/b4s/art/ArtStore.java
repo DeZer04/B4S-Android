@@ -100,7 +100,7 @@ public final class ArtStore {
     // --- readability (§10.5) ------------------------------------------------------------------------------
 
     /** The colour the scrims are made of (the page) and the text the contrast is measured for (the launcher's light text). */
-    public static final int SCRIM_COLOR = 0xFF0C0A0B, SCRIM_TEXT = 0xFFF2F3F5;
+    public static final int SCRIM_COLOR = 0xFF0C0A0B, SCRIM_TEXT = 0xFFF3EBDC; // B4S, 2026-12-10 (dev14): Ui.BG, Ui.TEXT (direction B)
     /** The contrast every text on art reaches. */
     public static final double SCRIM_RATIO = 4.5;
 
