@@ -582,9 +582,9 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
             public void onInputDeviceRemoved(int deviceId) {
                 final Object[] pad = pads.remove(deviceId);
                 if (pad == null) return;
-                // A USB pad SDL's HIDAPI driver opens (Xbox, PlayStation, Switch pads, once the player allowed the USB
-                // access) leaves Android's input devices while it stays plugged in: no "disconnected" notice for it. Checked
-                // a little later, when an unplugged device has left the USB list too.
+                // A USB pad SDL's HIDAPI driver opens (env.txt SDL_JOYSTICK_HIDAPI=1: Xbox, PlayStation, Switch pads, once
+                // the player allowed the USB access) leaves Android's input devices while it stays plugged in: no
+                // "disconnected" notice for it. Checked a little later, when an unplugged device has left the USB list too.
                 menuPoll.postDelayed(() -> {
                     final boolean stillPlugged = usbAttached((Integer) pad[1], (Integer) pad[2]);
                     org.libsdl.app.SDLSurface.b4sLog("gamepad disconnected: \"" + pad[0] + "\" (device " + deviceId + ")"

@@ -123,5 +123,6 @@ Uint16 SDLCALL SDL_GetJoystickProductForID(SDL_JoystickID instance_id) { (void)i
 char *SDLCALL SDL_GetGamepadMappingForID(SDL_JoystickID instance_id) { (void)instance_id; return NULL; }
 int SDLCALL SDL_AddGamepadMapping(const char *mapping) { (void)mapping; return -1; }
 bool SDLCALL SDL_IsGamepad(SDL_JoystickID instance_id) { (void)instance_id; return false; }
+bool SDLCALL SDL_GetHintBoolean(const char *name, bool default_value) { (void)name; return default_value; }
 /* No events here; the pad's event watch (pcport/runtime_pad.c) is accepted and never called. */
 bool SDLCALL SDL_AddEventWatch(SDL_EventFilter filter, void *userdata) { (void)filter; (void)userdata; return true; }

@@ -531,16 +531,36 @@ static void joy_added(SDL_JoystickID id) {
             PAD_DEBUG("B4S mapping for \"%s\": %s\n",j->name,mapping);
         }
     }
-#else
-    (void)guid;
 #endif
     if (before) SDL_free(before);
-    printf("Runtime: controller connected: %s (vendor 0x%04x, product 0x%04x; %d buttons, %d axes, %d hats; joystick %u): %s\n",
-           j->name,SDL_GetJoystickVendorForID(id),SDL_GetJoystickProductForID(id),buttons,axes,hats,(unsigned)id,note);
+    /* Which SDL driver has it: on Android an input device of Android's (its kernel driver, Bluetooth or USB), or SDL's
+     * HIDAPI (only with env.txt SDL_JOYSTICK_HIDAPI=1: a USB Xbox/PlayStation/Switch pad read by SDL itself). */
+    const char *via=guid.data[14]=='h' ? "SDL HIDAPI" : guid.data[14]=='v' ? "virtual" : "SDL";
+#ifdef __ANDROID__
+    if (pad_automap_android_guid(guid.data)) via="Android input device";
+#endif
+    printf("Runtime: controller connected: %s (vendor 0x%04x, product 0x%04x; %d buttons, %d axes, %d hats; joystick %u, %s): %s\n",
+           j->name,SDL_GetJoystickVendorForID(id),SDL_GetJoystickProductForID(id),buttons,axes,hats,(unsigned)id,via,note);
     LOG_INFO("pad","Controller connected: %s: %s",j->name,note);
 }
 static void joy_scan(int force) {
     if (!SDL_WasInit(SDL_INIT_JOYSTICK)) return;
+    static int told;
+    if (!told) {
+        told=1;
+        /* SDL 3.4.4 leaves HIDAPI off on Android (SDL_hidapijoystick_c.h SDL_HIDAPI_DEFAULT: it asks for USB access and
+         * takes the device for itself): every pad is one of Android's input devices, read through its own drivers. */
+#ifdef __ANDROID__
+        const bool hidapi_default=false;
+#else
+        const bool hidapi_default=true;
+#endif
+        printf("Runtime: controllers: SDL's HIDAPI driver %s (%s)\n",
+               SDL_GetHintBoolean(SDL_HINT_JOYSTICK_HIDAPI,hidapi_default) ? "on" : "off",
+               SDL_GetHintBoolean(SDL_HINT_JOYSTICK_HIDAPI,hidapi_default)
+                   ? "a USB Xbox, PlayStation or Switch pad is read by SDL itself, after asking once for USB access"
+                   : "every pad through the system's own drivers; env.txt SDL_JOYSTICK_HIDAPI=1 turns it on");
+    }
     const uint64_t now=now_us();
     if (!force && now-joy_scanned<250000) return;
     joy_scanned=now;
