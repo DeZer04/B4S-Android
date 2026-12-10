@@ -19,7 +19,9 @@
 #            them into B4S_LDS too, and a frame variable another thread writes needs acquire loads).
 #   RELR     android: 1 (default) packs the relative relocations as DT_RELR (API 30+), 0 keeps .rela.dyn
 #   MARCH    android -march (default armv8.2-a like the runtime; armv8.2-a+rcpc makes the TSO loads LDAPR,
-#            cheaper than LDAR and what FEX uses where the cores have RCpc, as the X6's A78/A55 do; armv8-a is the
+#            cheaper than LDAR and what FEX uses where the cores have RCpc, as the X6's A78/A55 do: such a module
+#            exports b4s_recomp_needs_lrcpc and runs only where /proc/cpuinfo has lrcpc, the launcher and the bridge
+#            check it, docs/research/rcpc-2026-12-10.md; armv8-a is the
 #            ARMv8.0 build, B4S_ARMV80: lock ops become calls to compiler-rt's outline helpers, LSE or LDAXR/STLXR by
 #            HWCAP, and an unaligned one is emulated by FEX like the inline ones, docs/research/armv80-2026-12-10.md)
 #   RECOMP_INC    the contract headers (b4s_recomp.h, the lifter's b4s_x86_ops.h; default runtime/recomp/include)
@@ -160,6 +162,12 @@ __attribute__((visibility("default"))) void b4s_recomp_module_bind(B4SRecompRunt
 }
 void b4s_recomp_call(B4SRecompCtx *c, uint64_t target) { bound_call(c, target); }
 void b4s_recomp_escape(B4SRecompCtx *c, uint64_t rip) { bound_escape(c, rip); }
+/* CPU features the code needs beyond the runtime's own (LSE): one export b4s_recomp_needs_<name> each, <name> as
+ * /proc/cpuinfo spells it. The launcher (DeviceInfo.moduleNeeds, from the dynamic symbols) and the bridge (HWCAP) refuse
+ * the module on a phone without it. Only features older modules lacked, so their builds stay bit-identical. */
+#if defined(__aarch64__) && defined(__ARM_FEATURE_RCPC)
+__attribute__((visibility("default"))) const unsigned char b4s_recomp_needs_lrcpc = 1; /* LDAPR: MARCH=...+rcpc */
+#endif
 EOF
 for f in b4s_recomp_module.h glue.c; do
   cmp -s "$OBJ/$f.new" "$OBJ/$f" 2>/dev/null && rm "$OBJ/$f.new" || mv "$OBJ/$f.new" "$OBJ/$f"

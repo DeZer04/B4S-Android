@@ -61,6 +61,10 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#if defined(__aarch64__)
+#include <asm/hwcap.h>
+#include <sys/auxv.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -2122,6 +2126,40 @@ extern "C" int b4s_recomp_bridge_load_table(const B4SRecompEntry* table, unsigne
 }
 
 namespace {
+// B4S, 2026-12-10 (docs/research/rcpc-2026-12-10.md): the CPU features the module's code needs beyond the runtime's own,
+// which tools/recomp/build_module.sh exports as b4s_recomp_needs_<cpuinfo name> (MARCH=armv8.2-a+rcpc: LDAPR, lrcpc).
+// The launcher refuses such a phone first (DeviceInfo.cpuMissing); this catches what it cannot see (a module from
+// B4S_RECOMP, an unreadable /proc/cpuinfo). No module code has run yet: dlopen ran no constructor of it.
+bool ModuleCpuOk(void* handle, const char* what) {
+#if defined(__aarch64__)
+  static const struct {
+    const char* symbol;
+    unsigned long hwcap;
+  } kNeeds[] = {
+      {"b4s_recomp_needs_lrcpc", HWCAP_LRCPC},
+      {"b4s_recomp_needs_atomics", HWCAP_ATOMICS},
+  };
+  const unsigned long hwcap = getauxval(AT_HWCAP);
+  std::string missing;
+  for (const auto& n : kNeeds) {
+    if (dlsym(handle, n.symbol) && !(hwcap & n.hwcap)) {
+      missing += missing.empty() ? "" : " ";
+      missing += n.symbol + strlen("b4s_recomp_needs_");
+    }
+  }
+  if (!missing.empty()) {
+    Warn("recomp: %s needs CPU features this phone lacks (%s): not used, the game runs under FEX only (the ARMv8.0 APK "
+         "runs natively here)",
+         what, missing.c_str());
+    return false;
+  }
+#else
+  (void)handle;
+  (void)what;
+#endif
+  return true;
+}
+
 void LoadModule() {
   const char* path = getenv("B4S_RECOMP");
   if (!path || !*path) {
@@ -2139,6 +2177,10 @@ void LoadModule() {
   void* handle = dlopen(local.c_str(), RTLD_NOW | RTLD_LOCAL);
   if (!handle) {
     Warn("recomp: cannot load %s: %s; the game runs under FEX only", local.c_str(), dlerror());
+    return;
+  }
+  if (!ModuleCpuOk(handle, local.c_str())) {
+    dlclose(handle);
     return;
   }
   const auto* abi = static_cast<const unsigned*>(dlsym(handle, "b4s_recomp_abi"));
