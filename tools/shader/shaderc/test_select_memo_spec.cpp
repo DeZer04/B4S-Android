@@ -9,7 +9,14 @@
 //     that moves through the game's per-frame memory still hits the next frame).
 // It also counts pairs with equal specializations but different hashes: the key is finer than the specialization
 // there (image and sampler sharps are hashed whole), which costs entries, not correctness.
+// Round 2 (2026-12-10): the slot layout of B4S_NDRAW_NATIVE=m2/mesh as well. Each draw also has a front-end request
+// (none, IRO A or IRO B: what RuntimeInfo::Initialize takes from Shader::slot_request) and the program's slot state
+// (the Info's slot_iro_hash: none, A's or B's; slot_layout_failed), changed between draws like the sharps.
+// HashStageSlot must refuse a draw whose state GetSlotState calls Unknown (the Info holds another IRO's table: such a
+// specialization equals nothing, not even itself, so the selection translates a new permutation every time), and
+// keyed draws must keep the soundness above.
 #include <cstdio>
+#include <array>
 #include <cstring>
 #include <iterator>
 #include <random>
@@ -141,35 +148,96 @@ void FillFlat(std::mt19937& rng, const Stage& stage, std::vector<u32>& flat) {
     Sanitize(rng, stage, flat, false);
 }
 
-Shader::StageSpecialization Spec(Stage& stage, const std::vector<u32>& flat) {
+/// The slot-layout side of a draw: the front end's request for this stage and the program Info's slot state.
+struct Slot {
+    int request = 0;   ///< 0 none (sequential layout), 1 IRO A, 2 IRO B
+    int info_iro = 0;  ///< the Info's slot_iro_hash: 0 none, 1 A's, 2 B's
+    bool failed = false;
+};
+
+const Shader::SlotLayout& Layout(int which) {
+    static const std::array<Shader::SlotLayout, 2> layouts = [] {
+        std::array<Shader::SlotLayout, 2> l{};
+        std::array<u8, Shader::SlotLayout::IroBytes> iro{};
+        for (u32 i = 0; i < iro.size(); ++i) {
+            iro[i] = u8(i * 7 + 3);
+        }
+        l[0].Set(iro.data(), iro.size(), Shader::SlotStage(Shader::HwStage::Fragment));
+        iro[0x22] ^= 0x5a; // another texture slot table
+        l[1].Set(iro.data(), iro.size(), Shader::SlotStage(Shader::HwStage::Fragment));
+        return l;
+    }();
+    return layouts[which - 1];
+}
+
+void Apply(Stage& stage, const std::vector<u32>& flat, const Slot& slot) {
     stage.info.flattened_ud_buf = flat;
+    stage.info.slot_iro_hash = slot.info_iro ? Layout(slot.info_iro).iro_hash : 0;
+    stage.info.slot_layout_failed = slot.failed;
+}
+
+Shader::StageSpecialization Spec(Stage& stage, const std::vector<u32>& flat, const Slot& slot) {
+    Apply(stage, flat, slot);
     Shader::RuntimeInfo runtime_info{};
     runtime_info.Initialize(Shader::HwStage::Fragment, Shader::SwStage::Fragment);
+    if (slot.request) {
+        runtime_info.slot_layout = Layout(slot.request);
+    }
     static const Shader::Profile profile{};
     return Shader::StageSpecialization{stage.info, runtime_info, profile, Shader::Backend::Bindings{}};
 }
 
-BbSelectMemo::Key Hash(Stage& stage, const std::vector<u32>& flat) {
-    stage.info.flattened_ud_buf = flat;
+/// The memo's per-stage key (MemoKey's order: the slot part, then the sharps); false when not keyed.
+bool Hash(Stage& stage, const std::vector<u32>& flat, const Slot& slot, BbSelectMemo::Key& key) {
+    Apply(stage, flat, slot);
     BbSelectMemo::Hasher hasher{1};
+    if (!BbSelectMemo::HashStageSlot(hasher, stage.info, slot.request ? &Layout(slot.request) : nullptr)) {
+        return false;
+    }
     BbSelectMemo::HashStageSharps(hasher, stage.info);
-    return hasher.Finish();
+    key = hasher.Finish();
+    return true;
+}
+
+Slot RandomSlot(std::mt19937& rng) {
+    Slot slot;
+    if (rng() % 3) { // two in three draws in the slot layout, as the native ones
+        slot.request = 1 + int(rng() % 2);
+        slot.info_iro = rng() % 5 ? slot.request : int(rng() % 3); // mostly the request's own table
+    } else {
+        slot.info_iro = int(rng() % 3);
+    }
+    slot.failed = rng() % 6 == 0;
+    return slot;
 }
 } // namespace
 
 int main(int argc, char** argv) {
     const int stages = argc > 1 ? std::atoi(argv[1]) : 2000;
     std::mt19937 rng(argc > 2 ? std::atoi(argv[2]) : 1);
-    long long pairs = 0, sound = 0, kept = 0, finer = 0, spec_changes = 0;
+    long long pairs = 0, sound = 0, kept = 0, finer = 0, spec_changes = 0, unkeyed = 0, slot_pairs = 0,
+              slot_sound = 0;
     for (int n = 0; n < stages; ++n) {
         Stage stage = MakeStage(rng);
         std::vector<u32> a;
         FillFlat(rng, stage, a);
-        const auto spec_a = Spec(stage, a);
-        const auto hash_a = Hash(stage, a);
+        Slot slot_a = RandomSlot(rng);
+        for (int tries = 0; tries < 16; ++tries) { // a keyed draw to compare with
+            BbSelectMemo::Key probe;
+            if (Hash(stage, a, slot_a, probe)) {
+                break;
+            }
+            slot_a = RandomSlot(rng);
+        }
+        BbSelectMemo::Key hash_a;
+        if (!Hash(stage, a, slot_a, hash_a)) {
+            continue;
+        }
+        const auto spec_a = Spec(stage, a, slot_a);
         for (int m = 0; m < 40; ++m) {
             std::vector<u32> b = a;
-            const u32 kind = rng() % 5;
+            Slot slot_b = slot_a;
+            const u32 kind = rng() % 8;
             bool address_only = false;
             if (kind == 0 || kind == 1) {
                 // a constant buffer elsewhere in frame memory: base address (dword 0, dword 1 bits 0-7) and, for
@@ -186,19 +254,38 @@ int main(int argc, char** argv) {
             } else if (kind == 3) {
                 const u32 at = stage.buffer_at[rng() % stage.buffer_at.size()];
                 b[at + 2] = b[at + 2] ? 0 : 64; // bound <-> unbound
-            } else {
+            } else if (kind == 4) {
                 FillFlat(rng, stage, b); // another draw altogether
+            } else if (kind == 5) {
+                slot_b.request = int(rng() % 3); // another front-end request (or none), same sharps
+            } else if (kind == 6) {
+                slot_b.info_iro = int(rng() % 3); // the program's Info adopted another IRO's table
+            } else {
+                slot_b = RandomSlot(rng); // another slot state, and a bit of the sharps
+                b[rng() % b.size()] ^= 1u << (rng() % 32);
+                Sanitize(rng, stage, b, true);
             }
             if (kind == 2) {
                 Sanitize(rng, stage, b, true); // a flip into a format the recompiler rejects: another format
             }
-            const auto spec_b = Spec(stage, b);
-            const auto hash_b = Hash(stage, b);
+            const auto spec_b = Spec(stage, b, slot_b);
+            BbSelectMemo::Key hash_b;
+            if (!Hash(stage, b, slot_b, hash_b)) {
+                // Not keyed: only an Unknown slot state, whose specialization equals nothing (itself included)
+                ++unkeyed;
+                CHECK(slot_b.request && slot_b.info_iro != slot_b.request);
+                const auto again = Spec(stage, b, slot_b);
+                CHECK(!(spec_b == again));
+                continue;
+            }
             const bool same_spec = spec_a == spec_b;
             ++pairs;
             spec_changes += !same_spec;
+            const bool slot_pair = slot_a.request || slot_b.request;
+            slot_pairs += slot_pair;
             if (hash_a == hash_b) {
                 ++sound;
+                slot_sound += slot_pair;
                 CHECK(same_spec); // soundness
             } else if (same_spec) {
                 ++finer;
@@ -209,9 +296,12 @@ int main(int argc, char** argv) {
             }
         }
     }
-    std::printf("%s: %d stages, %lld pairs (%lld with another specialization); equal hashes %lld, all with equal "
-                "specializations; %lld address/size-only changes kept the hash; %lld pairs with equal "
-                "specializations hashed apart (key finer than the specialization); %lld checks, %d failures\n",
-                failures ? "FAILED" : "passed", stages, pairs, spec_changes, sound, kept, finer, checks, failures);
+    std::printf("%s: %d stages, %lld keyed pairs (%lld with another specialization; %lld with a slot-layout draw); "
+                "equal hashes %lld (%lld with a slot-layout draw), all with equal specializations; %lld "
+                "address/size-only changes kept the hash; %lld pairs with equal specializations hashed apart (key "
+                "finer than the specialization); %lld draws not keyed (Unknown slot state, each unequal to itself); "
+                "%lld checks, %d failures\n",
+                failures ? "FAILED" : "passed", stages, pairs, spec_changes, slot_pairs, sound, slot_sound, kept,
+                finer, unkeyed, checks, failures);
     return failures ? 1 : 0;
 }

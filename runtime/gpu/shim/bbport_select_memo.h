@@ -345,6 +345,11 @@ struct Stats {
     std::uint64_t key_ticks = 0;  ///< time spent making keys (hits and misses)
     std::uint64_t regular_ticks = 0; ///< time of the regular path after the memo was asked (misses, unkeyed)
     std::uint64_t regular = 0;    ///< regular selections timed in regular_ticks
+    // B4S, 2026-12-10 (round 2):
+    std::uint64_t slot_unknown = 0;    ///< of `unkeyed`: a stage whose Info holds another IRO's table (HashStageSlot)
+    std::uint64_t native_compared = 0; ///< of `compared`: nDraw native draws (B4S_NDRAW_NATIVE)
+    std::uint64_t native_differed = 0; ///< of `differed`: nDraw native draws
+    std::uint64_t native_left = 0;     ///< native draws not asked (B4S_SELECT_MEMO_NATIVE=0): the regular selection
 };
 
 /// The 5-second line (BB_FRAME_STATS=1). `frames`: frames in the period; `ticks_per_us`: the timer's rate.
@@ -356,19 +361,22 @@ inline std::string FormatLine(const Stats& s, double frames, double ticks_per_us
     };
     const std::uint64_t keyed = s.hits + s.misses + s.stale;
     const double hit_share = s.asked ? 100.0 * double(s.hits) / double(s.asked) : 0.0;
-    char line[640];
+    char line[900];
     std::snprintf(line, sizeof(line),
                   "Selection memo (B4S_SELECT_MEMO=%s): per frame %.1f pipeline selections; %.1f from a prepared "
                   "draw; %.1f asked the memo: %.1f hits (%.1f %%) at %.2f us, %.1f misses, %.1f stale, %.1f without "
                   "a key; regular path %.2f us a selection after the memo; key %.2f us; %.1f stored; register "
                   "blocks hashed again %.2f a key; %zu entries (emptied %llu times); check: %.1f compared, %llu "
-                  "differed",
-                  ModeName(mode), double(s.prepared + s.asked) / f, double(s.prepared) / f, double(s.asked) / f,
-                  double(s.hits) / f, hit_share, us(s.hit_ticks, mode == Mode::On ? s.hits : 0),
+                  "differed; native draws (nDraw): check %.1f compared, %llu differed, %.1f not asked "
+                  "(B4S_SELECT_MEMO_NATIVE=0); %.1f without a key for a slot state of another IRO",
+                  ModeName(mode), double(s.prepared + s.asked + s.native_left) / f, double(s.prepared) / f,
+                  double(s.asked) / f, double(s.hits) / f, hit_share, us(s.hit_ticks, mode == Mode::On ? s.hits : 0),
                   double(s.misses) / f, double(s.stale) / f, double(s.unkeyed) / f, us(s.regular_ticks, s.regular),
                   us(s.key_ticks, keyed), double(s.stored) / f, keyed ? double(s.blocks) / double(keyed) : 0.0,
                   entries, static_cast<unsigned long long>(clears), double(s.compared) / f,
-                  static_cast<unsigned long long>(s.differed));
+                  static_cast<unsigned long long>(s.differed), double(s.native_compared) / f,
+                  static_cast<unsigned long long>(s.native_differed), double(s.native_left) / f,
+                  double(s.slot_unknown) / f);
     return line;
 }
 

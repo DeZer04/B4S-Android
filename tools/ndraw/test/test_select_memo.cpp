@@ -291,6 +291,20 @@ void TestLine() {
     CHECK(check.find("B4S_SELECT_MEMO=check") != std::string::npos);
     CHECK(check.find("hits (90.0 %) at 0.00 us") != std::string::npos); // no hit time: the regular path ran
     CHECK(check.find("emptied 2 times") != std::string::npos);
+    // round 2: native draws counted apart (check differences, B4S_SELECT_MEMO_NATIVE=0, Unknown slot states)
+    BbSelectMemo::Stats n = s;
+    n.native_left = 30;
+    n.compared = 400;
+    n.differed = 2;
+    n.native_compared = 100;
+    n.native_differed = 2;
+    n.slot_unknown = 5;
+    const std::string native = BbSelectMemo::FormatLine(n, 10.0, 24.0, 812, 0, BbSelectMemo::Mode::Check);
+    std::printf("%s\n", native.c_str());
+    CHECK(native.find("per frame 203.0 pipeline selections; 150.0 from a prepared draw; 50.0 asked") != std::string::npos);
+    CHECK(native.find("check: 40.0 compared, 2 differed; native draws (nDraw): check 10.0 compared, 2 differed, 3.0 not "
+                      "asked (B4S_SELECT_MEMO_NATIVE=0); 0.5 without a key for a slot state of another IRO") !=
+          std::string::npos);
 }
 } // namespace
 

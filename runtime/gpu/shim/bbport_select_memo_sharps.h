@@ -12,6 +12,7 @@
 #include "bbport_select_memo.h"
 #include "shader_recompiler/frontend/fetch_shader.h"
 #include "shader_recompiler/info.h"
+#include "shader_recompiler/slot_layout.h"
 
 namespace BbSelectMemo {
 
@@ -48,6 +49,22 @@ inline void HashStageSharps(Hasher& hasher, const Shader::Info& info) {
         const AmdGpu::Sampler sharp = desc.GetSharp(info);
         hasher.AddBytes(&sharp, sizeof(sharp));
     }
+}
+
+/// The stage's slot-layout part (B4S_NDRAW_NATIVE=m2/mesh, docs/research/ndraw-native-design.md §17): what
+/// RuntimeInfo::Initialize takes from the front end's request (`layout`, the request's entry for this stage, or null)
+/// and what GetSlotState reads from the program's Info. False when that state is Unknown (the Info holds another IRO's
+/// table): the selection then always translates a new permutation (an Unknown specialization equals nothing), so such
+/// a draw must not be keyed. (2026-12-10, round 2.)
+inline bool HashStageSlot(Hasher& hasher, const Shader::Info& info, const Shader::SlotLayout* layout) {
+    const bool enabled = layout && layout->Enabled();
+    if (enabled && info.slot_iro_hash != layout->iro_hash) {
+        return false;
+    }
+    hasher.Add(enabled ? layout->iro_hash : 0);
+    hasher.Add(info.slot_iro_hash);
+    hasher.Add(info.slot_layout_failed ? 1 : 0);
+    return true;
 }
 
 /// The vertex stage's fetch shader as the selection reads it: its parse (attributes and the offset registers; the

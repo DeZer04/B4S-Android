@@ -403,6 +403,9 @@ struct PipelineCache::SelectMemo {
         Shader::Gcn::FetchShaderData data;
     };
     BbSelectMemo::Mode mode = BbSelectMemo::Mode::Off;
+    /// B4S_SELECT_MEMO_NATIVE (default 1): nDraw native draws (B4S_NDRAW_NATIVE) ask the memo too; 0: they keep the
+    /// regular selection (an A/B of the memo on native draws alone).
+    bool native = true;
     BbSelectMemo::StateHash state;
     BbSelectMemo::Table<Entry> table;
     BbSelectMemo::Stats stats;
@@ -451,6 +454,9 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
     if (const auto mode = BbSelectMemo::ParseMode(std::getenv("B4S_SELECT_MEMO")); mode != BbSelectMemo::Mode::Off) {
         select_memo = std::make_unique<SelectMemo>();
         select_memo->mode = mode;
+        if (const char* native = std::getenv("B4S_SELECT_MEMO_NATIVE"); native && native[0] == '0') {
+            select_memo->native = false;
+        }
         auto& state = select_memo->state;
         // Every context register, the pixel and vertex shaders' program registers (their blocks), the uconfig block
         // of the primitive type; then the words no selection reads that change from draw to draw.
@@ -471,8 +477,9 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
         state.Exclude(B4S_MEMO_REG(num_instances));
         std::printf("GPU: pipeline selection memo (B4S_SELECT_MEMO=%s): draws without a prepared pipeline take the "
                     "pipeline by the identity of the registers, programs, sharps and fetch shader the selection "
-                    "reads (%zu register blocks compared per key)%s\n",
+                    "reads (%zu register blocks compared per key)%s%s\n",
                     BbSelectMemo::ModeName(mode), state.Blocks(),
+                    select_memo->native ? "" : "; nDraw native draws keep the regular selection (B4S_SELECT_MEMO_NATIVE=0)",
                     mode == BbSelectMemo::Mode::Check ? "; check: every hit is compared with the regular selection, "
                                                         "whose pipeline is drawn with"
                                                       : "");
@@ -1234,6 +1241,12 @@ const GraphicsPipeline* PipelineCache::SelectWithMemo(const DrawIndirectParams p
     auto& memo = *select_memo;
     auto& s = memo.stats;
     const bool timing = BbStats::enabled;
+    // B4S, 2026-12-10 (round 2): an nDraw native draw (B4S_NDRAW_NATIVE: its run's replay, or a slot-layout selection)
+    const bool native = BbNdraw::InNativeDraw() || Shader::slot_request != nullptr;
+    if (native && !memo.native) {
+        ++s.native_left;
+        return SelectGraphicsPipeline(params, false);
+    }
     const u64 start = timing ? MemoNow() : 0;
     ++s.asked;
     MemoProbe probe{};
@@ -1281,12 +1294,15 @@ const GraphicsPipeline* PipelineCache::SelectWithMemo(const DrawIndirectParams p
     }
     if (hit) {
         ++s.compared;
+        s.native_compared += native;
         if (pipeline != hit) {
             ++s.differed;
+            s.native_differed += native;
             if (memo.differences_told < 8) {
                 ++memo.differences_told;
-                std::printf("Selection memo: check: the memo's pipeline %s (key %016llx) differs from the regular "
-                            "selection's %s (key %016llx); memo key %016llx%016llx\n",
+                std::printf("Selection memo: check (%s draw%s): the memo's pipeline %s (key %016llx) differs from "
+                            "the regular selection's %s (key %016llx); memo key %016llx%016llx\n",
+                            native ? "native" : "PM4", Shader::slot_request ? ", slot layout" : "",
                             hit->DebugName().c_str(),
                             static_cast<unsigned long long>(std::hash<GraphicsPipelineKey>{}(hit->GetGraphicsKey())),
                             pipeline ? pipeline->DebugName().c_str() : "(none)",
@@ -1330,14 +1346,10 @@ bool PipelineCache::MemoKey(MemoProbe& probe) {
     BbSelectMemo::Hasher hasher{state.a};
     hasher.Add(state.a);
     hasher.Add(state.b);
-    // The slot layouts a front end asks for (B4S_NDRAW_NATIVE=mesh, RuntimeInfo::Initialize; equal by iro_hash)
-    if (const auto* request = Shader::slot_request) {
-        for (const Shader::SlotLayout* layout : request->stage) {
-            hasher.Add(layout ? layout->iro_hash : 0);
-        }
-    } else {
-        hasher.Add(0x5107u);
-    }
+    // The slot layouts a front end asks for (B4S_NDRAW_NATIVE=m2/mesh; RuntimeInfo::Initialize takes the stage's entry):
+    // keyed per stage below, with the program's slot state (HashStageSlot).
+    const Shader::SlotRequest* request = Shader::slot_request;
+    hasher.Add(request ? 0x5107u : 0x5E9u);
     // In RefreshGraphicsStages' order: the pixel shader, then the vertex shader.
     constexpr std::array<std::pair<HwStage, SwStage>, 2> Stages{
         std::pair{HwStage::Fragment, SwStage::Fragment}, std::pair{HwStage::Vertex, SwStage::Vertex}};
@@ -1359,8 +1371,14 @@ bool PipelineCache::MemoKey(MemoProbe& probe) {
         info.user_data = params.user_data;
         info.RefreshFlatBuf();
         hasher.Add(params.hash);
-        hasher.Add(static_cast<u32>(hw_stage) | (u64(info.slot_layout_failed) << 8));
-        hasher.Add(info.slot_iro_hash);
+        hasher.Add(static_cast<u32>(hw_stage));
+        // B4S, 2026-12-10 (round 2): a stage whose Info holds another IRO's table (GetSlotState Unknown) is not keyed:
+        // the regular selection translates a new permutation for it every time.
+        if (!BbSelectMemo::HashStageSlot(hasher, info,
+                                         request ? request->stage[Shader::SlotStage(hw_stage)] : nullptr)) {
+            ++memo.stats.slot_unknown;
+            return false;
+        }
         BbSelectMemo::HashStageSharps(hasher, info);
         if (sw_stage == SwStage::Vertex && info.has_fetch_shader && !MemoFetch(hasher, info)) {
             return false;
