@@ -13,6 +13,7 @@
 //   - the M2 hooks (CurrentSlotDraw, the fallbacks and the descriptor-set cache's counts) and the stats line.
 #include "bbport_ndraw.h"
 #include "bbport_ndraw_gate.h"
+#include "bbport_threads.h"
 #include "bbport_ndraw_walk.h"
 #include "bbport_toggles.h"
 
@@ -372,18 +373,39 @@ Mode GetMode() {
         const Mode m = std::strcmp(env, "1") == 0 || m2 || mesh ? Mode::Native
                        : std::strcmp(env, "compare") == 0       ? Mode::Compare
                                                                 : Mode::Shadow;
-        // B4S, 2026-12-10 (round 3, bbport_ndraw_gate.h): not on an Arm Mali unless asked for
-        if (m == Mode::Native &&
-            !BbNdrawGate::NativeAllowed(g_gpu_vendor.load(std::memory_order_relaxed), EnvOn("B4S_NDRAW_MALI", false))) {
-            std::printf("GPU: nDraw native front end (B4S_NDRAW_NATIVE=%s) left off on this Arm Mali GPU: on a Mali-G57 "
-                        "with PanVK it ran 30 %% slower with more visual errors (docs/research/native-engine-2026-12-10.md "
-                        "§10); every draw goes through PM4 as without it. B4S_NDRAW_MALI=1 turns it on for a test\n",
-                        env);
-            std::fflush(stdout);
-            return Mode::Off;
-        }
-        if (m == Mode::Native && g_gpu_vendor.load(std::memory_order_relaxed) == BbNdrawGate::kVendorArm) {
-            std::printf("GPU: nDraw native front end on an Arm Mali GPU (B4S_NDRAW_MALI=1: a test)\n");
+        // B4S, 2026-12-10 (rounds 3 and 4, bbport_ndraw_gate.h): not on an Arm Mali, and not without the
+        // draw-preparation workers, unless asked for
+        if (m == Mode::Native) {
+            const unsigned workers = BbNdrawGate::PrepWorkers(std::getenv("BB_PREP_WORKERS"), BbThreads::Available());
+            const auto gate =
+                BbNdrawGate::Check(g_gpu_vendor.load(std::memory_order_relaxed), EnvOn("B4S_NDRAW_MALI", false),
+                                   workers, EnvOn("B4S_NDRAW_NO_WORKERS", false));
+            if (gate == BbNdrawGate::Gate::Mali) {
+                std::printf("GPU: nDraw native front end (B4S_NDRAW_NATIVE=%s) left off on this Arm Mali GPU: on a "
+                            "Mali-G57 with PanVK it ran 30 %% slower with more visual errors "
+                            "(docs/research/native-engine-2026-12-10.md §10); every draw goes through PM4 as without it. "
+                            "B4S_NDRAW_MALI=1 turns it on for a test\n",
+                            env);
+                std::fflush(stdout);
+                return Mode::Off;
+            }
+            if (gate == BbNdrawGate::Gate::NoWorkers) {
+                std::printf("GPU: nDraw native front end (B4S_NDRAW_NATIVE=%s) left off: the draw-preparation workers "
+                            "are off (BB_PREP_WORKERS=0: the light presets and phones with two fast cores), and without "
+                            "them every native draw takes the slowest path (a POCO X3 NFC: 17.2 against 20.0 fps; "
+                            "docs/research/native-engine-2026-12-10.md §11); every draw goes through PM4 as without it. "
+                            "B4S_NDRAW_NO_WORKERS=1 turns it on for a test\n",
+                            env);
+                std::fflush(stdout);
+                return Mode::Off;
+            }
+            if (g_gpu_vendor.load(std::memory_order_relaxed) == BbNdrawGate::kVendorArm) {
+                std::printf("GPU: nDraw native front end on an Arm Mali GPU (B4S_NDRAW_MALI=1: a test)\n");
+            }
+            if (workers == 0) {
+                std::printf("GPU: nDraw native front end without draw-preparation workers (B4S_NDRAW_NO_WORKERS=1: a "
+                            "test)\n");
+            }
         }
         std::printf("GPU: nDraw native front end (B4S_NDRAW_NATIVE=%s): %s\n", env,
                     mesh ? "runs of post-pass and indexed-mesh draws built from their objects on the game's render "

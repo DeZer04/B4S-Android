@@ -10,6 +10,7 @@
 #include "bbport_ndraw.h"
 #include "bbport_pm4_fast.h"
 #include "bbport_threads.h"
+#include "bbport_ndraw_gate.h"
 #include "bbport_toggles.h"
 #include "common/thread.h"
 #include "shader_recompiler/runtime_info.h"
@@ -69,12 +70,11 @@ void ForEachPacketNative(std::span<const u32> commands, Func&& func) {
 }
 
 u32 DefaultWorkerCount() {
-    if (const char* env = std::getenv("BB_PREP_WORKERS")) {
-        return static_cast<u32>(std::clamp(std::atoi(env), 0, 16));
-    }
     // Workers are SCHED_IDLE and claim whole buffers, so more of them only use more idle
-    // cores: half the hardware threads (Steam Deck 4, 16-thread desktop 8).
-    return std::clamp<u32>(BbThreads::Available() / 2, 1, 8);
+    // cores: half the hardware threads (Steam Deck 4, 16-thread desktop 8); BB_PREP_WORKERS (0-16) when set.
+    // B4S, 2026-12-10: one function with the nDraw gate (bbport_ndraw_gate.h), which keeps B4S_NDRAW_NATIVE off without
+    // workers; the same rule as before.
+    return BbNdrawGate::PrepWorkers(std::getenv("BB_PREP_WORKERS"), BbThreads::Available());
 }
 
 /// Flattened user data of one submission: chunks never move, so the GPU thread can read a

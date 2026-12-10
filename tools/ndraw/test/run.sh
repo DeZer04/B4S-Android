@@ -119,7 +119,7 @@ echo "== B4S_SELECT_MEMO: the register-state hash, the table, the memo's contrac
 clang++ -std=c++20 -O2 -g -Wall -Wextra -Werror -Wno-unused-parameter -I"$ROOT/runtime/gpu/shim" \
   "$HERE/test_select_memo.cpp" -o "$OUT/test_select_memo"
 "$OUT/test_select_memo"
-echo "== B4S_NDRAW_NATIVE on Arm Mali: off unless B4S_NDRAW_MALI=1"
+echo "== B4S_NDRAW_NATIVE on Arm Mali (B4S_NDRAW_MALI=1) and without draw-preparation workers (B4S_NDRAW_NO_WORKERS=1)"
 clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -Wno-unused-parameter -I"$ROOT/runtime/gpu/shim" \
   "$HERE/test_ndraw_gate.cpp" -o "$OUT/test_ndraw_gate"
 "$OUT/test_ndraw_gate"
