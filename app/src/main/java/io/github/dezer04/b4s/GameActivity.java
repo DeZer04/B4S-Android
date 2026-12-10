@@ -217,7 +217,7 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
             }
         } catch (Exception e) {
             Log.e(TAG, "could not prepare the GPU driver", e);
-            Toast.makeText(this, "GPU driver: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            Toast.makeText(this, Lang.t(R.string.game_driver_failed, e.getMessage()), Toast.LENGTH_LONG).show();
         }
         // As the phone tests ran (tools/phone/run_gpu.sh, bench_battle.sh): no FSR (its libraries call the
         // system Vulkan loader directly, not the driver's copy), no RCAS sharpening (4 ms on an Adreno 710).
@@ -408,7 +408,7 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
                 fds.append(pfd.detachFd());
             } catch (java.io.IOException e) {
                 Log.e(TAG, "cannot open " + p.name, e);
-                Toast.makeText(this, "Tidak bisa membuka " + p.name + ": " + e.getMessage(), Toast.LENGTH_LONG).show();
+                Toast.makeText(this, Lang.t(R.string.game_pkg_open_failed, p.name, e.getMessage()), Toast.LENGTH_LONG).show();
             }
         }
         setenv("B4S_PKG_INDEX", AppFiles.pkgIndex(this).getPath());
@@ -902,7 +902,7 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
 
     /** B4S, 2026-12-10: why the cap in force is under the lock, for the in-game menu. */
     String capLoweredBy() {
-        return fpsAuto ? "batas otomatis (B4S_FPS_AUTO) atau HP panas" : "HP panas";
+        return Lang.t(fpsAuto ? R.string.game_cap_lowered_auto : R.string.game_cap_lowered_heat);
     }
 
     /**
@@ -941,8 +941,8 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
 
     /** The menu's "Driver GPU": the driver this game started with, as the launcher names it. */
     String driverName() {
-        if (AppFiles.DRIVER_SYSTEM.equals(driverInUse)) return "Driver bawaan HP";
-        if (AppFiles.DRIVER_BUNDLED.equals(driverInUse) || driverInUse == null) return "Turnip bawaan aplikasi";
+        if (AppFiles.DRIVER_SYSTEM.equals(driverInUse)) return Lang.t(R.string.game_driver_system);
+        if (AppFiles.DRIVER_BUNDLED.equals(driverInUse) || driverInUse == null) return Lang.t(R.string.game_driver_bundled);
         final DriverManager.Installed d = DriverManager.find(driverInUse);
         return d != null ? d.label() : driverInUse;
     }
@@ -1052,13 +1052,13 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
      */
     void confirmLeave(boolean fromMenu) {
         if (leaving) return;
-        new Sheet(this, "Keluar dari game?", "Progres sejak save terakhir akan hilang.")
-                .action("Keluar", null, true, false, () -> {
+        new Sheet(this, Lang.t(R.string.game_leave_title), Lang.t(R.string.game_leave_about))
+                .action(Lang.t(R.string.game_leave_quit), null, true, false, () -> {
                     leaving = true;
                     if (pauseMenu != null) pauseMenu.hide(); // the game stays held until the process ends
                     finish();
                 })
-                .action(fromMenu ? "Batal" : "Lanjut main", null, false, false, null)
+                .action(Lang.t(fromMenu ? R.string.common_cancel : R.string.game_leave_keep_playing), null, false, false, null)
                 .inGame()
                 .show();
     }

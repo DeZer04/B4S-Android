@@ -624,8 +624,8 @@ final class TouchControlsView extends View {
     /** The selected control's name for the editor's bar, or null. */
     String selectedName() {
         if (selected == null) return null;
-        if (ID_LSTICK.equals(selected)) return "Analog kiri";
-        if (ID_RSTICK.equals(selected)) return "Analog kanan";
+        if (ID_LSTICK.equals(selected)) return Lang.t(R.string.touch_left_stick);
+        if (ID_RSTICK.equals(selected)) return Lang.t(R.string.touch_right_stick);
         if (ID_DPAD.equals(selected)) return "D-pad";
         for (Button b : buttons) {
             if (b.id.equals(selected)) return b.label;

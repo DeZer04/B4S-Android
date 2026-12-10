@@ -129,15 +129,14 @@ public final class LayoutEditorActivity extends Activity implements TouchControl
         bigger = tool(edit, "+", Ui.PLAIN, dp(46), v -> touch.resizeSelected(touch.selectedSize() + STEP));
         smaller.setTextSize(18);
         bigger.setTextSize(18);
-        hide = tool(edit, "Sembunyikan", Ui.PLAIN, dp(112), v -> {
+        hide = tool(edit, Lang.t(R.string.layout_hide), Ui.PLAIN, dp(112), v -> {
             if (!touch.selectedCanHide()) {
-                Toast.makeText(this, "Tombol MENU tidak bisa disembunyikan: tanpa gamepad, menu dalam game hanya bisa dibuka "
-                        + "dari tombol ini.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, Lang.t(R.string.layout_menu_cannot_hide), Toast.LENGTH_LONG).show();
                 return;
             }
             touch.hideSelected(!touch.selectedHidden());
         });
-        reset = tool(edit, "Reset", Ui.PLAIN, dp(80), v -> touch.resetSelected());
+        reset = tool(edit, Lang.t(R.string.layout_reset), Ui.PLAIN, dp(80), v -> touch.resetSelected());
         bar.addView(edit, Ui.matchWidth(dp(10)));
 
         // B4S, 2026-12-08: every control at once: size, opacity (shown at 35 % or more here), the buzz.
@@ -147,22 +146,22 @@ public final class LayoutEditorActivity extends Activity implements TouchControl
             touch.setScale(v / 100f);
             refreshPanel();
         }, v -> { });
-        bar.addView(sliderRow("Ukuran semua", scaleSlider, scaleValue), Ui.matchWidth(dp(8)));
+        bar.addView(sliderRow(Lang.t(R.string.layout_scale_all), scaleSlider, scaleValue), Ui.matchWidth(dp(8)));
         opacityValue = Ui.text(this, "", 12, Ui.TEXT);
         final LinearLayout opacitySlider = Ui.slider(this, 0, 100, TouchLayout.PERCENT_STEP, opacity, v -> {
             opacity = v;
             touch.setOpacity(v / 100f);
             refreshPanel();
         }, v -> { });
-        bar.addView(sliderRow("Opasitas", opacitySlider, opacityValue), Ui.matchWidth(dp(2)));
+        bar.addView(sliderRow(Lang.t(R.string.layout_opacity), opacitySlider, opacityValue), Ui.matchWidth(dp(2)));
         hapticsRow = new LinearLayout(this);
         bar.addView(hapticsRow, Ui.matchWidth(dp(4)));
         drawHaptics();
 
         final LinearLayout end = row();
-        resetAll = tool(end, "Reset semua", Ui.DANGER, dp(80), v -> confirmResetAll());
-        tool(end, "Batal", Ui.PLAIN, dp(80), v -> cancel());
-        tool(end, "Simpan", Ui.PRIMARY, dp(80), v -> save());
+        resetAll = tool(end, Lang.t(R.string.layout_reset_all), Ui.DANGER, dp(80), v -> confirmResetAll());
+        tool(end, Lang.t(R.string.common_cancel), Ui.PLAIN, dp(80), v -> cancel());
+        tool(end, Lang.t(R.string.common_save), Ui.PRIMARY, dp(80), v -> save());
         bar.addView(end, Ui.matchWidth(dp(8)));
         return bar;
     }
@@ -187,7 +186,7 @@ public final class LayoutEditorActivity extends Activity implements TouchControl
         hapticsRow.setGravity(Gravity.CENTER_VERTICAL);
         hapticsRow.setPadding(0, dp(2), 0, dp(2));
         hapticsRow.setBackground(Ui.touchBox(this, 0, 0, Ui.RADIUS_CONTROL));
-        hapticsRow.addView(Ui.text(this, "Getar saat sentuh", 12.5f, Ui.TEXT),
+        hapticsRow.addView(Ui.text(this, Lang.t(R.string.touch_vibrate_title), 12.5f, Ui.TEXT),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         hapticsRow.addView(Ui.toggle(this, haptics));
         hapticsRow.setOnClickListener(v -> {
@@ -239,19 +238,18 @@ public final class LayoutEditorActivity extends Activity implements TouchControl
         final String picked = touch.selectedName();
         final float size = touch.selectedSize();
         final boolean hidden = touch.selectedHidden();
-        name.setText(picked == null ? "Ketuk tombol untuk memilih"
-                : picked + "  ·  " + Math.round(size * 100) + "%" + (hidden ? "  ·  disembunyikan" : ""));
+        name.setText(picked == null ? Lang.t(R.string.layout_pick_hint)
+                : picked + "  ·  " + Math.round(size * 100) + "%" + (hidden ? "  ·  " + Lang.t(R.string.layout_hidden) : ""));
         enable(smaller, picked != null && size > TouchLayout.MIN_SIZE + 0.001f);
         enable(bigger, picked != null && size < TouchLayout.MAX_SIZE - 0.001f);
         enable(hide, picked != null);
         enable(reset, picked != null);
         enable(resetAll, touch.layout().changed() > 0 || scale != TouchLayout.SCALE_DEFAULT);
-        hide.setText(hidden ? "Tampilkan" : "Sembunyikan");
+        hide.setText(Lang.t(hidden ? R.string.layout_show : R.string.layout_hide));
         // B4S, 2026-12-08: every control's look.
         scaleValue.setText(scale + "%");
         opacityValue.setText(opacity + "%");
-        hint.setText(opacity == 0 ? "Opasitas 0 %: di game tombol tak terlihat, tapi tetap berfungsi."
-                : "Geser untuk memindah, cubit dua jari untuk ukuran.");
+        hint.setText(Lang.t(opacity == 0 ? R.string.layout_hint_invisible : R.string.layout_hint_gestures));
     }
 
     private static void enable(View v, boolean on) {
@@ -274,9 +272,8 @@ public final class LayoutEditorActivity extends Activity implements TouchControl
     }
 
     private void confirmResetAll() {
-        new Sheet(this, "Reset semua tombol?", "Semua tombol kembali ke posisi dan ukuran bawaan (Ukuran semua 100 %), yang "
-                + "disembunyikan muncul lagi. Opasitas dan getar tidak berubah. Baru tersimpan setelah Simpan.")
-                .action("Reset semua", null, false, true, () -> {
+        new Sheet(this, Lang.t(R.string.layout_reset_all_title), Lang.t(R.string.layout_reset_all_about))
+                .action(Lang.t(R.string.layout_reset_all), null, false, true, () -> {
                     // B4S, 2026-12-08: "Ukuran semua" back to 100 % too.
                     scale = TouchLayout.SCALE_DEFAULT;
                     touch.setScale(1f);
@@ -284,7 +281,7 @@ public final class LayoutEditorActivity extends Activity implements TouchControl
                             .setProgress((scale - TouchLayout.SCALE_MIN) / TouchLayout.PERCENT_STEP);
                     touch.resetAll();
                 })
-                .action("Batal", null, false, false, null).show();
+                .action(Lang.t(R.string.common_cancel), null, false, false, null).show();
     }
 
     private void save() {
@@ -299,7 +296,7 @@ public final class LayoutEditorActivity extends Activity implements TouchControl
         final boolean layoutChanged = !touch.layout().toString().equals(saved);
         setResult((inGame ? changed : layoutChanged) ? RESULT_OK : RESULT_CANCELED,
                 inGame ? new android.content.Intent().putExtra(EXTRA_LAYOUT, touch.layout().toString()) : null);
-        Toast.makeText(this, inGame ? "Layout tombol disimpan." : "Layout tombol disimpan. Berlaku saat game dimulai berikutnya.",
+        Toast.makeText(this, Lang.t(inGame ? R.string.layout_saved_in_game : R.string.layout_saved_next_start),
                 Toast.LENGTH_SHORT).show();
         finish();
     }
@@ -310,10 +307,10 @@ public final class LayoutEditorActivity extends Activity implements TouchControl
             finish();
             return;
         }
-        new Sheet(this, "Simpan perubahan?", "Layout tombol sudah diubah tapi belum disimpan.")
-                .action("Simpan", null, true, false, this::save)
-                .action("Buang", null, false, true, this::finish)
-                .action("Lanjut edit", null, false, false, null).show();
+        new Sheet(this, Lang.t(R.string.layout_unsaved_title), Lang.t(R.string.layout_unsaved_about))
+                .action(Lang.t(R.string.common_save), null, true, false, this::save)
+                .action(Lang.t(R.string.layout_discard), null, false, true, this::finish)
+                .action(Lang.t(R.string.layout_keep_editing), null, false, false, null).show();
     }
 
     @Override

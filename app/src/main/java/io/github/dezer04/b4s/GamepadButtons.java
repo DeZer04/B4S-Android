@@ -28,17 +28,19 @@ final class GamepadButtons {
     /**
      * The PS4 buttons in the list's order: the runtime's input name (runtime_pad.c input_names), the name shown, and the
      * runtime's default (bind_defaults; SDL's names, "back,touchpad": two buttons). touchpad_right is left out.
+     * B4S, 2026-12-10 (agent I18N): a name null here is a string resource (label: L3, R3 and the D-pad, as name() has them).
      */
     private static final String[][] INPUTS = {
             {"cross", "× (Cross)", "a"}, {"circle", "○ (Circle)", "b"}, {"square", "□ (Square)", "x"},
             {"triangle", "△ (Triangle)", "y"}, {"l1", "L1", "leftshoulder"}, {"r1", "R1", "rightshoulder"},
-            {"l2", "L2", "lefttrigger"}, {"r2", "R2", "righttrigger"}, {"l3", "L3 (tekan analog kiri)", "leftstick"},
-            {"r3", "R3 (tekan analog kanan)", "rightstick"}, {"options", "OPTIONS", "start"},
-            {"touchpad", "TOUCHPAD", "back,touchpad"}, {"up", "D-pad atas", "dpup"}, {"down", "D-pad bawah", "dpdown"},
-            {"left", "D-pad kiri", "dpleft"}, {"right", "D-pad kanan", "dpright"},
+            {"l2", "L2", "lefttrigger"}, {"r2", "R2", "righttrigger"}, {"l3", null, "leftstick"},
+            {"r3", null, "rightstick"}, {"options", "OPTIONS", "start"},
+            {"touchpad", "TOUCHPAD", "back,touchpad"}, {"up", null, "dpup"}, {"down", null, "dpdown"},
+            {"left", null, "dpleft"}, {"right", null, "dpright"},
     };
     /** runtime_pad.c MAX_BIND: at most this many gamepad buttons per PS4 button. */
     private static final int MAX_BIND = 4;
+    // The file's own comment (a config file, as env.txt: not translated).
     private static final String HEADER = "# B4S: tombol gamepad dari Pengaturan › Kontrol › Tombol gamepad "
             + "(pad.<tombol PS4>=<nama tombol SDL>), dibaca saat game dimulai.";
 
@@ -59,27 +61,25 @@ final class GamepadButtons {
         for (String[] in : INPUTS) {
             if (!map.get(in[0]).equals(defaults(in))) set++;
         }
-        return set == 0 ? "Bawaan: × di tombol bawah (A), ○ kanan (B), □ kiri (X), △ atas (Y); Back/Select = TOUCHPAD."
-                : set + " tombol diubah (basara.ini).";
+        return set == 0 ? Lang.t(R.string.pad_summary_default) : Lang.t(R.string.pad_summary_changed, set);
     }
 
     /** The list of PS4 buttons; a tap on one asks for its gamepad button. */
     void show() {
         if (!AppFiles.hasFileAccess()) {
-            Toast.makeText(a, "Izinkan akses file dulu: tombol gamepad disimpan di " + AppFiles.configFile() + ".",
-                    Toast.LENGTH_LONG).show();
+            Toast.makeText(a, Lang.t(R.string.pad_needs_access, AppFiles.configFile()), Toast.LENGTH_LONG).show();
             return;
         }
         final Map<String, List<String>> map = load();
-        final Sheet sheet = new Sheet(a, "Tombol gamepad", "Ketuk tombol PS4, lalu tekan tombol gamepad untuknya. Berlaku untuk "
-                + "semua gamepad saat game dimulai berikutnya.");
+        final Sheet sheet = new Sheet(a, Lang.t(R.string.pad_title), Lang.t(R.string.pad_sheet_about));
         for (String[] in : INPUTS) {
             final List<String> now = map.get(in[0]);
-            sheet.action(in[1] + (now.equals(defaults(in)) ? "" : "  ·  diubah"), names(now), false, false, () -> ask(in));
+            sheet.action(label(in) + (now.equals(defaults(in)) ? "" : "  ·  " + Lang.t(R.string.pad_changed)), names(now), false,
+                    false, () -> ask(in));
         }
-        sheet.note("Disimpan di " + AppFiles.configFile() + " (baris pad.*).");
-        sheet.action("Selesai", null, true, false, this::done);
-        sheet.action("Reset ke bawaan", null, false, true, () -> {
+        sheet.note(Lang.t(R.string.pad_saved_in, AppFiles.configFile()));
+        sheet.action(Lang.t(R.string.common_done), null, true, false, this::done);
+        sheet.action(Lang.t(R.string.pad_reset_default), null, false, true, () -> {
             write(defaultMap());
             show();
         });
@@ -91,12 +91,13 @@ final class GamepadButtons {
     private void done() {
         if (!edited) return;
         edited = false;
-        a.settingChangedNeedsRestart("Tombol gamepad");
+        a.settingChangedNeedsRestart(Lang.t(R.string.pad_title));
     }
 
     /** "Tekan tombol gamepad": the next gamepad button (a trigger or a D-pad hat too) goes to `in`. */
     private void ask(String[] in) {
-        final Sheet sheet = new Sheet(a, "Tekan tombol gamepad", "Untuk " + in[1] + ". Sekarang: " + names(load().get(in[0])) + ".");
+        final Sheet sheet = new Sheet(a, Lang.t(R.string.pad_press_title), Lang.t(R.string.pad_press_about, label(in),
+                names(load().get(in[0]))));
         final boolean[] done = {false};
         final java.util.function.Consumer<String> pick = button -> {
             if (done[0]) return;
@@ -118,8 +119,8 @@ final class GamepadButtons {
             if (button != null) pick.accept(button);
             return true;
         });
-        sheet.action("Batal", null, false, false, null);
-        sheet.action("Tidak dipasang", null, false, true, () -> assign(in[0], null));
+        sheet.action(Lang.t(R.string.common_cancel), null, false, false, null);
+        sheet.action(Lang.t(R.string.pad_unassigned), null, false, true, () -> assign(in[0], null));
         sheet.onDismiss(this::show);
         sheet.show();
     }
@@ -153,7 +154,7 @@ final class GamepadButtons {
             save(map);
             edited = true;
         } catch (IOException e) {
-            Toast.makeText(a, "Tidak bisa menyimpan " + AppFiles.configFile().getName() + ": " + e.getMessage(), Toast.LENGTH_LONG).show();
+            Toast.makeText(a, Lang.t(R.string.pad_save_failed, AppFiles.configFile().getName(), e.getMessage()), Toast.LENGTH_LONG).show();
         }
         changed.run();
     }
@@ -229,17 +230,17 @@ final class GamepadButtons {
             any = true;
         }
         if (!any && !meaningful) {
-            if (file.exists() && !file.delete()) throw new IOException("tidak bisa menghapus " + file);
+            if (file.exists() && !file.delete()) throw new IOException(Lang.t(R.string.pad_error_delete, file));
             return;
         }
         final File dir = file.getParentFile();
-        if (dir != null && !dir.isDirectory() && !dir.mkdirs()) throw new IOException("tidak bisa membuat " + dir);
+        if (dir != null && !dir.isDirectory() && !dir.mkdirs()) throw new IOException(Lang.t(R.string.pad_error_create, dir));
         final File tmp = new File(file.getPath() + ".tmp");
         AppFiles.writeText(tmp, out.toString());
         if (!tmp.renameTo(file)) {
             //noinspection ResultOfMethodCallIgnored
             tmp.delete();
-            throw new IOException("tidak bisa menulis " + file);
+            throw new IOException(Lang.t(R.string.pad_error_write, file));
         }
     }
 
@@ -297,34 +298,47 @@ final class GamepadButtons {
         return null;
     }
 
+    /** A PS4 button's name in the list (INPUTS; L3, R3 and the D-pad in the launcher's language). */
+    private static String label(String[] in) {
+        if (in[1] != null) return in[1];
+        switch (in[0]) {
+            case "l3": return name("leftstick");
+            case "r3": return name("rightstick");
+            case "up": return name("dpup");
+            case "down": return name("dpdown");
+            case "left": return name("dpleft");
+            default: return name("dpright");
+        }
+    }
+
     /** The gamepad buttons as a player reads them; none: "Tidak dipasang". */
     private static String names(List<String> buttons) {
-        if (buttons.isEmpty()) return "Tidak dipasang";
-        final StringBuilder s = new StringBuilder();
-        for (String b : buttons) s.append(s.length() > 0 ? " atau " : "").append(name(b));
-        return s.toString();
+        if (buttons.isEmpty()) return Lang.t(R.string.pad_unassigned);
+        String s = null;
+        for (String b : buttons) s = s == null ? name(b) : Lang.t(R.string.pad_names_or, s, name(b));
+        return s;
     }
 
     private static String name(String button) {
         switch (button) {
-            case "a": return "A / × (bawah)";
-            case "b": return "B / ○ (kanan)";
-            case "x": return "X / □ (kiri)";
-            case "y": return "Y / △ (atas)";
+            case "a": return Lang.t(R.string.pad_button_a);
+            case "b": return Lang.t(R.string.pad_button_b);
+            case "x": return Lang.t(R.string.pad_button_x);
+            case "y": return Lang.t(R.string.pad_button_y);
             case "leftshoulder": return "LB / L1";
             case "rightshoulder": return "RB / R1";
             case "lefttrigger": return "LT / L2";
             case "righttrigger": return "RT / R2";
-            case "leftstick": return "L3 (tekan analog kiri)";
-            case "rightstick": return "R3 (tekan analog kanan)";
+            case "leftstick": return Lang.t(R.string.pad_button_l3);
+            case "rightstick": return Lang.t(R.string.pad_button_r3);
             case "start": return "Start / Options";
             case "back": return "Back / Select";
             case "guide": return "Home / Guide";
             case "touchpad": return "Touchpad (DualShock 4 / DualSense)";
-            case "dpup": return "D-pad atas";
-            case "dpdown": return "D-pad bawah";
-            case "dpleft": return "D-pad kiri";
-            case "dpright": return "D-pad kanan";
+            case "dpup": return Lang.t(R.string.pad_button_dpad_up);
+            case "dpdown": return Lang.t(R.string.pad_button_dpad_down);
+            case "dpleft": return Lang.t(R.string.pad_button_dpad_left);
+            case "dpright": return Lang.t(R.string.pad_button_dpad_right);
             default: return button; // a name from a hand-written line (misc1, paddle1, ...)
         }
     }

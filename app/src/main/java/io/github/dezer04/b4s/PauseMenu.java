@@ -35,15 +35,14 @@ import android.widget.Toast;
  */
 final class PauseMenu {
     private static final int CHEATS = 0, PERFORMANCE = 1, CONTROLS = 2, GENERAL = 3;
-    private static final String[] NAMES = {"Cheat", "Performa", "Kontrol", "Umum"};
+    // B4S, 2026-12-10 (agent I18N): string resources (Lang), read when drawn.
+    private static final int[] NAMES = {R.string.ingame_section_cheats, R.string.nav_section_performance,
+            R.string.nav_section_controls, R.string.ingame_section_general};
     private static final int[] ICONS = {R.drawable.ic_cheats, R.drawable.ic_performance, R.drawable.ic_controls,
             R.drawable.ic_info};
     /** A line over each section's cards, as the launcher's Pengaturan (SettingsMenu.ABOUT). */
-    private static final String[] ABOUT = {
-            "Langsung berlaku di game ini.",
-            "Langsung berlaku di game ini.",
-            "Gamepad dan tombol sentuh di layar.",
-            "Yang dipakai game ini. Pengaturan lain diubah di launcher dan berlaku saat game dimulai berikutnya."};
+    private static final int[] ABOUT = {R.string.ingame_applies_now, R.string.ingame_applies_now,
+            R.string.ingame_section_controls_about, R.string.ingame_section_general_about};
     /** The section open last: the menu opens there again (the process lives as long as the game). */
     private static int lastSection = CHEATS;
 
@@ -72,7 +71,7 @@ final class PauseMenu {
         window.setBackground(Ui.box(a, Ui.WINDOW, Ui.BORDER, Ui.RADIUS_WINDOW));
         window.setClipToOutline(true);
         window.setElevation(dp(12));
-        window.addView(Ui.titleBar(a, "Menu", a.getString(R.string.app_name)), Ui.matchWidth(0));
+        window.addView(Ui.titleBar(a, Lang.t(R.string.ingame_title), Lang.t(R.string.app_name)), Ui.matchWidth(0));
 
         // The sections down the left (icon and name), their settings as cards on the right.
         final LinearLayout body = new LinearLayout(a);
@@ -108,12 +107,12 @@ final class PauseMenu {
         final LinearLayout footer = new LinearLayout(a);
         footer.setGravity(Gravity.CENTER_VERTICAL);
         footer.setPadding(dp(18), dp(10), dp(14), dp(12));
-        final TextView note = Ui.text(a, "Game dijeda selama menu terbuka.", 11, Ui.MUTED);
+        final TextView note = Ui.text(a, Lang.t(R.string.ingame_paused_note), 11, Ui.MUTED);
         note.setMaxLines(2);
         note.setEllipsize(TextUtils.TruncateAt.END);
         footer.addView(note, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        footer.addView(action("Keluar game", false, v -> a.confirmLeave(true)), actionParams());
-        footer.addView(action("Lanjutkan", true, v -> close()), actionParams());
+        footer.addView(action(Lang.t(R.string.ingame_quit), false, v -> a.confirmLeave(true)), actionParams());
+        footer.addView(action(Lang.t(R.string.ingame_resume), true, v -> close()), actionParams());
         window.addView(Ui.line(a));
         window.addView(footer, Ui.matchWidth(0));
 
@@ -224,7 +223,7 @@ final class PauseMenu {
         final boolean listFocused = tabs.hasFocus();
         section = which;
         lastSection = which;
-        about.setText(ABOUT[which]);
+        about.setText(Lang.t(ABOUT[which]));
         rows.removeAllViews();
         switch (which) {
             case PERFORMANCE:
@@ -253,11 +252,10 @@ final class PauseMenu {
     private void cheatRows() {
         final int flags = a.cheats();
         if (flags < 0) {
-            notice("Cheat tidak terpasang di sesi ini. Tutup game lalu mulai lagi dari launcher.");
+            notice(Lang.t(R.string.ingame_cheats_missing));
             return;
         }
-        warning("Cheat bisa merusak event cerita dan trofi.", "Saat game dimulai lagi, pilihan di launcher (Pengaturan › "
-                + "Lanjutan › Cheat saat game dimulai) yang dipakai.");
+        warning(Lang.t(R.string.ingame_cheats_warning_title), Lang.t(R.string.ingame_cheats_warning_about));
         final boolean modes = (flags & GameActivity.CHEATS_TRIGGER) != 0;
         for (int k = 0; k < AppFiles.CHEAT_NAMES.length; k++) {
             final int which = k;
@@ -306,7 +304,7 @@ final class PauseMenu {
                 if (choice != active) drawChoices(pills, labels, pick.applyAsInt(choice), pick);
             });
             pill.setFocusable(true);
-            pill.setContentDescription(labels[i] + (i == active ? ", aktif" : ""));
+            pill.setContentDescription(i == active ? Lang.t(R.string.ingame_active_desc, labels[i]) : labels[i]);
             final LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(36), 1f);
             if (i > 0) p.leftMargin = dp(8);
             pills.addView(pill, p);
@@ -317,8 +315,7 @@ final class PauseMenu {
     /** The performance overlay (b4s/perf_android.c b4s_hud_set): the bar shows from its next second on. */
     private void performanceRows() {
         fpsLockRow();
-        toggleRow("Overlay performa", "Bar di atas layar: FPS, kecepatan game, CPU, GPU (kalau HP mengizinkan), RAM dan suhu "
-                + "baterai. Saat game dimulai lagi, pilihan di launcher (Pengaturan › Performa) yang dipakai.", a.hudOn(), on -> {
+        toggleRow(Lang.t(R.string.ingame_hud_title), Lang.t(R.string.ingame_hud_about), a.hudOn(), on -> {
             a.setHud(on);
             return a.hudOn();
         });
@@ -333,12 +330,11 @@ final class PauseMenu {
      */
     private void fpsLockRow() {
         if (a.startedInFps30()) {
-            notice("Batas FPS tetap 30: \"Mode 30 fps bawaan game\" menyala. Matikan di launcher (Pengaturan › Performa) untuk "
-                    + "memilih batas lain.");
+            notice(Lang.t(R.string.ingame_fps_fps30_on));
             return;
         }
         if (a.frameCapNow() < 0) {
-            notice("Batas FPS tidak bisa diubah saat main di versi ini. Ubah di launcher (Pengaturan › Performa).");
+            notice(Lang.t(R.string.ingame_fps_unsupported));
             return;
         }
         final float[] rates = AppFiles.panelRates(a);
@@ -348,7 +344,7 @@ final class PauseMenu {
         box.setBackground(Ui.box(a, Ui.CARD, 0, Ui.RADIUS_CARD));
         final LinearLayout head = new LinearLayout(a);
         head.setGravity(Gravity.CENTER_VERTICAL);
-        final TextView t = Ui.text(a, "Batas FPS", 14, Ui.TEXT);
+        final TextView t = Ui.text(a, Lang.t(R.string.ingame_fps_title), 14, Ui.TEXT);
         t.setTypeface(Ui.MEDIUM);
         head.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         final TextView value = Ui.text(a, "", 12.5f, Ui.ACCENT_PRESSED);
@@ -364,7 +360,7 @@ final class PauseMenu {
         final Runnable[] draw = {null};
         final java.util.function.IntConsumer apply = fps -> {
             if (!a.setFrameCap(fps)) {
-                Toast.makeText(a, "Disimpan: berlaku saat game dimulai lagi.", Toast.LENGTH_SHORT).show();
+                Toast.makeText(a, Lang.t(R.string.ingame_fps_saved_later), Toast.LENGTH_SHORT).show();
             }
             shown[0] = FpsLock.clamp(fps);
             draw[0].run();
@@ -375,10 +371,9 @@ final class PauseMenu {
             value.setText(lock + " FPS");
             String text = FpsLock.lockLine(rates, lock);
             if (now > 0 && now < lock) {
-                text += "\nSekarang " + now + " FPS: diturunkan sementara karena " + a.capLoweredBy()
-                        + " (Turunkan FPS saat HP panas).";
+                text += "\n" + Lang.t(R.string.ingame_fps_lowered, now, a.capLoweredBy());
             }
-            line.setText(text + "\nLangsung berlaku dan dipakai lagi saat game dimulai berikutnya.");
+            line.setText(text + "\n" + Lang.t(R.string.ingame_fps_applies));
             final View focused = pills.findFocus();
             final int focus = focused == null ? -1 : pills.indexOfChild(focused);
             pills.removeAllViews();
@@ -389,7 +384,7 @@ final class PauseMenu {
                 });
                 pill.setFocusable(true);
                 pill.setPadding(dp(4), dp(6), dp(4), dp(6));
-                pill.setContentDescription(fps + " FPS" + (fps == lock ? ", aktif" : ""));
+                pill.setContentDescription(fps == lock ? Lang.t(R.string.ingame_active_desc, fps + " FPS") : fps + " FPS");
                 final LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(36), 1f);
                 if (i > 0) p.leftMargin = dp(6);
                 pills.addView(pill, p);
@@ -407,44 +402,42 @@ final class PauseMenu {
         for (int i = 0; i < slider.getChildCount(); i++) {
             if (slider.getChildAt(i) instanceof android.widget.SeekBar) bar[0] = (android.widget.SeekBar) slider.getChildAt(i);
         }
-        box.addView(Ui.text(a, "Kustom (" + FpsLock.MIN + "-" + FpsLock.MAX + "):", 12, Ui.MUTED), Ui.matchWidth(dp(10)));
+        box.addView(Ui.text(a, Lang.t(R.string.ingame_fps_custom, FpsLock.MIN, FpsLock.MAX), 12, Ui.MUTED), Ui.matchWidth(dp(10)));
         box.addView(slider, Ui.matchWidth(dp(2)));
         draw[0].run();
         rows.addView(box, cardParams());
     }
 
     private void controlRows() {
-        actionRow("Pindai ulang kontroler", "Untuk gamepad yang disambung setelah game mulai tapi belum terbaca.", () -> {
+        actionRow(Lang.t(R.string.ingame_rescan_title), Lang.t(R.string.ingame_rescan_about), () -> {
             a.rescanPads();
-            Toast.makeText(a, "Kontroler dipindai ulang saat game berlanjut.", Toast.LENGTH_SHORT).show();
+            Toast.makeText(a, Lang.t(R.string.ingame_rescan_done), Toast.LENGTH_SHORT).show();
         });
         // B4S, 2026-12-08 (quick win 3): how a second player joins (the gamepad's buttons are set in the launcher).
-        words(card(false), "Pemain 2", null, "Sambungkan gamepad kedua, tekan Back/Select di layar pilih karakter (Back/Select = "
-                + "TOUCHPAD). Tombol gamepad diatur di launcher: Pengaturan › Kontrol › Tombol gamepad.", 0);
+        words(card(false), Lang.t(R.string.ingame_player2_title), null, Lang.t(R.string.ingame_player2_about), 0);
         final TouchLayout layout = a.touchLayout();
         if (layout == null) {
-            notice("Tombol sentuh dimatikan (launcher: Pengaturan › Kontrol › Tombol sentuh di layar).");
+            notice(Lang.t(R.string.ingame_touch_off));
             return;
         }
         final int changed = layout.changed();
-        actionRow("Edit layout tombol", "Pindahkan, ubah ukuran atau sembunyikan tombol sentuh; game tetap dijeda dan layout "
-                + "baru langsung dipakai. " + (changed > 0 ? changed + " tombol sudah diubah." : "Sekarang: layout bawaan."), () -> {
+        actionRow(Lang.t(R.string.ingame_layout_title), Lang.t(R.string.ingame_layout_about) + " "
+                + (changed > 0 ? Lang.t(R.string.ingame_layout_changed, changed) : Lang.t(R.string.ingame_layout_default)), () -> {
             hide();
             a.editTouchLayout();
         });
         // B4S, 2026-12-08 (quick win 1): every control's look, at once on the controls behind the menu and saved for the
         // next start (the launcher's Pengaturan › Kontrol has the same).
-        sliderRow("Opasitas tombol", "0 % = tak terlihat tapi tetap berfungsi (untuk rekam layar).", 0, 100,
+        sliderRow(Lang.t(R.string.touch_opacity_title), Lang.t(R.string.ingame_opacity_about), 0, 100,
                 TouchLayout.opacity(a), v -> a.setTouchOpacity(v, false), v -> a.setTouchOpacity(v, true));
-        sliderRow("Ukuran semua tombol", "Semua tombol sekaligus, di atas ukuran tiap tombol dari Edit layout.",
+        sliderRow(Lang.t(R.string.touch_scale_title), Lang.t(R.string.ingame_scale_about),
                 TouchLayout.SCALE_MIN, TouchLayout.SCALE_MAX, TouchLayout.scale(a), v -> a.setTouchScale(v, false),
                 v -> a.setTouchScale(v, true));
-        toggleRow("Getar saat sentuh", "Getaran kecil setiap tombol di layar ditekan.", TouchLayout.haptics(a), on -> {
+        toggleRow(Lang.t(R.string.touch_vibrate_title), Lang.t(R.string.ingame_vibrate_about), TouchLayout.haptics(a), on -> {
             a.setTouchHaptics(on);
             return on;
         });
-        toggleRow("Geser layar untuk kamera", "Geser jari di area kosong sisi kanan layar untuk memutar kamera, seperti stik "
-                + "kanan. Jari berhenti, kamera berhenti.", TouchLayout.cameraSwipe(a), on -> {
+        toggleRow(Lang.t(R.string.touch_camera_title), Lang.t(R.string.ingame_camera_about), TouchLayout.cameraSwipe(a), on -> {
             a.setTouchCamera(on);
             return on;
         });
@@ -480,15 +473,17 @@ final class PauseMenu {
     /** What this game runs with, read only (the launcher's choices at its start); "HUD minimal" first, switched at once. */
     private void generalRows() {
         liteHudRow();
-        infoRow("Versi aplikasi", BuildConfig.VERSION_NAME);
-        infoRow("Preset grafis", AppFiles.presetName(AppFiles.preset(a)) + (AppFiles.shadows(a) ? "" : ", tanpa bayangan"));
+        infoRow(Lang.t(R.string.ingame_version_title), BuildConfig.VERSION_NAME);
+        final String preset = AppFiles.presetName(AppFiles.preset(a));
+        infoRow(Lang.t(R.string.ingame_preset_title), AppFiles.shadows(a) ? preset : Lang.t(R.string.ingame_preset_no_shadows, preset));
         // B4S, 2026-12-09 (custom FPS lock): the lock in force (changed in Performa), and the governor's step under it.
         final int capNow = a.frameCapNow();
-        infoRow("Batas FPS", (a.startedInFps30() ? "30 FPS (mode 30 fps bawaan game)" : a.lockInForce() + " FPS")
-                + (capNow > 0 && capNow < a.lockInForce() ? ", sekarang " + capNow + " karena " + a.capLoweredBy() : ""));
-        infoRow("Driver GPU", a.driverName());
+        final String lock = a.startedInFps30() ? Lang.t(R.string.ingame_fps_value_fps30) : a.lockInForce() + " FPS";
+        infoRow(Lang.t(R.string.ingame_fps_title), capNow > 0 && capNow < a.lockInForce()
+                ? Lang.t(R.string.ingame_fps_value_lowered, lock, capNow, a.capLoweredBy()) : lock);
+        infoRow(Lang.t(R.string.nav_section_driver), a.driverName());
         // B4S, 2026-12-08 (quick win 4): the guide to the Japanese menus, over this menu (TextPage).
-        actionRow("Panduan game", "Arti istilah menu Jepang, layar judul, Pemain 2, gauge BASARA dan Sengoku Drive.",
+        actionRow(Lang.t(R.string.text_guide_title), Lang.t(R.string.ingame_guide_about),
                 () -> TextPage.showGuide(a, true));
     }
 
@@ -499,11 +494,11 @@ final class PauseMenu {
     private void liteHudRow() {
         final int bits = a.liteHud();
         if (bits < 0) {
-            notice("HUD minimal tidak terpasang di sesi ini. Tutup game lalu mulai lagi dari launcher.");
+            notice(Lang.t(R.string.ingame_lite_hud_missing));
             return;
         }
-        toggleRow("HUD minimal", Lang.t(AppFiles.LITE_HUD_ABOUT) + " Langsung berlaku. Saat game dimulai lagi, pilihan di launcher "
-                + "(Pengaturan › Grafis) yang dipakai.", bits != 0, on -> {
+        toggleRow(Lang.t(R.string.ingame_lite_hud_title), Lang.t(AppFiles.LITE_HUD_ABOUT) + " " + Lang.t(R.string.ingame_lite_hud_applies),
+                bits != 0, on -> {
             a.setLiteHud(on);
             return a.liteHud() > 0;
         });
@@ -524,7 +519,7 @@ final class PauseMenu {
             final int tint = open ? Ui.ACCENT_PRESSED : i == CHEATS ? Ui.DANGER_TEXT : Ui.SECONDARY;
             item.addView(Ui.icon(a, ICONS[i], tint, 18));
             if (!iconTabs) {
-                final TextView name = Ui.text(a, NAMES[i], 13.5f, open ? Ui.TEXT : Ui.SECONDARY);
+                final TextView name = Ui.text(a, Lang.t(NAMES[i]), 13.5f, open ? Ui.TEXT : Ui.SECONDARY);
                 name.setTypeface(open ? Typeface.DEFAULT_BOLD : Ui.MEDIUM);
                 name.setSingleLine(true);
                 name.setEllipsize(TextUtils.TruncateAt.END);
@@ -532,7 +527,7 @@ final class PauseMenu {
                 np.leftMargin = dp(10);
                 item.addView(name, np);
             }
-            item.setContentDescription(NAMES[i]);
+            item.setContentDescription(Lang.t(NAMES[i]));
             item.setFocusable(true); // the open one too: the D-pad comes back to it
             if (!open) item.setOnClickListener(v -> select(id));
             final LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(42));

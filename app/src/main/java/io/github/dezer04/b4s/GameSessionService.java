@@ -72,9 +72,12 @@ public final class GameSessionService extends Service {
 
     private Notification notification() {
         final NotificationManager nm = getSystemService(NotificationManager.class);
-        if (nm != null && nm.getNotificationChannel(CHANNEL) == null) {
-            final NotificationChannel channel = new NotificationChannel(CHANNEL, "Game berjalan", NotificationManager.IMPORTANCE_LOW);
-            channel.setDescription("Menjaga game tetap di memori saat kamu membuka aplikasi lain.");
+        // B4S, 2026-12-10 (agent I18N): made again each time, so its name follows the launcher's language (Android only
+        // updates the name and description of a channel that exists; its importance stays the player's).
+        if (nm != null) {
+            final NotificationChannel channel = new NotificationChannel(CHANNEL, Lang.t(R.string.notif_game_running),
+                    NotificationManager.IMPORTANCE_LOW);
+            channel.setDescription(Lang.t(R.string.notif_game_running_channel_about));
             channel.setShowBadge(false);
             nm.createNotificationChannel(channel);
         }
@@ -85,8 +88,8 @@ public final class GameSessionService extends Service {
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         return new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.ic_play)
-                .setContentTitle("Game berjalan")
-                .setContentText("Game tetap di memori. Ketuk untuk kembali ke game.")
+                .setContentTitle(Lang.t(R.string.notif_game_running))
+                .setContentText(Lang.t(R.string.notif_game_running_text))
                 .setContentIntent(tap)
                 .setOngoing(true)
                 .setShowWhen(false)
