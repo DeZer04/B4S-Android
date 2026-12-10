@@ -441,7 +441,7 @@ public final class LauncherActivity extends Activity {
         root.requestApplyInsets();
         final LinearLayout frame = new LinearLayout(this);
         // B4S, 2026-12-10 (dev14, direction B; docs/research/launcher-ux-2026-12-10.md §5): portrait a tab bar at the bottom
-        // (thumbs), landscape a rail at the left edge with the crest (thumbs and the D-pad), each with a line at its edge.
+        // (thumbs), landscape a rail at the left edge with the emblem (thumbs and the D-pad), each with a line at its edge.
         nav.setOrientation(landscape ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
         nav.setPadding(dp(landscape ? 8 : 6), dp(landscape ? 12 : 0), dp(landscape ? 8 : 6), dp(landscape ? 8 : 2));
         nav.setBackground(navBackground(landscape));
@@ -626,17 +626,19 @@ public final class LauncherActivity extends Activity {
 
     /**
      * The pages' buttons (icon over name). Portrait: the bottom bar, the open one in gold with a short gold line at its top.
-     * Landscape: the rail under the crest, the open one on a red banner with a gold mark (Shapes.Banner). Each one focusable
+     * Landscape: the rail under the emblem, the open one on a red banner with a gold mark (Shapes.Banner). Each one focusable
      * (the gamepad's L1 / R1 change the tab too: GamepadNav).
      */
     private void drawNav() {
         nav.removeAllViews();
         if (landscapeLayout) {
-            final android.widget.ImageView crest = Ui.crest(this, Ui.GOLD, 34);
-            final LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(dp(34), dp(34));
+            // B4S, 2026-12-11 (agent LOGO): the app's emblem (Ui.emblem) at the rail's head, was the gold crest; 40 dp, the
+            // emblem ~31 dp wide as the crest was.
+            final android.widget.ImageView emblem = Ui.emblem(this, 40);
+            final LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(dp(40), dp(40));
             cp.gravity = Gravity.CENTER_HORIZONTAL;
             cp.bottomMargin = dp(10);
-            nav.addView(crest, cp);
+            nav.addView(emblem, cp);
         }
         for (int i = 0; i < TAB_NAMES.length; i++) {
             final int which = i;

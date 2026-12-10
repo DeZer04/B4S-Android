@@ -6,6 +6,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Typeface;
+import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
@@ -348,10 +349,29 @@ final class Ui {
         return v;
     }
 
-    /** The B4S crest (res/drawable/b4s_crest.xml, drawn for this project) tinted `tint`. */
+    /**
+     * The B4S crest (res/drawable/b4s_crest.xml, drawn for this project) tinted `tint`: the stand-in for the game-art slots
+     * (the roster's tiles, the wizard's watermark). B4S, 2026-12-11: the app's own mark is {@link #emblem}.
+     */
     static ImageView crest(Context c, int tint, float sizeDp) {
         final ImageView v = icon(c, R.drawable.b4s_crest, tint, sizeDp);
         v.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        return v;
+    }
+
+    /**
+     * B4S, 2026-12-11 (agent LOGO): the app's emblem, the owner's kabuto from the launcher icon (B4S Lite's with its "lite"
+     * banner), untinted, `sizeDp` square: res/drawable-xxhdpi, -xxxhdpi b4s_emblem.webp (tools/app/make_icons.py), square
+     * around the emblem's smallest enclosing circle, so it fits a circle `sizeDp` across (Beranda's medallion). Where the
+     * crest stood for the app itself: Beranda's hero without art, Tentang's header, the landscape rail.
+     */
+    static ImageView emblem(Context c, float sizeDp) {
+        final ImageView v = new ImageView(c);
+        v.setImageResource(R.drawable.b4s_emblem);
+        v.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        v.setLayoutParams(new LinearLayout.LayoutParams(dp(c, sizeDp), dp(c, sizeDp)));
+        // One 84 dp bitmap drawn from 40 to 84 dp: mipmaps keep the smaller sizes smooth.
+        if (v.getDrawable() instanceof BitmapDrawable) ((BitmapDrawable) v.getDrawable()).getBitmap().setHasMipMap(true);
         return v;
     }
 

@@ -35,11 +35,14 @@ final class AboutPage {
         // Beranda's old status block) under the version.
         final LinearLayout head = new LinearLayout(a);
         head.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        final LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(a.dp(44), a.dp(44));
-        cp.rightMargin = a.dp(12);
-        head.addView(Ui.crest(a, Ui.GOLD, 44), cp);
+        // B4S, 2026-12-11 (agent LOGO): the app's emblem (Ui.emblem, the launcher icon's kabuto) in its own colours, was the
+        // gold crest; 48 dp (the emblem ~38 dp wide, as the crest's ring was 40) and 2 dp less margin, so the name keeps
+        // nearly the room it had.
+        final LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(a.dp(48), a.dp(48));
+        cp.rightMargin = a.dp(10);
+        head.addView(Ui.emblem(a, 48), cp);
         // B4S, 2026-12-11 (owner): the app's name for players (app_name: "Basara 4 Sumeragi", Lite's "Basara 4 Sumeragi Lite",
-        // was "B4S-Android" / "B4S Lite"), on one line beside the crest: Lite's name is 260 dp at 22 sp, a little more
+        // was "B4S-Android" / "B4S Lite"), on one line beside the emblem: Lite's name is 260 dp at 22 sp, a little more
         // than a 360 dp phone leaves there, so it takes a smaller size rather than wrap (Ui.oneLine).
         final TextView app = Ui.oneLine(Ui.display(a, Lang.t(R.string.app_name), 22, Ui.TEXT), 14, 22);
         head.addView(app, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));

@@ -28,8 +28,8 @@ import io.github.dezer04.b4s.art.ArtStore;
  *   <li>the hero: the player's own key art (ArtStore "hero", read at run time, never in the APK) cropped at 50 % / 28 %
  *       under a scrim (45 % at the top, clear from 20 % to 42 %, 78 % at 76 %, the page's black at the bottom), the logo
  *       (ArtStore "logo"; else the app's name, "BASARA 4" over "SUMERAGI", in the display face: wordmark), the ID / EN
- *       chip at the top right, the red lace along its lower edge; no frame. Without art: our crest in a gold-ringed
- *       medallion over the kozane band;</li>
+ *       chip at the top right, the red lace along its lower edge; no frame. Without art: our emblem (the app icon's
+ *       kabuto, B4S, 2026-12-11) in a gold-ringed medallion over the kozane band;</li>
  *   <li>Main (the red cut-corner plate), Main Ulang, the state line LauncherActivity.refresh writes;</li>
  *   <li>three readiness chips, Game · Driver · Setelan (green or amber, each opens its place);</li>
  *   <li>the roster strip: faces of the Sumeragi warlords (ArtStore.face(id), decoration only; the three new to
@@ -733,7 +733,11 @@ final class HomePage {
 
     // --- the hero's pieces -----------------------------------------------------------------------------------------------
 
-    /** Without art: the kozane band, our crest in a gold-ringed medallion, the wordmark. */
+    /**
+     * Without art: the kozane band, our emblem in a gold-ringed medallion, the wordmark. B4S, 2026-12-11 (agent LOGO): the
+     * emblem (Ui.emblem, the launcher icon's kabuto; Lite's with its "lite" banner) in its own colours, was the gold-tinted
+     * crest; 84 dp across, 5 dp inside the inner gold ring (94 dp).
+     */
     private View fallbackHero() {
         final FrameLayout f = new FrameLayout(a);
         final View band = new View(a);
@@ -755,7 +759,7 @@ final class HomePage {
         final LayerDrawable rings = new LayerDrawable(new android.graphics.drawable.Drawable[] {outer, inner});
         rings.setLayerInset(1, a.dp(6), a.dp(6), a.dp(6), a.dp(6));
         medal.setBackground(rings);
-        medal.addView(Ui.crest(a, Ui.GOLD, 70), new FrameLayout.LayoutParams(a.dp(70), a.dp(70), Gravity.CENTER));
+        medal.addView(Ui.emblem(a, 84), new FrameLayout.LayoutParams(a.dp(84), a.dp(84), Gravity.CENTER));
         center.addView(medal, new LinearLayout.LayoutParams(a.dp(106), a.dp(106)));
         center.addView(wordmark(true), Ui.matchWidth(a.dp(8)));
         f.addView(center, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT,

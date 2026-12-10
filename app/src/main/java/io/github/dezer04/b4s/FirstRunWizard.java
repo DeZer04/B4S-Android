@@ -553,6 +553,8 @@ final class FirstRunWizard {
             final View band = new View(a);
             band.setBackground(Ui.kozane(a));
             top.addView(band, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, a.dp(64), Gravity.TOP));
+            // B4S, 2026-12-11 (agent LOGO): the crest stays here: a faint watermark standing in for the art
+            // (launcher-ux-2026-12-10.md §10.5), not the app's mark (Ui.emblem).
             final ImageView crest = Ui.crest(a, Ui.GOLD & 0x00FFFFFF | 0x17000000, 170);
             final FrameLayout.LayoutParams cp = new FrameLayout.LayoutParams(a.dp(170), a.dp(170), Gravity.TOP | Gravity.END);
             cp.rightMargin = -a.dp(30);
