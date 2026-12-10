@@ -125,7 +125,7 @@ also carries a Wii remote change in `SDL_hidapi_wii.c` from U3Wii-Android; B4S d
    `bash tools/fex/build_fexcore.sh` → `build/fex-android` (`NDK=`, `CMAKE=`, `NINJA=` to override).
 2. libmain.so and the APK, from PowerShell:
    ```
-   powershell -File tools\app\build_apk.ps1 -Mode all -Version 0.1.4 -Code 62 [-Online]
+   powershell -File tools\app\build_apk.ps1 -Mode all -Version <version> -Code <versionCode> [-Edition both] [-Online]
    ```
    - Modes: `configure`, `build` (libmain.so in `build\app-android`), `stage` (stripped libraries, the Turnip
      driver and `librecomp.so` into `build\app-native`), `apk` (Gradle), `all`.
@@ -149,7 +149,7 @@ This builds FEXCore and libmain.so into `$WS/build` and writes the stripped libr
 1. Copy them into `build/app-native/jniLibs/arm64-v8a/`, with `librecomp.so`, and the Turnip driver
    (`third_party/drivers/vauzi-710-v4.6/libvulkan_freedreno.so`) into `build/app-native/assets/gpu_driver/`.
 2. On Windows: `build_apk.ps1 -Mode apk ...` (packages whatever is in `build\app-native`). On Linux: Gradle 9.1
-   from the repository root, `gradle assembleNormalRelease -Pb4sVersionCode=62 -Pb4sVersionName=0.1.4`, with
+   from the repository root, `gradle assembleNormalRelease -Pb4sVersionCode=<versionCode> -Pb4sVersionName=<version>`, with
    `sdk.dir` in `local.properties`; the APK is in `app/build/outputs/apk/normal/release/`. B4S Lite (the `lite`
    flavor, a second app with its own data folder `/sdcard/B4S-Lite`): `assembleLiteRelease`, in
    `app/build/outputs/apk/lite/release/` (`build_apk.ps1 -Edition lite|both` on Windows).
@@ -242,7 +242,7 @@ regularly. The APK needs arm64, Android 11 (API 30) or newer and a Vulkan 1.3 dr
 for Adreno 710/720/722.
 
 ```
-adb install --no-streaming -r build/apk/b4s-0.1.4-android-arm64.apk     # HyperOS refuses streamed installs
+adb install --no-streaming -r build/apk/b4s-<version>-android-arm64.apk   # HyperOS refuses streamed installs
 adb shell appops set --uid io.github.dezer04.b4s MANAGE_EXTERNAL_STORAGE allow  # or allow it in the launcher
 ```
 
