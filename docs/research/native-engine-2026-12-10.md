@@ -391,3 +391,101 @@ waiting) and fps between the sessions; the same stage and preset.
 3. **N2's scope:** clears and references natively are needed for N4, not for fps; schedule them with N2 or with N4?
 4. **N3's CB model** (dynamic offsets with fixed ranges) depends on shader reads never passing their CB
    (shader-offline.md §M2): accept a bounds-checked fallback, or keep pushed exact ranges for set 1?
+
+## 9. Round 2 (2026-12-10 afternoon): the first tester sessions, two fixes
+
+### 9.1 What the dev8 sessions showed (measured)
+
+Infinix X6853 (Helio G99, Mali-G57 MC2, PanVK faux123 v1.1.9), Super Ringan, 30 cap; dev8 = libmain `faa34b76`.
+
+| Session | env.txt | Result |
+|---|---|---|
+| 1 | `B4S_SELECT_MEMO=check` | 0 differed over 116 windows (~630 compared a frame), 99.8 % hits, 0 stale |
+| 2 | `B4S_SELECT_MEMO=1` | GPU command thread in battle 12.2 ms on a CPU a frame at 18.12 µs/draw, against 15.4 ms at 23.10 µs/draw with the memo off (1.1.0, `up-085721`): **−21.6 % per draw**. FPS not comparable (blocked on GPU ticks 69 % against 52 %) |
+| 3 | `B4S_SELECT_MEMO=1`, `B4S_NDRAW_NATIVE=mesh` | started with an **empty shader cache** (§9.3): 31-113 compiles per 5 s for the whole session, the memo's regular path 380 µs median; the tester saw more glitches |
+
+The tester later reported the screen glitches in **every** session on this phone, also with an empty env.txt (no
+memo, no nDraw): they predate both and belong to this GPU and driver (Mali-G57 MC2, PanVK faux123). Session 3 was
+"somewhat worse", which fits its empty cache: with `BB_ASYNC_PIPELINES` on, draws go without their pipeline while it
+compiles ("draws went without theirs" 3-34 per 5 s there).
+
+The memo's own cost on this phone: "key" 4-11 µs and a hit 4-13 µs of wall time (the thread waits for a core inside
+those times); its CPU per draw fell by 5 µs (session 2).
+
+### 9.2 The memo on native (slot-layout) draws: reviewed, tightened, counted apart
+
+`=mesh` with `check` has not run on a phone yet. The review of what the selection reads for a native draw:
+- **Slot layout.** `RuntimeInfo::Initialize` takes the front end's request for the stage
+  (`slot_request->stage[SlotStage(stage)]`); `GetSlotState` reads the program Info's `slot_iro_hash` and
+  `slot_layout_failed`. Both are now keyed per stage (`HashStageSlot`). A stage whose Info holds another IRO's table
+  (Unknown) is **not keyed**: an Unknown specialization equals nothing, so the selection translates a new permutation
+  every time. In round 1 such a draw was keyed and its result never stored (the selection changes the Info's state),
+  so it could not hit; now it is refused before the key.
+- **Fetch shader.** A native run's VS reads the same generated fetch shader through the same user-data pointer, and
+  its V#s through the table the walk wrote: the same parse (validated word for word) and the same V# fields.
+- **Per-draw data.** The request's IRO comes from the run's `'NDSL'` NOP; everything else the selection reads is in
+  the register file the run's packets wrote, or in the sharps.
+- **No hole found.** The memo stays on for native draws (`B4S_SELECT_MEMO_NATIVE`, default 1; `0` leaves them to the
+  regular selection, for an A/B).
+- **Counted apart:** the `Selection memo` line gains `native draws (nDraw): check N compared, M differed, K not asked
+  (B4S_SELECT_MEMO_NATIVE=0); J without a key for a slot state of another IRO`; a check difference line names the draw
+  (`check (native draw, slot layout)` or `check (PM4 draw)`).
+- **Offline:** `test_select_memo_spec.cpp` now gives each draw a request (none, IRO A or B) and a program slot state
+  (none, A's, B's; failed), changed between draws like the sharps. Seeds 1-4, 3,000 stages × 40 pairs: 427,000 keyed
+  pairs, **204,443 with equal keys (131,878 with a slot-layout draw), all with equal specializations**; 119,527
+  address/size-only changes kept the key; 53,000 draws refused, each an Unknown state whose specialization is unequal
+  to itself; 0 failures.
+
+### 9.3 The shader cache guard after a clean exit
+
+**What happened (measured, `up-102324/game-prev.log`):** the cache loaded ("[PERF] Loaded pipeline cache: 49635024
+bytes"), the warm-up ran, the player left the game (onPause, onStop, onDestroy finishing, "SDL quit event ... the
+game ends", `_Exit`). The marker of `bbport_cache_guard.h` was still there, so the next start said "the previous start
+died while loading the shader cache ... set aside (CUSA01159-nfsg-nx, pipeline.bin -> *.bad), starting with an empty
+cache": 50 MB lost, minutes of compiles.
+
+**Fix:**
+- The guard keeps this process's loading (cache directory, last progress) between `Begin` and `End`. `Progress()` is
+  called for every shader module (`CompileSPV`) and pipeline (`GraphicsPipeline`, `ComputePipeline`) the driver makes,
+  and after the driver cache load.
+- `CleanExit()` runs on SDL's quit path (`bbgpu.cpp`) before `_Exit`. While the loading was making progress it
+  removes the marker: the next start keeps the cache, and game.log says "Shaders: the game ended while the shader
+  cache was loading (a clean exit, last progress X s ago): the cache is kept for the next start".
+- With no progress for 10 s (a driver call that hangs on a cache entry) the marker stays: "... had made no progress
+  for X s (a driver call that may hang): the next start sets the cache aside". A real death (crash, or the process
+  killed) leaves the marker as before, and the next start sets the cache aside: the protection the guard exists for.
+- **Not covered:** the process killed in the background (low memory) while the warm-up still ran: no quit event comes,
+  so that start counts as a death, as before. The warm-up lasts seconds, so this needs the player to switch away and
+  the phone to reclaim the game within them.
+- **Offline:** `test_cache_guard.cpp` (47 checks): a clean exit with progress keeps the cache and the next start is not
+  a death; a clean exit after 10 s without progress leaves it to be set aside; a real death still sets it aside;
+  `CleanExit` after `End` does nothing.
+
+### 9.4 Build
+
+- Branch `native-r2` from main `bb791e9`: `35f5345` (guard), `37053e2` (memo), and this section.
+- rn4qsla `~/ag/native`, lock taken, sources checked file by file against git: 17 objects rebuilt, **0 warnings**.
+  `~/ag/native/out/jniLibs/arm64-v8a/libmain.so` (copy `~/ag/native/out/libmain-native-r2.so`), 21,218,368 bytes,
+  sha256 `3cacabcdceccaeac67223e5e48458c0b9526b9b1cf5b9b3a14b44579fe766caf`, md5 `9250a44bd42f014687ee60163b0568e1`.
+- `tools/ndraw/test/run.sh` with `GAME_CODE`: all passed (memo 106,928 checks, cache guard 47, the walk against the
+  game's executor unchanged).
+
+### 9.5 Next tester sessions (the same G99)
+
+The cache was set aside in session 3: the first session with this build rebuilds it (expect compiles).
+
+1. **The memo on native draws, checked** (a battle of 5 minutes or more):
+   ```
+   BB_FRAME_STATS=1
+   B4S_SELECT_MEMO=check
+   B4S_NDRAW_NATIVE=mesh
+   ```
+   Read: `native draws (nDraw): check N compared, 0 differed` in every `Selection memo` line; no
+   `Selection memo: check (native draw ...)` line.
+2. **The guard:** with any env.txt, start the game and leave it (back, or the in-game exit) during the first seconds,
+   while it still loads; start again. Read `game-prev.log`: "Shaders: the game ended while the shader cache was loading
+   (a clean exit ...): the cache is kept"; `game.log`: no "previous start died" line, and few compiles in the first
+   battle.
+3. **Optional A/B of the memo on native draws** (only after 1 shows 0 differed): `B4S_SELECT_MEMO=1
+   B4S_NDRAW_NATIVE=mesh` against the same plus `B4S_SELECT_MEMO_NATIVE=0`; compare the `CPU per frame` GPU command
+   thread row.
