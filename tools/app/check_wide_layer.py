@@ -18,6 +18,10 @@ AppFiles.patchLayers / layerPatches). This script:
   B4S, 2026-12-10 (plan 1.2 Q4, docs/research/wide-tier-2026-12-10.md): --tier lower pairs each size in 3. with the presets
   one tier above its height, as AppFiles.wideTier does for "Resolusi layar lebar" Lebih ringan or env.txt
   B4S_WIDE_TIER=lower (Seimbang + 1060x480).
+  B4S, 2026-12-10 (owner's 2K decisions, docs/research/res-2k-2026-12-10.md section 15): compares AppFiles.menuResPatch with
+  make_patches.py --menu-res-layer; in 3. the 2K file (made without --menu-res) gets that layer after the wide one, as
+  AppFiles.patchLayers does (menuResLayer), and every layered file must end with the menus' scene texture following the
+  render size (the --menu-res code at 0xd5230b), so no wide stack shows the 16:9 menu background stretched.
 
     python -I tools/app/check_wide_layer.py <game dir> [--sizes 1060x480,1560x720,800x360,1120x540]
         [--java-home E:/Installers/andr/jbr] [--layered DIR --boot build/out/boot-linked.bin --module librecomp.so]
@@ -56,6 +60,10 @@ HEIGHT_TAGS = (('270p', 280), ('360p', 360), ('480p', 480), ('540p', 540), ('720
                ('1440p', 1440))
 NO_SHADOW, CHEATS = 'patches-noshadow.bin', 'patches-cheats.bin'
 LITE_HUD = 'patches-litehud.bin'  # B4S, 2026-12-09: after the cheats, as AppFiles.patchLayers
+# B4S, 2026-12-10: AppFiles.menuResLayer: the preset file without --menu-res that takes the menu layer with Layar lebar (2K),
+# and where the --menu-res write lands (rSceneTexture's load 0xd522b0).
+MENU_RES_PRESETS = ('patches-1440p.bin',)
+MENU_RES_AT = 0xd5230b
 
 
 def read_patches(data):
@@ -92,14 +100,19 @@ def java_method(src, signature):
 
 
 def java_layers(sizes, java_home):
-    """{size: AppFiles.widePatch(w, h) bytes}, run on the PC."""
+    """{size: AppFiles.widePatch(w, h) bytes}, run on the PC; 'menures': AppFiles.menuResPatch() (B4S, 2026-12-10)."""
     src = APPFILES.read_text(encoding='utf-8')
-    body = '\n'.join(java_method(src, s) for s in ('static byte[] widePatch(int w, int h)',
+    body = '\n'.join(java_method(src, s) for s in ('static byte[] widePatch(int w, int h)', 'static byte[] menuResPatch()',
                                                     'private static byte[] hex(String s)'))
     main = ('public static void main(String[] a) {\n'
             '    for (String s : a) {\n'
-            '        final String[] wh = s.split("x");\n'
             '        final StringBuilder o = new StringBuilder(s).append(\' \');\n'
+            '        if (s.equals("menures")) {\n'
+            '            for (byte x : menuResPatch()) o.append(String.format("%02x", x));\n'
+            '            System.out.println(o);\n'
+            '            continue;\n'
+            '        }\n'
+            '        final String[] wh = s.split("x");\n'
             '        for (byte x : widePatch(Integer.parseInt(wh[0]), Integer.parseInt(wh[1]))) o.append(String.format("%02x", x));\n'
             '        System.out.println(o);\n'
             '    }\n'
@@ -121,6 +134,17 @@ def python_layer(game, size, pc_repo):
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / 'wide.bin'
         cmd = [sys.executable, '-I', str(MAKE_PATCHES), game, str(out), '--resolution', size, '--wide-layer']
+        if pc_repo:
+            cmd += ['--pc-repo', pc_repo]
+        subprocess.run(cmd, check=True, capture_output=True)
+        return out.read_bytes()
+
+
+def python_menu_layer(game, pc_repo):
+    """make_patches.py --menu-res-layer (B4S, 2026-12-10)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / 'menures.bin'
+        cmd = [sys.executable, '-I', str(MAKE_PATCHES), game, str(out), '--menu-res-layer']
         if pc_repo:
             cmd += ['--pc-repo', pc_repo]
         subprocess.run(cmd, check=True, capture_output=True)
@@ -158,7 +182,14 @@ def main():
 
     sizes = [s.strip() for s in a.sizes.split(',') if s.strip()]
     ok = True
-    java = java_layers(sizes, a.java_home)
+    java = java_layers(sizes + ['menures'], a.java_home)
+    menu_layer = python_menu_layer(a.game, a.pc_repo)
+    same = java.get('menures') == menu_layer
+    ok &= same
+    menu_code = read_patches(menu_layer)[2]
+    ok &= [o for o, _ in menu_code] == [MENU_RES_AT]
+    print(f'AppFiles.menuResPatch {len(java.get("menures", b""))} B, make_patches --menu-res-layer {len(menu_layer)} B '
+          f'({", ".join(f"{o:#x}+{len(d)}" for o, d in menu_code)}): {"identical" if same else "DIFFERENT"}')
     layers = {}
     for size in sizes:
         py = python_layer(a.game, size, a.pc_repo)
@@ -199,20 +230,30 @@ def main():
     if a.layered:
         out = Path(a.layered)
         out.mkdir(parents=True, exist_ok=True)
-        made = []
+        made, stretched = [], 0
         for size in sizes:
             h = int(size.split('x')[1])
             for name, ph in presets.items():
                 if wide_height(ph, a.tier) != h:
                     continue
+                menu = [menu_layer] if name in MENU_RES_PRESETS else []  # AppFiles.menuResLayer
                 for shadows in (True, False):
-                    files = [bundled[name]] + ([] if shadows else [bundled[NO_SHADOW]]) + [layers[size], bundled[CHEATS],
-                                                                                          bundled[LITE_HUD]]
-                    stem = name[:-4] + ('' if shadows else '+noshadow') + f'+wide-{size}+cheats+litehud'
+                    files = ([bundled[name]] + ([] if shadows else [bundled[NO_SHADOW]]) + [layers[size]] + menu
+                             + [bundled[CHEATS], bundled[LITE_HUD]])
+                    stem = (name[:-4] + ('' if shadows else '+noshadow') + f'+wide-{size}' + ('+menures' if menu else '')
+                            + '+cheats+litehud')
                     f = out / (stem + '.bin')
-                    f.write_bytes(layer(files))
+                    data = layer(files)
+                    f.write_bytes(data)
                     made.append(f)
-        print(f'{len(made)} layered files in {out}')
+                    # B4S, 2026-12-10: the menus' scene texture follows the (wide) render size in every wide stack.
+                    final = dict(read_patches(data)[2])
+                    if final.get(MENU_RES_AT) != menu_code[0][1]:
+                        stretched += 1
+                        print(f'{f.name}: NO --menu-res write at {MENU_RES_AT:#x}: the 16:9 menu background would be stretched')
+        ok &= not stretched
+        print(f'{len(made)} layered files in {out}: the menu scene texture follows the render size in '
+              + ('every one' if not stretched else f'{len(made) - stretched} (NOT in {stretched})'))
         if a.module:
             sys.stdout.flush()
             r = subprocess.run([sys.executable, '-I', str(CHECK_PATCHES), a.boot,

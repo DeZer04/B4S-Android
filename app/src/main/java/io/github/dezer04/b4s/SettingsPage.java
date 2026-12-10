@@ -372,11 +372,14 @@ final class SettingsPage {
                 "gpu_stats", AppFiles.gpuStats(a)));
         // B4S, 2026-12-10 (agent RES2K, docs/research/res-2k-2026-12-10.md): the override of the flagship rule for 1080p/2K.
         if (!BuildConfig.LITE) {
+            // B4S, 2026-12-10 (owner): 1080p and 2K have their own rules now; 2K never on a Mali without the PanVK G925 driver.
+            final String gpu = AppFiles.prefs(a).getString("gpu_name", "");
+            final long ram = DeviceInfo.ramMb(a);
             card.addView(toggle("Preset 1080p dan 2K di semua HP", "Menampilkan preset 1080p dan 2K (eksperimen) di Preset grafis "
-                    + "walau GPU HP ini tidak termasuk kelas flagship (" + (AppFiles.highResRuleMet(
-                    AppFiles.prefs(a).getString("gpu_name", ""), DeviceInfo.ramMb(a)) ? "HP ini sudah termasuk" : "HP ini tidak termasuk")
-                    + "). Sangat berat untuk GPU: battle bisa patah-patah dan HP cepat panas.", AppFiles.HIGH_RES_ANY_KEY,
-                    AppFiles.highResAnyGpu(a)));
+                    + "walau HP ini tidak termasuk kelasnya (HP ini: 1080p " + (AppFiles.presetRuleMet(AppFiles.PRESET_1080, gpu, ram)
+                    ? "ya" : "tidak") + ", 2K " + (AppFiles.presetRuleMet(AppFiles.PRESET_2K, gpu, ram) ? "ya" : "tidak")
+                    + "). Di Mali, 2K hanya dengan driver PanVK G925. Sangat berat untuk GPU: battle bisa patah-patah dan HP "
+                    + "cepat panas.", AppFiles.HIGH_RES_ANY_KEY, AppFiles.highResAnyGpu(a)));
         }
         // The lines env.txt has now: they win over the settings in the other sections (B4S_PRESET, B4S_DISPLAY, ...).
         final StringBuilder env = new StringBuilder("Untuk pengembang: baris KEY=VALUE yang dipakai terakhir saat game mulai.");
@@ -429,6 +432,8 @@ final class SettingsPage {
             about.append("\nDisarankan untuk HP ini (").append(gpu).append("): ").append(AppFiles.PRESET_NAMES[suggested]).append('.');
         }
         if (forced >= 0) about.append("\nenv.txt (B4S_PRESET) memakai ").append(AppFiles.PRESET_NAMES[forced]).append('.');
+        // B4S, 2026-12-10 (owner): a saved 2K on a Mali without the PanVK G925 driver plays as 1080p.
+        if (AppFiles.twoKBlocked(a) != null) about.append("\n2K tersimpan, dipakai 1080p: di Mali, 2K hanya dengan driver PanVK G925.");
         final LinearLayout row = row("Preset grafis", AppFiles.PRESET_NAMES[selected], about.toString());
         row.setOnClickListener(v -> {
             final Sheet s = new Sheet(a, "Preset grafis", "Berlaku saat game dimulai berikutnya. Preset yang lebih ringan membuat "
@@ -694,6 +699,10 @@ final class SettingsPage {
         final int lock = forced >= 0 ? forced : saved;
         final float[] rates = AppFiles.panelRates(a);
         final StringBuilder about = new StringBuilder(FpsLock.note(rates, lock));
+        // B4S, 2026-12-10 (owner, docs/research/lowend-2026-12-10.md §11): on the weakest GPUs with a 120 Hz panel and the
+        // lock at 30, a short hint at 24 (even at 120 Hz), and 24 in the sheet.
+        final float hint24 = FpsLock.hint24(rates, lock, AppFiles.prefs(a).getString("gpu_name", ""));
+        if (hint24 > 0f) about.append("\nSaran untuk HP ini: Batas FPS 24 (rata di ").append(Math.round(hint24)).append(" Hz).");
         if (AppFiles.gameFps30(a) && lock != 30) {
             about.append("\n! \"Mode 30 fps bawaan game\" menyala: batas tetap 30 FPS. Matikan mode itu untuk memakai ")
                     .append(lock).append(" FPS.");
@@ -709,6 +718,9 @@ final class SettingsPage {
                     + "batas mana pun. Paling rata kalau refresh layar kelipatan batasnya"
                     + (FpsLock.hzList(rates).isEmpty() ? "." : " (layar HP ini: " + FpsLock.hzList(rates) + ")."));
             for (int fps : FpsLock.PRESETS) {
+                if (hint24 > 0f && fps == 25) {
+                    s.option("24 FPS (disarankan untuk HP ini)", FpsLock.presetAbout(rates, 24), false, () -> saveFpsLock(saved, 24));
+                }
                 s.option(fps + " FPS", FpsLock.presetAbout(rates, fps), fps == saved, () -> saveFpsLock(saved, fps));
             }
             s.option("Kustom…", preset ? "Angka sendiri, 15 sampai 60." : "Sekarang " + saved + " FPS.", !preset,

@@ -47,10 +47,13 @@ generator (launcher/basara4_patches.py in the read-only PC port clone, GPL-2.0-o
   - B4S (2026-12-10, agent RES2K; docs/research/res-2k-2026-12-10.md): --resolution 1080p (the game's own size: the fixes
     without the 8 render size writes, for the "1080p" preset); above 1080p krixsan's uGUIIcon integer-scale bypass only
     from 3840/2160 on (a factor of 1 below) and his 3.5 GiB Garlic heap only with --garlic-heap (no module variant)
+  - B4S (2026-12-10, owner's 2K decisions; docs/research/res-2k-2026-12-10.md section 15): --menu-res-layer, only the
+    --menu-res write as the layer the app lays over 2K with "Layar lebar" (AppFiles.menuResPatch; 2K's own file has no
+    --menu-res, so its menus keep the 1920x1080 scene texture)
 The eboot image comes from game/eboot.bin through prepare.parse_self (fake-signed SELF or ELF).
 
     python tools/bbprobe/make_patches.py <game dir> <out patches.bin> [--resolution 540p|1060x480]
-        [--hor-plus-motion-camera] [--gui-uniform [--gui-center]] [--wide-layer] [--lite-hud [--against ...] [--list]]
+        [--hor-plus-motion-camera] [--gui-uniform [--gui-center]] [--wide-layer] [--menu-res-layer] [--lite-hud [--against ...] [--list]]
         [--shadow-layer --shadow-size 512|1024|2048 [--shadow-bias-scale both]]
         [--scene-views] [--shadow-size 1024] [--shadow-bias-scale depth|both] [--no-shadow-cache]
         [--no-shadows] [--menu-res] [--no-canary] [--no-e2d] [--unlimited-fps] [--garlic-heap]
@@ -1307,6 +1310,9 @@ def main():
     ap.add_argument('--wide-layer', action='store_true',
                     help='with --resolution WxH: only the "Layar lebar" layer the app makes (AppFiles.widePatch: the render '
                          'size, --gui-uniform, --hor-plus-motion-camera and --gui-center; 14 writes), laid over a preset file')
+    ap.add_argument('--menu-res-layer', action='store_true',
+                    help='only the --menu-res write as a layer (AppFiles.menuResPatch): the app lays it over the 2K preset '
+                         'with "Layar lebar", whose file has no --menu-res (docs/research/res-2k-2026-12-10.md section 15)')
     ap.add_argument('--shadow-layer', action='store_true',
                     help='only the "Kualitas bayangan" layer the app makes (AppFiles.shadowPatch): --shadow-size 512|1024|2048 '
                          '[--shadow-bias-scale both], laid over a preset file (docs/research/shadow-quality-2026-12-09.md)')
@@ -1368,6 +1374,15 @@ def main():
         writes = wide_layer(bp, image, a.game, a.resolution)
         bp.write_patches(a.out, writes)
         print(f'{a.out}: {len(writes)} writes: "Layar lebar" layer {"x".join(map(str, bp.RESOLUTION_SIZES[a.resolution]))}')
+        return
+    if a.menu_res_layer:
+        # B4S, 2026-12-10 (owner, docs/research/res-2k-2026-12-10.md section 15): 2K's file leaves the menus' 3D scene texture
+        # at its own 1920x1080 (no --menu-res: 1.78x fewer pixels than 2560x1440 in the menus); with "Layar lebar" the app
+        # lays this one write over it, so the texture follows the wide frame and is not stretched. The write is the same
+        # code for every size (the scene texture reads the render size at run time).
+        writes, note = menu_res_patch(bp, image)
+        bp.write_patches(a.out, writes)
+        print(f'{a.out}: {len(writes)} write: menu layer ({note})')
         return
     if a.shadow_layer:
         writes = shadow_layer(bp, image, a.shadow_size, a.shadow_bias_scale)

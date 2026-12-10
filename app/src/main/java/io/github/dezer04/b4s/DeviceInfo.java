@@ -95,8 +95,9 @@ final class DeviceInfo {
     }
 
     /**
-     * B4S, 2026-12-10 (agent RES2K, docs/research/res-2k-2026-12-10.md): a flagship GPU, the ones the 1080p and 2K presets
-     * are offered on (AppFiles.highResOffered, with the RAM rule): Adreno 740-799 (Snapdragon 8 Gen 2, 8 Gen 3) and 825 or
+     * B4S, 2026-12-10 (agent RES2K, docs/research/res-2k-2026-12-10.md): a flagship GPU, the ones the 1080p preset is
+     * offered on (AppFiles.presetOffered, with the RAM rule; 2K has its own, narrower rule since the owner's decision:
+     * twoKGpu): Adreno 740-799 (Snapdragon 8 Gen 2, 8 Gen 3) and 825 or
      * newer (8s Gen 4, 8 Elite and later; 810 is a midrange part), an Immortalis or a Mali-G720/G925-class part with 10
      * cores or more (Dimensity 9300, 9400, 9500: "Mali-G925-Immortalis MC11"), a Samsung Xclipse 940 or newer (Exynos 2400,
      * 2500, 2600). Not the Adreno 730/735 (8 Gen 1, 8s Gen 3), the Mali-G720 MC7/MC8 (Dimensity 8400/8450) or the Xclipse
@@ -114,11 +115,74 @@ final class DeviceInfo {
             final java.util.regex.Matcher mc = java.util.regex.Pattern.compile("mc(\\d+)").matcher(g);
             return maliModel(gpu) >= 720 && mc.find() && Integer.parseInt(mc.group(1)) >= 10;
         }
-        if (isXclipse(gpu)) {
-            final java.util.regex.Matcher m = java.util.regex.Pattern.compile("xclipse\\s*(\\d{3})").matcher(g);
-            return m.find() && Integer.parseInt(m.group(1)) >= 940;
-        }
+        if (isXclipse(gpu)) return xclipseModel(gpu) >= 940;
         return false;
+    }
+
+    /**
+     * B4S, 2026-12-10 (owner's decision on docs/research/res-2k-2026-12-10.md §13): the GPUs the 2K preset is offered on,
+     * a narrower set than highResGpu's (which stays 1080p's): the Snapdragon 8 Gen 3 class and newer, Adreno 750-799 and
+     * 825 or newer (8s Gen 4, 8 Gen 5's 829, 8 Elite's 830, 840), not the 740 (8 Gen 2: ~19-26 fps expected at 2K);
+     * an Immortalis-G720 with 12 cores or more (Dimensity 9300) or a G925 (Immortalis, Dimensity 9400/9500); a Samsung
+     * Xclipse 950 or newer (Exynos 2500, the S26's 960), not the 940. AppFiles adds the RAM floor and the Mali driver rule.
+     */
+    static boolean twoKGpu(String gpu) {
+        if (gpu == null || gpu.isEmpty()) return false;
+        if (isAdreno(gpu)) {
+            final int model = adrenoModel(gpu);
+            return (model >= 750 && model < 800) || (model >= 825 && model < 1000);
+        }
+        if (isArmGpu(gpu)) {
+            final int model = armGpuModel(gpu);
+            return model >= 925 || (model >= 720 && maliCores(gpu) >= 12);
+        }
+        if (isXclipse(gpu)) return xclipseModel(gpu) >= 950;
+        return false;
+    }
+
+    /** B4S, 2026-12-10: an Arm GPU by its name: "Mali-…" or an "Immortalis-…" name without "Mali". */
+    static boolean isArmGpu(String gpu) {
+        return isMali(gpu) || (gpu != null && gpu.toLowerCase(Locale.ROOT).contains("immortalis"));
+    }
+
+    /** B4S, 2026-12-10: the number after "Mali-G" or "Immortalis-G" (720 for "Immortalis-G720 MC12"), or 0. */
+    static int armGpuModel(String gpu) {
+        final int mali = maliModel(gpu);
+        if (mali > 0 || gpu == null) return mali;
+        final java.util.regex.Matcher m = java.util.regex.Pattern.compile("immortalis-g(\\d{2,4})")
+                .matcher(gpu.toLowerCase(Locale.ROOT));
+        return m.find() ? Integer.parseInt(m.group(1)) : 0;
+    }
+
+    /** B4S, 2026-12-10: the core count of an Arm GPU ("MC2" in "Mali-G57 MC2"), or 0 when the name has none. */
+    static int maliCores(String gpu) {
+        if (gpu == null) return 0;
+        final java.util.regex.Matcher mc = java.util.regex.Pattern.compile("mc(\\d+)").matcher(gpu.toLowerCase(Locale.ROOT));
+        return mc.find() ? Integer.parseInt(mc.group(1)) : 0;
+    }
+
+    /** B4S, 2026-12-10: the number of a Samsung Xclipse ("Xclipse 960" -> 960), or 0. */
+    static int xclipseModel(String gpu) {
+        if (!isXclipse(gpu)) return 0;
+        final java.util.regex.Matcher m = java.util.regex.Pattern.compile("xclipse\\s*(\\d{3})").matcher(gpu.toLowerCase(Locale.ROOT));
+        return m.find() ? Integer.parseInt(m.group(1)) : 0;
+    }
+
+    /**
+     * B4S, 2026-12-10 (owner's decision on docs/research/lowend-2026-12-10.md §8 q4): the GPUs the launcher suggests Kentang
+     * for, in both editions: the Bifrost Malis (G52, G76: 4-13 fps at Ultra Ringan), the Mali-G57 with one or two cores
+     * (Helio G99/G100, Dimensity 6xxx: 9-25 fps depending on the driver) and the Adreno below the 630 (610, 612, 613, 616,
+     * 618, 619, 620: Snapdragon 6xx and 720G/732G, CPU-bound at 20-30 fps). A G57 MC3 and the other small Malis keep Super
+     * Ringan.
+     */
+    static boolean potatoGpu(String gpu) {
+        if (bifrostMali(gpu)) return true;
+        if (maliModel(gpu) == 57) {
+            final int cores = maliCores(gpu);
+            return cores >= 1 && cores <= 2;
+        }
+        final int adreno = adrenoModel(gpu);
+        return adreno >= 600 && adreno < 630;
     }
 
     /**

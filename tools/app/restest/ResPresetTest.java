@@ -10,6 +10,9 @@ import java.util.Arrays;
  * B4S Lite's list. Exit status 1 on any failure.
  * B4S, 2026-12-10 (agent LOWEND, docs/research/lowend-2026-12-10.md): Kentang (index 9) in the tables, both editions' order
  * and the suggestions for the weak GPUs (section 6).
+ * B4S, 2026-12-10 (the owner's decisions, lowend section 11 and res-2k section 15): Kentang suggested for the G57 MC1/MC2 and
+ * the Adreno below 630 too, the "Batas FPS 24" hint, 2K's own GPU and RAM rule, the Mali driver rule and a saved 2K's
+ * fallback, and the menu layer over 2K with Layar lebar (section 7).
  */
 public final class ResPresetTest {
     private static int failures;
@@ -157,12 +160,30 @@ public final class ResPresetTest {
                     + AppFiles.recommendedPreset(g));
             check(!AppFiles.recommendedShadows(g), "shadows suggested on " + g);
         }
-        final String[] small = {"Mali-G57 MC2", "Adreno (TM) 610", "Adreno (TM) 618"};
+        // B4S, 2026-12-10 (owner): Kentang for the G57 MC1/MC2 and every Adreno below the 630 too, both editions.
+        final String[] potato = {"Mali-G57 MC2", "Mali-G57 MC1", "Adreno (TM) 610", "Adreno (TM) 612", "Adreno (TM) 613",
+                "Adreno (TM) 616", "Adreno (TM) 618", "Adreno (TM) 619", "Adreno (TM) 620"};
+        for (String g : potato) {
+            check(DeviceInfo.potatoGpu(g), "potatoGpu misses " + g);
+            check(AppFiles.recommendedPreset(g) == AppFiles.PRESET_POTATO, "suggestion for " + g + ": "
+                    + AppFiles.recommendedPreset(g));
+            check(!AppFiles.recommendedShadows(g), "shadows suggested on " + g);
+        }
+        // The other small Malis keep Super Ringan (Lite: Ultra Ringan); the Adreno 630-729 Ringan (Lite: Super Ringan).
+        final String[] small = {"Mali-G57 MC3", "Mali-G615 MC2", "Mali-G68 MC2"};
         for (String g : small) {
+            check(!DeviceInfo.potatoGpu(g), "potatoGpu takes " + g);
             check(AppFiles.recommendedPreset(g) == (lite ? AppFiles.PRESET_ULTRA_LIGHT : AppFiles.PRESET_SUPER_LIGHT),
                     "suggestion for " + g + ": " + AppFiles.recommendedPreset(g));
             check(!AppFiles.recommendedShadows(g), "shadows suggested on " + g);
         }
+        for (String g : new String[] {"Adreno (TM) 630", "Adreno (TM) 642L", "Adreno (TM) 710"}) {
+            check(!DeviceInfo.potatoGpu(g), "potatoGpu takes " + g);
+            check(AppFiles.recommendedPreset(g) == (lite ? AppFiles.PRESET_SUPER_LIGHT : AppFiles.PRESET_LIGHT),
+                    "suggestion for " + g + ": " + AppFiles.recommendedPreset(g));
+        }
+        check(!DeviceInfo.potatoGpu("Mali-G57") && !DeviceInfo.potatoGpu("") && !DeviceInfo.potatoGpu(null)
+                && !DeviceInfo.potatoGpu("PowerVR B-Series BXM-8-256"), "potatoGpu on names without a class");
         check(AppFiles.litePreset(AppFiles.PRESET_POTATO) == AppFiles.PRESET_POTATO
                 && AppFiles.litePreset(AppFiles.PRESET_ULTRA_LIGHT) == AppFiles.PRESET_ULTRA_LIGHT
                 && AppFiles.litePreset(AppFiles.PRESET_1080) == -1 && AppFiles.litePreset(AppFiles.PRESET_2K) == -1, "litePreset");
@@ -170,6 +191,66 @@ public final class ResPresetTest {
         System.out.println("suggestions: G52 MC2 -> " + AppFiles.PRESET_NAMES[AppFiles.recommendedPreset("Mali-G52 MC2")]
                 + ", G57 MC2 -> " + AppFiles.PRESET_NAMES[AppFiles.recommendedPreset("Mali-G57 MC2")]
                 + ", Adreno 618 -> " + AppFiles.PRESET_NAMES[AppFiles.recommendedPreset("Adreno (TM) 618")]);
+
+        // 7. B4S, 2026-12-10 (owner's decisions). "Batas FPS 24": the weakest GPUs, the lock at 30, a mode 24 divides.
+        final float[] x3 = {60f, 120f};
+        final float[] x3all = {30f, 50f, 60f, 90f, 120f}; // POCO X3 NFC's device line: panel 30/50/60/90/120 Hz
+        final float[] only60 = {60f};
+        final float[] p90 = {60f, 90f};
+        check(FpsLock.hint24(x3, 30, "Adreno (TM) 618") == 120f && FpsLock.hint24(x3all, 30, "Adreno (TM) 618") == 120f,
+                "24 hint on the X3");
+        check(FpsLock.hint24(x3all, 30, "Mali-G52 MC2") == 120f && FpsLock.hint24(x3all, 30, "Mali-G57 MC2") == 120f,
+                "24 hint on G52/G57 with 120 Hz");
+        check(FpsLock.hint24(only60, 30, "Adreno (TM) 618") == 0f && FpsLock.hint24(p90, 30, "Adreno (TM) 618") == 0f,
+                "24 hint without a 120 Hz mode");
+        check(FpsLock.hint24(x3all, 24, "Adreno (TM) 618") == 0f && FpsLock.hint24(x3all, 60, "Adreno (TM) 618") == 0f
+                && FpsLock.hint24(x3all, 20, "Adreno (TM) 618") == 0f, "24 hint with a lock other than 30");
+        check(FpsLock.hint24(x3all, 30, "Adreno (TM) 710") == 0f && FpsLock.hint24(x3all, 30, "Mali-G720 MC7") == 0f
+                && FpsLock.hint24(x3all, 30, "") == 0f, "24 hint on other GPUs");
+        check(FpsLock.periods(120f, 24) == 5 && FpsLock.evenMode(x3all, 24) == 120f, "24 at 120 Hz: 5 refreshes");
+
+        // 2K's own rule: the 8 Gen 3 class and newer; 1080p's (highResGpu) unchanged above.
+        final String[] twoKYes = {"Adreno (TM) 750", "Adreno (TM) 825", "Adreno (TM) 829", "Adreno (TM) 830", "Adreno (TM) 840",
+                "Mali-G720-Immortalis MC12", "Immortalis-G720 MC12", "Mali-G925-Immortalis MC11", "Mali-G925-Immortalis MC12",
+                "Mali-G925 MC12", "ANGLE ((Samsung Xclipse 960) on Vulkan 1.4.304)", "Samsung Xclipse 950"};
+        final String[] twoKNo = {"Adreno (TM) 740", "Adreno (TM) 735", "Adreno (TM) 730", "Adreno (TM) 710", "Adreno (TM) 810",
+                "Immortalis-G715 MC11", "Mali-G715-Immortalis MC11", "Mali-G720-Immortalis MC10", "Mali-G720 MC7",
+                "Mali-G720 MC8", "Mali-G615 MC6", "ANGLE (Samsung Xclipse 940)", "Samsung Xclipse 920", "PowerVR B-Series BXM-8-256",
+                "", null};
+        for (String g : twoKYes) check(DeviceInfo.twoKGpu(g), "2K rule misses " + g);
+        for (String g : twoKNo) check(!DeviceInfo.twoKGpu(g), "2K rule takes " + g);
+        check(DeviceInfo.highResGpu("Adreno (TM) 740") && DeviceInfo.highResGpu("ANGLE (Samsung Xclipse 940)")
+                && DeviceInfo.highResGpu("Immortalis-G715 MC11"), "1080p still from the 740 / Xclipse 940 / G715");
+        // RAM: 2K from 10,500 MB (12 GB phones report 11,113-11,279), 1080p from 7,000.
+        check(AppFiles.presetRuleMet(AppFiles.PRESET_2K, "Adreno (TM) 830", 11113)
+                && AppFiles.presetRuleMet(AppFiles.PRESET_2K, "Adreno (TM) 830", 10500)
+                && !AppFiles.presetRuleMet(AppFiles.PRESET_2K, "Adreno (TM) 830", 10499)
+                && !AppFiles.presetRuleMet(AppFiles.PRESET_2K, "Adreno (TM) 830", 7416)
+                && AppFiles.presetRuleMet(AppFiles.PRESET_2K, "Adreno (TM) 830", 0), "2K RAM rule");
+        check(AppFiles.presetRuleMet(AppFiles.PRESET_1080, "Adreno (TM) 830", 7416)
+                && !AppFiles.presetRuleMet(AppFiles.PRESET_1080, "Adreno (TM) 830", 5652)
+                && AppFiles.presetRuleMet(AppFiles.PRESET_1080, "Adreno (TM) 740", 7416)
+                && !AppFiles.presetRuleMet(AppFiles.PRESET_2K, "Adreno (TM) 740", 16000), "1080p RAM rule, 740 1080p only");
+        // The Mali driver rule: 2K only with the PanVK G925 build; a saved 2K plays as 1080p otherwise.
+        final String g925 = "Mali-G925-Immortalis MC11", r10 = "mali-panvk-27.0.0-devel-r10";
+        check(AppFiles.twoKDriverOk(g925, "panvk-g925-v0.003") && !AppFiles.twoKDriverOk(g925, r10)
+                && !AppFiles.twoKDriverOk(g925, AppFiles.DRIVER_SYSTEM) && !AppFiles.twoKDriverOk("Immortalis-G720 MC12", "system")
+                && AppFiles.twoKDriverOk("Adreno (TM) 830", AppFiles.DRIVER_SYSTEM)
+                && AppFiles.twoKDriverOk("Adreno (TM) 750", AppFiles.DRIVER_BUNDLED), "2K driver rule");
+        check(AppFiles.savedPresetInForce(AppFiles.PRESET_2K, g925, r10) == AppFiles.PRESET_1080
+                && AppFiles.savedPresetInForce(AppFiles.PRESET_2K, g925, "panvk-g925-v0.003") == AppFiles.PRESET_2K
+                && AppFiles.savedPresetInForce(AppFiles.PRESET_2K, "Adreno (TM) 830", "system") == AppFiles.PRESET_2K
+                && AppFiles.savedPresetInForce(AppFiles.PRESET_1080, g925, r10) == AppFiles.PRESET_1080
+                && AppFiles.savedPresetInForce(AppFiles.PRESET_POTATO, g925, r10) == AppFiles.PRESET_POTATO, "saved 2K fallback");
+        // The menu layer: only 2K with Layar lebar; its bytes are the --menu-res write the other presets' files carry.
+        check(AppFiles.menuResLayer("patches-1440p.bin", true) && !AppFiles.menuResLayer("patches-1440p.bin", false)
+                && !AppFiles.menuResLayer("patches-1080p.bin", true) && !AppFiles.menuResLayer("patches-720p.bin", true)
+                && !AppFiles.menuResLayer("patches-270p-shadow512-kentang.bin", true), "menu layer");
+        final java.nio.ByteBuffer m = java.nio.ByteBuffer.wrap(AppFiles.menuResPatch()).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        final byte[] magic = new byte[8];
+        m.get(magic);
+        check(new String(magic, java.nio.charset.StandardCharsets.US_ASCII).equals("G3PATCH2") && m.getLong() == 0x400000L
+                && m.getLong() == 1 && m.getLong() == 0xd5230bL && m.getLong() == 19 && m.remaining() == 19, "menu layer bytes");
 
         System.out.println(failures == 0 ? "OK" : failures + " FAILED");
         System.exit(failures == 0 ? 0 : 1);

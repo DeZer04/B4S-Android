@@ -79,11 +79,15 @@ final class AppFiles {
      * tiles, 16:9 within 0.5 %), 61 % of 360p's pixels, for the Bifrost Malis (G52, G76) at 3-10 fps. Its three
      * sRender setup functions have no 500x280 variant in librecomp and run under FEX, once at start.
      * B4S, 2026-12-10 (agent RES2K, docs/research/res-2k-2026-12-10.md): 1080p (index 7) and 2K (eksperimen) (index 8),
-     * listed first, for flagship GPUs only (highResOffered; never in B4S Lite): the game's own 1920x1080 (patches-1080p.bin:
+     * listed first, for flagship GPUs only (presetOffered; never in B4S Lite): the game's own 1920x1080 (patches-1080p.bin:
      * the fixes every preset has, no render size writes) and 2560x1440 (patches-1440p.bin, krixsan's 1440p without his
      * no-op icon writes and the Garlic heap the module cannot apply). Both keep every effect and, with Kualitas bayangan
      * Otomatis, the game's 2048² shadows (presetShadowSize: no "shadow512" in the names). 2K always presents at the game's
      * size (surfaceFollowsGame).
+     * B4S, 2026-12-10 (owner's decisions, res-2k-2026-12-10.md §15): 2K only on the 8 Gen 3 class with a 12 GB phone
+     * (presetOffered: DeviceInfo.twoKGpu, TWO_K_MIN_RAM_MB), never on a Mali without the PanVK G925 driver (a saved 2K plays
+     * as 1080p there: savedPresetInForce); patches-1440p.bin leaves the menu's 3D scene texture at its own 1920x1080 (no
+     * --menu-res), and with Layar lebar MENU_RES_PATCH sizes it to the wide frame (patchLayers).
      */
     // B4S, 2026-12-10 (agent LOWEND, docs/research/lowend-2026-12-10.md): Kentang, index 9 (after RES2K's 7 and 8, as the
     // index is saved), listed after Ultra Ringan: Ultra Ringan's file with the effects culled at 30 m, their detail halved,
@@ -106,10 +110,11 @@ final class AppFiles {
                     + (BuildConfig.LITE ? "" : " Nyalakan Penajam gambar (GSR)."),
             "1920x1080 seperti di PS4, bayangan 2048, semua efek. Untuk HP flagship (Snapdragon 8 Gen 2 ke atas, Dimensity "
                     + "9xxx, Exynos 2400 ke atas). Sekitar 2x beban GPU Tinggi: HP lebih cepat panas.",
-            "2560x1440, bayangan 2048, semua efek. Peringatan: sangat berat untuk GPU (sekitar 7x piksel Kualitas, 1,8x "
-                    + "1080p), HP cepat panas, memori GPU sekitar 0,5-0,9 GB lebih besar; battle bisa di bawah 30 fps. Gambar "
+            "2560x1440, bayangan 2048, semua efek. Untuk HP kelas Snapdragon 8 Gen 3 / 8 Elite dengan RAM 12 GB. Peringatan: "
+                    + "sangat berat untuk GPU (sekitar 7x piksel Kualitas, 1,8x 1080p), HP cepat panas, memori GPU sekitar "
+                    + "0,5-0,9 GB lebih besar; battle bisa di bawah 30 fps. Latar 3D menu tetap 1080p (tanpa Layar lebar). Gambar "
                     + "selalu dikirim ke layar seukuran game. Di layar HP 1080 baris hasilnya lebih halus, bukan lebih tajam.",
-            "Ultra Ringan dipangkas lagi, untuk HP paling lemah (Mali-G52, G76, Adreno 610/618): efek jauh (lebih dari 30 m) "
+            "Ultra Ringan dipangkas lagi, untuk HP paling lemah (Mali-G52, G57 MC2, G76, Adreno 610/618): efek jauh (lebih dari 30 m) "
                     + "tidak digambar, detail efek dan model panggung turun lebih dekat, lapisan warna layar panggung mati, "
                     + "bayangan selalu mati. Gambar lebih sederhana, tapi beban GPU dan CPU paling kecil."};
     // B4S, 2026-12-09: B4S Lite has no "Penajam gambar" (imageSharpener), so its texts above do not point at it.
@@ -134,7 +139,7 @@ final class AppFiles {
      * The order the launcher lists the presets in (heaviest first, Kustom last): indexes into PRESET_NAMES.
      * B4S, 2026-12-09: B4S Lite lists only the four light ones (litePresetShown); a saved Tinggi, Kualitas or Kustom reads
      * as PRESET_DEFAULT there (presetChoice).
-     * B4S, 2026-12-10 (agent RES2K): 2K and 1080p first, shown only where highResOffered says (presetListed); not in Lite.
+     * B4S, 2026-12-10 (agent RES2K): 2K and 1080p first, shown only where presetOffered says (presetListed); not in Lite.
      * B4S, 2026-12-10 (agent LOWEND): Kentang after Ultra Ringan, in both editions.
      */
     static final int[] PRESET_ORDER = BuildConfig.LITE ? new int[] {PRESET_BALANCED, PRESET_LIGHT, PRESET_SUPER_LIGHT,
@@ -161,43 +166,78 @@ final class AppFiles {
 
     /** Pengaturan › Lanjutan: list 1080p and 2K on any GPU (off by default; the normal edition only). */
     static final String HIGH_RES_ANY_KEY = "hires_any_gpu";
-    /** The RAM the rule asks for: an "8 GB" phone reports about 7.3-7.7 GB to Android (testers' device.txt). */
+    /** The RAM 1080p asks for: an "8 GB" phone reports about 7.3-7.7 GB to Android (testers' device.txt). */
     static final long HIGH_RES_MIN_RAM_MB = 7000;
+    /**
+     * B4S, 2026-12-10 (owner): the RAM 2K asks for, a 12 GB phone: ActivityManager reports 11,113-11,279 MB on the testers'
+     * and the Poco X6's 12 GB phones, a 10 GB phone about 9,400.
+     */
+    static final long TWO_K_MIN_RAM_MB = 10500;
 
     static boolean highResAnyGpu(Context c) {
         return !BuildConfig.LITE && prefs(c).getBoolean(HIGH_RES_ANY_KEY, false);
     }
 
     /**
-     * Whether the preset sheet lists 1080p and 2K: never in B4S Lite; else a flagship GPU (DeviceInfo.highResGpu) with at
-     * least HIGH_RES_MIN_RAM_MB of RAM, or the Lanjutan switch (highResAnyGpu). A saved 1080p/2K stays in force and listed
-     * either way (presetListed): the rule only decides what is offered.
+     * Whether the preset sheet lists `preset` (1080p or 2K): never in B4S Lite; else its GPU and RAM rule (presetRuleMet),
+     * or the Lanjutan switch (highResAnyGpu). A saved 1080p stays in force and listed either way (presetListed): the rule
+     * only decides what is offered. B4S, 2026-12-10 (owner): 2K never on a Mali whose driver is not the PanVK G925 build
+     * (twoKDriverOk), the switch on or not; a saved 2K reads as 1080p there (presetChoice).
      */
-    static boolean highResOffered(Context c) {
+    static boolean presetOffered(Context c, int preset) {
+        if (!highResPreset(preset)) return !BuildConfig.LITE || litePresetShown(preset);
         if (BuildConfig.LITE) return false;
-        if (highResAnyGpu(c)) return true;
-        return highResRuleMet(prefs(c).getString("gpu_name", ""), DeviceInfo.ramMb(c));
+        final String gpu = prefs(c).getString("gpu_name", "");
+        if (preset == PRESET_2K && DeviceInfo.isArmGpu(gpu) && !twoKDriverOk(gpu, effectiveDriver(c))) return false;
+        return highResAnyGpu(c) || presetRuleMet(preset, gpu, DeviceInfo.ramMb(c));
     }
 
-    /** highResOffered's rule without the switch (pure, for the logs and the PC test). */
+    /** presetOffered's GPU and RAM rule without the switch (pure, for the logs and the PC test): 1080p and 2K each their own. */
+    static boolean presetRuleMet(int preset, String gpu, long ramMb) {
+        if (preset == PRESET_2K) return DeviceInfo.twoKGpu(gpu) && (ramMb <= 0 || ramMb >= TWO_K_MIN_RAM_MB);
+        return highResRuleMet(gpu, ramMb);
+    }
+
+    /** 1080p's rule: DeviceInfo.highResGpu with at least HIGH_RES_MIN_RAM_MB (unknown RAM passes). */
     static boolean highResRuleMet(String gpu, long ramMb) {
         return DeviceInfo.highResGpu(gpu) && (ramMb <= 0 || ramMb >= HIGH_RES_MIN_RAM_MB);
     }
 
-    /** The preset sheet lists `preset`: every preset of PRESET_ORDER, 1080p and 2K only when offered or chosen now. */
-    static boolean presetListed(Context c, int preset, int selected) {
-        return !highResPreset(preset) || preset == selected || highResOffered(c);
+    /**
+     * B4S, 2026-12-10 (owner): 2K on an Arm GPU only with the PanVK G925 build (maliSurfaceSafeDriver), the one driver proven
+     * at a full-size surface: with any other Mali driver the 1080-line surface cap turns 2K into 1440 lines shown at 1080, the
+     * full cost for no sharpness. Every other GPU: true.
+     */
+    static boolean twoKDriverOk(String gpu, String driver) {
+        return !DeviceInfo.isArmGpu(gpu) || maliSurfaceSafeDriver(driver);
     }
 
-    /** For device.txt and game.log: whether 1080p/2K are offered here and why. */
+    /**
+     * B4S, 2026-12-10 (owner): the saved preset as it is played: a saved 2K on a Mali without the G925 driver is 1080p
+     * (twoKDriverOk); the saved value itself is kept, so 2K comes back with that driver. Pure (the PC test).
+     */
+    static int savedPresetInForce(int saved, String gpu, String driver) {
+        return saved == PRESET_2K && !twoKDriverOk(gpu, driver) ? PRESET_1080 : saved;
+    }
+
+    /** The preset sheet lists `preset`: every preset of PRESET_ORDER, 1080p and 2K only when offered or chosen now. */
+    static boolean presetListed(Context c, int preset, int selected) {
+        return !highResPreset(preset) || preset == selected || presetOffered(c, preset);
+    }
+
+    /** For device.txt and game.log: whether 1080p and 2K are offered here and why. */
     static String highResDescription(Context c) {
         final String gpu = prefs(c).getString("gpu_name", "");
         final long ram = DeviceInfo.ramMb(c);
-        if (BuildConfig.LITE) return "not offered (B4S Lite)";
-        final boolean rule = highResRuleMet(gpu, ram);
-        return (rule || highResAnyGpu(c) ? "offered" : "not offered") + " (GPU rule " + (DeviceInfo.highResGpu(gpu) ? "met" : "not met")
-                + ", RAM " + ram + " MB" + (ram > 0 && ram < HIGH_RES_MIN_RAM_MB ? " under " + HIGH_RES_MIN_RAM_MB : "")
-                + (highResAnyGpu(c) ? "; Lanjutan switch on" : "") + ")";
+        if (BuildConfig.LITE) return "1080p/2K not offered (B4S Lite)";
+        final String driver = DeviceInfo.isArmGpu(gpu) ? effectiveDriver(c) : "";
+        return "1080p " + (presetOffered(c, PRESET_1080) ? "offered" : "not offered") + " (GPU rule "
+                + (DeviceInfo.highResGpu(gpu) ? "met" : "not met") + ", RAM " + ram + " MB"
+                + (ram > 0 && ram < HIGH_RES_MIN_RAM_MB ? " under " + HIGH_RES_MIN_RAM_MB : "") + "), 2K "
+                + (presetOffered(c, PRESET_2K) ? "offered" : "not offered") + " (GPU rule " + (DeviceInfo.twoKGpu(gpu) ? "met" : "not met")
+                + ", RAM " + ram + " MB" + (ram > 0 && ram < TWO_K_MIN_RAM_MB ? " under " + TWO_K_MIN_RAM_MB : "")
+                + (twoKDriverOk(gpu, driver) ? "" : "; Mali driver " + driver + " is not the PanVK G925 build") + ")"
+                + (highResAnyGpu(c) ? "; Lanjutan switch on" : "");
     }
 
     /**
@@ -445,7 +485,25 @@ final class AppFiles {
             return litePresetShown(saved) ? saved : PRESET_DEFAULT;
         }
         if (!p.contains("preset")) return patchChoice(c) != 0 ? PRESET_CUSTOM : PRESET_DEFAULT;
-        return clamp(p.getInt("preset", 0), PRESET_NAMES.length);
+        // B4S, 2026-12-10 (owner): a saved 2K on a Mali without the PanVK G925 driver plays as 1080p (twoKBlocked says why).
+        final int saved = clamp(p.getInt("preset", 0), PRESET_NAMES.length);
+        final String gpu = p.getString("gpu_name", "");
+        return saved == PRESET_2K && DeviceInfo.isArmGpu(gpu) ? savedPresetInForce(saved, gpu, effectiveDriver(c)) : saved;
+    }
+
+    /**
+     * B4S, 2026-12-10 (owner): why a saved 2K plays as 1080p here, for the logs and the preset row, or null when it does not
+     * (not saved, env.txt's B4S_PRESET in force, or the driver allows it).
+     */
+    static String twoKBlocked(Context c) {
+        if (BuildConfig.LITE || presetFromEnv() >= 0) return null;
+        final SharedPreferences p = prefs(c);
+        if (!p.contains("preset") || p.getInt("preset", 0) != PRESET_2K) return null;
+        final String gpu = p.getString("gpu_name", "");
+        if (!DeviceInfo.isArmGpu(gpu)) return null;
+        final String driver = effectiveDriver(c);
+        if (twoKDriverOk(gpu, driver)) return null;
+        return "2K saved, 1080p in force: on a Mali 2K needs the PanVK G925 driver (driver in use: " + driver + ")";
     }
 
     /**
@@ -479,6 +537,8 @@ final class AppFiles {
      * - a small Mali (DeviceInfo.smallMali: the Helio G99/G100's G57 MC2, 10-19 fps in battle, BC textures 5-9x
      *   their size in PanVK) and an Adreno below the 630 (the Snapdragon 720G/732G's 618 and the 6xx class, about
      *   half a 710): Super Ringan, shadows off (Poco X6 at a 60 fps limit: +28 % against Ringan);
+     *   B4S, 2026-12-10 (owner): Kentang for the G57 MC1/MC2, the Adreno below the 630 and the Bifrost Malis
+     *   (DeviceInfo.potatoGpu), in B4S Lite too; the other small Malis keep Super Ringan;
      * - a 5th-generation Mali with 6 cores or more (DeviceInfo.bigNewMali: G720, G925; B4S, 2026-12-08): Seimbang,
      *   shadows on (a Mali-G720 MC7 held 30 fps with shadows up to Kualitas);
      * - a bigger Mali (G610/G615/G710 and later) and an Adreno 630-729 (the 7s Gen 2's 710 holds 30 fps on
@@ -499,9 +559,9 @@ final class AppFiles {
      *   normal Tinggi, Kualitas  -> Seimbang      (Kualitas is hidden in Lite; Tinggi is never suggested)
      *   normal Seimbang          -> Ringan        (Adreno 730; Mali-G720/G925 with 6+ cores)
      *   normal Ringan            -> Super Ringan  (Adreno 630-729; Mali-G610/G615/G710 and other big Malis)
-     *   normal Super Ringan      -> Ultra Ringan  (Adreno below 630; small Malis such as the G57 MC2)
+     *   normal Super Ringan      -> Ultra Ringan  (small Malis other than the G57 MC1/MC2, e.g. a G57 MC3, G615 MC2)
      *   normal Ultra Ringan      -> Ultra Ringan
-     *   normal Kentang           -> Kentang       (B4S, 2026-12-10: Bifrost Malis: G52, G76)
+     *   normal Kentang           -> Kentang       (B4S, 2026-12-10: Bifrost Malis, the G57 MC1/MC2, Adreno below 630)
      *   none (-1)                -> none          (Xclipse, other GPUs, an unknown name)
      */
     static int litePreset(int normal) {
@@ -525,15 +585,15 @@ final class AppFiles {
 
     /** The normal app's suggestion for this GPU (recommendedPreset's notes), or -1. */
     private static int normalRecommendedPreset(String gpu) {
+        // B4S, 2026-12-08: a Bifrost Mali (G52, G76: 3-10 fps on Super Ringan) gets Ultra Ringan (270p).
+        // B4S, 2026-12-10 (agent LOWEND): Kentang, Ultra Ringan cut further (still 4-13 fps there). B4S, 2026-12-10 (owner):
+        // also the Mali-G57 MC1/MC2 and the Adreno below the 630 (DeviceInfo.potatoGpu), which had Super Ringan.
+        if (DeviceInfo.potatoGpu(gpu)) return PRESET_POTATO;
         if (DeviceInfo.isMali(gpu)) {
-            // B4S, 2026-12-08: a Bifrost Mali (G52, G76: 3-10 fps on Super Ringan) gets Ultra Ringan (270p).
-            // B4S, 2026-12-10 (agent LOWEND): Kentang, Ultra Ringan cut further (still 4-13 fps there).
-            if (DeviceInfo.bifrostMali(gpu)) return PRESET_POTATO;
             if (DeviceInfo.smallMali(gpu)) return PRESET_SUPER_LIGHT;
             return DeviceInfo.bigNewMali(gpu) ? PRESET_BALANCED : PRESET_LIGHT;
         }
         final int model = DeviceInfo.adrenoModel(gpu);
-        if (model >= 600 && model < 630) return PRESET_SUPER_LIGHT;
         if (model >= 630 && model < 730) return PRESET_LIGHT;
         if (model >= 730 && model < 740) return PRESET_BALANCED;
         if (model >= 740) return 0;
@@ -610,7 +670,9 @@ final class AppFiles {
                 + shadowQualityDescription(c) // B4S, 2026-12-09 (agent SHADOWRES): "Kualitas bayangan"
                 + wideDescription(c)
                 // B4S, 2026-12-10 (agent RES2K): whether this phone is offered 1080p/2K, with either in force
-                + (highResPreset(preset) ? "; 1080p/2K " + highResDescription(c) : "");
+                + (highResPreset(preset) ? "; " + highResDescription(c) : "")
+                // B4S, 2026-12-10 (owner): a saved 2K played as 1080p on a Mali without the G925 driver, and why
+                + (twoKBlocked(c) != null ? "; " + twoKBlocked(c) : "");
     }
 
     /**
@@ -1526,6 +1588,9 @@ final class AppFiles {
         // B4S, 2026-12-08: "Layar lebar": the wide layer, made by the app for this screen (widePatch), not an asset.
         final int[] wide = wideSize(c);
         if (wide != null) layers.add(WIDE_PATCH_PREFIX + wide[0] + "x" + wide[1] + ".bin");
+        // B4S, 2026-12-10 (owner): 2K's file leaves the menus' scene texture at 1920x1080; with Layar lebar it follows the
+        // wide frame again (menuResLayer), as on every other preset.
+        if (menuResLayer(patchName(c), wide != null)) layers.add(MENU_RES_PATCH);
         layers.add(CHEAT_PATCH);
         layers.add(LITE_HUD_PATCH); // B4S, 2026-12-09: "HUD minimal", always (the in-game menu switches it)
         return layers;
@@ -1534,12 +1599,41 @@ final class AppFiles {
     /** B4S, 2026-12-08: the name of the "Layar lebar" layer ("patches-wide-1060x480.bin"); widePatch makes its bytes. */
     static final String WIDE_PATCH_PREFIX = "patches-wide-";
 
+    /**
+     * B4S, 2026-12-10 (owner's 2K decisions, docs/research/res-2k-2026-12-10.md §15): the --menu-res write as a layer
+     * (menuResPatch). patches-1440p.bin is made without --menu-res, so 2K's title, main menu and character select draw their
+     * 3D background into the game's own 1920x1080 scene texture (1.78x fewer pixels than at 2560x1440; at 16:9 the plane
+     * that shows it scales it to the screen). With "Layar lebar" that 16:9 texture would be stretched over the wide frame,
+     * so this layer goes over 2K's wide stack: the texture follows the render size there, as on every preset whose file has
+     * --menu-res (all the others). Made by the app, like the wide and shadow layers.
+     */
+    static final String MENU_RES_PATCH = "patches-menures.bin";
+
+    /** The 2K file with Layar lebar takes MENU_RES_PATCH (pure: the PC test). */
+    static boolean menuResLayer(String presetFile, boolean wide) {
+        return wide && PRESET_FILES[PRESET_2K].equals(presetFile);
+    }
+
+    /**
+     * MENU_RES_PATCH's bytes: make_patches.py --menu-res-layer (tools/app/check_wide_layer.py compares the two): at 0xd5230b
+     * in rSceneTexture's load (0xd522b0), "cmp dword [rbx+0x10c], 1920; jne <keep the size>; mov rax, [rip+sRender]", the
+     * same 19 bytes every other preset file has (menu-resolution.md). 0xd522b0 has its native variant from all6c-menu on.
+     */
+    static byte[] menuResPatch() {
+        final java.nio.ByteBuffer b = java.nio.ByteBuffer.allocate(64).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        b.put("G3PATCH2".getBytes(StandardCharsets.US_ASCII)).putLong(0x400000L).putLong(1);
+        final byte[] code = hex("81bb0c010000800700007550488b05f2f97c00");
+        b.putLong(0xd5230bL).putLong(code.length).put(code);
+        return java.util.Arrays.copyOf(b.array(), b.position());
+    }
+
     /** A layer's bytes: the wide layer from widePatch, the others from the APK's boot assets. */
     private static byte[] layerBytes(Context c, String layer) throws IOException {
         if (layer.startsWith(WIDE_PATCH_PREFIX)) {
             final String[] wh = stemOf(layer).substring(WIDE_PATCH_PREFIX.length()).split("x");
             return widePatch(Integer.parseInt(wh[0]), Integer.parseInt(wh[1]));
         }
+        if (layer.equals(MENU_RES_PATCH)) return menuResPatch(); // B4S, 2026-12-10: 2K with Layar lebar
         if (layer.startsWith(SHADOW_PATCH_PREFIX)) { // B4S, 2026-12-09: "patches-shadow1024.bin", "patches-shadow512-bias.bin"
             final String spec = stemOf(layer).substring(SHADOW_PATCH_PREFIX.length());
             return shadowPatch(Integer.parseInt(spec.replace("-bias", "")), spec.endsWith("-bias"));

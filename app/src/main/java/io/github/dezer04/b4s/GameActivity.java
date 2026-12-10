@@ -297,9 +297,13 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         // once per decoder window instead of once per draw (fewer copies on the GPU command thread, and on a tiler fewer render
         // pass begins), and on a Mali puts the uploads still needed inside a pass in front of it (mali-lowend-2026-12-08.md
         // §1: passes -60 %, the X7 Pro's sprite passes -36 % of GPU time). Off in every other preset. env.txt wins.
+        // B4S, 2026-12-10 (owner's decision, lowend-2026-12-10.md §11): Kentang also turns the selection memo on: it has no
+        // draw-prep workers, the case native-engine-2026-12-10.md §11.3 recommends it for (GPU command thread -21 % on a
+        // Mali-G57, -34 % on an Adreno 618; 0 differed in every check session). env.txt's B4S_SELECT_MEMO=0 turns it off.
         if (AppFiles.potato(this)) {
             setenv("BB_TBR_UPLOAD_ONCE", "1");
             if (mali()) setenv("BB_TBR_PREPASS", "1");
+            setenv("B4S_SELECT_MEMO", "1");
         }
         // Step 5: frames released on the display's vsync on Adreno (a 121 Hz panel held 1 frame in 22 for 5 refreshes;
         // neutral at a 60 fps limit on the Poco). Malis (PanVK FIFO with its present thread) not tried yet. env.txt wins.
@@ -441,6 +445,9 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
                 .append("; HUD minimal: ").append(AppFiles.liteHud(this) ? "on" : "off")
                 .append("; texture quality: ").append(AppFiles.texMemDescription(this))
                 .append("; anisotropy: ").append(AppFiles.anisoCap4(this) ? "4x cap (Ringan / Super Ringan)" : "the game's own")
+                // B4S, 2026-12-10 (agent LOWEND): Kentang's renderer switches as set before env.txt (which wins)
+                .append(AppFiles.potato(this) ? "; Kentang: BB_TBR_UPLOAD_ONCE=1" + (mali() ? ", BB_TBR_PREPASS=1" : "")
+                        + ", B4S_SELECT_MEMO=1, BB_PREP_WORKERS=0" : "")
                 .append("; image sharpener (Snapdragon GSR): ").append(AppFiles.imageSharpener(this) ? "on" : "off")
                 .append("; low latency mode: ").append(lowLatencyInForce() ? "on" : "off")
                 .append(mali() ? " (Mali: FIFO, pixel shaders without subgroups, PanVK present thread)" : "")

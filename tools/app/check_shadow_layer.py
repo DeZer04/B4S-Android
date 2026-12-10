@@ -60,7 +60,9 @@ PRESET_COMMANDS = {
                                               'medium', '--model-lod-scale', '0.7'],
     'patches-720p.bin': ['--resolution', '720p', '--menu-res'],
     'patches-1080p.bin': ['--resolution', '1080p', '--menu-res'],  # B4S, 2026-12-10 (agent RES2K)
-    'patches-1440p.bin': ['--resolution', '1440p', '--menu-res'],
+    # B4S, 2026-12-10 (owner, res-2k-2026-12-10.md section 15): 2K without --menu-res (its menus keep the 1920x1080 scene
+    # texture); with Layar lebar the app adds the menu layer (AppFiles.menuResLayer, the stacks below).
+    'patches-1440p.bin': ['--resolution', '1440p'],
     'patches-360p-shadow512-mobile-max.bin': ['--resolution', '360p', '--shadow-size', '512', *_MAX, '--effect-volume', 'low',
                                               '--model-lod-scale', '0.5'],
     'patches-270p-shadow512-mobile-max.bin': ['--resolution', '270p', '--shadow-size', '512', *_MAX, '--effect-volume', 'low',
@@ -181,8 +183,9 @@ def main():
     # 4. Overlaps: the layer's writes and its constants against the other layers and the preset files.
     bundled = {p.name: p.read_bytes() for p in sorted(BOOT_ASSETS.glob('patches-*.bin'))}
     wide_any = wl.python_layer(a.game, '1060x480', a.pc_repo)
+    menu_layer = wl.python_menu_layer(a.game, a.pc_repo)  # B4S, 2026-12-10: over 2K with Layar lebar
     others = {'"Layar lebar"': wl.read_patches(wide_any)[2], wl.CHEATS: wl.read_patches(bundled[wl.CHEATS])[2],
-              wl.LITE_HUD: wl.read_patches(bundled[wl.LITE_HUD])[2]}
+              wl.LITE_HUD: wl.read_patches(bundled[wl.LITE_HUD])[2], 'menu layer': wl.read_patches(menu_layer)[2]}
     spans = []
     for (size, bias), data in layers.items():
         spans += [(o, o + len(d), f'shadow{size}{"-bias" if bias else ""} write') for o, d in wl.read_patches(data)[2]]
@@ -222,8 +225,12 @@ def main():
         stem0 = (name[:-4] if name else 'none') + ('' if is_preset else '[kustom]')
         for w in wides:
             wide = [wl.python_layer(a.game, f'{w}x{heights[name]}', a.pc_repo)] if w else []
+            # B4S, 2026-12-10: the menu layer after the wide one over 2K (AppFiles.menuResLayer).
+            menu = bool(w) and name in wl.MENU_RES_PRESETS
+            if menu:
+                wide.append(menu_layer)
             tail = wide + [bundled[wl.CHEATS], bundled[wl.LITE_HUD]]
-            wide_tag = f'+wide-{w}x{heights[name]}' if w else ''
+            wide_tag = (f'+wide-{w}x{heights[name]}' + ('+menures' if menu else '')) if w else ''
             stacks.append((f'{stem0}+noshadow{wide_tag}+cheats+litehud [Bayangan Mati]', base + [bundled[wl.NO_SHADOW]] + tail,
                            None, base + tail))
             for choice in CHOICES:

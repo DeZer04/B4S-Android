@@ -95,6 +95,17 @@ final class FpsLock {
         return all.length > 0 ? all[all.length - 1] : 0f;
     }
 
+    /**
+     * B4S, 2026-12-10 (owner's decision, docs/research/lowend-2026-12-10.md §11): the hint "Batas FPS 24" under the lock for
+     * the weakest GPUs (DeviceInfo.potatoGpu: Bifrost Malis, the G57 MC1/MC2, Adreno below 630), which sit at 20 fps with a
+     * 30 lock (a frame of 33-50 ms shows for 3 refreshes at 60 Hz): with the lock at 30 and a panel mode 24 divides (120 Hz:
+     * 5 refreshes a frame), that mode's refresh, else 0. The launcher has no measured fps of its own, so the GPU decides.
+     */
+    static float hint24(float[] rates, int lock, String gpu) {
+        if (lock != 30 || !DeviceInfo.potatoGpu(gpu)) return 0f;
+        return evenMode(rates, 24);
+    }
+
     /** The panel mode that request aims at (Hz), 0 when the system decides. */
     static float panelMode(float[] rates, int fps) {
         final float even = evenMode(rates, fps);
@@ -203,6 +214,9 @@ final class FpsLock {
         switch (fps) {
             case 20:
                 use = "Untuk HP yang tidak kuat 30 (Mali-G57 dan sejenisnya): 20 yang rata lebih enak dari 30 yang patah.";
+                break;
+            case 24: // B4S, 2026-12-10: offered in the sheet with hint24 only
+                use = "Untuk HP yang battle-nya tertahan di 20 dengan batas 30.";
                 break;
             case 25:
                 use = "Di antara 20 dan 30.";
