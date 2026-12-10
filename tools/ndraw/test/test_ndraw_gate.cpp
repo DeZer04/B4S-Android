@@ -4,6 +4,7 @@
 #include "bbport_ndraw_gate.h"
 
 #include <cstdio>
+#include <initializer_list>
 
 namespace {
 int failures, checks;
