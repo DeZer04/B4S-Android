@@ -579,21 +579,9 @@ final class AppFiles {
         }
     }
 
-    /** The normal app's suggestion for this GPU (recommendedPreset's notes), or -1. */
+    /** The normal app's suggestion for this GPU (recommendedPreset's notes), or -1: Recommendation's table (dev14). */
     private static int normalRecommendedPreset(String gpu) {
-        // B4S, 2026-12-08: a Bifrost Mali (G52, G76: 3-10 fps on Super Ringan) gets Ultra Ringan (270p).
-        // B4S, 2026-12-10 (agent LOWEND): Kentang, Ultra Ringan cut further (still 4-13 fps there). B4S, 2026-12-10 (owner):
-        // also the Mali-G57 MC1/MC2 and the Adreno below the 630 (DeviceInfo.potatoGpu), which had Super Ringan.
-        if (DeviceInfo.potatoGpu(gpu)) return PRESET_POTATO;
-        if (DeviceInfo.isMali(gpu)) {
-            if (DeviceInfo.smallMali(gpu)) return PRESET_SUPER_LIGHT;
-            return DeviceInfo.bigNewMali(gpu) ? PRESET_BALANCED : PRESET_LIGHT;
-        }
-        final int model = DeviceInfo.adrenoModel(gpu);
-        if (model >= 630 && model < 730) return PRESET_LIGHT;
-        if (model >= 730 && model < 740) return PRESET_BALANCED;
-        if (model >= 740) return 0;
-        return -1;
+        return Recommendation.normalPreset(gpu);
     }
 
     /** B4S, 2026-12-07: Ringan, Super Ringan and Ultra Ringan (and Kentang) cap anisotropic filtering at 4x (GameActivity sets B4S_MAX_ANISO). */
@@ -604,10 +592,8 @@ final class AppFiles {
 
     /** Shadows in the suggested settings (recommendedPreset's notes): off on (Ultra/Super) Ringan's lightest and on a Mali older than bigNewMali. */
     static boolean recommendedShadows(String gpu) {
-        if (BuildConfig.LITE) return false; // B4S, 2026-12-09: B4S Lite suggests no shadows on any GPU
-        final int preset = recommendedPreset(gpu);
-        return preset != PRESET_SUPER_LIGHT && preset != PRESET_ULTRA_LIGHT && preset != PRESET_POTATO
-                && (!DeviceInfo.isMali(gpu) || DeviceInfo.bigNewMali(gpu));
+        // B4S, 2026-12-09: B4S Lite suggests no shadows on any GPU. B4S, 2026-12-10 (dev14): Recommendation's table.
+        return Recommendation.shadows(gpu, recommendedPreset(gpu));
     }
 
     /**

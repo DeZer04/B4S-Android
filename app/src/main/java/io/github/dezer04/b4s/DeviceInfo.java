@@ -372,8 +372,8 @@ final class DeviceInfo {
         // B4S, 2026-12-07: which PanVK build the testers' Malis showed a picture with.
         if (isMali(gpu)) {
             final int m = maliModel(gpu);
-            final String driver = m == 925 ? "PanVK G925 v0.003 (adesyaefull)" : m >= 600 ? "JimVulkan mali-panvk r10"
-                    : "PanVK faux123 v1.1.9";
+            // B4S, 2026-12-10 (dev14): the first driver of Recommendation's table (malisx2 0.7.0 on the G57/G68/G77/G78).
+            final String driver = m == 925 ? "PanVK G925 v0.003 (adesyaefull)" : Recommendation.forGpu(gpu).driver().name;
             return Lang.t(bifrostMali(gpu) ? R.string.device_gpu_mali_bifrost : R.string.device_gpu_mali, gpu, driver) + " "
                     + Lang.t(R.string.device_gpu_mali_no_system);
         }
@@ -410,6 +410,7 @@ final class DeviceInfo {
         final int[] vk = systemVulkan(c);
         s.append("gpu: ").append(gpu).append(", system vulkan ").append(vk[0]).append('.').append(vk[1]).append('\n');
         s.append("gpu driver: ").append(AppFiles.driverChoice(c)).append(" -> ").append(AppFiles.driverDescription(c)).append('\n');
+        s.append("recommendation: ").append(Recommendation.forGpu(gpu).describe()).append('\n'); // B4S, 2026-12-10 (dev14)
         if (AppFiles.hasFileAccess()) {
             for (DriverManager.Installed i : DriverManager.list()) s.append("installed driver: ").append(i.logLabel()).append('\n');
         }

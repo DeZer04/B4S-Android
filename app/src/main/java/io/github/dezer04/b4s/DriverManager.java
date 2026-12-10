@@ -263,68 +263,12 @@ final class DriverManager {
         }
     }
 
-    private static Remote turnipZ(String why) {
-        return new Remote(Lang.t(R.string.driver_rec_turnipz, why), "turnipz-v0.5.0",
-                "TurnipZ-0.5.0.zip", "https://github.com/AlexSanz0902/turnip-sd865-z/releases/download/v0.5.0/TurnipZ-0.5.0.zip",
-                "2026-11-30", 2986440, false);
-    }
-
+    /**
+     * The downloads recommended for this GPU, first the best (B4S, 2026-12-10, dev14: from Recommendation's table, the same
+     * builds in the same order as before, plus malisx2 0.7.0 for the Mali v9-v12 families).
+     */
     static List<Remote> recommended(String gpu) {
-        final List<Remote> out = new ArrayList<>();
-        // B4S, 2026-12-08: Adreno 8xx (Snapdragon 8s Gen 4's 825 in the POCO F7, the 8 Elite's 830): the bundled Turnip is
-        // not verified there, so StevenMXZ's Turnip Gen8 builds (Mesa, MIT) go first. V37 ran a tester's Xiaomi 15 (8 Elite,
-        // Android 17) on dev45 without a crash, battle 29 fps at a 30 cap; V39 is the newest (Mesa 27.0, Vulkan 1.4.367).
-        if (DeviceInfo.adrenoModel(gpu) >= 800) {
-            // B4S, 2026-12-08: on the POCO F7's 825, V39 stalled the GPU in three tester sessions (dev47, dev48.1: "SUBMITTED
-            // WORK NOT FINISHED", then device lost). 2026-12-09: the Xiaomi 15's 830 lost the device on V39 too (1.0.1, a stage
-            // load), so V37 goes first on every Adreno 8xx (it supports the 810-840, 829 included) and V39 says so.
-            out.add(new Remote(Lang.t(R.string.driver_rec_gen8_v37, gpu),
-                    "turnip-gen8-v37", "Turnip_Gen8_V37.zip",
-                    "https://github.com/StevenMXZ/Adreno-Tools-Drivers/releases/download/v37/Turnip_Gen8_V37.zip",
-                    "2026-09-30", 2767183, false));
-            out.add(new Remote(Lang.t(R.string.driver_rec_gen8_v39), "turnip-gen8-v39",
-                    "Turnip_Gen8_V39.zip", "https://github.com/StevenMXZ/Adreno-Tools-Drivers/releases/download/v39/Turnip_Gen8_V39.zip",
-                    "2026-11-07", 2668050, false));
-            if (turnipZKnows(DeviceInfo.adrenoModel(gpu))) out.add(turnipZ(Lang.t(R.string.driver_rec_try, gpu)));
-            return out;
-        }
-        // B4S, 2026-12-08: TurnipZ (AlexSanz0902/turnip-sd865-z, Mesa-based). Its builds are tuned for the Adreno 650 and,
-        // since v0.5.0, the 740. It ran a tester's POCO F4 (Adreno 650) 21 and 34 minutes without a crash (dev35 Kualitas
-        // 28 fps, dev40 Seimbang 26 fps). The bundled Turnip lost the device there after 6-30 minutes, and on a realme GT
-        // Master (642L) in its first minutes of an Ultimate battle. Offered on every GPU its device table names (owner,
-        // 2026-12-08: the 7xx too, e.g. the POCO X6's 710).
-        final int adreno = DeviceInfo.adrenoModel(gpu);
-        if (turnipZKnows(adreno)) {
-            out.add(turnipZ(Lang.t(adreno == 650 ? R.string.driver_rec_tested : R.string.driver_rec_try, gpu)));
-            return out;
-        }
-        // B4S, 2026-12-09: Xclipse: JimVulkan's RADV port (MIT). A Galaxy S26 (Xclipse 960) played Tinggi at 60 fps on it.
-        if (DeviceInfo.isXclipse(gpu)) {
-            out.add(new Remote(Lang.t(R.string.driver_rec_xclipse), "radv-xclipse-v1.9.0",
-                    "radv-xclipse-27.0.0-devel-cc87fdf.zip",
-                    "https://github.com/JimVulkan/radv-xclipse/releases/download/v1.9.0/radv-xclipse-27.0.0-devel-cc87fdf.zip",
-                    "2026-11-11", 4396585, false));
-            return out;
-        }
-        if (!DeviceInfo.isMali(gpu)) return out;
-        final int model = DeviceInfo.maliModel(gpu);
-        // B4S, 2026-12-09: Mali-G925 (Dimensity 9500): adesyaefull's G925 build ran a tester's phone for hours without a
-        // stall or a lost device (dev38-dev47); JimVulkan r10 lost the device in 12 s on Kualitas and froze at the title.
-        if (model == 925) {
-            out.add(new Remote(Lang.t(R.string.driver_rec_g925, gpu), "panvk-g925-v0.0.3",
-                    "PanVK-Kbase-Android-g925-v13-csf-v0.0.3-Mesa-27.0.0-devel-eed0ec65125.zip",
-                    "https://github.com/adesyaefull/panvk-kbase-android-g925-release/releases/download/v0.0.3-csf-20261206/"
-                            + "PanVK-Kbase-Android-g925-v13-csf-v0.0.3-Mesa-27.0.0-devel-eed0ec65125.zip",
-                    "2026-12-06", 4791184, false));
-        }
-        final boolean jim = model >= 600 || DeviceInfo.bifrostMali(gpu);
-        if (jim) {
-            out.add(new Remote(Lang.t(model >= 600 ? R.string.driver_rec_jim : R.string.driver_rec_jim_bifrost, gpu),
-                    "jimvulkan-r10", "mali-panvk-27.0.0-devel-r10.zip",
-                    "https://github.com/JimVulkan/mali-panvk/releases/download/v1.6.0/mali-panvk-27.0.0-devel-r10.zip",
-                    "2026-11-04", 0, false));
-        }
-        return out;
+        return Recommendation.forGpu(gpu).remotes();
     }
 
     // --- the releases on GitHub ------------------------------------------------------------------------

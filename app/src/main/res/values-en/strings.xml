@@ -493,11 +493,44 @@
     <string name="driver_rec_g925">Recommended for %1$s (PanVK G925 v0.003, stable on the Dimensity 9500)</string>
     <string name="driver_rec_jim">Recommended for %1$s (shows a picture on the Mali-G615)</string>
     <string name="driver_rec_jim_bifrost">Worth trying on %1$s (Bifrost: runs on the Mali-G76)</string>
+    <string name="driver_rec_malisx2">%1$s (malisx2 0.7.0, a Vulkan 1.3 Mali driver)</string>
+
+    <!-- rec: the recommendation table (Recommendation; B4S, 2026-12-10, dev14): how sure, the notes and warnings per GPU -->
+    <string name="rec_status_tested">Tested on testers\' phones</string>
+    <string name="rec_status_try">Worth trying</string>
+    <string name="rec_status_fallback">Fallback</string>
+    <string name="rec_status_not_advised">Not advised</string>
+    <string name="rec_status_cannot">Won\'t work</string>
+    <string name="rec_driver_auto">Bundled Turnip (Automatic)</string>
+    <string name="rec_note_gen8">V37 ran a Xiaomi 15 (Adreno 830) and a vivo (829) at 30 fps; V39 lost the device on the 825, 829 and 830.</string>
+    <string name="rec_note_system_adreno8">The phone\'s own Qualcomm driver: the fallback when Turnip Gen8 has problems.</string>
+    <string name="rec_note_turnipz_6xx">An OPPO tester (Adreno 610): 15 minutes, median 30 fps.</string>
+    <string name="rec_note_turnipz_650">POCO F4 (Adreno 650): 44 minutes without a crash; the bundled Turnip lost the device after 6-30 minutes, mostly when hot.</string>
+    <string name="rec_note_auto_turnip">The Turnip that comes with the app, used automatically: tested on the Poco X6 (Adreno 710) and Redmi Note 13 Pro.</string>
+    <string name="rec_warn_hot">The Snapdragon 8 Gen 1 heats up fast and drops to about 1 GHz: when fps falls, let the phone cool down.</string>
+    <string name="rec_note_xclipse">Galaxy S26 (Xclipse 960): the High preset at 60 fps; the screen can go black for a moment in cutscenes.</string>
+    <string name="rec_note_system_xclipse">Samsung\'s driver has no BC textures: dark backgrounds (Galaxy A56).</string>
+    <string name="rec_warn_xclipse">No B4S log with radv-xclipse on this GPU yet: send a log after playing. Never use Turnip (Adreno only).</string>
+    <string name="rec_note_system_mali">The phone\'s own Mali driver crashes at the first frame (POCO X7 Pro, Dimensity 9500).</string>
+    <string name="rec_note_faux_bifrost">Runs on the Mali-G52 and G76. There is no official download: import its .zip. Never use soulexit on a G52 (models turn into spikes).</string>
+    <string name="rec_note_malisx2_v7">malisx2 is only Vulkan 1.1 on this GPU; the game needs 1.3.</string>
+    <string name="rec_warn_bifrost">This GPU is too weak for battles: 3-8 fps on testers\' phones, even on the lightest preset.</string>
+    <string name="rec_note_malisx2_v9">Helio G99 (Mali-G57): battles 9 → 21 fps against faux123, the screen glitches gone. The first session stutters for 1-2 minutes (shaders are rebuilt).</string>
+    <string name="rec_note_faux_import">Stable but slower. There is no official download: import its .zip.</string>
+    <string name="rec_note_g925">Dimensity 9500: 63 minutes at 30 fps without a hang.</string>
+    <string name="rec_note_jim_g925">Lost the device within 12 seconds on the Mali-G925.</string>
+    <string name="rec_note_faux_g610">Mali-G610 (GT 20 Pro): battles at 47-50 fps with a 60 cap. There is no official download: import its .zip.</string>
+    <string name="rec_note_jim_surface">The picture sent to the screen is capped at 1080 lines with this driver. Mali-G615 (Dimensity 7300): 28-30 fps; POCO X7 Pro: 30 fps.</string>
+    <string name="rec_note_malisx2_g720">POCO X7 Pro (Mali-G720): 30 fps. The first session stutters (shaders are rebuilt).</string>
+    <string name="rec_note_malisx2_try">Supported by malisx2, no B4S log yet: send a log after playing. The first session stutters (shaders are rebuilt).</string>
+    <string name="rec_warn_unknown">No tester has run this GPU yet. After playing, send a log so it can be recommended.</string>
+    <string name="rec_note_powervr">There is no alternative driver for PowerVR yet.</string>
+    <string name="rec_warn_powervr">The game is very heavy on this GPU: 9 fps on a tester\'s phone, GPU stalls, possible “not responding”.</string>
 
     <!-- device: why the game may not run on this GPU, the notice before Play (DeviceInfo.gpuProblem) -->
     <string name="device_gpu_too_old">%1$s is too old: the game needs an Adreno 6xx/7xx (through the bundled Turnip driver).</string>
     <string name="device_gpu_adreno8">%1$s (Adreno 8xx) is not fully supported yet. The game uses the phone\'s own driver (Vulkan %2$d.%3$d); the bundled Turnip froze on an Adreno 830. If it fails, send the log.</string>
-    <string name="device_gpu_mali">%1$s needs a PanVK driver (Settings &gt; GPU driver). What testers have tried: %2$s.</string>
+    <string name="device_gpu_mali">%1$s needs a Mali Vulkan driver (Settings &gt; GPU driver). Recommended from testers\' phones: %2$s.</string>
     <string name="device_gpu_mali_bifrost">%1$s needs a PanVK driver (Settings &gt; GPU driver). What testers have tried: %2$s. Malis of this generation are still very heavy (3-10 fps in battle).</string>
     <string name="device_gpu_mali_no_system">The phone\'s own driver cannot run this game.</string>
     <string name="device_gpu_xclipse">%1$s: try the radv-xclipse driver (Settings &gt; GPU driver &gt; Download). On a Galaxy S26 (Xclipse 960) the game runs High at 60 fps; during cutscenes the screen can go black for a moment. Samsung\'s own driver is untested.</string>

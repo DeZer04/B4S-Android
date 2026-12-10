@@ -511,11 +511,44 @@
     <string name="driver_rec_g925">Disarankan untuk %1$s (PanVK G925 v0.003, stabil di Dimensity 9500)</string>
     <string name="driver_rec_jim">Disarankan untuk %1$s (tampil di Mali-G615)</string>
     <string name="driver_rec_jim_bifrost">Bisa dicoba untuk %1$s (Bifrost: jalan di Mali-G76)</string>
+    <string name="driver_rec_malisx2">%1$s (malisx2 0.7.0, driver Mali Vulkan 1.3)</string>
+
+    <!-- rec: the recommendation table (Recommendation; B4S, 2026-12-10, dev14): how sure, the notes and warnings per GPU -->
+    <string name="rec_status_tested">Teruji di HP tester</string>
+    <string name="rec_status_try">Bisa dicoba</string>
+    <string name="rec_status_fallback">Cadangan</string>
+    <string name="rec_status_not_advised">Tidak disarankan</string>
+    <string name="rec_status_cannot">Tidak bisa</string>
+    <string name="rec_driver_auto">Turnip bawaan (Otomatis)</string>
+    <string name="rec_note_gen8">V37 jalan di Xiaomi 15 (Adreno 830) dan vivo (829) di 30 fps; V39 pernah kehilangan device di 825, 829 dan 830.</string>
+    <string name="rec_note_system_adreno8">Driver Qualcomm bawaan HP: cadangan kalau Turnip Gen8 bermasalah.</string>
+    <string name="rec_note_turnipz_6xx">Tester OPPO (Adreno 610): 15 menit, rata-rata 30 fps.</string>
+    <string name="rec_note_turnipz_650">POCO F4 (Adreno 650): 44 menit tanpa crash; Turnip bawaan kehilangan device setelah 6-30 menit, terutama saat HP panas.</string>
+    <string name="rec_note_auto_turnip">Turnip yang dibawa aplikasi, dipakai otomatis: teruji di Poco X6 (Adreno 710) dan Redmi Note 13 Pro.</string>
+    <string name="rec_warn_hot">Snapdragon 8 Gen 1 cepat panas dan turun ke sekitar 1 GHz: kalau fps turun, dinginkan HP sebentar.</string>
+    <string name="rec_note_xclipse">Galaxy S26 (Xclipse 960): preset Tinggi di 60 fps; layar bisa hitam sebentar saat cutscene.</string>
+    <string name="rec_note_system_xclipse">Driver Samsung tanpa tekstur BC: latar jadi gelap (Galaxy A56).</string>
+    <string name="rec_warn_xclipse">Belum ada log B4S dengan radv-xclipse di GPU ini: kirim log setelah main. Jangan pakai Turnip (khusus Adreno).</string>
+    <string name="rec_note_system_mali">Driver Mali bawaan HP crash di frame pertama (POCO X7 Pro, Dimensity 9500).</string>
+    <string name="rec_note_faux_bifrost">Jalan di Mali-G52 dan G76. Tidak ada link unduhan resmi: impor file .zip-nya. Jangan pakai soulexit di G52 (model jadi runcing).</string>
+    <string name="rec_note_malisx2_v7">malisx2 hanya Vulkan 1.1 di GPU ini; game butuh 1.3.</string>
+    <string name="rec_warn_bifrost">GPU ini terlalu lemah untuk battle: 3-8 fps di HP tester, juga di preset paling ringan.</string>
+    <string name="rec_note_malisx2_v9">Helio G99 (Mali-G57): battle 9 → 21 fps dibanding faux123, glitch layar hilang. Sesi pertama tersendat 1-2 menit (shader disusun ulang).</string>
+    <string name="rec_note_faux_import">Stabil tapi lebih lambat. Tidak ada link unduhan resmi: impor file .zip-nya.</string>
+    <string name="rec_note_g925">Dimensity 9500: 63 menit di 30 fps tanpa macet.</string>
+    <string name="rec_note_jim_g925">Kehilangan device dalam 12 detik di Mali-G925.</string>
+    <string name="rec_note_faux_g610">Mali-G610 (GT 20 Pro): battle 47-50 fps di batas 60. Tidak ada link unduhan resmi: impor file .zip-nya.</string>
+    <string name="rec_note_jim_surface">Gambar ke layar dibatasi 1080 baris dengan driver ini. Mali-G615 (Dimensity 7300): 28-30 fps; POCO X7 Pro: 30 fps.</string>
+    <string name="rec_note_malisx2_g720">POCO X7 Pro (Mali-G720): 30 fps. Sesi pertama tersendat (shader disusun ulang).</string>
+    <string name="rec_note_malisx2_try">Didukung malisx2, belum ada log B4S: kirim log setelah main. Sesi pertama tersendat (shader disusun ulang).</string>
+    <string name="rec_warn_unknown">GPU ini belum diuji tester. Setelah main, kirim log supaya bisa direkomendasikan.</string>
+    <string name="rec_note_powervr">Belum ada driver alternatif untuk PowerVR.</string>
+    <string name="rec_warn_powervr">Game sangat berat di GPU ini: 9 fps di HP tester, GPU tersendat, bisa “tidak merespons”.</string>
 
     <!-- device: why the game may not run on this GPU, the notice before Main (DeviceInfo.gpuProblem) -->
     <string name="device_gpu_too_old">%1$s terlalu lama: game butuh Adreno 6xx/7xx (lewat driver Turnip bawaan).</string>
     <string name="device_gpu_adreno8">%1$s (Adreno 8xx) belum didukung penuh. Game memakai driver bawaan HP (Vulkan %2$d.%3$d); Turnip bawaan sempat macet di Adreno 830. Kalau gagal, kirim log.</string>
-    <string name="device_gpu_mali">%1$s butuh driver PanVK (Pengaturan &gt; Driver GPU). Yang sudah dicoba tester: %2$s.</string>
+    <string name="device_gpu_mali">%1$s butuh driver Vulkan khusus Mali (Pengaturan &gt; Driver GPU). Yang disarankan dari HP tester: %2$s.</string>
     <string name="device_gpu_mali_bifrost">%1$s butuh driver PanVK (Pengaturan &gt; Driver GPU). Yang sudah dicoba tester: %2$s. Mali generasi ini masih sangat berat (3-10 fps di battle).</string>
     <string name="device_gpu_mali_no_system">Driver bawaan HP tidak bisa menjalankan game ini.</string>
     <string name="device_gpu_xclipse">%1$s: coba driver radv-xclipse (Pengaturan &gt; Driver GPU &gt; Unduh). Di Galaxy S26 (Xclipse 960) game jalan di Tinggi 60 fps; saat cutscene layar bisa hitam sebentar. Driver bawaan Samsung belum diuji.</string>
