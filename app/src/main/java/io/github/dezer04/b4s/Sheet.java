@@ -25,6 +25,8 @@ final class Sheet {
     private LinearLayout bar;
     /** B4S, 2026-12-10 (dev14): the chosen option, focused when the sheet opens (a gamepad starts there). */
     private View selectedOption;
+    /** False while work runs (cancelable(false)): the gamepad's B leaves the sheet open, as Back does. */
+    private boolean cancelable = true;
 
     Sheet(Activity activity, String title, String subtitle) {
         this.activity = activity;
@@ -58,9 +60,40 @@ final class Sheet {
             w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
             w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
             w.setDimAmount(0.65f);
-            final int width = Math.min(dp(520), Math.round(activity.getResources().getDisplayMetrics().widthPixels * 0.92f));
-            w.setLayout(width, WindowManager.LayoutParams.WRAP_CONTENT);
+            final android.util.DisplayMetrics m = activity.getResources().getDisplayMetrics();
+            // B4S, 2026-12-10 (dev14; docs/research/launcher-ux-2026-12-10.md §5): in the launcher, landscape or a screen 600 dp
+            // wide gets a side panel at the right, full height, about 45 % wide, instead of a short centred window (a 7-option
+            // sheet on a 360 dp tall phone). The in-game menu's sheets (GameActivity) keep the centred window.
+            final boolean side = activity instanceof LauncherActivity && (m.widthPixels > m.heightPixels || m.widthPixels >= dp(600));
+            if (side) {
+                final int width = Math.max(Math.min(dp(520), Math.round(m.widthPixels * 0.45f)), Math.min(dp(360), m.widthPixels));
+                w.setLayout(width, WindowManager.LayoutParams.MATCH_PARENT);
+                w.setGravity(Gravity.END | Gravity.FILL_VERTICAL);
+                final android.graphics.drawable.GradientDrawable panel = new android.graphics.drawable.GradientDrawable(
+                        android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM, new int[] {Ui.PANEL_TOP, Ui.BG2});
+                final float r = Ui.dp(activity, Ui.RADIUS_WINDOW);
+                panel.setCornerRadii(new float[] {r, r, 0, 0, 0, 0, r, r});
+                window.setBackground(panel);
+            } else {
+                final int width = Math.min(dp(520), Math.round(m.widthPixels * 0.92f));
+                w.setLayout(width, WindowManager.LayoutParams.WRAP_CONTENT);
+            }
         }
+        // B4S, 2026-12-10 (dev14): a gamepad's A presses the focused control and B closes the sheet, in every launcher
+        // sheet (numbered keys too: GamepadButtons.standardKey); inGame() and onGamepad() put their own listener.
+        dialog.setOnKeyListener((d, rawCode, e) -> {
+            final int code = GamepadButtons.standardKey(rawCode);
+            if (code == android.view.KeyEvent.KEYCODE_BUTTON_B) {
+                if (e.getAction() == android.view.KeyEvent.ACTION_UP && cancelable) dialog.cancel(); // work in progress: B leaves it open
+                return true;
+            }
+            if (code == android.view.KeyEvent.KEYCODE_BUTTON_A) {
+                final View focused = w != null ? w.getCurrentFocus() : null;
+                if (e.getAction() == android.view.KeyEvent.ACTION_UP && focused != null) focused.performClick();
+                return focused != null;
+            }
+            return false;
+        });
     }
 
     /** A numbered step: its mark before a line, and text under it. */
@@ -121,6 +154,7 @@ final class Sheet {
 
     /** False: Back and taps outside do nothing (work in progress). */
     Sheet cancelable(boolean cancelable) {
+        this.cancelable = cancelable;
         dialog.setCancelable(cancelable);
         dialog.setCanceledOnTouchOutside(cancelable);
         return this;

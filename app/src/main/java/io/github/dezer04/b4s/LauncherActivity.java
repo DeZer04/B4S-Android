@@ -140,6 +140,8 @@ public final class LauncherActivity extends Activity {
     private static final String STATE_WIZARD = "b4s_wizard";
     /** B4S, 2026-12-10 (dev14): the first-run flow while it is open (in place of the tabs), else null. */
     private FirstRunWizard wizard;
+    /** B4S, 2026-12-10 (dev14): the launcher with a gamepad (GamepadNav) and its hint bar. */
+    private GamepadNav pad;
 
     /** B4S, 2026-12-10 (agent I18N): the launcher's language for this screen (Lang; setLanguage changes it). */
     @Override
@@ -415,6 +417,7 @@ public final class LauncherActivity extends Activity {
             else v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
             return insets;
         });
+        pad = new GamepadNav(this);
         arrange(getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE);
         return root;
     }
@@ -431,6 +434,7 @@ public final class LauncherActivity extends Activity {
         if (wizard != null) { // B4S, 2026-12-10 (dev14): the first-run flow fills the screen, no tabs
             root.addView(wizard.view(landscape), new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT));
+            addHintBar(false);
             return;
         }
         root.requestApplyInsets();
@@ -451,6 +455,7 @@ public final class LauncherActivity extends Activity {
             frame.addView(nav, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(62)));
         }
         root.addView(frame, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        addHintBar(!landscape);
         showTab(tab);
     }
 
@@ -517,6 +522,72 @@ public final class LauncherActivity extends Activity {
     /** B4S, 2026-12-10 (dev14): Beranda (the Rekomendasi sheet for LiteEdition, the gamepad's Y). */
     HomePage home() {
         return home;
+    }
+
+    /** B4S, 2026-12-10 (dev14): the gamepad's hint bar over the page, above the bottom tab bar in portrait. */
+    private void addHintBar(boolean overTabs) {
+        if (pad == null) return;
+        final View hint = pad.hintBar();
+        HomePage.detach(hint);
+        pad.drawHint();
+        final FrameLayout.LayoutParams hp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        hp.bottomMargin = dp(overTabs ? 68 : 8);
+        root.addView(hint, hp);
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(android.view.KeyEvent event) {
+        // B4S, 2026-12-10 (dev14; docs/research/launcher-ux-2026-12-10.md §5): the launcher with a gamepad (GamepadNav).
+        if (pad != null && pad.onKey(event)) return true;
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+        if (pad != null && event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) pad.onTouch();
+        return super.dispatchTouchEvent(event);
+    }
+
+    /** The gamepad's L1 / R1: the previous / next tab (not in the first-run flow). */
+    void stepTab(int direction) {
+        if (wizard != null) return;
+        showTab((tab + direction + TAB_NAMES.length) % TAB_NAMES.length);
+        if (pad != null) pad.focusStart();
+    }
+
+    /** The gamepad's L2 / R2: Lanjutan's previous / next section. */
+    void stepSection(int direction) {
+        if (wizard == null && tab == TAB_SETTINGS) settingsMenu.step(direction);
+    }
+
+    /** The gamepad's Start: Main, from any tab (Beranda first). */
+    void startFromPad() {
+        if (wizard != null) return;
+        if (tab != TAB_HOME) showTab(TAB_HOME);
+        onPrimary();
+    }
+
+    /** The gamepad's Select: Dasar ↔ Lanjutan (Pengaturan opened first). */
+    void toggleSettingsLevel() {
+        if (wizard != null) return;
+        if (tab != TAB_SETTINGS) showTab(TAB_SETTINGS);
+        else settingsMenu.toggleLevel();
+    }
+
+    /** The gamepad's Y: Terapkan rekomendasi on Beranda and Pengaturan, when the settings or the driver differ. */
+    void applyRecommendation() {
+        if (wizard != null || busy || tab == TAB_ABOUT) return;
+        final String gpu = AppFiles.prefs(this).getString("gpu_name", null);
+        if (gpu == null || gpu.isEmpty()) return;
+        final Recommendation rec = Recommendation.forGpu(gpu);
+        if (rec.preset >= 0 && !AppFiles.recommendedApplied(this, gpu) || !rec.driverInUse(this)) home.apply(gpu, rec);
+    }
+
+    /** Where a gamepad's focus starts: Main on Beranda, the page's first control elsewhere. */
+    View defaultFocus() {
+        if (wizard == null && tab == TAB_HOME) return primary;
+        return body != null && body.getChildCount() > 0 ? body.getChildAt(0) : root;
     }
 
     /** B4S, 2026-12-10 (dev14): the open tab (TAB_HOME, TAB_SETTINGS, TAB_ABOUT). */

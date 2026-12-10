@@ -126,6 +126,7 @@ final class HomePage {
         labelParams.leftMargin = a.dp(10);
         primary.addView(label, labelParams);
         primary.setFocusable(true);
+        primary.setFocusedByDefault(true); // a gamepad's first D-pad press lands on Main (§5)
         primary.setClickable(true);
         primary.setOnClickListener(v -> a.onPrimary());
         restart = Ui.button(a, Lang.t(R.string.home_restart), Ui.PLAIN, v -> a.confirmRestart());

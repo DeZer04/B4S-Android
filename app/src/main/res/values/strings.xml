@@ -139,6 +139,11 @@
     <string name="nav_section_diag">Diagnostik</string>
     <string name="nav_section_diag_about">Untuk tester, kalau diminta developer: Mode aman, Kirim Log, laporan crash, statistik di log, env.txt, Reset &amp; Bersihkan.</string>
 
+    <!-- nav_pad: the gamepad hint bar (GamepadNav; B4S, 2026-12-10, dev14) -->
+    <string name="nav_pad_select">Pilih</string>
+    <string name="nav_pad_back">Kembali</string>
+    <string name="nav_pad_tab">Tab</string>
+
     <!-- set_level, set_basic: Pengaturan's two levels and Dasar's list (SettingsMenu, SettingsPage.basicRows; B4S, 2026-12-10, dev14) -->
     <string name="set_level_basic">Dasar</string>
     <string name="set_level_advanced">Lanjutan</string>

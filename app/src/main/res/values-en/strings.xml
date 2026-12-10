@@ -133,6 +133,11 @@
     <string name="nav_section_diag">Diagnostics</string>
     <string name="nav_section_diag_about">For testers, when the developer asks: Safe mode, Send Log, crash report, statistics in the log, env.txt, Reset &amp; Clean.</string>
 
+    <!-- nav_pad: the gamepad hint bar (GamepadNav; B4S, 2026-12-10, dev14) -->
+    <string name="nav_pad_select">Select</string>
+    <string name="nav_pad_back">Back</string>
+    <string name="nav_pad_tab">Tab</string>
+
     <!-- set_level, set_basic: Pengaturan's two levels and Dasar's list (SettingsMenu, SettingsPage.basicRows; B4S, 2026-12-10, dev14) -->
     <string name="set_level_basic">Basic</string>
     <string name="set_level_advanced">Advanced</string>
