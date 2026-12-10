@@ -625,3 +625,91 @@ b nr3-base2     120 B4S_PRESET=superringan B4S_FPS_LIMIT=60
 
 Pass: no "left off on this Arm Mali GPU" line on the Adreno; `Native mesh` lines in the mesh arms as before;
 `check ... 0 differed` (native draws included); fps and µs/draw of nr3-base/-base2 as on dev8.
+
+## 11. Round 4 (2026-12-10 afternoon): `=mesh` off without draw-preparation workers; the memo's default
+
+### 11.1 Why (measured)
+
+POCO X3 NFC (Snapdragon 732G: two fast cores, capped at 1209 of 2304 MHz; Adreno 618, TurnipZ 0.5.0), dev8, Super
+Ringan, wide 800x360, 30 cap. Battle, from the tester's three sessions:
+
+| Session | fps | GPU thread | GPU command thread on a CPU | other |
+|---|---|---|---|---|
+| `B4S_SELECT_MEMO=check` (`up-121708`) | 20.0 | 30.84 µs/draw | 27.7 ms a frame | 0 differed (73 windows, ~998 compared a frame) |
+| `B4S_SELECT_MEMO=1` (`...-123425`) | 20.0 | 24.77 µs/draw | 18.3 ms | |
+| `B4S_SELECT_MEMO=1`, `B4S_NDRAW_NATIVE=mesh` (`...-124115`) | 17.2 | 31.41 µs/draw | 22.0 ms | 2 GPU stalls, GPU ticks 1.7 %; stutter at the start (slot-layout pipelines compiled) |
+
+The draw-preparation workers were off in all three ("draw preparation workers: 0"; Super Ringan sets
+`BB_PREP_WORKERS=0`, and the phone has two fast cores). Without them every native draw takes the slowest of its paths
+(§19.5: no prepared or identity draw), and the slot layout costs more besides (§10). This phone is not GPU-bound, so the
+loss here is CPU, on an Adreno: the rule is about the workers, not the GPU.
+
+### 11.2 The gate, extended (built)
+
+`B4S_NDRAW_NATIVE`'s native modes (1, m2, mesh) also stay off when DrawPreparation starts no workers. The count is
+DrawPreparation's own: `BbNdrawGate::PrepWorkers` (BB_PREP_WORKERS 0-16 when set, else half the hardware threads, 1-8),
+which `vk_draw_prep.cpp DefaultWorkerCount` now calls too, so the two cannot disagree. The rule (`BbNdrawGate::Check`):
+the Mali reason first, then the workers; `B4S_NDRAW_MALI=1` and `B4S_NDRAW_NO_WORKERS=1` each lift their own reason only.
+The log line:
+
+```
+GPU: nDraw native front end (B4S_NDRAW_NATIVE=mesh) left off: the draw-preparation workers are off (BB_PREP_WORKERS=0: the light presets and phones with two fast cores), and without them every native draw takes the slowest path (a POCO X3 NFC: 17.2 against 20.0 fps; docs/research/native-engine-2026-12-10.md §11); every draw goes through PM4 as without it. B4S_NDRAW_NO_WORKERS=1 turns it on for a test
+```
+
+With the override: `GPU: nDraw native front end without draw-preparation workers (B4S_NDRAW_NO_WORKERS=1: a test)`.
+Unchanged: phones with workers (Poco X6, POCO F4 on Kualitas/Seimbang), shadow and compare modes, `B4S_NDRAW_NATIVE`
+unset. Test: `test_ndraw_gate.cpp`, 42 checks (the worker count as DrawPreparation takes it, and every combination of
+vendor, workers and overrides).
+
+The round-3 G99 arms (§10.5) B and C now need `B4S_NDRAW_NO_WORKERS=1` as well (Super Ringan has no workers).
+
+### 11.3 Should the memo be the default where the workers are off? (recommendation, not done)
+
+**Recommendation: yes, under exactly this condition:** `B4S_SELECT_MEMO` unset **and** DrawPreparation starts no
+workers (`BbNdrawGate::PrepWorkers(getenv("BB_PREP_WORKERS"), BbThreads::Available()) == 0`: the Ringan, Super Ringan
+and Ultra Ringan presets, and any phone or env.txt that sets `BB_PREP_WORKERS=0`). There every draw comes to the memo,
+and the memo is the worker-free fast path these phones lack. `B4S_SELECT_MEMO=0` stays the opt-out; phones with workers
+keep the current selection (their prepared draws do not use the memo, and their 22-26 % unprepared draws gain less).
+
+The evidence (measured):
+
+| Phone, session | Check | GPU command thread on a CPU, memo off → on |
+|---|---|---|
+| Helio G99, Mali-G57 MC2, PM4 (`check`, round 2) | 0 differed, 116 windows, ~630 compared a frame | 15.4 → 12.2 ms a frame (−21 %), 23.10 → 18.12 µs/draw |
+| Helio G99, Mali-G57 MC2, `check` + `=mesh` (round 3) | 0 differed, 106 windows, ~514 a frame, native draws included | - |
+| POCO X3 NFC, Adreno 618, PM4 (`check`, round 4) | 0 differed, 73 windows, ~998 a frame | 27.7 → 18.3 ms a frame (−34 %), 30.84 → 24.77 µs/draw |
+
+FPS was not lower with it on either phone (X3 20.0 both, at its cap; the G99 GPU-bound). The offline proofs (§6.4, §9.2)
+cover the sharps and the slot-layout state; the fetch-shader part is covered by these phone checks only.
+
+How to flip it later (one place): in `PipelineCache`'s constructor, when `B4S_SELECT_MEMO` is unset, take `Mode::On` if
+`PrepWorkers(...) == 0`, and say so in the start-up line. Before that, one more `check` session on a third GPU family
+(an Adreno 7xx at Ringan, or an Xclipse) would widen the evidence; the owner decides.
+
+### 11.4 Build
+
+- Branch `native-r4` from main `efba4a2`: `68a336f` (the gate), and this section.
+- rn4qsla `~/ag/native`, lock taken, sources checked file by file against git.
+  - arm64 (ARMv8.2): 27 objects rebuilt, **0 warnings**; `~/ag/native/out/jniLibs/arm64-v8a/libmain.so` (copy
+    `~/ag/native/out/libmain-native-r4.so`), 21,219,904 bytes, sha256
+    `5a7c5830d05aa98bda3aa98c6cb50ff80c6c933f51fe9f65eaa70eff89a7b1f1`, md5 `72a1643b2e9f133a21dfaacd06dac925`.
+  - ARMv8.0 (`CPU=v80`, PCPORT/SDL/ADRENOTOOLS from `~/ag/b4s-ps4/src`): 27 objects rebuilt, **0 warnings**;
+    `~/ag/native/out-armv80/jniLibs/arm64-v8a/libmain.so` (copy `~/ag/native/out-armv80/libmain-native-r4-armv80.so`),
+    21,248,832 bytes, sha256 `76d90101f6ef7cfda063f71c9f1f1fb76b6d29aeb18b1884d09a85c8bca959eb`, md5
+    `69a0cd0a91f4e0a1884fe5084b527ada`.
+- `tools/ndraw/test/run.sh` with `GAME_CODE`: all passed (gate 42 checks, memo 106,928, cache guard 47, the walk against
+  the game's executor).
+
+### 11.5 Phone checks
+
+- **A worker-less phone (G99, X3 NFC), env.txt `BB_FRAME_STATS=1` and `B4S_NDRAW_NATIVE=mesh`:** the "left off: the
+  draw-preparation workers are off" line (on the G99 the Mali line comes first), no `Native mesh` lines, fps as without
+  the switch.
+- **A phone with workers (Poco X6 Kualitas), nothing changed:**
+  ```sh
+  b() { SERIAL=<ip:port> COOL=40 SYSSTAT=1 bash tools/phone/battle_bench.sh "$@"; }
+  b nr4-kq-mesh 120 B4S_PRESET=kualitas B4S_NDRAW_NATIVE=mesh
+  b nr4-kq-base 120 B4S_PRESET=kualitas
+  ```
+  Expect `Native mesh` lines and no "left off" line in nr4-kq-mesh. On Super Ringan the X6 has no workers, so `=mesh`
+  now stays off there unless `B4S_NDRAW_NO_WORKERS=1`.
