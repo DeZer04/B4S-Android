@@ -300,3 +300,73 @@ only in a tree at the same absolute path (Utage: 723 of 825 such keys missed).
   (`CPU=v80 LTO=thin PGO=use`). Its counts come mostly from v8.2 phones, which is fine: the code paths are the same.
 - **Hot/cold layout**: `-z keep-text-section-prefix` groups .text.hot / .text.unlikely; no function splitting (B2H's
   unwind abort stays avoided).
+
+## 10. Use build 2026-12-11 (agent PGOUSE)
+
+**ThinLTO + PGO use libmain built from main `a02e62b` with the testers' merged profile (v8.2 and v8.0). It has not been
+run on a phone. The A/B is §7.2, and the base arm there can be the gamepad build (same native sources, below).**
+
+- **Profile:** `build/pgo/libmain-20261211-0251.profdata` on the main PC (not in git), sha256
+  `4ea26d5cbaa39098254be4f02d147f20ff0bede680c3784981476dd4c84d8e44`. It is merged from the generate builds `66bbacb5`
+  (v8.2) and `2fb22d32` (v8.0) of the frozen tree (§0.1), with the path tokens from `build/pgo/roots/`.
+  - Five phones at weight 1: Xiaomi garnet (Poco X6, Adreno 710), samsung m1s (S26, Xclipse 960), Xiaomi citrine
+    (PowerVR), Infinix X6882 (Mali-G57), Xiaomi surya (Poco X3 NFC, Adreno 618).
+  - Coverage: 4,804 of 15,081 functions run. Probes: bc-transcode 15/20, mali 5/18, a6xx 1/1, no-robustness2 7/11,
+    frag-subgroup 1/1 (`.coverage.txt` next to the profile).
+- **Sources:** libmain's sources are the gamepad build's sources (v8.2 `113e33cf`, v8.0 `ed3d89d4`) [V].
+  - In git there is no diff in `runtime/`, `patches/` or `third_party/` and no change to the build script between
+    `1a8cac2` and `a02e62b`.
+  - On rn4qsla, `runtime/`, `patches/` and `build_native_linux.sh` are identical file by file to `~/ag/gamepad/src`.
+  - The shared `third_party/`, pcport, SDL and libadrenotools trees have no file newer than either build.
+  - Since the profile's tree, six files changed: the gamepads (`runtime_pad.c`, `pad_automap.h`, `window.cpp`,
+    `sdl_headless.c`) and Turnip Gen8 no-sparse (`vk_instance.cpp/.h`).
+- **Build:** rn4qsla `~/ag/pgouse`, `LTO=thin PGO=use PGO_PROFILE=<the profile>`, `CPU=v80` for the second build.
+  - Own `src/B4S-Android` (`git archive a02e62b runtime patches tools`). `third_party`, pcport, SDL and libadrenotools
+    are shared read-only with `~/ag/b4s-ps4`, as in the generate builds.
+  - NDK r28c, `JOBS=12`, run under the build lock (exclusive) and the measure lock (shared).
+
+| | v8.2 | v8.0 |
+|---|---|---|
+| match line | `15081 functions in the profile; built without it: 13 changed since the profile (hash mismatch), 943 not in it; of its 999 hottest, 6 built without it` | the same (same 13 names) |
+| whole build (fresh trees, FEXCore too) | 230 s, host peak 4.5 GB used, no swap | 224 s, 4.6 GB, no swap |
+| link alone (cold, no ThinLTO cache) | 23.5 s, 1.66 GB (lld); the relink gives the same library | 24.5 s, 1.60 GB; the same |
+| libmain.so stripped | 20,480,248 B (gamepad 21,263,488: −783,240, −3.7 %) | 20,511,224 B (gamepad 21,293,632: −782,408, −3.7 %) |
+| sha256 | `fe0d280492129adb7aea361e7142c9d7227d12f4d795e395d7a495df28cc2b5f` | `fdf64e9878c359b0abec295545ca89335c29fa4b20409bf04d412493e2162a19` |
+| unstripped sha256 | `7e410b4ad986a0aa97b3977d204eb1f2074e266046844f3a114eac8ff04ac28b` | `897311ac1efc9dfdb7c5aa0cbfa2667f9ef29ec99b0ba38781025eab99ae8767` |
+
+- **The match [V]:**
+  - 13 changed: §5's baseline of 8 comdat variants plus 5 from the gamepad and no-sparse changes (`Instance::CreateDevice`,
+    `BufferCache::BufferCache` through `vk_instance.h`, `WindowSDL::PollEvents`, `current_gamepad`, `pad_event_watch`).
+  - 943 not in the profile: the 941 dead functions plus 2 new ones (`joy_scan`, `runtime_pad_sdl_event`).
+  - 6 of the 999 hottest built without the profile:
+    - 3 are baseline comdat variants (`TextureCache::GetImage`, `UpdateImage`, `BufferResource::GetSharp`).
+    - `snprintf` is the FORTIFY inline. It is file-local and is also in the baseline's missing list: its name without a
+      path matches a missing copy in another file [I].
+    - 2 are from the gamepad change (`WindowSDL::PollEvents`, `current_gamepad`). They are on the input path, not the
+      per-draw path.
+  - That is 0.6 %, under §6's 2 %, so no refresh is needed.
+- **Not instrumented [V]:** 0 `__llvm_profile` symbols (unstripped symtab and dynsym), no `__llvm_prf_*` sections and
+  no `pgo_dump`. For comparison, the generate build has 47 `__llvm_profile` symbols.
+- **Loads like the gamepad build [V]:**
+  - ELF64 AArch64 DYN, SONAME `libmain.so`, BIND_NOW, LOAD alignment 16 KB.
+  - The same 11 NEEDED libraries (libandroid, liblog, libm, libvulkan, libmediandk, libz, libOpenSLES, libGLESv1_CM,
+    libGLESv2, libdl, libc) and the same 626 imports.
+  - Exports: 11,245 against the gamepad build's 12,644. The 1,402 missing ones are the linkonce_odr inline functions and
+    variables that ThinLTO hides (§2). The only one that is not a `::` or template name is `vtable for VmaBlockMetadata`,
+    which the ThinLTO-only `44e9f2ce` also lacks.
+  - `SDL_main`, `JNI_OnLoad`, all 85 `Java_*` (the same set as the gamepad build) and the bridge/diagnostic names
+    (`b4s_ndraw_init`, `b4s_diag_init`, `b4s_job_guard_init`, `bbgpu_draws_total`, `bbgpu_set_surface_frame_rate`,
+    `b4s_perf_set_user_cap`) are all exported.
+  - Layout (v8.2): `.text.hot` 528 KB and `.text.unlikely` 4.0 MB next to `.text` 3.1 MB.
+- **v8.0, `tools/app/isa_scan.py` [V]:** 0 unknown. The classes and functions are the same as in the gamepad v8.0 build
+  (and the verdict of armv80-2026-12-10.md §2):
+  - LSE 33, all inside compiler-rt's `__aarch64_*` helpers. There is one more helper than in the gamepad build,
+    `__aarch64_cas4_rel`. 2,982 helper call sites.
+  - DotProd 8 (`adler32_arm_neon_dotprod`), SHA3 40 (`crc32_arm_pmullx12_crc_eor3`) and Crypto 294.
+  - CRC32 133: the 4 extra instructions are in libdeflate's HWCAP-guarded `crc32_arm_crc_pmullcombine`.
+  - MTE `stg` 1 (libunwind).
+- **Hook libraries:** they differ from the gamepad build's only in the 20-byte build ID, so package only `libmain.so`
+  from these folders.
+- **Folders:** `build/out-pgouse/{arm64,armv80}` of the `pgouse` worktree (not in git). Each has `SHA256SUMS`,
+  `unstripped/libmain.so`, the match lists (`pgo-{changed,missing,hot,hot-lost}.txt`), and the log, time and memory
+  files.
