@@ -166,7 +166,7 @@ public final class LauncherActivity extends Activity {
         if (wizardStep >= 0) {
             openWizard(wizardStep);
         } else if (savedInstanceState == null && !getIntent().getBooleanExtra("autostart", false) && FirstRunWizard.wanted(this)) {
-            openWizard(FirstRunWizard.STEP_LANGUAGE);
+            openWizard(FirstRunWizard.resumeStep(this));
         }
         // The GPU's name, for the driver choice and the notices (a GLES context: off the main thread, once); Beranda
         // shows the driver it gives once it is known.
@@ -188,6 +188,11 @@ public final class LauncherActivity extends Activity {
     void openWizard(int step) {
         wizard = new FirstRunWizard(this, step);
         if (root != null) arrange(landscapeLayout);
+    }
+
+    /** B4S, 2026-12-10 (dev14): the first-run flow's page again (its step or the state changed). */
+    void redrawWizard() {
+        if (wizard != null && root != null) arrange(landscapeLayout);
     }
 
     /** B4S, 2026-12-10 (dev14): back to the tabs (Beranda) from the first-run flow. */
@@ -352,6 +357,7 @@ public final class LauncherActivity extends Activity {
         primary.setAlpha(busy ? 0.4f : 1f);
         if (home != null && tab == TAB_HOME) home.refresh();
         if (settingsMenu != null && tab == TAB_SETTINGS) settingsMenu.refresh();
+        if (wizard != null) wizard.refresh(); // B4S, 2026-12-10 (dev14): a step the state finished moves on
         if (aboutPage != null) aboutPage.refresh(); // B4S, 2026-12-08: what the last update check found
     }
 
@@ -364,6 +370,11 @@ public final class LauncherActivity extends Activity {
         if (busy) return;
         if (gameProcess() != 0) {
             launch(); // the running game, as it was (GameActivity is singleTask)
+            return;
+        }
+        // B4S, 2026-12-10 (dev14): a first-run flow left unfinished goes on where it was (docs/research/launcher-ux-2026-12-10.md §3).
+        if (wizard == null && state() != State.READY && FirstRunWizard.progress(this) < FirstRunWizard.DONE) {
+            openWizard(FirstRunWizard.resumeStep(this));
             return;
         }
         switch (state()) {
@@ -608,17 +619,96 @@ public final class LauncherActivity extends Activity {
                 AppFiles.dataDir()))
                 .step("1", Lang.t(R.string.launch_access_open), Lang.t(R.string.launch_access_step1_text, Lang.t(R.string.app_name)))
                 .step("2", Lang.t(R.string.launch_access_step2_title), Lang.t(R.string.launch_access_step2_text))
-                .action(Lang.t(R.string.launch_access_open), null, true, false, () -> {
-                    waitingAccess = true;
-                    try {
-                        startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                                Uri.parse("package:" + getPackageName())));
-                    } catch (ActivityNotFoundException e) {
-                        startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
-                    }
-                })
+                .action(Lang.t(R.string.launch_access_open), null, true, false, this::grantFileAccess)
                 .action(Lang.t(R.string.common_later), null, false, false, null)
                 .show();
+    }
+
+    /** The system's "all files access" page for this app (the access sheet, the first-run flow's Izin file). */
+    void grantFileAccess() {
+        waitingAccess = true;
+        try {
+            startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + getPackageName())));
+        } catch (ActivityNotFoundException e) {
+            startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+        }
+    }
+
+    /**
+     * B4S, 2026-12-10 (dev14; docs/research/launcher-ux-2026-12-10.md §3, owner's decision 5): "Periksa isi file .pkg", the
+     * chosen base game read whole through the launcher's reader (PkgVerify), with its progress and Batal; the result in a
+     * sheet (the damaged file and where, or that it is intact). Offered, never run on its own.
+     */
+    void verifyPackage() {
+        if (busy) return;
+        final GameSource.Pkg base = GameSource.load(this).base();
+        if (base == null) return;
+        busy = true;
+        refresh();
+        final ProgressBar bar = progressBar();
+        final TextView label = Ui.text(this, Lang.t(R.string.wizard_verify_about, Math.max(1, PkgVerify.estimateSeconds(base.size) / 60)),
+                13, Ui.SECONDARY);
+        final LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.addView(bar, Ui.matchWidth(0));
+        box.addView(label, Ui.matchWidth(dp(6)));
+        final AtomicBoolean cancel = new AtomicBoolean();
+        final Sheet sheet = new Sheet(this, Lang.t(R.string.verify_title), base.name).view(box).cancelable(false);
+        sheet.actionStay(Lang.t(R.string.common_cancel), true, b -> {
+            cancel.set(true);
+            b.setText(Lang.t(R.string.common_stopping));
+        });
+        sheet.show();
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        new Thread(() -> {
+            PkgVerify.Result r = null;
+            String error = null;
+            try (FileInputStream in = stream(base.open(this))) {
+                r = PkgVerify.run(in.getChannel(), base.name, (done, total, file) -> main.post(() -> {
+                    bar.setIndeterminate(false);
+                    bar.setProgress(total > 0 ? (int) (done * 1000 / total) : 0);
+                    label.setText(Lang.t(R.string.verify_progress, GameSource.gb(done), GameSource.gb(total)));
+                }), cancel);
+            } catch (IOException | RuntimeException e) {
+                error = String.valueOf(e.getMessage());
+            }
+            final PkgVerify.Result result = r;
+            final String problem = error;
+            main.post(() -> {
+                busy = false;
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                sheet.dismiss();
+                refresh();
+                if (problem != null) {
+                    LogShare.errorSheet(this, Lang.t(R.string.launch_prepare_open_failed), problem, null).show();
+                } else if (result.cancelled) {
+                    Toast.makeText(this, Lang.t(R.string.verify_stopped), Toast.LENGTH_LONG).show();
+                } else if (result.badPath != null) {
+                    new Sheet(this, Lang.t(R.string.verify_title), base.name)
+                            .warning(result.badPath, Lang.t(R.string.verify_bad, result.badPath, GameSource.gb(result.badPos)))
+                            .note(result.error)
+                            .action(Lang.t(R.string.launch_button_pick_file), null, true, false, this::pickPackages)
+                            .action(Lang.t(R.string.common_close), null, false, false, null).show();
+                } else {
+                    new Sheet(this, Lang.t(R.string.verify_title), base.name)
+                            .step("✓", Lang.t(R.string.verify_ok, result.files, GameSource.gb(result.bytes)), null)
+                            .action(Lang.t(R.string.common_ok), null, true, false, null).show();
+                }
+            });
+        }, "b4s:verify").start();
+    }
+
+    /** B4S, 2026-12-10 (dev14): the notification question from the first-run flow's Siap step (the system's dialog at once). */
+    void askNotificationsNow() {
+        if (android.os.Build.VERSION.SDK_INT < 33) return;
+        AppFiles.prefs(this).edit().putBoolean(NOTIFICATIONS_ASKED_KEY, true).apply();
+        afterNotifications = this::refresh;
+        try {
+            requestPermissions(new String[] {android.Manifest.permission.POST_NOTIFICATIONS}, REQUEST_NOTIFICATIONS);
+        } catch (RuntimeException e) {
+            android.util.Log.w("B4S/app", "notification permission: " + e);
+            afterNotifications = null;
+        }
     }
 
     // --- choosing the packages ------------------------------------------------------------------------
@@ -1868,6 +1958,10 @@ public final class LauncherActivity extends Activity {
         if (tail != null) s.note(tail);
         s.paragraph(Lang.t(R.string.launch_crash_send_log_hint));
         s.action(Lang.t(R.string.launch_button_send_log), null, true, false, () -> LogShare.share(this));
+        // B4S, 2026-12-10 (dev14, owner's decision 5): after a "rusak" verdict, the .pkg check is offered (never run by itself).
+        if (Lang.t(R.string.crash_damaged_pkg).equals(r.what) && GameSource.load(this).base() != null) {
+            s.action(Lang.t(R.string.wizard_verify), null, false, false, this::verifyPackage);
+        }
         final boolean onSystem = AppFiles.DRIVER_SYSTEM.equals(AppFiles.effectiveDriver(this));
         final String gpu = AppFiles.prefs(this).getString("gpu_name", "");
         // B4S, 2026-12-08: a device lost on the bundled Turnip of an Adreno 6xx/740/8xx: the driver that held there first.
