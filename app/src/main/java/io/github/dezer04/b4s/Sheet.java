@@ -228,7 +228,8 @@ final class Sheet {
     Sheet inGame() {
         final Window w = dialog.getWindow();
         dialog.setOnShowListener(d -> Ui.hideBars(w));
-        dialog.setOnKeyListener((d, code, e) -> {
+        dialog.setOnKeyListener((d, rawCode, e) -> {
+            final int code = GamepadButtons.standardKey(rawCode); // B4S, 2026-12-10 (agent GAMEPAD): numbered keys too
             if (code == android.view.KeyEvent.KEYCODE_BUTTON_B) {
                 if (e.getAction() == android.view.KeyEvent.ACTION_UP) dialog.cancel();
                 return true;

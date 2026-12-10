@@ -300,6 +300,23 @@ final class GamepadButtons {
         }
     }
 
+    /**
+     * B4S, 2026-12-10 (agent GAMEPAD): a generic USB pad's numbered key as the standard key in its place (the same layout,
+     * runtime/pcport/pad_automap.h), for the in-game menu and its sheets (PauseMenu, Sheet.inGame): 3 (×) presses as A,
+     * 2 (○) goes back as B, 11 and 12 are L3 and R3. Every other key as it is.
+     */
+    static int standardKey(int keyCode) {
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_BUTTON_1: return KeyEvent.KEYCODE_BUTTON_Y;
+            case KeyEvent.KEYCODE_BUTTON_2: return KeyEvent.KEYCODE_BUTTON_B;
+            case KeyEvent.KEYCODE_BUTTON_3: return KeyEvent.KEYCODE_BUTTON_A;
+            case KeyEvent.KEYCODE_BUTTON_4: return KeyEvent.KEYCODE_BUTTON_X;
+            case KeyEvent.KEYCODE_BUTTON_11: return KeyEvent.KEYCODE_BUTTON_THUMBL;
+            case KeyEvent.KEYCODE_BUTTON_12: return KeyEvent.KEYCODE_BUTTON_THUMBR;
+            default: return keyCode;
+        }
+    }
+
     /** Triggers that only report as an axis, and a D-pad that reports as a hat. */
     private static String motionButton(MotionEvent event) {
         if (Math.max(event.getAxisValue(MotionEvent.AXIS_LTRIGGER), event.getAxisValue(MotionEvent.AXIS_BRAKE)) > 0.6f) {

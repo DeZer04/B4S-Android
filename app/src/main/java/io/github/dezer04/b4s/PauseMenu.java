@@ -193,7 +193,8 @@ final class PauseMenu {
      */
     private boolean gamepadKey(KeyEvent e) {
         final boolean up = e.getAction() == KeyEvent.ACTION_UP;
-        switch (e.getKeyCode()) {
+        final int code = GamepadButtons.standardKey(e.getKeyCode()); // B4S, 2026-12-10 (agent GAMEPAD): numbered keys too
+        switch (code) {
             case KeyEvent.KEYCODE_BUTTON_B:
             case KeyEvent.KEYCODE_INSERT:
             case KeyEvent.KEYCODE_ESCAPE:
@@ -207,7 +208,7 @@ final class PauseMenu {
             }
             case KeyEvent.KEYCODE_BUTTON_THUMBL:
             case KeyEvent.KEYCODE_BUTTON_THUMBR:
-                if (e.getKeyCode() == KeyEvent.KEYCODE_BUTTON_THUMBL) thumbL = !up;
+                if (code == KeyEvent.KEYCODE_BUTTON_THUMBL) thumbL = !up;
                 else thumbR = !up;
                 if (!up && thumbL && thumbR) close();
                 return true;
