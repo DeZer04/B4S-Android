@@ -32,7 +32,9 @@
  *    B4S, 2026-12-09 (custom FPS lock): the rungs are whole numbers of the panel's refresh periods from the
  *    player's lock down to B4S_GOV_MIN_FPS (default 20): 120 Hz 60 -> 40 -> 30 -> 24 -> 20, 60 Hz 60 -> 30 -> 20,
  *    90 Hz 45 -> 30, then the floor 20 (not whole there, but no rung is left above it; gov_down); before, none or
- *    above 30 -> 30 -> 25. The cap is the renderer's
+ *    above 30 -> 30 -> 25. B4S, 2026-12-11 (B4S_GOV_STEADY, gov_tick): hot from the clock limit needs half of a 10 s
+ *    window in 2 of the last 3 windows, and a step down soon after a step up doubles the cool period. The cap is the
+ *    renderer's
  *    (bbgpu_set_frame_cap: flips held to that rate, presents paced); the game keeps its speed through its
  *    variable time step and frame-step limit (b4s/loader.c).
  *  - B4S_FPS_AUTO=1 (B4S, 2026-12-10; the launcher's "Otomatis (paling rata)", docs/research/fps-rata-2026-12-10.md):
@@ -1393,7 +1395,7 @@ static void auto_long_window(void) {
     const double period = 1000.0 / above->fps;
     const double cpu = fps_auto.long_cpu_frames ? (double)fps_auto.long_cpu_ns / (double)fps_auto.long_cpu_frames / 1e6 : -1.0;
     const double gpu = fps_auto.long_gpu_n ? fps_auto.long_gpu / fps_auto.long_gpu_n * 1000.0 / mine : -1.0;
-    char c[24] = "n/a", g[24] = "n/a", work[64], wait[96] = "";
+    char c[24] = "n/a", g[24] = "n/a", work[80], wait[96] = "";
     if (cpu >= 0.0) snprintf(c, sizeof c, "%.1f ms", cpu);
     if (gpu >= 0.0) snprintf(g, sizeof g, "%.1f ms", gpu);
     snprintf(work, sizeof work, "CPU %s, GPU %s a frame", c, g);
@@ -1518,6 +1520,175 @@ static void fps_auto_tick(unsigned tick, uint64_t n, int mode60, double gpu) {
     }
 }
 
+/* B4S, 2026-12-11 (FPSRATA2, docs/research/fps-rata-2026-12-10.md §13): the thermal governor's second, apart from
+ * monitor_main so the host test (tools/bench/fps_rata_sim.c) runs it on a log's readings.
+ * The Poco X3 NFC (MIUI, headroom NaN) stepped 30 -> 20 -> 30 about every 70 s (13 times in 8 minutes): its big cores'
+ * clock limit dips to 1.2-1.6 GHz for 2-6 s shortly after each step back up, and one reading at or under
+ * B4S_GOV_CAP_HOT_MHZ in a 10 s window counted as hot; 30 s of free windows stepped up again. Testers felt the 20 as an
+ * "automatic 20 lock". With B4S_GOV_STEADY (default 1):
+ *  - Hot from the clock limit needs a sustained signal: a 10 s window is hot when the limit was at or under the mark
+ *    for at least half of its readable seconds, and the cap steps down when 2 of the last 3 windows were hot.
+ *  - A step down within GOV_FLAP_S (180 s) of the last step up doubles the cool period that steps up again (30 s, 60,
+ *    120, 240 s at most), for the forecast and the clock limit alike; 10 minutes at the top (no step) bring it back
+ *    to 1x. The forecast's hot side (a 10 s forecast at B4S_GOV_HOT, thermal status 3 on an Adreno 6xx) is as before.
+ * B4S_GOV_STEADY=0: the 1.1.1 rules (one reading, a fixed cool period), for an A/B. The rungs are unchanged: whole refresh
+ * periods of the display's refresh (gov_down / gov_up), so with Otomatis at 120 Hz the first step from 30 is 24. */
+#define GOV_FLAP_S 180
+#define GOV_BACKOFF_MAX 8
+#define GOV_CALM_S 600
+
+typedef struct {
+    int a6xx, steady;
+    double hot, cool;            /* the forecast's marks */
+    unsigned cool_s, min_fps;
+    long cap_hot, cap_cool;      /* the clock limit's marks, kHz */
+    unsigned cool_reads, last_change, cool_since, last_up, backoff;
+    unsigned win_s, win_hot_s;   /* the clock window (10 s): readable seconds, seconds at or under cap_hot */
+    long win_min_khz;
+    unsigned hot_hist;           /* the last clock windows' hot flags, bit 0 the newest */
+    double ladder_hz;
+    unsigned ladder_user;
+} Governor;
+
+static Governor gov;
+
+static void gov_init(int a6xx, double hot, double cool, unsigned cool_s, unsigned min_fps, long cap_hot, long cap_cool) {
+    memset(&gov, 0, sizeof gov);
+    gov.a6xx = a6xx;
+    gov.steady = env_on("B4S_GOV_STEADY", 1);
+    gov.hot = hot;
+    gov.cool = cool;
+    gov.cool_s = cool_s;
+    gov.min_fps = min_fps;
+    gov.cap_hot = cap_hot;
+    gov.cap_cool = cap_cool;
+    gov.backoff = 1;
+}
+
+/* The player's lock changed (the in-game menu): cooling starts over. */
+static void gov_lock_changed(void) {
+    gov.cool_since = 0;
+    gov.cool_reads = 0;
+}
+
+static unsigned gov_popcount3(unsigned bits) {
+    return (bits & 1) + ((bits >> 1) & 1) + ((bits >> 2) & 1);
+}
+
+/* A step down: a flap when it comes within GOV_FLAP_S of the last step up (the cool period doubles). */
+static void gov_step_down(unsigned tick, unsigned cap, unsigned down, const char *why) {
+    bbgpu_set_frame_cap(down);
+    char flap[128] = "";
+    if (gov.steady && gov.last_up && tick - gov.last_up <= GOV_FLAP_S && gov.backoff < GOV_BACKOFF_MAX) {
+        gov.backoff *= 2;
+        snprintf(flap, sizeof flap, "; %u s after the last step up: the cool period doubles to %u s", tick - gov.last_up,
+                 gov.cool_s * gov.backoff);
+    }
+    gov.last_change = tick;
+    gov.cool_since = 0;
+    gov.cool_reads = 0;
+    LOG_INFO("perf", "governor: %s, frame cap %u -> %u fps%s", why, cap, down, flap);
+}
+
+static void gov_step_up(unsigned tick, unsigned cap, unsigned up, const char *why) {
+    bbgpu_set_frame_cap(up);
+    gov.last_change = tick;
+    gov.last_up = tick;
+    gov.cool_since = tick;
+    gov.cool_reads = 0;
+    LOG_INFO("perf", "governor: %s, frame cap %u -> %u fps", why, cap, up);
+}
+
+/* One monitor second. `top`: the player's lock, or Otomatis's rate; `headroom`: the last 10 s forecast (NaN: none),
+ * `fresh` when read this second; `status`: the thermal status (-1 unknown); `limit_khz`: the big cores' clock limit
+ * (-1 unreadable). */
+static void gov_tick(unsigned tick, unsigned top, double headroom, int fresh, int status, long limit_khz) {
+    if (limit_khz > 0) {
+        ++gov.win_s;
+        if (limit_khz <= gov.cap_hot) ++gov.win_hot_s;
+        if (!gov.win_min_khz || limit_khz < gov.win_min_khz) gov.win_min_khz = limit_khz;
+    }
+    const unsigned cap = bbgpu_frame_cap();
+    /* One rung of the ladder down or up (gov_down, gov_up: whole refresh periods, never above the lock).
+     * B4S, 2026-12-10: nor above B4S_FPS_AUTO's step while it is in force. */
+    const char *hz_source = "assumed";
+    const double hz = gov_refresh_hz(&hz_source);
+    const unsigned down = gov_down(hz, cap, gov.min_fps);
+    const unsigned up = cap == top ? cap : gov_up(hz, cap, top);
+    if ((down != cap || up != cap) && (fabs(hz - gov.ladder_hz) > 0.5 || gov.ladder_user != top)) {
+        char ladder[96];
+        gov_ladder(hz, top, gov.min_fps, ladder, sizeof ladder);
+        gov.ladder_hz = hz;
+        gov.ladder_user = top;
+        LOG_INFO("perf", "governor: panel %.2f Hz (%s): steps %s fps (B4S_GOV_MIN_FPS floor %u)", hz, hz_source, ladder,
+                 gov.min_fps);
+    }
+    /* Calm: 10 minutes at the top with no step bring the cool period back to 1x. */
+    if (gov.backoff > 1 && cap == top && tick - gov.last_change >= GOV_CALM_S) {
+        gov.backoff = 1;
+        LOG_INFO("perf", "governor: %u s at %u fps without a step: the cool period is %u s again", GOV_CALM_S, cap,
+                 gov.cool_s);
+    }
+    const unsigned cool_need = gov.cool_s * (gov.steady ? gov.backoff : 1);
+    /* B4S, 2026-12-08: on an Adreno 6xx, thermal status 3 (severe) or above is hot whatever the forecast, and a status
+     * of 2 or above is never cool. */
+    const int severe = gov.a6xx && status >= 3, warm = gov.a6xx && status >= 2;
+    if (!isnan(headroom) && fresh) {
+        /* The forecast: down when hot (at most once in 10 s, so a step shows before the next), up after the cool
+         * period of cool readings. */
+        if (headroom >= gov.hot || severe) {
+            gov.cool_since = 0;
+            if (down != cap && (!gov.last_change || tick - gov.last_change >= 10)) {
+                char why[96];
+                snprintf(why, sizeof why, "headroom forecast %.2f (hot from %.2f), thermal status %d", headroom, gov.hot,
+                         status);
+                gov_step_down(tick, cap, down, why);
+            }
+        } else if (headroom <= gov.cool && !warm) {
+            if (!gov.cool_since) gov.cool_since = tick;
+            if (up != cap && tick - gov.cool_since >= cool_need && tick - gov.last_change >= cool_need) {
+                char why[96];
+                snprintf(why, sizeof why, "headroom forecast %.2f <= %.2f for %u s", headroom, gov.cool, cool_need);
+                gov_step_up(tick, cap, up, why);
+            }
+        } else {
+            gov.cool_since = 0;
+        }
+    } else if (isnan(headroom) && tick % 10 == 0) {
+        /* The clock limit (B4S, 2026-12-01: HyperOS, MIUI). Steady: hot when the limit sat at or under the mark for
+         * half the window or more, in 2 of the last 3 windows; before, one reading. Cool: every reading at or over
+         * the cool mark, for the cool period's windows in a row. */
+        const int window_hot = gov.steady ? gov.win_s && gov.win_hot_s * 2 >= gov.win_s
+                                          : gov.win_min_khz > 0 && gov.win_min_khz <= gov.cap_hot;
+        gov.hot_hist = ((gov.hot_hist << 1) | (window_hot ? 1u : 0u)) & 7u;
+        const int is_hot = gov.steady ? window_hot && gov_popcount3(gov.hot_hist) >= 2 : window_hot;
+        const int is_cool = gov.win_min_khz >= gov.cap_cool;
+        const unsigned windows = (cool_need + 9) / 10;
+        if (is_hot) {
+            gov.cool_reads = 0;
+            if (down != cap) {
+                char why[128];
+                if (gov.steady)
+                    snprintf(why, sizeof why, "big cores capped (limit at or under %ld MHz for %u of %u s, 2 of the last 3 "
+                             "windows of 10 s)", gov.cap_hot / 1000, gov.win_hot_s, gov.win_s);
+                else
+                    snprintf(why, sizeof why, "big cores capped");
+                gov_step_down(tick, cap, down, why);
+            }
+        } else if (is_cool && up != cap && ++gov.cool_reads >= (windows ? windows : 1)) {
+            char why[96];
+            snprintf(why, sizeof why, "big cores free for %u s", (windows ? windows : 1) * 10);
+            gov_step_up(tick, cap, up, why);
+        } else if (!is_cool) {
+            gov.cool_reads = 0;
+        }
+    }
+    if (tick % 10 == 0) {
+        gov.win_s = gov.win_hot_s = 0;
+        gov.win_min_khz = 0;
+    }
+}
+
 static void *monitor_main(void *arg) {
     (void)arg;
     pthread_setname_np(pthread_self(), "b4s:perf");
@@ -1576,7 +1747,6 @@ static void *monitor_main(void *arg) {
     const unsigned min_fps = (unsigned)env_double("B4S_GOV_MIN_FPS", 20);
     /* The player's lock: B4S_FRAME_CAP at the start, the in-game menu later (b4s_perf_set_user_cap). */
     unsigned user_cap = bbgpu_frame_cap ? bbgpu_frame_cap() : 0;
-    unsigned cool_reads = 0, last_change = 0, cool_since = 0;
     float headroom = NAN;
     LOG_INFO("perf", "monitor: big cores from cpu%d, thermal API %s (headroom thresholds: %s), governor %s (hot %.2f, cool "
              "%.2f for %u s, floor %u fps; steps of whole refresh periods from the player's lock, %u fps)",
@@ -1591,7 +1761,13 @@ static void *monitor_main(void *arg) {
      * B4S_GOV_CAP_COOL_MHZ (default 2000) as cool. */
     const long cap_hot = (long)env_double("B4S_GOV_CAP_HOT_MHZ", 1600) * 1000;
     const long cap_cool = (long)env_double("B4S_GOV_CAP_COOL_MHZ", 2000) * 1000;
-    long window_min_khz = 0;
+    gov_init(a6xx, hot, cool, cool_s, min_fps, cap_hot, cap_cool); /* B4S, 2026-12-11: gov_tick */
+    if (governor)
+        LOG_INFO("perf", "governor: %s", gov.steady
+                 ? "steady (B4S_GOV_STEADY=1): hot from the clock limit when it sits at or under the mark for half of a "
+                   "10 s window in 2 of the last 3 windows; a step down within 180 s of a step up doubles the cool period "
+                   "(up to 8x), 10 minutes at the top bring it back"
+                 : "B4S_GOV_STEADY=0: one clock reading at or under the mark is hot, a fixed cool period (the 1.1.1 rules)");
     uint64_t last_frames = 0, last_total = 0, last_game = 0, last_mframes = 0, last_timed = 0, last_waiting = 0,
              last_factor = 0, last_sampled = 0, last_dropped = 0;
     for (unsigned tick = 1;; ++tick) {
@@ -1624,7 +1800,6 @@ static void *monitor_main(void *arg) {
         last_frames = frames;
         last_total = total;
         const long limit_khz = max_path[0] ? read_long(max_path) : -1;
-        if (limit_khz > 0 && (!window_min_khz || limit_khz < window_min_khz)) window_min_khz = limit_khz;
         if (hud_on) {
             if (!hud_gpu_searched) { hud_gpu_searched = 1; hud_find_gpu(); } /* once, when the overlay first shows */
             hud_tick((double)n, mean_ms, speed, cur_path[0] ? read_long(cur_path) : -1, game_timer_object() != 0);
@@ -1682,8 +1857,7 @@ static void *monitor_main(void *arg) {
         const unsigned request = atomic_exchange(&user_cap_request, 0);
         if (request) {
             user_cap = request - 1;
-            cool_since = 0;
-            cool_reads = 0;
+            gov_lock_changed();
             if (governor) LOG_INFO("perf", "governor: the player's lock is now %u fps (in-game menu)", user_cap);
         }
         if (auto_req == AUTO_OFF) {
@@ -1705,69 +1879,8 @@ static void *monitor_main(void *arg) {
             fps_auto.tick = tick;
             fps_auto_start(request - 1, 0.0f, "the player's lock changed in the in-game menu");
         }
-        if (governor) {
-            const unsigned cap = bbgpu_frame_cap();
-            /* One rung of the ladder down or up (gov_down, gov_up: whole refresh periods, never above the lock).
-             * B4S, 2026-12-10: nor above B4S_FPS_AUTO's step while it is in force. */
-            const unsigned top = fps_auto.on ? fps_auto.rung[fps_auto.at].fps : user_cap;
-            const char *hz_source = "assumed";
-            const double hz = gov_refresh_hz(&hz_source);
-            const unsigned down = gov_down(hz, cap, min_fps);
-            const unsigned up = cap == top ? cap : gov_up(hz, cap, top);
-            static double ladder_hz;
-            static unsigned ladder_user;
-            if ((down != cap || up != cap) && (fabs(hz - ladder_hz) > 0.5 || ladder_user != top)) {
-                char ladder[96];
-                gov_ladder(hz, top, min_fps, ladder, sizeof ladder);
-                ladder_hz = hz;
-                ladder_user = top;
-                LOG_INFO("perf", "governor: panel %.2f Hz (%s): steps %s fps (B4S_GOV_MIN_FPS floor %u)", hz, hz_source,
-                         ladder, min_fps);
-            }
-            /* B4S, 2026-12-08: on an Adreno 6xx, thermal status 3 (severe) or above is hot whatever the forecast,
-             * and a status of 2 or above is never cool. */
-            const int severe = a6xx && status_now >= 3, warm = a6xx && status_now >= 2;
-            if (!isnan(headroom) && fresh) {
-                /* The forecast: down when hot (at most once in 10 s, so a step shows before the next), up after
-                 * cool_s seconds of cool readings. */
-                if (headroom >= hot || severe) {
-                    cool_since = 0;
-                    if (down != cap && (!last_change || tick - last_change >= 10)) {
-                        bbgpu_set_frame_cap(down);
-                        last_change = tick;
-                        LOG_INFO("perf", "governor: headroom forecast %.2f (hot from %.2f), thermal status %d, frame cap "
-                                 "%u -> %u fps", headroom, hot, status_now, cap, down);
-                    }
-                } else if (headroom <= cool && !warm) {
-                    if (!cool_since) cool_since = tick;
-                    if (up != cap && tick - cool_since >= cool_s && tick - last_change >= cool_s) {
-                        bbgpu_set_frame_cap(up);
-                        last_change = tick;
-                        cool_since = tick;
-                        LOG_INFO("perf", "governor: headroom forecast %.2f <= %.2f for %u s, frame cap %u -> %u fps",
-                                 headroom, cool, cool_s, cap, up);
-                    }
-                } else {
-                    cool_since = 0;
-                }
-            } else if (isnan(headroom) && tick % 10 == 0) {
-                const int is_hot = window_min_khz > 0 && window_min_khz <= cap_hot;
-                const int is_cool = window_min_khz >= cap_cool;
-                if (is_hot) {
-                    cool_reads = 0;
-                    if (down != cap) {
-                        bbgpu_set_frame_cap(down);
-                        LOG_INFO("perf", "governor: big cores capped, frame cap %u -> %u fps", cap, down);
-                    }
-                } else if (is_cool && up != cap && ++cool_reads >= 3) {
-                    cool_reads = 0;
-                    bbgpu_set_frame_cap(up);
-                    LOG_INFO("perf", "governor: big cores free, frame cap %u -> %u fps", cap, up);
-                } else if (!is_cool) {
-                    cool_reads = 0;
-                }
-            }
-        }
+        if (governor) /* B4S, 2026-12-10: never above B4S_FPS_AUTO's rate while it is in force */
+            gov_tick(tick, fps_auto.on ? fps_auto.rung[fps_auto.at].fps : user_cap, headroom, fresh, status_now, limit_khz);
         { /* B4S, 2026-12-10: after the governor, which has the first say on this second's cap; every second, to empty
            * the presenter's bins */
             const uintptr_t object = game_timer_object();
@@ -1775,7 +1888,6 @@ static void *monitor_main(void *arg) {
             fps_auto_tick(tick, n, !object || !read_game_timer(object, &t) || t.fps > 50.0f,
                           fps_auto.on ? auto_gpu_load() : -1.0);
         }
-        if (tick % 10 == 0) window_min_khz = 0;
         if (log_enabled) {
             const long cur_khz = cur_path[0] ? read_long(cur_path) : -1;
             const uintptr_t object = game_timer_object();
