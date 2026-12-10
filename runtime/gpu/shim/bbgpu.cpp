@@ -11,6 +11,7 @@
 #include "bbport_clobber.h"
 #include "bbport_toggles.h"
 #include "bbport_pm4_fast.h"
+#include "bbport_cache_guard.h"
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
@@ -386,6 +387,21 @@ extern "C" int bbgpu_init(const BbGpuConfig* config) {
         // B4S, 2026-12-02: on Android SDL's quit event means the activity is being destroyed (finished, or
         // recreated by Android); said in the game log, where LOG_INFO lines do not go.
         std::printf("B4S: SDL quit event (the window closed or the activity is being destroyed): the game ends\n");
+        // B4S, 2026-12-10 (bbport_cache_guard.h): a clean end while the shader cache loads is not a crash: the cache
+        // is kept, unless the loading had stopped moving (a driver call that hangs on a cache entry).
+        {
+            double idle = 0.0;
+            const auto exit = BbCacheGuard::CleanExit(&idle);
+            if (exit == BbCacheGuard::Exit::Kept) {
+                std::printf("Shaders: the game ended while the shader cache was loading (a clean exit, last progress "
+                            "%.1f s ago): the cache is kept for the next start\n",
+                            idle);
+            } else if (exit == BbCacheGuard::Exit::Stuck) {
+                std::printf("Shaders: the game ended while the shader cache was loading, which had made no progress "
+                            "for %.1f s (a driver call that may hang): the next start sets the cache aside\n",
+                            idle);
+            }
+        }
         LOG_INFO(Frontend, "Window closed by user - performing clean teardown");
 #ifdef B4S_ANDROID
         // B4S, 2026-12-09: the movies' decoders given back before _Exit (the phone's hardware decoder sessions are few,

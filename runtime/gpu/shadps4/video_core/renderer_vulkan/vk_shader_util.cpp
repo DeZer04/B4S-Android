@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2024 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include "bbport_cache_guard.h"
 #include "common/assert.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 
@@ -13,6 +14,7 @@ vk::ShaderModule CompileSPV(std::span<const u32> code, vk::Device device) {
     };
 
     auto [module_result, module] = device.createShaderModule(shader_info);
+    BbCacheGuard::Progress(); // B4S, 2026-12-10: the shader cache's loading moves (a clean exit keeps the cache)
     ASSERT_MSG(module_result == vk::Result::eSuccess, "Failed to compile SPIR-V shader: {}",
                vk::to_string(module_result));
     return module;

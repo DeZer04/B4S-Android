@@ -10,6 +10,7 @@
 #include <utility>
 #include <boost/container/small_vector.hpp>
 
+#include "bbport_cache_guard.h"
 #include "common/serdes.h"
 #include "common/assert.h"
 #include "shader_recompiler/backend/spirv/emit_spirv_discard_frag.h"
@@ -462,6 +463,7 @@ GraphicsPipeline::GraphicsPipeline(
     using Created = decltype(device.createGraphicsPipelineUnique(pipeline_cache, pipeline_info));
     auto [pipeline_result, pipe] = fail_test ? Created{vk::Result::eErrorUnknown, {}}
                                              : device.createGraphicsPipelineUnique(pipeline_cache, pipeline_info);
+    BbCacheGuard::Progress(); // B4S, 2026-12-10: the shader cache's loading moves (a clean exit keeps the cache)
     // B4S, 2026-12-03: a failed creation is tried again, from razzconnect/basara4-native-pc (Razz),
     // commit 2101b12 (its fixes a95093b, cb954c2), GPL-2.0-or-later: up to 10 more tries 20 ms apart,
     // the last 5 without the pipeline cache (a driver briefly out of memory, or a cache it rejects).

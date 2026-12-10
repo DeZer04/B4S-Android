@@ -672,6 +672,7 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
     };
 
     auto [cache_result, cache] = create(initial_data);
+    BbCacheGuard::Progress(); // B4S, 2026-12-10: the driver cache loaded (a clean exit during the warm-up keeps it)
     if (cache_result != vk::Result::eSuccess) {
         LOG_WARNING(Render_Vulkan, "Ignoring incompatible pipeline cache ({}); starting empty",
                     vk::to_string(cache_result));

@@ -8,6 +8,7 @@
 #include <thread>
 #include <boost/container/small_vector.hpp>
 
+#include "bbport_cache_guard.h"
 #include "common/serdes.h"
 #include "shader_recompiler/info.h"
 #include "video_core/renderer_vulkan/vk_compute_pipeline.h"
@@ -123,6 +124,7 @@ ComputePipeline::ComputePipeline(const Instance& instance, Scheduler& scheduler,
     };
     auto [pipeline_result, pipe] =
         instance.GetDevice().createComputePipelineUnique(pipeline_cache, compute_pipeline_ci);
+    BbCacheGuard::Progress(); // B4S, 2026-12-10: the shader cache's loading moves (a clean exit keeps the cache)
     // B4S, 2026-12-03: a failed creation is tried again, from razzconnect/basara4-native-pc (Razz),
     // commit 2101b12 (its fix cb954c2), GPL-2.0-or-later; as in vk_graphics_pipeline.cpp.
     for (u32 retry = 0; !preloading && pipeline_result != vk::Result::eSuccess &&
