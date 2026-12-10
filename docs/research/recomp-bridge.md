@@ -369,11 +369,17 @@ loaded and before any guest code runs: `b4s_recomp_bridge_init` calls `b4s_ndraw
 - The text is a file mapping; making a written file page executable again needs SELinux `execmod`, which
   apps lack. Each patched page is an anonymous copy (anonymous executable memory, as FEX's JIT uses), made
   executable and put in place with `mremap(MREMAP_FIXED)`.
+- B4S, 2026-12-11: the veneer pages are reserved with the module. On Android `LoadModule` loads it with
+  `android_dlopen_ext(ANDROID_DLEXT_RESERVED_ADDRESS)` into its own reservation, and the 16 pages after it are kept
+  for veneers. The old search near the module (`MapNear`) failed for 0x179f90 in 13 of 16 Poco X6 sessions, because
+  its call sites span almost all of the text (`jobcrash-2026-12-10.md`). The search is still used for a module
+  loaded without the reservation.
 - Refused (-1, a log line, nothing changed): no module, not a recompiled function (or no variant matches),
   guest code ran already, or no veneer page in reach. Other hosts than arm64 redirect no direct calls.
 - Without a wrap nothing changes; `b4s_recomp_call` is not touched.
 - Log line: `recomp: image offset 0xdbf170 wrapped by the host function at 0x...: entry from FEX,
-  b4s_recomp_call, 2 direct calls in the module redirected (text scanned in N ms)`.
+  b4s_recomp_call, 2 direct calls in the module redirected through a veneer page reserved with the module (text
+  scanned in N ms)` (before 2026-12-11 without the "through" part).
 - Tests (`tools/recomp/bridge_test`, 0x2500/0x2580 of the test module): the wrapper runs for the entry from
   FEX, for `b4s_recomp_call` and (arm64 under qemu) for the direct `bl` of 0x2580; a wrap after guest code
   ran and one of a non-function are refused.
