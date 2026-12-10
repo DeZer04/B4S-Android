@@ -183,7 +183,7 @@ The launcher's theme (direction B "Zirah Emas", 2026-12-10) is drawn for this pr
 (`app/src/main/res/drawable/b4s_crest.xml`), the armour-scale (kozane) band, the lace and the cut-corner plates
 (`Shapes.java`) and the globe icon. **No Capcom artwork, logo or character art is in the APK or in this repository.**
 Pictures of the game (its key art, logo, warlords' faces, menu movie frames) are decoded at run time **from the
-player's own game files** into the app's private storage and shown only on that phone; `tools/app/check_no_raster.py`
+player's own game files** into the app's private storage and shown only on that phone; `tools/app/check_no_game_art.py`
 keeps raster images and game containers out of `app/src/*/res` and `assets`. Sengoku Basara and its art are Capcom's;
 B4S-Android is not affiliated with Capcom.
 
