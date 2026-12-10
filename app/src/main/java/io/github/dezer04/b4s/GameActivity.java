@@ -58,6 +58,8 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
     // playing, with the surface frame rate to ask the panel for (> 0), to withdraw (0) or to leave (< 0).
     static native int nativeFrameCap();
     static native void nativeSetFrameCap(int fps, float surfaceRate);
+    // B4S, 2026-12-10 (agent FPSRATA): "Otomatis" up to a ceiling with the surface rate asked for it, or off (0).
+    static native void nativeSetFpsAuto(int ceiling, float surfaceRate);
     // B4S, 2026-12-09: the movies' decoders given back before the process is killed (b4s/app_android.c).
     static native void nativeReleaseMedia();
 
@@ -87,6 +89,8 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
     private boolean startFps30, surfaceRateFixed;
     /** B4S, 2026-12-10: env.txt's B4S_FPS_AUTO=1 (b4s/perf_android.c): a cap under the lock may be its step, not heat. */
     private boolean fpsAuto;
+    /** B4S, 2026-12-10 (agent FPSRATA): "Otomatis" in force, its ceiling (the lock); 0: a fixed lock. */
+    private int autoCeiling;
     /** The player's lock in force: B4S_FRAME_CAP as the game started (env.txt's line included), then the in-game menu's. */
     private int lockInForce = FpsLock.DEFAULT;
     /** B4S, 2026-12-10 (env.txt B4S_SHADER_PREPARE=1): the recipe's state at this start and the driver's cache folder. */
@@ -257,18 +261,22 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         // mode: 30 and 60 -> 60 Hz, 40 -> 120, 45 -> 90, 20 -> 60); B4S, 2026-12-02: for 30 and 60 a panel without one is
         // left alone; B4S, 2026-12-09: for another lock no mode divides, the fastest mode (FpsLock.surfaceRate).
         final float[] rates = AppFiles.panelRates(this);
-        final float surfaceRate = FpsLock.surfaceRate(rates, cap);
+        // B4S, 2026-12-10 (agent FPSRATA, docs/research/fps-rata-2026-12-10.md): "Otomatis" asks for the ladder's own mode
+        // (FpsLock.autoHome: 120 Hz on a 60/90/120 panel, where 30, 24 and 20 are all even), so its steps change the cap only.
+        autoCeiling = AppFiles.fpsAuto(this) ? cap : 0;
+        if (autoCeiling > 0) setenv("B4S_FPS_AUTO", "1");
+        final float surfaceRate = autoCeiling > 0 ? FpsLock.autoSurfaceRate(rates, cap) : FpsLock.surfaceRate(rates, cap);
         if (surfaceRate > 0f) setenv("B4S_FRAME_RATE", FpsLock.hzValue(surfaceRate));
         else Log.i(TAG, "no display mode at a multiple of " + cap + " Hz: the surface frame rate is left to the system");
         // The thermal governor's steps need the refresh before the display reports it (b4s/perf_android.c gov_refresh_hz).
-        final float panel = FpsLock.panelMode(rates, cap);
+        final float panel = autoCeiling > 0 ? FpsLock.autoHome(rates, cap) : FpsLock.panelMode(rates, cap);
         final float panelHz = panel > 0f ? panel : AppFiles.panelRateNow(this);
         if (panelHz > 0f) setenv("B4S_PANEL_HZ", FpsLock.hzValue(panelHz));
         // B4S, 2026-12-10 (B4S_FPS_AUTO, docs/research/fps-auto-2026-12-10.md): every refresh rate, so the automatic step
         // under a 60 lock can ask for a mode it divides (40 -> 120 Hz) while the panel runs at 60 Hz.
         final String modes = FpsLock.modesValue(rates);
         if (!modes.isEmpty()) setenv("B4S_PANEL_MODES", modes);
-        fpsAuto = "1".equals(envFile.get("B4S_FPS_AUTO"));
+        fpsAuto = autoCeiling > 0 || "1".equals(envFile.get("B4S_FPS_AUTO"));
         if (AppFiles.thermalGovernor(this)) setenv("B4S_THERMAL_GOV", "1");
         // B4S FRAMEGEN (FrameGenSetting, docs/research/frame-generation.md): the player's Lossless.dll and the switch;
         // libbloodframe.so is loaded only then (runtime/gpu/shim/b4s_framegen.cpp). The surface asks for 60 Hz
@@ -900,6 +908,11 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         return lockInForce;
     }
 
+    /** B4S, 2026-12-10 (agent FPSRATA): "Otomatis" in force, its ceiling; 0: a fixed lock. */
+    int autoCeiling() {
+        return autoCeiling;
+    }
+
     /** B4S, 2026-12-10: why the cap in force is under the lock, for the in-game menu. */
     String capLoweredBy() {
         return Lang.t(fpsAuto ? R.string.game_cap_lowered_auto : R.string.game_cap_lowered_heat);
@@ -916,11 +929,43 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         if (!nativeReady) return false;
         final float rate = surfaceRateFixed ? -1f : FpsLock.surfaceRate(AppFiles.panelRates(this), lock);
         try {
+            if (autoCeiling > 0) { // B4S, 2026-12-10 (agent FPSRATA): a fixed lock ends Otomatis first
+                try {
+                    nativeSetFpsAuto(0, -1f);
+                } catch (UnsatisfiedLinkError e) {
+                    Log.w(TAG, "no Otomatis switch in libmain.so", e);
+                }
+                autoCeiling = 0;
+                fpsAuto = false;
+            }
             nativeSetFrameCap(lock, rate);
             lockInForce = lock;
             return true;
         } catch (UnsatisfiedLinkError e) {
             Log.e(TAG, "frame cap switch missing from libmain.so", e);
+            return false;
+        }
+    }
+
+    /**
+     * B4S, 2026-12-10 (agent FPSRATA, docs/research/fps-rata-2026-12-10.md): "Otomatis (maks `ceiling`)" while playing: the
+     * cap at the ceiling and the surface asked for the ladder's mode (nativeSetFrameCap), then the controller on
+     * (nativeSetFpsAuto); saved for the next start. False when this libmain has no such switch (only saved then).
+     */
+    boolean setFpsAuto(int ceiling) {
+        final int top = ceiling >= 60 ? 60 : 30;
+        AppFiles.setFpsAuto(this, top);
+        if (!nativeReady || startFps30) return false;
+        final float rate = surfaceRateFixed ? -1f : FpsLock.autoSurfaceRate(AppFiles.panelRates(this), top);
+        try {
+            nativeSetFrameCap(top, rate);
+            nativeSetFpsAuto(top, rate);
+            lockInForce = top;
+            autoCeiling = top;
+            fpsAuto = true;
+            return true;
+        } catch (UnsatisfiedLinkError e) {
+            Log.e(TAG, "Otomatis switch missing from libmain.so", e);
             return false;
         }
     }

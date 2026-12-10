@@ -625,7 +625,8 @@ final class AppFiles {
         if (BuildConfig.LITE) prefs(c).edit().putBoolean(LITE_HUD_KEY, true).apply();
         prefs(c).edit().putInt(SHADOW_QUALITY_KEY, 0).apply(); // B4S, 2026-12-09: Kualitas bayangan Otomatis (the preset's)
         prefs(c).edit().putInt("preset", preset).putBoolean("shadows", recommendedShadows(gpu)).putInt("tex_mem", 0)
-                .putInt("fps", FPS_SAVED_30).putInt(FPS_LOCK_KEY, 30).putBoolean("game_fps30", false).putBoolean("safe_mode", false)
+                .putInt("fps", FPS_SAVED_30).putInt(FPS_LOCK_KEY, 30).putBoolean(FPS_AUTO_KEY, false)
+                .putBoolean("game_fps30", false).putBoolean("safe_mode", false)
                 .putBoolean("low_latency", true).putInt("display", DISPLAY_GAME).putBoolean("gsr", false)
                 .putBoolean("framegen", false).apply();
     }
@@ -638,7 +639,8 @@ final class AppFiles {
         if (shadowQualityChoice(c) != 0) return false; // B4S, 2026-12-09: and Kualitas bayangan Otomatis
         final SharedPreferences p = prefs(c);
         return presetChoice(c) == preset && p.getBoolean("shadows", SHADOWS_DEFAULT) == recommendedShadows(gpu)
-                && texMemChoice(c) == 0 && fpsLockSaved(c) == 30 && !p.getBoolean("game_fps30", false)
+                && texMemChoice(c) == 0 && fpsLockSaved(c) == 30 && !p.getBoolean(FPS_AUTO_KEY, false)
+                && !p.getBoolean("game_fps30", false)
                 && !p.getBoolean("safe_mode", false) && p.getBoolean("low_latency", true)
                 && p.getInt("display", DISPLAY_GAME) == DISPLAY_GAME && !p.getBoolean("gsr", false)
                 && !p.getBoolean("framegen", false);
@@ -1244,10 +1246,46 @@ final class AppFiles {
         return p.contains("fps") && p.getInt("fps", FPS_SAVED_30) == FPS_SAVED_60 ? 60 : FpsLock.DEFAULT;
     }
 
-    /** Saves lock `fps` (clamped); "fps" too, for an older APK (2 = 60, else 1 = 30). */
+    /** Saves lock `fps` (clamped); "fps" too, for an older APK (2 = 60, else 1 = 30). A fixed lock: Otomatis off. */
     static void setFpsLock(Context c, int fps) {
         final int lock = FpsLock.clamp(fps);
-        prefs(c).edit().putInt(FPS_LOCK_KEY, lock).putInt("fps", lock >= 60 ? FPS_SAVED_60 : FPS_SAVED_30).apply();
+        prefs(c).edit().putInt(FPS_LOCK_KEY, lock).putInt("fps", lock >= 60 ? FPS_SAVED_60 : FPS_SAVED_30)
+                .putBoolean(FPS_AUTO_KEY, false).apply();
+    }
+
+    /**
+     * B4S, 2026-12-10 (agent FPSRATA, docs/research/fps-rata-2026-12-10.md): "Otomatis (paling rata)", B4S_FPS_AUTO=1: the
+     * cap moves along the panel's even rates (FpsLock.autoLadder) under a ceiling, saved as the lock (FPS_LOCK_KEY, 30 or
+     * 60), so an older APK reads a plain 30 or 60 lock.
+     */
+    static final String FPS_AUTO_KEY = "fps_auto";
+
+    static boolean fpsAutoSaved(Context c) {
+        return prefs(c).getBoolean(FPS_AUTO_KEY, false);
+    }
+
+    /** Saves "Otomatis (maks `ceiling`)" (30 or 60). */
+    static void setFpsAuto(Context c, int ceiling) {
+        final int lock = ceiling >= 60 ? 60 : 30;
+        prefs(c).edit().putInt(FPS_LOCK_KEY, lock).putInt("fps", lock >= 60 ? FPS_SAVED_60 : FPS_SAVED_30)
+                .putBoolean(FPS_AUTO_KEY, true).apply();
+    }
+
+    /** env.txt's B4S_FPS_AUTO: 1 or 0 when it says so, -1 when unset. */
+    static int fpsAutoFromEnv() {
+        final String value = readEnvFile().get("B4S_FPS_AUTO");
+        if (value == null) return -1;
+        return "1".equals(value.trim()) ? 1 : 0;
+    }
+
+    /**
+     * Otomatis in force at the start: env.txt's B4S_FPS_AUTO wins over the saved choice; never with the game's own 30 fps
+     * mode (it keeps 30, AppFiles.frameCap). Its ceiling is the lock in force (fpsLimit).
+     */
+    static boolean fpsAuto(Context c) {
+        if (gameFps30(c)) return false;
+        final int env = fpsAutoFromEnv();
+        return env >= 0 ? env == 1 : fpsAutoSaved(c);
     }
 
     /** env.txt's B4S_FPS_LIMIT: any whole number FpsLock.MIN..MAX (B4S, 2026-12-09; was 30 or 60); -1 when unset or not one. */
@@ -1321,6 +1359,15 @@ final class AppFiles {
         if (gameFps30(c)) {
             s.append("the game's own 30 fps mode (B4S_FPS30: its 29.97 fps limiter, variable time step) + 30 fps cap");
             if (fpsLimit(c) != 30) s.append(" (lock ").append(fpsLimit(c)).append(" not used with that mode)");
+        } else if (fpsAuto(c)) { // B4S, 2026-12-10 (agent FPSRATA)
+            s.append(cap).append(" fps lock as the ceiling of ").append(FpsLock.autoDescription(panelRates(c), cap))
+                    .append(" (B4S_FRAME_CAP=").append(cap).append(" at the start; the game's own 60/29.97 fps choice per scene, ")
+                    .append("variable time step)");
+            if (fpsAutoFromEnv() >= 0) s.append(" from env.txt B4S_FPS_AUTO");
+            final Map<String, String> env = readEnvFile();
+            if (env.containsKey("B4S_FRAME_CAP")) s.append("; env.txt B4S_FRAME_CAP=").append(env.get("B4S_FRAME_CAP")).append(" wins");
+            if (env.containsKey("B4S_FRAME_RATE")) s.append("; env.txt B4S_FRAME_RATE=").append(env.get("B4S_FRAME_RATE")).append(" wins");
+            return s.toString();
         } else {
             final int lock = fpsLimit(c);
             final boolean preset = java.util.Arrays.binarySearch(FpsLock.PRESETS, lock) >= 0;

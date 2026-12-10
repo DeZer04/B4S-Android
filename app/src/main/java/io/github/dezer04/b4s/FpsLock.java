@@ -182,6 +182,133 @@ final class FpsLock {
         return out;
     }
 
+    // --- "Otomatis (paling rata)": B4S_FPS_AUTO's ladder (B4S, 2026-12-10, agent FPSRATA; docs/research/fps-rata-2026-12-10.md)
+    // A mirror of b4s/perf_android.c auto_rates / auto_build on B4S_PANEL_MODES (modesValue: the rates rounded), so the
+    // launcher's line, the start's surface request and the controller name the same ladder. tools/bench/fps_rata_sim.sh
+    // ladders prints the C side's for the panels the testers have; ResPresetTest checks these against the same table.
+
+    /** The ceilings the launcher offers: "Otomatis (maks 30)" and "Otomatis (maks 60)". */
+    static final int[] AUTO_CEILINGS = {30, 60};
+    /** B4S_FPS_AUTO_MIN's default (b4s/perf_android.c): the ladder's lowest rate. */
+    static final int AUTO_FLOOR = 20;
+
+    /** The rates `hz` divides into whole refresh periods, 2 or more of them or 60 at 60 Hz, from `ceiling` to `floor`. */
+    static List<Integer> autoRates(double hz, int ceiling, int floor) {
+        final List<Integer> out = new ArrayList<>();
+        for (int n = 1; n <= 64; n++) {
+            final int r = governorRung(hz, n);
+            if (r == 0 || r > ceiling) continue;
+            if (r < floor) break;
+            if (n == 1 && r != 60) continue;
+            if (!out.isEmpty() && out.get(out.size() - 1) == r) continue;
+            out.add(r);
+        }
+        return out;
+    }
+
+    /** The panel modes as the controller reads them (B4S_PANEL_MODES): each rate once, rounded, ascending. */
+    private static double[] autoModes(float[] rates) {
+        final float[] all = distinct(rates);
+        final double[] out = new double[all.length];
+        int n = 0;
+        for (float r : all) {
+            final double hz = Math.round(r);
+            if (hz >= 20 && hz <= 500 && (n == 0 || out[n - 1] != hz)) out[n++] = hz;
+        }
+        return Arrays.copyOf(out, n);
+    }
+
+    /**
+     * The ladder for `ceiling`: {fps, panel mode Hz} per rate, descending. The mode with the most rates (then the higher top
+     * rate, then the lower refresh) is the ladder's own (autoHome); another mode's rate more than 20 % from every rate on
+     * it joins with that mode (45 at 90 Hz beside 60/30/20 at 60 Hz). Empty when the rates are unknown.
+     */
+    static List<int[]> autoLadder(float[] rates, int ceiling) {
+        final double[] modes = autoModes(rates);
+        List<Integer> best = new ArrayList<>();
+        double home = 0;
+        for (double hz : modes) {
+            final List<Integer> r = autoRates(hz, ceiling, AUTO_FLOOR);
+            if (r.size() > best.size() || (!r.isEmpty() && r.size() == best.size() && r.get(0) > best.get(0))) {
+                best = r;
+                home = hz;
+            }
+        }
+        final List<int[]> ladder = new ArrayList<>();
+        for (int fps : best) ladder.add(new int[]{fps, (int) home});
+        for (double hz : modes) {
+            if (hz == home) continue;
+            for (int fps : autoRates(hz, ceiling, AUTO_FLOOR)) {
+                boolean far = true;
+                for (int[] q : ladder) {
+                    if (Math.abs(fps - q[0]) <= 0.2 * Math.max(fps, q[0])) far = false;
+                }
+                if (!far) continue;
+                int at = ladder.size();
+                while (at > 0 && ladder.get(at - 1)[0] < fps) at--;
+                ladder.add(at, new int[]{fps, (int) hz});
+            }
+        }
+        return ladder;
+    }
+
+    /** The ladder's own panel mode (Hz), 0 when unknown: what the surface asks for at the start. */
+    static float autoHome(float[] rates, int ceiling) {
+        final double[] modes = autoModes(rates);
+        int bestN = 0, bestTop = 0;
+        double home = 0;
+        for (double hz : modes) {
+            final List<Integer> r = autoRates(hz, ceiling, AUTO_FLOOR);
+            if (r.size() > bestN || (!r.isEmpty() && r.size() == bestN && r.get(0) > bestTop)) {
+                bestN = r.size();
+                bestTop = r.get(0);
+                home = hz;
+            }
+        }
+        return (float) home;
+    }
+
+    /** B4S_FRAME_RATE for Otomatis: the ceiling where the system's own pick for it is the ladder's mode, else that mode. */
+    static float autoSurfaceRate(float[] rates, int ceiling) {
+        final float home = autoHome(rates, ceiling);
+        if (home <= 0f) return surfaceRate(rates, ceiling);
+        return Math.abs(lowestMultiple(rates, ceiling) - home) < TOLERANCE_HZ ? ceiling : home;
+    }
+
+    /** "30 → 24 → 20" (a rate on another mode: "45 (90 Hz)"); "" when the rates are unknown. */
+    static String autoSteps(float[] rates, int ceiling) {
+        final float home = autoHome(rates, ceiling);
+        final StringBuilder s = new StringBuilder();
+        for (int[] r : autoLadder(rates, ceiling)) {
+            if (s.length() > 0) s.append(" → ");
+            s.append(r[0]);
+            if (Math.abs(r[1] - home) >= TOLERANCE_HZ) s.append(" (").append(r[1]).append(" Hz)");
+        }
+        return s.toString();
+    }
+
+    /** "Otomatis (maks 30)". */
+    static String autoLabel(int ceiling) {
+        return Lang.t(R.string.set_perf_fps_value_auto, ceiling);
+    }
+
+    /** The line for Otomatis up to `ceiling`: its steps on this panel and the mode the screen is asked for. */
+    static String autoLine(float[] rates, int ceiling) {
+        final String steps = autoSteps(rates, ceiling);
+        if (steps.isEmpty()) return Lang.t(R.string.set_perf_fps_auto_line_unknown, ceiling);
+        return Lang.t(R.string.set_perf_fps_auto_line, steps, Math.round(autoHome(rates, ceiling)));
+    }
+
+    /** For the logs: what Otomatis does on this panel. */
+    static String autoDescription(float[] rates, int ceiling) {
+        final String hz = hzList(rates);
+        if (hz.isEmpty()) return "Otomatis (B4S_FPS_AUTO=1); panel modes unknown: the ladder from the display's refresh";
+        final float ask = autoSurfaceRate(rates, ceiling);
+        return "Otomatis (B4S_FPS_AUTO=1): ladder " + autoSteps(rates, ceiling).replace(" → ", " > ")
+                + " fps at " + Math.round(autoHome(rates, ceiling)) + " Hz; panel " + hz.replace(", ", "/") + ": asks for "
+                + hzValue(ask) + " (B4S_FRAME_RATE=" + hzValue(ask) + ")";
+    }
+
     // --- the launcher's words (string resources, Lang; B4S, 2026-12-10, agent I18N) ---------------------------------
     // Only the launcher's sheets and the in-game menu call these: none of them is in ResPresetTest's pure path.
 

@@ -295,6 +295,7 @@ final class HomePage {
         if (preset == AppFiles.PRESET_CUSTOM) value += " · " + Lang.t(AppFiles.PATCH_NAMES[AppFiles.patchChoice(a)]);
         // B4S, 2026-12-07 (agent SHADOW): "Batas FPS" 30 / 60 and "Bayangan" (AppFiles.frameCap, AppFiles.shadows).
         final StringBuilder sub = new StringBuilder(AppFiles.gameFps30(a) ? Lang.t(R.string.home_preset_game_fps30)
+                : AppFiles.fpsAuto(a) ? Lang.t(R.string.home_preset_fps_auto, AppFiles.frameCap(a)) // B4S, 2026-12-10 (FPSRATA)
                 : Lang.t(R.string.home_preset_fps_limit, AppFiles.frameCap(a)));
         if (!AppFiles.shadows(a)) sub.append(" · ").append(Lang.t(R.string.home_preset_no_shadows));
         sub.append(" · ").append(Lang.t(R.string.home_preset_display, Lang.t(AppFiles.DISPLAY_NAMES[AppFiles.display(a)])));

@@ -597,6 +597,19 @@
     <string name="set_perf_fps_custom_now">Now %1$d FPS.</string>
     <string name="set_perf_fps_custom_title">Custom FPS limit</string>
     <string name="set_perf_fps_custom_sheet">A whole number from %1$d to %2$d. Applies the next time the game starts.</string>
+    <string name="set_perf_fps_value_auto">Auto (max %1$d)</string>
+    <string name="set_perf_fps_auto_option">Auto (max %1$d): smoothest</string>
+    <string name="set_perf_fps_auto_about_30">Moves by itself to the even limit this phone holds in battle (for example 30, 24 or 20) and back up slowly when it can. For phones that cannot always hold 30.</string>
+    <string name="set_perf_fps_auto_about_60">The same, starting from 60 (for example 60, 40 or 30). For phones that run above 30. The phone heats up sooner.</string>
+    <string name="set_perf_fps_auto_line">Auto on this phone: %1$s FPS, all even at %2$d Hz (the screen is asked for %2$d Hz while playing). Steps down when the battle cannot hold a limit, back up slowly at loading screens.</string>
+    <string name="set_perf_fps_auto_line_unknown">Auto up to %1$d FPS: the screen\'s refresh rates are unknown, the steps come from the refresh while playing.</string>
+    <string name="set_perf_fps_auto_game30">! \"Game\'s built-in 30 fps mode\" is on: Auto is not used, the limit stays at 30 FPS.</string>
+    <string name="ingame_fps_auto_chip">Auto %1$d</string>
+    <string name="ingame_fps_auto_line">Auto: %1$s FPS, moves by itself to the even limit the battle holds.</string>
+    <string name="ingame_fps_auto_now">Now %1$d FPS.</string>
+    <string name="ingame_fps_value_auto">Auto (max %1$d), now %2$d</string>
+    <string name="home_preset_fps_auto">Auto FPS (max %1$d)</string>
+    <string name="lite_detail_fps_auto">Auto FPS</string>
 
     <!-- set_ctrl: Settings › Controls -->
     <string name="set_ctrl_group_touch">Touch controls</string>

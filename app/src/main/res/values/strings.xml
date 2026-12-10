@@ -614,6 +614,19 @@
     <string name="set_perf_fps_custom_now">Sekarang %1$d FPS.</string>
     <string name="set_perf_fps_custom_title">Batas FPS kustom</string>
     <string name="set_perf_fps_custom_sheet">Angka bulat %1$d sampai %2$d. Berlaku saat game dimulai berikutnya.</string>
+    <string name="set_perf_fps_value_auto">Otomatis (maks %1$d)</string>
+    <string name="set_perf_fps_auto_option">Otomatis (maks %1$d): paling rata</string>
+    <string name="set_perf_fps_auto_about_30">Pindah sendiri ke batas rata yang kuat dipegang HP ini saat battle (contoh 30, 24 atau 20) dan naik lagi pelan-pelan saat bisa. Untuk HP yang tidak selalu kuat 30.</string>
+    <string name="set_perf_fps_auto_about_60">Sama, mulai dari 60 (contoh 60, 40 atau 30). Untuk HP yang kuat di atas 30. HP lebih cepat panas.</string>
+    <string name="set_perf_fps_auto_line">Otomatis di HP ini: %1$s FPS, semua rata di %2$d Hz (layar diminta %2$d Hz saat main). Turun saat battle tidak kuat, naik lagi pelan-pelan di layar loading.</string>
+    <string name="set_perf_fps_auto_line_unknown">Otomatis sampai %1$d FPS: refresh layar tidak terbaca, langkahnya diambil dari refresh layar saat main.</string>
+    <string name="set_perf_fps_auto_game30">! \"Mode 30 fps bawaan game\" menyala: Otomatis tidak dipakai, batas tetap 30 FPS.</string>
+    <string name="ingame_fps_auto_chip">Otomatis %1$d</string>
+    <string name="ingame_fps_auto_line">Otomatis: %1$s FPS, pindah sendiri ke yang rata dan kuat dipegang saat battle.</string>
+    <string name="ingame_fps_auto_now">Sekarang %1$d FPS.</string>
+    <string name="ingame_fps_value_auto">Otomatis (maks %1$d), sekarang %2$d</string>
+    <string name="home_preset_fps_auto">FPS otomatis (maks %1$d)</string>
+    <string name="lite_detail_fps_auto">FPS otomatis</string>
 
     <!-- set_ctrl: Pengaturan › Kontrol -->
     <string name="set_ctrl_group_touch">Tombol sentuh</string>

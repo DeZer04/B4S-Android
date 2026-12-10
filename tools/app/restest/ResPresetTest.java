@@ -209,6 +209,33 @@ public final class ResPresetTest {
                 && FpsLock.hint24(x3all, 30, "") == 0f, "24 hint on other GPUs");
         check(FpsLock.periods(120f, 24) == 5 && FpsLock.evenMode(x3all, 24) == 120f, "24 at 120 Hz: 5 refreshes");
 
+        // 8. B4S, 2026-12-10 (agent FPSRATA, docs/research/fps-rata-2026-12-10.md): "Otomatis" ladders, the same table as
+        // b4s/perf_android.c auto_build prints (tools/bench/fps_rata_sim.sh ladders).
+        final String[][] ladders = {
+                {"60", "30", "30 > 20 @60"}, {"60", "60", "60 > 30 > 20 @60"},
+                {"60,90", "30", "30 > 20 @60"}, {"60,90", "60", "60 > 45 (90 Hz) > 30 > 20 @60"},
+                {"60,120", "30", "30 > 24 > 20 @120"}, {"60,120", "60", "60 > 40 > 30 > 24 > 20 @120"},
+                {"60,90,120", "30", "30 > 24 > 20 @120"}, {"60,90,120", "60", "60 > 40 > 30 > 24 > 20 @120"},
+                {"30,50,60,90,120", "30", "30 > 24 > 20 @120"}, {"24,30,40,60,90,120", "60", "60 > 40 > 30 > 24 > 20 @120"},
+                {"30,60,90,120,144", "30", "30 > 24 > 20 @120"}, {"30,60,90,120,144", "60", "60 > 40 > 30 > 24 > 20 @120"},
+                {"144", "30", "29 > 24 @144"}, {"144", "60", "48 > 36 > 29 > 24 @144"},
+                {"45,60,90", "60", "60 > 45 (90 Hz) > 30 > 20 @60"}, {"45,48,50,60,90,120", "30", "30 > 24 > 20 @120"},
+                {"90", "30", "30 @90"}, {"90", "60", "45 > 30 @90"},
+        };
+        for (String[] l : ladders) {
+            final String[] parts = l[0].split(",");
+            final float[] rates = new float[parts.length];
+            for (int i = 0; i < parts.length; i++) rates[i] = Float.parseFloat(parts[i]);
+            final int ceiling = Integer.parseInt(l[1]);
+            final String got = FpsLock.autoSteps(rates, ceiling).replace(" → ", " > ") + " @" + Math.round(FpsLock.autoHome(rates, ceiling));
+            check(got.equals(l[2]), "Otomatis (maks " + ceiling + ") on " + l[0] + " Hz: " + got);
+        }
+        check(FpsLock.autoSurfaceRate(new float[]{60f, 90f, 120f}, 30) == 120f && FpsLock.autoSurfaceRate(new float[]{60f, 90f, 120f}, 60) == 120f
+                && FpsLock.autoSurfaceRate(new float[]{60f, 90f}, 30) == 30f && FpsLock.autoSurfaceRate(new float[]{60f}, 60) == 60f,
+                "Otomatis: the surface asks for the ladder's mode (120), or the ceiling where the system picks it anyway");
+        System.out.println("Otomatis (maks 30) on 60/90/120 Hz: " + FpsLock.autoSteps(new float[]{60f, 90f, 120f}, 30) + ", "
+                + Math.round(FpsLock.autoHome(new float[]{60f, 90f, 120f}, 30)) + " Hz");
+
         // 2K's own rule: the 8 Gen 3 class and newer; 1080p's (highResGpu) unchanged above.
         final String[] twoKYes = {"Adreno (TM) 750", "Adreno (TM) 825", "Adreno (TM) 829", "Adreno (TM) 830", "Adreno (TM) 840",
                 "Mali-G720-Immortalis MC12", "Immortalis-G720 MC12", "Mali-G925-Immortalis MC11", "Mali-G925-Immortalis MC12",

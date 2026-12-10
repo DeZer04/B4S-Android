@@ -716,37 +716,55 @@ final class SettingsPage {
         final int forced = AppFiles.fpsLimitFromEnv();
         final int lock = forced >= 0 ? forced : saved;
         final float[] rates = AppFiles.panelRates(a);
-        final StringBuilder about = new StringBuilder(FpsLock.note(rates, lock));
+        // B4S, 2026-12-10 (agent FPSRATA, docs/research/fps-rata-2026-12-10.md): "Otomatis (maks 30 / 60)", B4S_FPS_AUTO's
+        // ladder under the saved lock; env.txt's B4S_FPS_AUTO wins, the game's own 30 fps mode turns it off.
+        final boolean autoSaved = AppFiles.fpsAutoSaved(a);
+        final boolean auto = AppFiles.fpsAuto(a);
+        final StringBuilder about = new StringBuilder(auto ? FpsLock.autoLine(rates, lock) : FpsLock.note(rates, lock));
         // B4S, 2026-12-10 (owner, docs/research/lowend-2026-12-10.md §11): on the weakest GPUs with a 120 Hz panel and the
-        // lock at 30, a short hint at 24 (even at 120 Hz), and 24 in the sheet.
-        final float hint24 = FpsLock.hint24(rates, lock, AppFiles.prefs(a).getString("gpu_name", ""));
+        // lock at 30, a short hint at 24 (even at 120 Hz), and 24 in the sheet. Not with Otomatis, which steps to 24 itself.
+        final float hint24 = auto ? 0f : FpsLock.hint24(rates, lock, AppFiles.prefs(a).getString("gpu_name", ""));
         if (hint24 > 0f) about.append('\n').append(Lang.t(R.string.set_perf_fps_hint24, Math.round(hint24)));
-        if (AppFiles.gameFps30(a) && lock != 30) about.append('\n').append(Lang.t(R.string.set_perf_fps_game30_on, lock));
+        if (AppFiles.gameFps30(a) && autoSaved) about.append('\n').append(Lang.t(R.string.set_perf_fps_auto_game30));
+        else if (AppFiles.gameFps30(a) && lock != 30) about.append('\n').append(Lang.t(R.string.set_perf_fps_game30_on, lock));
         if (forced >= 0) about.append(envText("B4S_FPS_LIMIT", forced + " FPS"));
+        final String envAuto = AppFiles.readEnvFile().get("B4S_FPS_AUTO");
+        if (envAuto != null) about.append(envText("B4S_FPS_AUTO", envAuto));
         final String envCap = AppFiles.readEnvFile().get("B4S_FRAME_CAP");
         if (envCap != null) about.append('\n').append(Lang.t(R.string.set_perf_fps_env_cap, envCap));
         about.append('\n').append(Lang.t(R.string.set_perf_fps_ingame));
         final boolean preset = java.util.Arrays.binarySearch(FpsLock.PRESETS, saved) >= 0;
         final String title = Lang.t(R.string.set_perf_fps_title);
-        final LinearLayout row = row(title, preset ? saved + " FPS" : Lang.t(R.string.set_perf_fps_value_custom, saved), about.toString());
+        final String value = autoSaved ? FpsLock.autoLabel(saved)
+                : preset ? saved + " FPS" : Lang.t(R.string.set_perf_fps_value_custom, saved);
+        final LinearLayout row = row(title, value, about.toString());
         row.setOnClickListener(v -> {
             final String hz = FpsLock.hzList(rates);
             final Sheet s = new Sheet(a, title, hz.isEmpty() ? Lang.t(R.string.set_perf_fps_sheet) : Lang.t(R.string.set_perf_fps_sheet_hz, hz));
+            for (int ceiling : FpsLock.AUTO_CEILINGS) {
+                final String steps = FpsLock.autoSteps(rates, ceiling);
+                final String what = Lang.t(ceiling >= 60 ? R.string.set_perf_fps_auto_about_60 : R.string.set_perf_fps_auto_about_30)
+                        + (steps.isEmpty() ? "" : " (" + steps + " FPS, " + Math.round(FpsLock.autoHome(rates, ceiling)) + " Hz)");
+                s.option(Lang.t(R.string.set_perf_fps_auto_option, ceiling), what, autoSaved && saved == ceiling,
+                        () -> saveFpsAuto(saved, autoSaved, ceiling));
+            }
             for (int fps : FpsLock.PRESETS) {
                 if (hint24 > 0f && fps == 25) {
-                    s.option(Lang.t(R.string.set_perf_fps_24_suggested), FpsLock.presetAbout(rates, 24), false, () -> saveFpsLock(saved, 24));
+                    s.option(Lang.t(R.string.set_perf_fps_24_suggested), FpsLock.presetAbout(rates, 24), false,
+                            () -> saveFpsLock(saved, autoSaved, 24));
                 }
-                s.option(fps + " FPS", FpsLock.presetAbout(rates, fps), fps == saved, () -> saveFpsLock(saved, fps));
+                s.option(fps + " FPS", FpsLock.presetAbout(rates, fps), !autoSaved && fps == saved,
+                        () -> saveFpsLock(saved, autoSaved, fps));
             }
-            s.option(Lang.t(R.string.set_perf_fps_custom), preset ? Lang.t(R.string.set_perf_fps_custom_about)
-                    : Lang.t(R.string.set_perf_fps_custom_now, saved), !preset, () -> customFpsLock(saved, rates));
+            s.option(Lang.t(R.string.set_perf_fps_custom), preset || autoSaved ? Lang.t(R.string.set_perf_fps_custom_about)
+                    : Lang.t(R.string.set_perf_fps_custom_now, saved), !preset && !autoSaved, () -> customFpsLock(saved, autoSaved, rates));
             s.action(Lang.t(R.string.common_close), null, false, false, null).show();
         });
         return row;
     }
 
     /** "Kustom…": a slider from FpsLock.MIN to MAX with − / +, the note for the value under it as it moves. */
-    private void customFpsLock(int saved, float[] rates) {
+    private void customFpsLock(int saved, boolean autoSaved, float[] rates) {
         final int[] value = {saved};
         final LinearLayout box = new LinearLayout(a);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -766,7 +784,7 @@ final class SettingsPage {
         box.addView(line, Ui.matchWidth(a.dp(4)));
         new Sheet(a, Lang.t(R.string.set_perf_fps_custom_title), Lang.t(R.string.set_perf_fps_custom_sheet, FpsLock.MIN, FpsLock.MAX))
                 .view(box)
-                .action(Lang.t(R.string.common_save), null, true, false, () -> saveFpsLock(saved, value[0]))
+                .action(Lang.t(R.string.common_save), null, true, false, () -> saveFpsLock(saved, autoSaved, value[0]))
                 .action(Lang.t(R.string.common_cancel), null, false, false, null).show();
     }
 
@@ -777,7 +795,8 @@ final class SettingsPage {
     private String governorAbout() {
         final float[] rates = AppFiles.panelRates(a);
         final int cap = AppFiles.frameCap(a);
-        float hz = FpsLock.panelMode(rates, cap);
+        // B4S, 2026-12-10 (agent FPSRATA): with Otomatis the panel runs at its ladder's mode (120 Hz: 30 -> 24 -> 20).
+        float hz = AppFiles.fpsAuto(a) ? FpsLock.autoHome(rates, cap) : FpsLock.panelMode(rates, cap);
         if (hz <= 0f) hz = AppFiles.panelRateNow(a);
         if (hz <= 0f) return Lang.t(R.string.set_perf_thermal_about);
         final StringBuilder s = new StringBuilder();
@@ -786,11 +805,19 @@ final class SettingsPage {
         return Lang.t(R.string.set_perf_thermal_about_steps, Math.round(hz), s);
     }
 
-    private void saveFpsLock(int before, int fps) {
+    private void saveFpsLock(int before, boolean beforeAuto, int fps) {
         AppFiles.setFpsLock(a, fps);
         a.refresh();
         refresh();
-        if (FpsLock.clamp(fps) != before) a.settingChangedNeedsRestart(Lang.t(R.string.set_perf_fps_title));
+        if (FpsLock.clamp(fps) != before || beforeAuto) a.settingChangedNeedsRestart(Lang.t(R.string.set_perf_fps_title));
+    }
+
+    /** B4S, 2026-12-10 (agent FPSRATA): "Otomatis (maks `ceiling`)" saved (AppFiles.setFpsAuto). */
+    private void saveFpsAuto(int before, boolean beforeAuto, int ceiling) {
+        AppFiles.setFpsAuto(a, ceiling);
+        a.refresh();
+        refresh();
+        if (!beforeAuto || before != ceiling) a.settingChangedNeedsRestart(Lang.t(R.string.set_perf_fps_title));
     }
 
     /**

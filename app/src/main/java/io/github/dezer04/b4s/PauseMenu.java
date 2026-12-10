@@ -353,9 +353,13 @@ final class PauseMenu {
         box.addView(head);
         final TextView line = Ui.text(a, "", 12, Ui.SECONDARY);
         box.addView(line, Ui.matchWidth(dp(2)));
+        // B4S, 2026-12-10 (agent FPSRATA, docs/research/fps-rata-2026-12-10.md): "Otomatis 30 / 60" above the fixed locks.
+        final LinearLayout autoPills = new LinearLayout(a);
+        box.addView(autoPills, Ui.matchWidth(dp(10)));
         final LinearLayout pills = new LinearLayout(a);
-        box.addView(pills, Ui.matchWidth(dp(10)));
+        box.addView(pills, Ui.matchWidth(dp(8)));
         final int[] shown = {a.lockInForce()};
+        final int[] auto = {a.autoCeiling()};
         final android.widget.SeekBar[] bar = {null};
         final Runnable[] draw = {null};
         final java.util.function.IntConsumer apply = fps -> {
@@ -363,28 +367,61 @@ final class PauseMenu {
                 Toast.makeText(a, Lang.t(R.string.ingame_fps_saved_later), Toast.LENGTH_SHORT).show();
             }
             shown[0] = FpsLock.clamp(fps);
+            auto[0] = 0;
+            draw[0].run();
+        };
+        final java.util.function.IntConsumer applyAuto = ceiling -> {
+            if (!a.setFpsAuto(ceiling)) {
+                Toast.makeText(a, Lang.t(R.string.ingame_fps_saved_later), Toast.LENGTH_SHORT).show();
+            }
+            shown[0] = ceiling;
+            auto[0] = ceiling;
             draw[0].run();
         };
         draw[0] = () -> {
             final int lock = shown[0];
             final int now = a.frameCapNow();
-            value.setText(lock + " FPS");
-            String text = FpsLock.lockLine(rates, lock);
-            if (now > 0 && now < lock) {
-                text += "\n" + Lang.t(R.string.ingame_fps_lowered, now, a.capLoweredBy());
+            String text;
+            if (auto[0] > 0) {
+                value.setText(FpsLock.autoLabel(auto[0]));
+                final String steps = FpsLock.autoSteps(rates, auto[0]);
+                text = steps.isEmpty() ? FpsLock.autoLine(rates, auto[0]) : Lang.t(R.string.ingame_fps_auto_line, steps);
+                if (now > 0) text += "\n" + Lang.t(R.string.ingame_fps_auto_now, now);
+            } else {
+                value.setText(lock + " FPS");
+                text = FpsLock.lockLine(rates, lock);
+                if (now > 0 && now < lock) {
+                    text += "\n" + Lang.t(R.string.ingame_fps_lowered, now, a.capLoweredBy());
+                }
             }
             line.setText(text + "\n" + Lang.t(R.string.ingame_fps_applies));
+            final View autoFocused = autoPills.findFocus();
+            final int autoFocus = autoFocused == null ? -1 : autoPills.indexOfChild(autoFocused);
+            autoPills.removeAllViews();
+            for (int i = 0; i < FpsLock.AUTO_CEILINGS.length; i++) {
+                final int ceiling = FpsLock.AUTO_CEILINGS[i];
+                final String label = Lang.t(R.string.ingame_fps_auto_chip, ceiling);
+                final TextView pill = Ui.chip(a, label, auto[0] == ceiling, v -> {
+                    if (auto[0] != ceiling) applyAuto.accept(ceiling);
+                });
+                pill.setFocusable(true);
+                pill.setContentDescription(auto[0] == ceiling ? Lang.t(R.string.ingame_active_desc, label) : label);
+                final LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(36), 1f);
+                if (i > 0) p.leftMargin = dp(6);
+                autoPills.addView(pill, p);
+            }
+            if (autoFocus >= 0 && autoFocus < autoPills.getChildCount()) autoPills.getChildAt(autoFocus).requestFocus();
             final View focused = pills.findFocus();
             final int focus = focused == null ? -1 : pills.indexOfChild(focused);
             pills.removeAllViews();
             for (int i = 0; i < FpsLock.PRESETS.length; i++) {
                 final int fps = FpsLock.PRESETS[i];
-                final TextView pill = Ui.chip(a, String.valueOf(fps), fps == lock, v -> {
-                    if (fps != shown[0]) apply.accept(fps);
+                final TextView pill = Ui.chip(a, String.valueOf(fps), auto[0] == 0 && fps == lock, v -> {
+                    if (fps != shown[0] || auto[0] > 0) apply.accept(fps);
                 });
                 pill.setFocusable(true);
                 pill.setPadding(dp(4), dp(6), dp(4), dp(6));
-                pill.setContentDescription(fps == lock ? Lang.t(R.string.ingame_active_desc, fps + " FPS") : fps + " FPS");
+                pill.setContentDescription(auto[0] == 0 && fps == lock ? Lang.t(R.string.ingame_active_desc, fps + " FPS") : fps + " FPS");
                 final LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(36), 1f);
                 if (i > 0) p.leftMargin = dp(6);
                 pills.addView(pill, p);
@@ -396,7 +433,7 @@ final class PauseMenu {
             value.setText(now + " FPS");
             line.setText(FpsLock.lockLine(rates, now));
         }, done -> {
-            if (done != shown[0]) apply.accept(done);
+            if (done != shown[0] || auto[0] > 0) apply.accept(done);
             else draw[0].run();
         });
         for (int i = 0; i < slider.getChildCount(); i++) {
@@ -479,8 +516,13 @@ final class PauseMenu {
         // B4S, 2026-12-09 (custom FPS lock): the lock in force (changed in Performa), and the governor's step under it.
         final int capNow = a.frameCapNow();
         final String lock = a.startedInFps30() ? Lang.t(R.string.ingame_fps_value_fps30) : a.lockInForce() + " FPS";
-        infoRow(Lang.t(R.string.ingame_fps_title), capNow > 0 && capNow < a.lockInForce()
-                ? Lang.t(R.string.ingame_fps_value_lowered, lock, capNow, a.capLoweredBy()) : lock);
+        if (a.autoCeiling() > 0 && !a.startedInFps30()) { // B4S, 2026-12-10 (agent FPSRATA): Otomatis and its rate now
+            infoRow(Lang.t(R.string.ingame_fps_title), Lang.t(R.string.ingame_fps_value_auto, a.autoCeiling(),
+                    capNow > 0 ? capNow : a.autoCeiling()));
+        } else {
+            infoRow(Lang.t(R.string.ingame_fps_title), capNow > 0 && capNow < a.lockInForce()
+                    ? Lang.t(R.string.ingame_fps_value_lowered, lock, capNow, a.capLoweredBy()) : lock);
+        }
         infoRow(Lang.t(R.string.nav_section_driver), a.driverName());
         // B4S, 2026-12-08 (quick win 4): the guide to the Japanese menus, over this menu (TextPage).
         actionRow(Lang.t(R.string.text_guide_title), Lang.t(R.string.ingame_guide_about),

@@ -140,7 +140,8 @@ final class LiteEdition {
     void refresh() {
         final int preset = AppFiles.preset(a);
         detail.setText(Lang.t(R.string.lite_detail_driver, driverWords(a)) + "  ·  " + AppFiles.presetName(preset)
-                + (AppFiles.presetFromEnv() >= 0 ? " (env.txt)" : "") + "  ·  " + AppFiles.frameCap(a) + " FPS  ›");
+                + (AppFiles.presetFromEnv() >= 0 ? " (env.txt)" : "") + "  ·  "
+                + (AppFiles.fpsAuto(a) ? Lang.t(R.string.lite_detail_fps_auto) : AppFiles.frameCap(a) + " FPS") + "  ›");
         final String found = Updater.foundVersion(a);
         update.setVisibility(found == null ? View.GONE : View.VISIBLE);
         if (found != null) updateTitle.setText(Lang.t(R.string.lite_update_title, found));
