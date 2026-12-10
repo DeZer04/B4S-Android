@@ -32,7 +32,7 @@
  *    B4S, 2026-12-09 (custom FPS lock): the rungs are whole numbers of the panel's refresh periods from the
  *    player's lock down to B4S_GOV_MIN_FPS (default 20): 120 Hz 60 -> 40 -> 30 -> 24 -> 20, 60 Hz 60 -> 30 -> 20,
  *    90 Hz 45 -> 30, then the floor 20 (not whole there, but no rung is left above it; gov_down); before, none or
- *    above 30 -> 30 -> 25. B4S, 2026-12-11 (B4S_GOV_STEADY, gov_tick): hot from the clock limit needs half of a 10 s
+ *    above 30 -> 30 -> 25. B4S, 2026-12-10 (B4S_GOV_STEADY, gov_tick): hot from the clock limit needs half of a 10 s
  *    window in 2 of the last 3 windows, and a step down soon after a step up doubles the cool period. The cap is the
  *    renderer's
  *    (bbgpu_set_frame_cap: flips held to that rate, presents paced); the game keeps its speed through its
@@ -1520,7 +1520,7 @@ static void fps_auto_tick(unsigned tick, uint64_t n, int mode60, double gpu) {
     }
 }
 
-/* B4S, 2026-12-11 (FPSRATA2, docs/research/fps-rata-2026-12-10.md §13): the thermal governor's second, apart from
+/* B4S, 2026-12-10 (FPSRATA2, docs/research/fps-rata-2026-12-10.md §13): the thermal governor's second, apart from
  * monitor_main so the host test (tools/bench/fps_rata_sim.c) runs it on a log's readings.
  * The Poco X3 NFC (MIUI, headroom NaN) stepped 30 -> 20 -> 30 about every 70 s (13 times in 8 minutes): its big cores'
  * clock limit dips to 1.2-1.6 GHz for 2-6 s shortly after each step back up, and one reading at or under
@@ -1761,7 +1761,7 @@ static void *monitor_main(void *arg) {
      * B4S_GOV_CAP_COOL_MHZ (default 2000) as cool. */
     const long cap_hot = (long)env_double("B4S_GOV_CAP_HOT_MHZ", 1600) * 1000;
     const long cap_cool = (long)env_double("B4S_GOV_CAP_COOL_MHZ", 2000) * 1000;
-    gov_init(a6xx, hot, cool, cool_s, min_fps, cap_hot, cap_cool); /* B4S, 2026-12-11: gov_tick */
+    gov_init(a6xx, hot, cool, cool_s, min_fps, cap_hot, cap_cool); /* B4S, 2026-12-10: gov_tick */
     if (governor)
         LOG_INFO("perf", "governor: %s", gov.steady
                  ? "steady (B4S_GOV_STEADY=1): hot from the clock limit when it sits at or under the mark for half of a "

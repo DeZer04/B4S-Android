@@ -7,7 +7,7 @@ device line names, else 60), the frames, the game's mode (60 or 29.97), the draw
 the "Frame stats" window's), a thermal governor step that second ('d' down, 'u' up, '-' none), the busiest frame thread's
 CPU time a frame (the last "ADPF ... busy per frame" line; -1 unknown), the big cores' clock limit (MHz), the last
 thermal headroom forecast (nan: none) and thermal status, and for a 60 fps second one work time per frame. A "G" line
-says whether the log's thermal governor was on, its hot/cool marks and whether the GPU is an Adreno 6xx (B4S, 2026-12-11:
+says whether the log's thermal governor was on, its hot/cool marks and whether the GPU is an Adreno 6xx (B4S, 2026-12-10:
 the simulation runs the real governor, gov_tick, on those readings).
 
 Work times: the log only shows frames quantised by the cap and the refresh. A second that held the log's cap (fps >= cap -

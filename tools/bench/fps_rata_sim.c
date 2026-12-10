@@ -174,7 +174,7 @@ int main(int argc, char **argv) {
             } else {
                 sim_cap = fixed_cap;
             }
-            /* B4S, 2026-12-11: the real governor (gov_tick) on the log's clock limits, forecasts and status, with
+            /* B4S, 2026-12-10: the real governor (gov_tick) on the log's clock limits, forecasts and status, with
              * B4S_GOV_STEADY from the environment (0: the 1.1.1 rules), when the log's governor was on. */
             gov_init(sim_a6xx, gov_hot, gov_cool, 30, 20, 1600000, 2000000);
             printf("  start: cap %u, display %.0f Hz (%s); thermal governor %s\n", sim_cap, sim_hz,
