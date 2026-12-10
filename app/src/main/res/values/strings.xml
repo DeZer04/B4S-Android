@@ -8,7 +8,9 @@
     settings' values, AppFiles), text_ (TextPage), then each screen's own prefix (home_, set_gfx_, set_adv_, launch_, ...).
 -->
 <resources>
-    <string name="app_name" translatable="false">B4S Sumeragi</string>
+    <!-- B4S, 2026-12-11 (owner): the app's name for players is "Basara 4 Sumeragi" (Lite: "Basara 4 Sumeragi Lite"); the
+         package ids, /sdcard/B4S, env.txt's B4S_ keys, the logs and the GitHub project B4S-Android keep their names. -->
+    <string name="app_name" translatable="false">Basara 4 Sumeragi</string>
 
     <!-- common: buttons and words used on many screens -->
     <string name="common_close">Tutup</string>

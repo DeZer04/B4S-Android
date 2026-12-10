@@ -265,6 +265,18 @@ final class Ui {
         return v;
     }
 
+    /**
+     * B4S, 2026-12-11 (owner: the app is now "Basara 4 Sumeragi"): a title kept on one line that takes a smaller size,
+     * down to `minSp`, where its row is narrower than it at `maxSp` (landscape on a 16:9 phone, a large system font
+     * size), instead of wrapping or being cut. The parent sets its width (MATCH_PARENT or a weight). maxLines, not
+     * singleLine: TextView's autosize never shrinks a horizontally scrolling line.
+     */
+    static TextView oneLine(TextView v, int minSp, int maxSp) {
+        v.setMaxLines(1);
+        v.setAutoSizeTextTypeUniformWithConfiguration(minSp, maxSp, 1, TypedValue.COMPLEX_UNIT_SP);
+        return v;
+    }
+
     /** A section heading: small spaced capitals in gold. */
     static TextView caption(Context c, String value) {
         final TextView v = text(c, value.toUpperCase(java.util.Locale.ROOT), 11, GOLD);

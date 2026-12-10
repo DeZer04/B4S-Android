@@ -27,8 +27,9 @@ import io.github.dezer04.b4s.art.ArtStore;
  * <ul>
  *   <li>the hero: the player's own key art (ArtStore "hero", read at run time, never in the APK) cropped at 50 % / 28 %
  *       under a scrim (45 % at the top, clear from 20 % to 42 %, 78 % at 76 %, the page's black at the bottom), the logo
- *       (ArtStore "logo"; else the B4S wordmark in the display face), the ID / EN chip at the top right, the red lace
- *       along its lower edge; no frame. Without art: our crest in a gold-ringed medallion over the kozane band;</li>
+ *       (ArtStore "logo"; else the app's name, "BASARA 4" over "SUMERAGI", in the display face: wordmark), the ID / EN
+ *       chip at the top right, the red lace along its lower edge; no frame. Without art: our crest in a gold-ringed
+ *       medallion over the kozane band;</li>
  *   <li>Main (the red cut-corner plate), Main Ulang, the state line LauncherActivity.refresh writes;</li>
  *   <li>three readiness chips, Game · Driver · Setelan (green or amber, each opens its place);</li>
  *   <li>the roster strip: faces of the Sumeragi warlords (ArtStore.face(id), decoration only; the three new to
@@ -220,7 +221,8 @@ final class HomePage {
         if (landscape) lp.topMargin = a.dp(34);
         else lp.bottomMargin = a.dp(22);
         logo.setLayoutParams(lp);
-        final FrameLayout.LayoutParams wp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+        // B4S, 2026-12-11: the hero's full width, so the wordmark's lines can fit themselves to it (wordmark).
+        final FrameLayout.LayoutParams wp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT, lp.gravity);
         wp.topMargin = lp.topMargin;
         wp.bottomMargin = a.dp(landscape ? 0 : 24);
@@ -761,16 +763,28 @@ final class HomePage {
         return f;
     }
 
-    /** "B4S" and "Sengoku Basara 4 Sumeragi" in the display face (the logo slot's fallback); `small`: under the medallion. */
+    /**
+     * The app's name in the display face (the logo slot's fallback); `small`: under the medallion. B4S, 2026-12-11 (owner:
+     * the app is now "Basara 4 Sumeragi", was "B4S" over "Sengoku Basara 4 Sumeragi"): "BASARA 4" large, "SUMERAGI" (Lite:
+     * "SUMERAGI LITE") spaced in gold under it, as the game's own logo stacks them. Both lines span the hero less a 16 dp
+     * margin and take a smaller size where it is narrower than they are (Ui.oneLine; the landscape hero is 45 % of the page
+     * beside the rail), never wrapped or cut. At full size "BASARA 4" is 245 dp wide (32 sp: 178), "SUMERAGI LITE" 232
+     * (14 sp: 171), so a 360 dp portrait hero shows both at full size.
+     */
     private LinearLayout wordmark(boolean small) {
         final LinearLayout w = column();
-        final TextView b4s = Ui.display(a, BuildConfig.LITE ? "B4S Lite" : "B4S", small ? 32 : 44, Ui.TEXT);
-        b4s.setShadowLayer(a.dp(6), 0, a.dp(2), 0xE6000000);
-        b4s.setIncludeFontPadding(false);
-        w.addView(b4s);
-        final TextView sub = Ui.display(a, "Sengoku Basara 4 Sumeragi", small ? 14 : 15.5f, Ui.GOLD2);
+        w.setPadding(a.dp(16), 0, a.dp(16), 0);
+        final TextView name = Ui.oneLine(Ui.display(a, "BASARA 4", small ? 32 : 44, Ui.TEXT), small ? 20 : 24, small ? 32 : 44);
+        name.setGravity(Gravity.CENTER_HORIZONTAL);
+        name.setShadowLayer(a.dp(6), 0, a.dp(2), 0xE6000000);
+        name.setIncludeFontPadding(false);
+        w.addView(name, Ui.matchWidth(0));
+        final TextView sub = Ui.display(a, BuildConfig.LITE ? "SUMERAGI LITE" : "SUMERAGI", small ? 14 : 19, Ui.GOLD2);
+        sub.setLetterSpacing(0.24f);
+        Ui.oneLine(sub, small ? 9 : 10, small ? 14 : 19);
+        sub.setGravity(Gravity.CENTER_HORIZONTAL);
         sub.setShadowLayer(a.dp(4), 0, a.dp(1), 0xE6000000);
-        w.addView(sub);
+        w.addView(sub, Ui.matchWidth(0));
         final TextView ver = Ui.text(a, Lang.t(R.string.home_wordmark_sub, BuildConfig.VERSION_NAME).toUpperCase(java.util.Locale.ROOT),
                 10, Ui.MUTED);
         ver.setLetterSpacing(0.12f);

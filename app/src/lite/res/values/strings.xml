@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- B4S Lite (the lite flavor, app/build.gradle): its own name in the launcher and in Android's app lists. -->
+<!-- B4S Lite (the lite flavor, app/build.gradle): its own name in the launcher and in Android's app lists. B4S, 2026-12-11
+     (owner): "Basara 4 Sumeragi Lite" for players, as the normal edition's "Basara 4 Sumeragi". -->
 <resources>
-    <string name="app_name">B4S Lite</string>
+    <string name="app_name">Basara 4 Sumeragi Lite</string>
 </resources>

@@ -38,8 +38,11 @@ final class AboutPage {
         final LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(a.dp(44), a.dp(44));
         cp.rightMargin = a.dp(12);
         head.addView(Ui.crest(a, Ui.GOLD, 44), cp);
-        final TextView app = Ui.display(a, BuildConfig.LITE ? "B4S Lite" : "B4S-Android", 22, Ui.TEXT); // B4S, 2026-12-09: the edition
-        head.addView(app);
+        // B4S, 2026-12-11 (owner): the app's name for players (app_name: "Basara 4 Sumeragi", Lite's "Basara 4 Sumeragi Lite",
+        // was "B4S-Android" / "B4S Lite"), on one line beside the crest: Lite's name is 260 dp at 22 sp, a little more
+        // than a 360 dp phone leaves there, so it takes a smaller size rather than wrap (Ui.oneLine).
+        final TextView app = Ui.oneLine(Ui.display(a, Lang.t(R.string.app_name), 22, Ui.TEXT), 14, 22);
+        head.addView(app, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         card.addView(head);
         card.addView(Ui.text(a, Lang.t(R.string.about_game_for_android) + "  ·  v" + BuildConfig.VERSION_NAME + " (build "
                 + BuildConfig.VERSION_CODE + ", " + BuildConfig.BUILD_TYPE + (BuildConfig.CPU_V80 ? ", ARMv8.0" : "") + ")", 12.5f,
