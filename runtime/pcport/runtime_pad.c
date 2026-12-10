@@ -29,6 +29,7 @@
 #include <time.h>
 #include <SDL3/SDL.h>
 #include <sys/stat.h>
+#include "pad_automap.h" /* B4S, 2026-12-10 (agent GAMEPAD): mappings for the Android pads SDL has none for */
 #ifdef _WIN32
 #define strcasestr SDL_strcasestr /* not in the MinGW C library */
 #include "log.h"
@@ -467,6 +468,111 @@ static int gamepad_active(SDL_Gamepad *g) {
     for (size_t a=0;a<sizeof(axes)/sizeof(*axes);++a) { int v=SDL_GetGamepadAxis(g,axes[a]); if (v>12000 || v<-12000) return 1; }
     return SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_LEFT_TRIGGER)>8000 || SDL_GetGamepadAxis(g,SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)>8000;
 }
+/* B4S, 2026-12-10 (agent GAMEPAD, docs/research/gamepad-otg-2026-12-10.md): every joystick SDL reports is opened as soon
+ * as it is seen and logged once ("Runtime: controller connected: <name> (vendor, product; buttons, axes, hats): <what makes
+ * it a gamepad>", and "controller disconnected" when it goes):
+ *  - opened at once: SDL's Android driver turns the keys of a joystick nobody opened into keyboard keys (Android_OnPadDown:
+ *    A -> Return, B and Back -> Escape, Start -> Menu, the D-pad -> the arrows), which the keyboard defaults read as
+ *    OPTIONS and the right stick (testers' logs: "keyboard 3" presses as an Xbox pad connected). The window thread hands
+ *    SDL's JOYSTICK_ADDED and _REMOVED events over (runtime_pad_sdl_event), so a pad is opened within one pump of SDL
+ *    seeing it, also while the game loads and reads no pad; the game's reads scan too (joy_scan, every 250 ms);
+ *  - on Android, a pad SDL maps badly or not at all gets B4S's mapping (pad_automap.h): a generic USB pad whose buttons
+ *    Android only numbers (BUTTON_1..16) was a plain joystick SDL never listed as a gamepad, so the runtime never used
+ *    it; L2/R2 keys were not mapped. With the mapping SDL lists it as a gamepad and the scans below take it.
+ * B4S_PAD_AUTOMAP=0: SDL's own mappings only (the log line still says what the pad has). Called under lock. */
+#define JOY_MAX 16
+typedef struct { SDL_JoystickID id; SDL_Joystick *joy; char name[64]; } Joy;
+static Joy joys[JOY_MAX];
+static int joy_count;
+static uint64_t joy_scanned;
+/* For port 1 (current_gamepad): the last other joystick a button was pressed on, and whether port 1's own pad had a
+ * press since it became port 1's (both set by the event watch, pad_event_watch). */
+static _Atomic SDL_JoystickID other_pressed;
+static _Atomic int port1_pressed;
+static void joy_added(SDL_JoystickID id) {
+    Joy *j=&joys[joy_count++];
+    memset(j,0,sizeof *j);
+    j->id=id;
+    snprintf(j->name,sizeof j->name,"%s",pad_name(id));
+    const int usable=pad_id_is_usable(id);
+    j->joy=usable ? SDL_OpenJoystick(id) : NULL;
+    const int buttons=j->joy ? SDL_GetNumJoystickButtons(j->joy) : -1, axes=j->joy ? SDL_GetNumJoystickAxes(j->joy) : -1;
+    const int hats=j->joy ? SDL_GetNumJoystickHats(j->joy) : -1;
+    const SDL_GUID guid=SDL_GetJoystickGUIDForID(id);
+    char *before=SDL_GetGamepadMappingForID(id); /* NULL: SDL has no mapping (on Android it makes its own here) */
+    char mapname[64], note[256];
+    pad_automap_name(before,mapname,sizeof mapname);
+    if (!usable) snprintf(note,sizeof note,"not used (a virtual controller)");
+    else if (!j->joy) snprintf(note,sizeof note,"could not be opened (%s)",SDL_GetError());
+    else if (before && strcmp(mapname,"*")) snprintf(note,sizeof note,"gamepad, mapped by SDL's controller database");
+    else if (before) snprintf(note,sizeof note,"gamepad, SDL's mapping from its Android key codes");
+    else snprintf(note,sizeof note,"not a gamepad: no mapping, not used");
+#ifdef __ANDROID__
+    static int automap=-1;
+    if (automap<0) { const char *v=getenv("B4S_PAD_AUTOMAP"); automap=!(v && *v=='0'); }
+    if (automap && j->joy) {
+        char bindings[1024], guid_str[33], mapping[1200];
+        const int kind=pad_automap_android(guid.data,buttons,axes,before,bindings,sizeof bindings);
+        if (kind!=PAD_AUTOMAP_KEEP) {
+            SDL_GUIDToString(guid,guid_str,sizeof guid_str);
+            snprintf(mapping,sizeof mapping,"%s,*,%s",guid_str,bindings);
+            if (SDL_AddGamepadMapping(mapping)<0) {
+                const size_t n=strlen(note);
+                snprintf(note+n,sizeof note-n,"; B4S's mapping refused by SDL: %s",SDL_GetError());
+            } else if (kind==PAD_AUTOMAP_TRIGGERS) {
+                snprintf(note,sizeof note,"gamepad, SDL's mapping from its Android key codes with L2/R2 as buttons (B4S)");
+            } else if (kind==PAD_AUTOMAP_NUMBERED) {
+                snprintf(note,sizeof note,"gamepad, B4S's mapping for numbered buttons: 1 triangle, 2 circle, 3 cross, "
+                         "4 square, 5 L1, 6 R1, 7 L2, 8 R2, 9 TOUCHPAD, 10 OPTIONS, 11 L3, 12 R3 (Tombol gamepad changes them)");
+            } else {
+                snprintf(note,sizeof note,"gamepad, B4S's mapping for every key bit set: the standard and the numbered "
+                         "buttons both");
+            }
+            PAD_DEBUG("B4S mapping for \"%s\": %s\n",j->name,mapping);
+        }
+    }
+#else
+    (void)guid;
+#endif
+    if (before) SDL_free(before);
+    printf("Runtime: controller connected: %s (vendor 0x%04x, product 0x%04x; %d buttons, %d axes, %d hats; joystick %u): %s\n",
+           j->name,SDL_GetJoystickVendorForID(id),SDL_GetJoystickProductForID(id),buttons,axes,hats,(unsigned)id,note);
+    LOG_INFO("pad","Controller connected: %s: %s",j->name,note);
+}
+static void joy_scan(int force) {
+    if (!SDL_WasInit(SDL_INIT_JOYSTICK)) return;
+    const uint64_t now=now_us();
+    if (!force && now-joy_scanned<250000) return;
+    joy_scanned=now;
+    int count=0;
+    SDL_JoystickID *ids=SDL_GetJoysticks(&count);
+    for (int i=0;i<joy_count;) {
+        int present=0;
+        for (int k=0; ids && k<count && !present; ++k) present=ids[k]==joys[i].id;
+        if (present) { ++i; continue; }
+        printf("Runtime: controller disconnected: %s (joystick %u)\n",joys[i].name,(unsigned)joys[i].id);
+        if (joys[i].joy) SDL_CloseJoystick(joys[i].joy);
+        joys[i]=joys[--joy_count];
+    }
+    for (int k=0; ids && k<count && joy_count<JOY_MAX; ++k) {
+        int known=0;
+        for (int i=0;i<joy_count && !known;++i) known=joys[i].id==ids[k];
+        if (!known) joy_added(ids[k]);
+    }
+    SDL_free(ids);
+}
+/* From the window thread's event loop (gpu/shim/window.cpp), for SDL_EVENT_JOYSTICK_ADDED and _REMOVED. */
+void runtime_pad_sdl_event(const SDL_Event *event) {
+    if (!event || (event->type!=SDL_EVENT_JOYSTICK_ADDED && event->type!=SDL_EVENT_JOYSTICK_REMOVED)) return;
+    pthread_mutex_lock(&lock);
+    joy_scan(1);
+    pthread_mutex_unlock(&lock);
+}
+/* A second player in the game: it opened user 2..4 (only after their port reported a login). */
+static int second_player_opened(void) {
+    for (int p=1;p<PORTS;++p) if (ports[p].opened) return 1;
+    return 0;
+}
 /* The chosen gamepad, else the first while it is not connected (checked again every second, it
  * is taken as soon as it connects); the controller used last takes over (below); called under lock. */
 static SDL_Gamepad *current_gamepad(void) {
@@ -486,6 +592,7 @@ static SDL_Gamepad *current_gamepad(void) {
         }
     }
     if (sdl_ready<0) return NULL;
+    joy_scan(0); /* B4S, 2026-12-10 (agent GAMEPAD): every joystick opened, mapped if needs be, logged */
     if (gamepad && !SDL_GamepadConnected(gamepad)) { SDL_CloseGamepad(gamepad); gamepad=NULL; }
     const uint64_t now=now_us();
     refresh_ports(now);
@@ -589,6 +696,30 @@ static SDL_Gamepad *current_gamepad(void) {
                 printf("Runtime: gamepad switched to %s (it was used)\n",pad_name_of(gamepad));
                 break;
             }
+        }
+    }
+    /* B4S, 2026-12-10 (agent GAMEPAD, docs/research/gamepad-otg-2026-12-10.md): port 1 goes over to the pad a button is
+     * pressed on while its own pad had no press since it became port 1's (a pad connected earlier and left idle, an OTG
+     * pad plugged in next to a Bluetooth one), so the pad in the player's hands drives the game. Not with a controller
+     * chosen (BB_GAMEPAD, port.1=), nor once the game plays a second user: then a new pad's press is a guest joining
+     * (port_gamepad's auto-join). A pad that auto-join took for a user the game has not opened is taken back first. */
+    const SDL_JoystickID pressed=atomic_exchange_explicit(&other_pressed,0,memory_order_relaxed);
+    if (pressed && gamepad && !want && !atomic_load_explicit(&port1_pressed,memory_order_relaxed) &&
+        SDL_GetGamepadID(gamepad)!=pressed && !second_player_opened() && SDL_IsGamepad(pressed) &&
+        pad_id_is_usable(pressed) && !claimed_by_other_port(pressed,0)) {
+        for (int p=1;p<PORTS;++p) if (ports[p].pad && SDL_GetGamepadID(ports[p].pad)==pressed) {
+            SDL_CloseGamepad(ports[p].pad); ports[p].pad=NULL; ports[p].joining=0;
+        }
+        SDL_Gamepad *g=SDL_OpenGamepad(pressed);
+        if (g) {
+            char old[64];
+            snprintf(old,sizeof old,"%s",pad_name_of(gamepad));
+            SDL_CloseGamepad(gamepad);
+            gamepad=g; on_preferred=0;
+            cal_reset(&cals[0]); /* its own neutral */
+            LOG_INFO("pad", "Gamepad switched to %s (pressed; %s had no press)", pad_name_of(gamepad), old);
+            printf("Runtime: gamepad switched to %s (a button pressed on it; %s had no press since it was taken)\n",
+                   pad_name_of(gamepad),old);
         }
     }
     static uint64_t last_presence;
@@ -836,6 +967,16 @@ static bool SDLCALL pad_event_watch(void *userdata, SDL_Event *e) {
     (void)userdata;
     int button=-1; bool down=false;
     switch (e->type) {
+    /* B4S, 2026-12-10 (agent GAMEPAD): which pad the player presses (current_gamepad gives port 1 to it while port 1's own
+     * pad had no press). Every joystick is open (joy_scan), so its presses come here; a hat is the D-pad of a HIDAPI pad. */
+    case SDL_EVENT_JOYSTICK_BUTTON_DOWN: case SDL_EVENT_JOYSTICK_HAT_MOTION: {
+        const SDL_JoystickID which=e->type==SDL_EVENT_JOYSTICK_BUTTON_DOWN ? e->jbutton.which : e->jhat.which;
+        if (e->type==SDL_EVENT_JOYSTICK_HAT_MOTION && e->jhat.value==SDL_HAT_CENTERED) return true;
+        if (which==atomic_load_explicit(&watch_pad_id,memory_order_relaxed))
+            atomic_store_explicit(&port1_pressed,1,memory_order_relaxed);
+        else atomic_store_explicit(&other_pressed,which,memory_order_relaxed);
+        return true;
+    }
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP:
         if (e->gbutton.which!=atomic_load_explicit(&watch_pad_id,memory_order_relaxed) ||
             e->gbutton.button>=SDL_GAMEPAD_BUTTON_COUNT) return true;
@@ -906,6 +1047,7 @@ static void pad_watch_track(SDL_Gamepad *g) {
     if (id==tracked) return;
     tracked=id;
     atomic_store_explicit(&watch_pad_id,id,memory_order_relaxed);
+    atomic_store_explicit(&port1_pressed,0,memory_order_relaxed); /* B4S, 2026-12-10 (agent GAMEPAD): a new pad, no press yet */
     pthread_mutex_lock(&edge_lock);
     watch_gp_down=0;
     edge_note_locked(SRC_GAMEPAD,0,now_us());

@@ -1,4 +1,4 @@
-/* Headless SDL3 for the adb-shell gate binary: the 31 SDL functions pcport/runtime_audio.c and
+/* Headless SDL3 for the adb-shell gate binary: the SDL functions pcport/runtime_audio.c and
  * pcport/runtime_pad.c call, with the real SDL3 prototypes. Audio goes to a null sink that
  * drains in real time; there is no keyboard and no gamepad. The Android app links real SDL3. */
 #include <SDL3/SDL.h>
@@ -103,5 +103,25 @@ void SDLCALL SDL_GUIDToString(SDL_GUID guid, char *pszGUID, int cbGUID) {
 }
 SDL_GamepadButton SDLCALL SDL_GetGamepadButtonFromString(const char *str) { (void)str; return SDL_GAMEPAD_BUTTON_INVALID; }
 int SDLCALL SDL_AddGamepadMappingsFromFile(const char *file) { (void)file; return 0; }
+/* B4S, 2026-12-10 (agent GAMEPAD): the joystick scan of pcport/runtime_pad.c (joy_scan): no joysticks here. */
+SDL_JoystickID *SDLCALL SDL_GetJoysticks(int *count) {
+    if (count) *count = 0;
+    return calloc(1, sizeof(SDL_JoystickID));
+}
+SDL_Joystick *SDLCALL SDL_OpenJoystick(SDL_JoystickID instance_id) { (void)instance_id; return NULL; }
+void SDLCALL SDL_CloseJoystick(SDL_Joystick *joystick) { (void)joystick; }
+int SDLCALL SDL_GetNumJoystickButtons(SDL_Joystick *joystick) { (void)joystick; return -1; }
+int SDLCALL SDL_GetNumJoystickAxes(SDL_Joystick *joystick) { (void)joystick; return -1; }
+int SDLCALL SDL_GetNumJoystickHats(SDL_Joystick *joystick) { (void)joystick; return -1; }
+SDL_GUID SDLCALL SDL_GetJoystickGUIDForID(SDL_JoystickID instance_id) {
+    (void)instance_id;
+    SDL_GUID guid = {{0}};
+    return guid;
+}
+Uint16 SDLCALL SDL_GetJoystickVendorForID(SDL_JoystickID instance_id) { (void)instance_id; return 0; }
+Uint16 SDLCALL SDL_GetJoystickProductForID(SDL_JoystickID instance_id) { (void)instance_id; return 0; }
+char *SDLCALL SDL_GetGamepadMappingForID(SDL_JoystickID instance_id) { (void)instance_id; return NULL; }
+int SDLCALL SDL_AddGamepadMapping(const char *mapping) { (void)mapping; return -1; }
+bool SDLCALL SDL_IsGamepad(SDL_JoystickID instance_id) { (void)instance_id; return false; }
 /* No events here; the pad's event watch (pcport/runtime_pad.c) is accepted and never called. */
 bool SDLCALL SDL_AddEventWatch(SDL_EventFilter filter, void *userdata) { (void)filter; (void)userdata; return true; }

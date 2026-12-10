@@ -20,6 +20,9 @@
 #include "../../b4s/gpu_stall.h" // B4S, 2026-12-08: the stall snapshot's waits (runtime/b4s)
 #endif
 
+// B4S, 2026-12-10 (agent GAMEPAD): joysticks opened, mapped and logged as they connect (pcport/runtime_pad.c).
+extern "C" void runtime_pad_sdl_event(const SDL_Event* event);
+
 #ifdef B4S_ANDROID
 // B4S: the app's surface, from SDLSurface's callbacks (b4s/app_android.c calls
 // bbgpu_android_set_surface). SDL releases its own ANativeWindow when the surface is destroyed,
@@ -530,6 +533,11 @@ bool WindowSDL::PollEvents() {
     while (SDL_PollEvent(&event)) {
         if (event.type == SDL_EVENT_MOUSE_MOTION) {
             last_mouse_motion_ms = SDL_GetTicks();
+        }
+        if (event.type == SDL_EVENT_JOYSTICK_ADDED || event.type == SDL_EVENT_JOYSTICK_REMOVED) {
+            // B4S, 2026-12-10 (agent GAMEPAD): a pad is opened, mapped and logged as it connects, also while the game
+            // loads and reads no pad (pcport/runtime_pad.c joy_scan).
+            runtime_pad_sdl_event(&event);
         }
         if (text_active && (event.type == SDL_EVENT_TEXT_INPUT || event.type == SDL_EVENT_KEY_DOWN)) {
             std::scoped_lock lock{text_mutex};
