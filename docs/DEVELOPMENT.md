@@ -309,7 +309,7 @@ Defaults are as in the code for 0.1.4. "Launcher" means the app sets the flag fr
 
 | Flag | Default | Values and effect | Doc |
 |---|---|---|---|
-| `B4S_LOW_LATENCY` | on (launcher "Mode latensi rendah", on; since 2026-12-10 on every GPU) | at most one frame between the game's flip and the display, in parts: the flip hold (not with frame generation), `BB_FRAMES_AHEAD` 1, minimum swapchain images + MAILBOX, no display-time hold; `0` off | [present-gsr2-pacing.md](research/present-gsr2-pacing.md), [input-latency-2026-12-10.md](research/input-latency-2026-12-10.md) |
+| `B4S_LOW_LATENCY` | on (launcher "Mode latensi rendah", on; since 2026-12-10 on every GPU) | at most one frame between the game's flip and the display, in parts: the flip hold, `BB_FRAMES_AHEAD` 1, minimum swapchain images + MAILBOX, no display-time hold; `0` off | [present-gsr2-pacing.md](research/present-gsr2-pacing.md), [input-latency-2026-12-10.md](research/input-latency-2026-12-10.md) |
 | `B4S_LOW_LATENCY_OFF` | launcher: `swapchain` on a Mali older than the G720 MC6 | the parts to leave out: `hold`, `ahead`, `swapchain`, `timing` (comma-separated) | [input-latency-2026-12-10.md](research/input-latency-2026-12-10.md) |
 | `B4S_INPUT_JIT` | off (under test) | `1`: with a cap that binds, the game's pad read waits until the frame submitted after it can still make its cap slot (the frames queued in front of it drain; not with frame generation) | [input-latency-2026-12-10.md](research/input-latency-2026-12-10.md) |
 | `B4S_INPUT_STATS` | on | the `Input latency:` line every 5 s (read -> submit -> GPU path -> hold -> cap -> present -> shown, presses from their event time); `0` off | [input-latency-2026-12-10.md](research/input-latency-2026-12-10.md) |

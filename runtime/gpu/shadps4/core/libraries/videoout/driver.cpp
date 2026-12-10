@@ -90,15 +90,11 @@ bool TrackFlips() {
 std::mutex g_inflight_mutex;
 std::condition_variable g_inflight_cv;
 u32 g_inflight = 0;               ///< under g_inflight_mutex
-int64_t g_last_queued_ns = 0;     ///< under g_inflight_mutex: when the last flip left the hold
 std::deque<int64_t> g_flip_times; ///< under the driver's mutex
 std::deque<u32> g_flip_seqs;      ///< B4S, 2026-12-10: the game frame of each request (0: none), in step
 int64_t g_taken_flip_ns = 0;      ///< PresentThread only: the request it took last
 int64_t g_taken_release_ns = 0;
 u32 g_taken_seq = 0;
-/// B4S, 2026-12-10: the last release (PresentThread), for the hold's give-up (a present that blocks).
-std::atomic<int64_t> g_last_release_ns{0};
-std::atomic<int64_t> g_cap_period_ns{0};
 Libraries::VideoOut::VideoOutDriver* g_b4s_driver = nullptr; ///< B4S, 2026-12-08: for the stall snapshot
 } // namespace
 #include "../../../../../b4s/gpu_stall.h" // B4S, 2026-12-08: the stall snapshot (runtime/b4s)
@@ -1031,41 +1027,21 @@ void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_
     // ahead while the cap holds the last one: each frame queued there is a frame time of input latency (33 ms
     // at 30 fps; 0.1.3 testers had 1-2 queued). The frame's own GPU work (PrepareFrame) is already submitted. At
     // most 100 ms: a present that never comes (a lost surface) does not stop the game.
-    // B4S, 2026-12-10 (docs/research/input-latency-2026-12-10.md): the hold is a part of its own (LowLatencyHold: not
-    // with frame generation, not in B4S_LOW_LATENCY_OFF), and it gives up once the previous flip has been released
-    // for half a cap period: a present that waits for the display (frame generation's two FIFO presents, 44-48 ms
-    // after the release on a 60 Hz Adreno 830) held every next flip past its slot, and the real frames ran at 20 fps.
+    // B4S, 2026-12-10 (docs/research/input-latency-2026-12-10.md): the hold is a part of its own (LowLatencyHold,
+    // B4S_LOW_LATENCY_OFF=hold leaves it out); the frame's ready and queued times go to the "Input latency:" line.
     const int64_t ready_ns = B4sPacing::NowNs();
     int64_t queued_ns = ready_ns;
     if (TrackFlips()) {
         std::unique_lock lock{g_inflight_mutex};
         if (B4sPacing::LowLatencyHold()) {
-            const int64_t start = ready_ns, deadline = start + 100'000'000;
-            while (g_inflight != 0) {
-                const int64_t now = B4sPacing::NowNs();
-                const int64_t period = g_cap_period_ns.load(std::memory_order_relaxed);
-                const int64_t released = g_last_release_ns.load(std::memory_order_relaxed);
-                int64_t until = deadline;
-                // The previous flip (the one in flight) was released when the last release is after this wait began
-                // or after the flip before this one was queued: its present has been running since.
-                if (period > 0 && released > g_last_queued_ns) {
-                    const int64_t give_up = released + period / 2;
-                    if (now >= give_up) {
-                        break;
-                    }
-                    until = std::min(until, give_up);
-                }
-                if (now >= deadline) {
-                    break;
-                }
-                g_inflight_cv.wait_for(lock, std::chrono::nanoseconds(until - now));
+            if (g_inflight != 0) {
+                g_inflight_cv.wait_for(lock, std::chrono::milliseconds(100), [] { return g_inflight == 0; });
             }
             queued_ns = B4sPacing::NowNs();
-            B4sPacing::NoteFlipHeld(queued_ns - start);
+            B4sPacing::NoteFlipHeld(queued_ns - ready_ns);
         }
         B4sPacing::NoteFlipQueued(g_inflight);
         ++g_inflight;
-        g_last_queued_ns = queued_ns;
     }
     b4s_lat_note_flip(seq, ready_ns, queued_ns);
 #endif
@@ -1140,9 +1116,6 @@ void NoteRelease(std::chrono::steady_clock::time_point slot, std::chrono::steady
     };
     const int64_t slot_ns = ns(slot);
     const bool late = period_ns > 0 && g_taken_flip_ns > slot_ns + 1'000'000;
-    g_cap_period_ns.store(period_ns, std::memory_order_relaxed);
-    g_last_release_ns.store(g_taken_release_ns, std::memory_order_relaxed);
-    g_inflight_cv.notify_all(); // the hold's give-up time is counted from here
     b4s_lat_note_slot(period_ns > 0 ? ns(next) : 0, period_ns);
     b4s_lat_note_release(g_taken_seq, g_taken_release_ns, late);
 }

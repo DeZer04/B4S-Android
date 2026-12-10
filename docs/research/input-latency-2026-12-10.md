@@ -28,9 +28,10 @@ Marks: **[M]** measured (tester logs), **[V]** verified here (disassembly, code,
   [V]; the one Adreno 830 session with it off had `B4S_LOW_LATENCY=0` in env.txt (a Mali test arm of 0.1.3-dev36) [M].
   The mode is now **in parts**; those Malis get the hold, `BB_FRAMES_AHEAD` 1 and no display-time hold, without the
   swapchain part (minimum images, MAILBOX) that the hangs came with.
-- **The flip hold locked frame generation at 20 fps on a 60 Hz panel** (Adreno 830, dev11: real frames at 20.8-22.8
-  fps, "present returned" 44-48 ms after the release) [M]. The hold is now off with frame generation and gives up once
-  the previous flip has been released for half a cap period.
+- **The flip hold is not what holds frame generation at 20-23 fps on a 60 Hz panel** (Adreno 830, dev11): the real
+  frame rate follows how long frame generation's present call takes (26 ms: 30 fps; 39-44 ms: 22-25 fps; its x3
+  mode: 20.8 fps), and the swap thread runs those presents back to back with or without the hold [M]. The hold is
+  unchanged; `B4S_LOW_LATENCY_OFF=hold` gives the A/B.
 - **The "20 fps lock" on the Poco X3 NFC and realme RMX3363 is the thermal governor's cap (30 -> 20), not the hold**:
   the `Pacing:` lines say "cap 20 fps paced at 3 refresh periods" and the governor printed "frame cap 30 -> 20 fps" [M].
 - **GPU-bound Malis (Infinix G57):** flip -> shown 129-226 ms, of it 101-177 ms between the release and the present
@@ -127,7 +128,7 @@ No version default and no preset turns it off; a player can, with the switch (sa
 
 | Part | What | Touches the driver? | Hang evidence (gpu-stall-transition-2026-12-08.md, permanent-freeze-2026-12-08.md, GameActivity's dev38 note) | Default |
 |---|---|---|---|---|
-| `hold` | the next flip waits for the previous present (100 ms at most) | no | none: "not the flip path and not low latency" | on; **off with frame generation**; gives up half a cap period after the previous release |
+| `hold` | the next flip waits for the previous present (100 ms at most) | no | none: "not the flip path and not low latency" | on |
 | `ahead` | `BB_FRAMES_AHEAD` 1 | no (a wait on our own timeline) | ruled out: freezes with 1 and with 2 | on |
 | `timing` | no desired present time (the present's own time) | a VK_GOOGLE_display_timing value | none | on |
 | `swapchain` | minimum images, MAILBOX (else FIFO_RELAXED) | yes | "Malis with PanVK hung entering battles with MAILBOX and the low-latency image count (a G52 with faux123, a G615 with JimVulkan r10)" | on, **off on a Mali older than the G720 MC6** (any driver) |
@@ -226,21 +227,31 @@ frame or more.
 
 ## 5. The hold, frame generation and the "20 fps lock"
 
-- **Frame generation (Adreno 830, dev11, panel at 60 Hz)** [M]: windows at 20.8-22.8 presents/s with the flips in the
-  3-refresh bucket (`flips 1/1/102/0/1/0`), "present returned 44-48 ms", "held 6-10 ms per flip". Frame generation
-  presents the real and the generated frame FIFO (two refreshes); the hold waited for that present, so the next flip
-  missed the 33 ms slot and took the 50 ms one, every frame. **Fix**: no hold with `B4S_FRAMEGEN=1`; and in general the
-  hold gives up half a cap period after the previous flip was released (a present that waits for the display is not
-  waited for) [V by code].
+- **Frame generation (Adreno 830, dev11-172803, panel at 60 Hz)** [M]: the 5 s windows pair up as
+
+  | Frame generation line | `Latency:` present returned | real fps | flips (refreshes per frame) |
+  |---|---|---|---|
+  | x2, 2.0 presents per real frame | 26.2 ms | 29.8 | `4/143/2/2` (2) |
+  | x2 | 38.8 ms | 25.6 | `0/55/74` (2 and 3) |
+  | x2 | 43.7 ms | 22.9 | `1/5/107` (3) |
+  | x3, 2.4-2.9 presents per real frame | 45.7-47.8 ms | 20.8-21.9 | `1/1/102` (3) |
+
+  In every window the flips reach the cap after their slot (flip -> cap 0.1 ms) and the hold waits 6-10 ms for the
+  previous present. Without the hold the next flip would be queued those 6-10 ms earlier, but its present still
+  starts only when the swap thread is done with the previous one: frame generation's FIFO presents (two or three
+  refreshes a real frame at 60 Hz) set the rate, not the hold. So the hold stays as it was (an earlier version of
+  this change turned it off with frame generation; withdrawn). A phone A/B would settle it: frame generation at 60 Hz
+  with and without `B4S_LOW_LATENCY_OFF=hold`, same scene, the real fps.
 - **Poco X3 NFC (Adreno 618, TurnipZ) and realme RMX3363 at 20 fps** [M]: the cap was 20, set by the thermal governor:
   `governor: big cores capped, frame cap 30 -> 20 fps` (X3 NFC: six times in 7 minutes, flipping back and forth) and
   `governor: headroom forecast 1.03 (hot from 0.85), thermal status 3, frame cap 30 -> 20 fps` (RMX3363); the `Pacing:`
   lines say `cap 20 fps paced at 3 refresh periods = 50.00 ms`. With a 20 cap and a frame ready in ~30 ms, flip -> cap
   48 ms and the hold's ~20-30 ms are just the wait for the 50 ms slot. Not the hold, not the JIT; the governor's
   30 -> 20 at 60 Hz is the cap controller's business (agent FPSRATA).
-- Without the governor, the hold costs at most the present's own time per frame when frames miss the cap (they are
-  released on arrival, and the next one rarely arrives before the previous present returned); the model shows the
-  same fps with and without it below the cap.
+- **Its cost where frames miss the cap** [M/V]: a flip waits only after its frame's GPU work and its present
+  preparation were submitted (PrepareFrame comes before the hold), so the next frame's work is already queued for the
+  GPU; the GPU-bound sessions with the mode on held 0.6-15 ms a flip at 8-25 fps (one Adreno 642L session 33 ms at
+  19 fps, under the governor's 20 cap). The model gives the same fps with and without it below the cap. No change.
 
 ## 6. GPU-bound queueing (Mali-G57, PowerVR)
 
@@ -313,7 +324,7 @@ press -> shown, per class. "Before" = this morning's builds; "after" = this chan
 | Adreno 6xx/PowerVR below the cap (GPU-bound) | 75-250 ms flip -> shown + ~100 ms before [M/I] | same | same (no wait) |
 | Mali-G57/G52/G76/G615 (mode was off) | flip -> shown 129-226 ms + ~100 ms before [M] | **~1-2 frames less** (hold, frames-ahead 1, timing) [I] | as JIT off unless the cap binds |
 | Mali-G720 MC7/MC8 at 30 | flip -> shown 34-70 ms [M] | same | ~20 ms less [I] |
-| Adreno 830 + frame generation, 60 Hz panel | 20.8-22.8 real fps locked [M] | back toward the cap (no hold) [I] | (JIT off with frame generation) |
+| Adreno 830 + frame generation, 60 Hz panel | 20.8-29.8 real fps, set by its presents [M] | same | (JIT off with frame generation) |
 
 ## 11. Phone test plan
 
@@ -340,7 +351,8 @@ All runs: `BB_FRAME_STATS=1`, the same preset, `B4S_FRAME_CAP=30`; read `Input l
   B4S_LOW_LATENCY ... parts: hold ... ahead ... timing`; `Latency:` "earlier flips not yet presented" 1.0 -> 0.0, flip
   -> shown down; fps the same as before (the G57: an A/B with env.txt `B4S_LOW_LATENCY_OFF=swapchain,ahead`); no "GPU
   macet" entering battles.
-- Frame generation at 60 Hz: "no flip hold with frame generation"; real fps back toward 30.
+- Frame generation at 60 Hz (an A/B if a tester has it): `B4S_LOW_LATENCY_OFF=hold` against the default, the real fps
+  and the `Latency:` present returned.
 - Everyone: the `Input latency:` line's total, its "at a read N frames submitted and not presented", and presses'
   event -> shown.
 - With the JIT (testers who opt in): "frames late" and `Frame pacing` spikes against a session without it.
@@ -352,7 +364,7 @@ All runs: `BB_FRAME_STATS=1`, the same preset, `B4S_FRAME_CAP=30`; read `Input l
 - `runtime/pcport/runtime_pad.c`: the read hooks (weak), event times on press edges, the exit report.
 - `runtime/gpu/shadps4/core/libraries/videoout/video_out.cpp`: a game frame's number at its EOP flip.
 - `runtime/gpu/shadps4/core/libraries/videoout/driver.cpp`: the number through SubmitFlipInternal, the request queue,
-  the release (slot, late) and the present; the hold as a part with its give-up.
+  the release (slot, late) and the present; the hold as a part (`LowLatencyHold`).
 - `runtime/gpu/shim/b4s_pacing.{h,cpp}`: the parts, the line's 5 s hook, display timing to the line, the GPU watch.
 - `runtime/gpu/shadps4/video_core/renderer_vulkan/vk_presenter.cpp`: one call handing the frame's GPU work to the
   watch.

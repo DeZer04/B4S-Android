@@ -26,10 +26,8 @@
 // B4S, 2026-12-10 (agent INPUTLAT, docs/research/input-latency-2026-12-10.md): the mode in parts, each on unless
 // B4S_LOW_LATENCY_OFF lists it (comma-separated): `hold` (the GPU path holds the next flip until the previous one
 // was presented), `ahead` (BB_FRAMES_AHEAD 1), `swapchain` (minimum images, MAILBOX or FIFO_RELAXED), `timing` (no
-// desired present time hold). The launcher turns `swapchain` off for Malis on PanVK older than the G720 MC6 (the
-// hangs were with MAILBOX and the minimum image count) instead of the whole mode. The hold is off with frame
-// generation (its presents wait for the display: with the hold a 60 Hz phone ran its real frames at 20 fps), and it
-// gives up once the previous flip has been released for half a cap period (a present that blocks is not waited for).
+// desired present time hold). The launcher turns `swapchain` off for Malis older than the G720 MC6 (the hangs were
+// with MAILBOX and the minimum image count on PanVK) instead of the whole mode.
 //
 // The "Latency:" line (every 5 s with BB_FRAME_STATS=1, B4S_LOW_LATENCY=1 or B4S_PACE_VSYNC=1): flips queued
 // at each flip, flip -> cap release -> present returned -> shown (display timing), in ms and in frames.
@@ -46,7 +44,7 @@ namespace B4sPacing {
 bool Enabled();
 /// B4S_LOW_LATENCY: on unless it is 0 (any of its parts on).
 bool LowLatency();
-/// B4S, 2026-12-10: its flip hold (not with frame generation, not in B4S_LOW_LATENCY_OFF).
+/// B4S, 2026-12-10: its flip hold (unless B4S_LOW_LATENCY_OFF names it).
 bool LowLatencyHold();
 /// B4S, 2026-12-10: the "Input latency:" line (B4S_INPUT_STATS=0 silences it).
 bool InputStats();

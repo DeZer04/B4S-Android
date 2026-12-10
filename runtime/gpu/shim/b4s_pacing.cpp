@@ -345,16 +345,12 @@ unsigned Parts() {
         if (o.find("ahead") != std::string::npos) p &= ~PartAhead;
         if (o.find("swapchain") != std::string::npos) p &= ~PartSwapchain;
         if (o.find("timing") != std::string::npos) p &= ~PartTiming;
-        const char* fg = std::getenv("B4S_FRAMEGEN");
-        const bool framegen = fg && fg[0] == '1';
-        if (framegen) p &= ~PartHold;
-        std::printf("B4S: B4S_LOW_LATENCY (on; =0 turns it off): parts:%s%s%s%s%s%s%s%s\n",
+        std::printf("B4S: B4S_LOW_LATENCY (on; =0 turns it off): parts:%s%s%s%s%s%s%s\n",
                     p & PartHold ? " hold (the next flip waits for the previous present)" : "",
                     p & PartAhead ? " ahead (BB_FRAMES_AHEAD 1)" : "",
                     p & PartSwapchain ? " swapchain (minimum images, MAILBOX or FIFO_RELAXED when offered)" : "",
                     p & PartTiming ? " timing (no desired present time hold)" : "", p ? "" : " none",
-                    o.empty() ? "" : "; B4S_LOW_LATENCY_OFF=", o.c_str(),
-                    framegen ? "; no flip hold with frame generation (its presents wait for the display)" : "");
+                    o.empty() ? "" : "; B4S_LOW_LATENCY_OFF=", o.c_str());
         std::fflush(stdout);
         return p;
     }();
