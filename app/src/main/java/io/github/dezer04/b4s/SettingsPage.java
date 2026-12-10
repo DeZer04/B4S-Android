@@ -270,7 +270,7 @@ final class SettingsPage {
         group(Lang.t(R.string.set_drv_page_manual));
         card.addView(driverChoice());
         card.addView(button(Lang.t(R.string.set_drv_download), Lang.t(R.string.set_drv_download_about,
-                DriverManager.REPO_URL.replace("https://github.com/", "")), Ui.PLAIN, () -> showDownloads(false)));
+                DriverManager.REPO_URL.replace("https://github.com/", "")), Ui.PLAIN, this::showDownloads));
         card.addView(button(Lang.t(R.string.set_drv_import), Lang.t(R.string.set_drv_import_about), Ui.PLAIN, a::pickDriverZip));
         if (!installed.isEmpty()) {
             card.addView(button(Lang.t(R.string.set_drv_delete), Lang.t(R.string.set_drv_delete_about, installed.size(),
@@ -1267,7 +1267,7 @@ final class SettingsPage {
                 });
             }
             s.action(Lang.t(R.string.set_drv_download), Lang.t(R.string.set_drv_download_about,
-                    DriverManager.REPO_URL.replace("https://github.com/", "")), false, false, () -> showDownloads(false));
+                    DriverManager.REPO_URL.replace("https://github.com/", "")), false, false, this::showDownloads);
             s.action(Lang.t(R.string.set_drv_import), Lang.t(R.string.set_drv_import_about), false, false, a::pickDriverZip);
             if (!installed.isEmpty()) s.action(Lang.t(R.string.set_drv_delete), null, false, true, () -> deleteDrivers(installed));
             s.action(Lang.t(R.string.common_close), null, false, false, null).show();
@@ -1418,55 +1418,33 @@ final class SettingsPage {
         s.action(Lang.t(R.string.common_close), null, false, false, null).show();
     }
 
-    /** The releases' zips (from GitHub, or a copy of under an hour), newest first; a tap downloads one. */
-    private void showDownloads(boolean fresh) {
+    /**
+     * The downloads the testers' logs back for this GPU (DriverManager.recommended: Recommendation's table), a tap
+     * downloads one. B4S, 2026-12-11 (owner): no longer every release of whitebelyash/AdrenoToolsDrivers from GitHub's API
+     * (60 calls an hour without an account; ~60 zips from 45 releases, most without a tester's log); Mainline Turnip v32
+     * is in the table's rows where it ran, and the about text points to the repo page and Impor driver for the others.
+     */
+    private void showDownloads() {
         final String gpu = AppFiles.prefs(a).getString("gpu_name", null);
         if (DeviceInfo.isMali(gpu)) {
             showMaliDownloads(gpu);
             return;
         }
-        final android.widget.ProgressBar bar = a.progressBar();
-        bar.setIndeterminate(true);
-        final Sheet wait = new Sheet(a, Lang.t(R.string.set_drv_list_title), Lang.t(R.string.set_drv_list_loading)).view(bar);
-        wait.show();
-        new Thread(() -> {
-            List<DriverManager.Remote> list = null;
-            String error = null;
-            try {
-                list = DriverManager.releases(a, fresh);
-            } catch (java.io.IOException e) {
-                error = e.getMessage();
-            }
-            final List<DriverManager.Remote> found = list;
-            final String problem = error;
-            a.runOnUiThread(() -> {
-                wait.dismiss();
-                if (problem != null) {
-                    new Sheet(a, Lang.t(R.string.set_drv_list_failed), problem)
-                            .action(Lang.t(R.string.common_ok), null, true, false, null).show();
-                    return;
-                }
-                final Sheet s = new Sheet(a, Lang.t(R.string.set_drv_list_title), Lang.t(R.string.set_drv_list_about,
-                        DriverManager.REPO_URL));
-                // B4S, 2026-12-08: Adreno 8xx gets the Turnip Gen8 builds first (DriverManager.recommended).
-                for (DriverManager.Remote r : DriverManager.recommended(gpu)) {
-                    s.option(r.file + "\n" + r.release + " · " + r.date + " · "
-                            + String.format(java.util.Locale.ROOT, "%.1f MB", r.size / 1e6), false, () -> download(r));
-                }
-                for (DriverManager.Remote r : found) {
-                    s.option(r.file + "\n" + (r.prerelease ? Lang.t(R.string.set_drv_release_pre, r.release) : r.release) + " · " + r.date + " · "
-                            + String.format(java.util.Locale.ROOT, "%.1f MB", r.size / 1e6), false, () -> download(r));
-                }
-                if (found.isEmpty()) s.paragraph(Lang.t(R.string.set_drv_list_empty));
-                s.action(Lang.t(R.string.set_drv_reload), null, false, false, () -> showDownloads(true));
-                s.action(Lang.t(R.string.common_close), null, false, false, null).show();
-            });
-        }, "b4s:driver-list").start();
+        final Sheet s = new Sheet(a, Lang.t(R.string.set_drv_list_title), Lang.t(R.string.set_drv_list_about,
+                DriverManager.REPO_URL, Lang.t(R.string.set_drv_import)));
+        // B4S, 2026-12-08: Adreno 8xx gets the Turnip Gen8 builds first (DriverManager.recommended).
+        final List<DriverManager.Remote> list = DriverManager.recommended(gpu);
+        for (DriverManager.Remote r : list) {
+            s.option(r.file + "\n" + r.release + " · " + r.date + " · "
+                    + String.format(java.util.Locale.ROOT, "%.1f MB", r.size / 1e6), false, () -> download(r));
+        }
+        if (list.isEmpty()) s.paragraph(Lang.t(R.string.set_drv_list_none));
+        s.action(Lang.t(R.string.common_close), null, false, false, null).show();
     }
 
     /** B4S, 2026-12-09: "Unduh driver" from elsewhere (B4S Lite's tips card on Beranda: LauncherActivity.openDriverDownloads). */
     void showDriverDownloads() {
-        showDownloads(false);
+        showDownloads();
     }
 
     /** B4S, 2026-12-08: the first recommended driver for this GPU (crash notice after a device lost), as a tap on it. */

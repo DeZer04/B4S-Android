@@ -1,9 +1,7 @@
 package io.github.dezer04.b4s;
 
-import android.content.Context;
 import android.os.Build;
 
-import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -30,17 +28,16 @@ import java.util.zip.ZipFile;
 
 /**
  * Custom GPU drivers, the way emulators' driver managers do it: AdrenoTools packages (a zip with meta.json
- * and the driver's .so) downloaded from whitebelyash/AdrenoToolsDrivers' GitHub releases (Mesa Turnip builds,
- * MIT; among them a8xx builds) or imported from a file. Each is unpacked into its own folder of
- * /sdcard/B4S/driver (meta.json kept, plus source.txt: where it came from); a plain .so put there by hand
- * keeps working. AppFiles.stageDriver copies the chosen one into the app's files for libadrenotools.
+ * and the driver's .so) downloaded (the builds Recommendation's table names, among them Mainline Turnip v32 from
+ * whitebelyash/AdrenoToolsDrivers: Mesa Turnip, MIT; B4S, 2026-12-11: no longer every release of that repo) or
+ * imported from a file. Each is unpacked into its own folder of /sdcard/B4S/driver (meta.json kept, plus source.txt:
+ * where it came from); a plain .so put there by hand keeps working. AppFiles.stageDriver copies the chosen one into
+ * the app's files for libadrenotools.
  * The settings value of a folder driver is "dir:<folder>"; of a plain .so, its file name.
  */
 final class DriverManager {
-    static final String RELEASES_URL = "https://api.github.com/repos/whitebelyash/AdrenoToolsDrivers/releases";
     static final String REPO_URL = "https://github.com/whitebelyash/AdrenoToolsDrivers";
     static final String DIR_PREFIX = "dir:";
-    private static final long CACHE_MS = 60L * 60 * 1000;
     private static final long MAX_ZIP = 64L << 20;
 
     private DriverManager() {}
@@ -265,73 +262,14 @@ final class DriverManager {
 
     /**
      * The downloads recommended for this GPU, first the best (B4S, 2026-12-10, dev14: from Recommendation's table, the same
-     * builds in the same order as before, plus malisx2 0.7.0 for the Mali v9-v12 families).
+     * builds in the same order as before, plus malisx2 0.7.0 for the Mali v9-v12 families; 2026-12-11: plus Mainline
+     * Turnip v32 on the Adreno 618, 730-739 and 8xx). "Unduh driver" lists only these (SettingsPage.showDownloads).
      */
     static List<Remote> recommended(String gpu) {
         return Recommendation.forGpu(gpu).remotes();
     }
 
     // --- the releases on GitHub ------------------------------------------------------------------------
-
-    /** The zips of every release, newest first; from a copy of under an hour unless `fresh`. */
-    static List<Remote> releases(Context c, boolean fresh) throws IOException {
-        final File cache = new File(c.getCacheDir(), "driver-releases.json");
-        String json = null;
-        if (!fresh && cache.isFile() && System.currentTimeMillis() - cache.lastModified() < CACHE_MS) {
-            json = AppFiles.readText(cache);
-        }
-        if (json == null) {
-            json = fetch(RELEASES_URL);
-            AppFiles.writeText(cache, json);
-        }
-        final List<Remote> out = new ArrayList<>();
-        try {
-            final JSONArray rs = new JSONArray(json);
-            for (int i = 0; i < rs.length(); i++) {
-                final JSONObject r = rs.getJSONObject(i);
-                if (r.optBoolean("draft")) continue;
-                final String name = r.optString("name", r.optString("tag_name"));
-                final String date = r.optString("published_at", "");
-                final JSONArray assets = r.optJSONArray("assets");
-                for (int k = 0; assets != null && k < assets.length(); k++) {
-                    final JSONObject a = assets.getJSONObject(k);
-                    final String file = a.optString("name");
-                    if (!file.toLowerCase(Locale.ROOT).endsWith(".zip")) continue;
-                    out.add(new Remote(name, r.optString("tag_name"), file, a.optString("browser_download_url"),
-                            date.length() >= 10 ? date.substring(0, 10) : date, a.optLong("size"), r.optBoolean("prerelease")));
-                }
-            }
-        } catch (JSONException e) {
-            //noinspection ResultOfMethodCallIgnored
-            cache.delete();
-            throw new Failure(Lang.t(R.string.driver_error_list));
-        }
-        return out;
-    }
-
-    private static String fetch(String url) throws IOException {
-        final HttpURLConnection http = open(url);
-        try {
-            final int code = http.getResponseCode();
-            if (code == 403 || code == 429) {
-                final String left = http.getHeaderField("X-RateLimit-Remaining");
-                final String reset = http.getHeaderField("X-RateLimit-Reset");
-                if ("0".equals(left) && reset != null) {
-                    final String at = new SimpleDateFormat("HH:mm", Locale.ROOT).format(new Date(Long.parseLong(reset) * 1000));
-                    throw new Failure(Lang.t(R.string.driver_error_rate_limit, at));
-                }
-                throw new Failure(Lang.t(R.string.driver_error_refused, code));
-            }
-            if (code != 200) throw new Failure(Lang.t(R.string.driver_error_http, code));
-            try (InputStream in = http.getInputStream()) {
-                return new String(readAll(in, 8 << 20), StandardCharsets.UTF_8);
-            }
-        } catch (UnknownHostException | SocketTimeoutException | java.net.ConnectException e) {
-            throw new Failure(Lang.t(R.string.driver_error_offline));
-        } finally {
-            http.disconnect();
-        }
-    }
 
     /** Progress of a download: bytes so far and in all (-1 unknown). */
     interface Progress {

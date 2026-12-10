@@ -16,7 +16,8 @@ import java.util.Locale;
  *   <li>DriverManager.recommended(gpu) is {@link #remotes()}: the same downloads in the same order as before (TurnipZ on
  *       the Adreno its table knows, Turnip Gen8 V37/V39 on an 8xx, radv-xclipse, PanVK G925, JimVulkan r10), plus
  *       malisx2 0.7.0 for the Mali v9-v12 families (docs/release/malisx2-announce-2026-12-10.md): first on the G57, G68,
- *       G77 and G78, after JimVulkan r10 on the G310-G720;</li>
+ *       G77 and G78, after JimVulkan r10 on the G310-G720; and since 2026-12-11 Mainline Turnip v32 on the Adreno 618,
+ *       730-739 and 8xx, never first. It is all "Unduh driver" lists on a GPU that is not a Mali (SettingsPage);</li>
  *   <li>AppFiles.recommendedPreset / recommendedShadows read {@link #normalPreset} / {@link #shadows} (agent LOWEND's
  *       Kentang for the Bifrost Malis, the G57 MC1/MC2 and the Adreno below 630; one step lighter in B4S Lite);</li>
  *   <li>the frame cap is 30 on every GPU (AppFiles.applyRecommended), with FpsLock.hint24's 24 on the weakest GPUs at
@@ -29,7 +30,7 @@ import java.util.Locale;
  */
 final class Recommendation {
     /** The table's version, for device.txt. */
-    static final int TABLE = 1;
+    static final int TABLE = 2; // B4S, 2026-12-11: 2, Mainline Turnip v32 in the Adreno 618, 730-739 and 8xx rows
 
     /** How sure the table is about a driver on this GPU. */
     static final int TESTED = 0, TRY = 1, FALLBACK = 2, NOT_ADVISED = 3, CANNOT = 4;
@@ -165,6 +166,10 @@ final class Recommendation {
             if (DriverManager.turnipZKnows(adreno)) {
                 d.add(remote("TurnipZ v0.5.0", turnipZ(Lang.t(R.string.driver_rec_try, g)), "turnipz", TRY, null));
             }
+            // M: Xiaomi 15 (830) Mainline v32 on dev36-dev45: 8-11 min sessions, battle 35 fps at a cap of 60 (older builds;
+            // V37 is the tested first).
+            d.add(remote(MAINLINE_V32, mainlineV32(Lang.t(R.string.driver_rec_try, g)), V32_MATCH, TRY,
+                    Lang.t(R.string.rec_note_mainline_8xx)));
             d.add(system(TRY, Lang.t(R.string.rec_note_system_adreno8)));
             return new Recommendation(g, "adreno-8xx", d, null, "M: Xiaomi 15 V37 30 fps, vivo 829 V37 30 fps; V39 device lost 825/829/830");
         }
@@ -176,12 +181,24 @@ final class Recommendation {
             if (zr != null && (adreno == 650 || adreno == 642 || adreno < 620)) {
                 d.add(remote("TurnipZ v0.5.0", zr, "turnipz", TESTED,
                         Lang.t(adreno < 620 ? R.string.rec_note_turnipz_6xx : R.string.rec_note_turnipz_650)));
+                if (adreno == 618) {
+                    // M: POCO X3 NFC (618) Mainline v32: dev38 Super Ringan 27 min without a crash, 26.3 fps; later 27, 6.5 and
+                    // 11.7 min without a device lost after the getfiberid fix.
+                    d.add(remote(MAINLINE_V32, mainlineV32(Lang.t(R.string.driver_rec_tested, g)), V32_MATCH, TESTED,
+                            Lang.t(R.string.rec_note_mainline_618)));
+                }
                 d.add(auto(FALLBACK, Lang.t(R.string.rec_note_auto_turnip)));
                 return new Recommendation(g, adreno < 620 ? "adreno-610-619" : "adreno-642l-650", d, null,
                         adreno < 620 ? "M: CPH2631 TurnipZ 15 min median 30" : "M: F4 TurnipZ 44 min; bundled Turnip device lost 6-30 min");
             }
             // M: Poco X6 (710) and Redmi Note 13 Pro (51 min, 30 fps) on the bundled Turnip; 730: F4 GT 76 min, throttles.
             d.add(auto(TESTED, Lang.t(R.string.rec_note_auto_turnip)));
+            if (adreno >= 730 && adreno < 740) {
+                // M: POCO F4 GT (730) Mainline v32 on 1.0.2, dev46, 1.1.0 and 1.1.1-dev8: Kualitas + shadows, battle steady
+                // at 30, sessions of 15 min and more.
+                d.add(remote(MAINLINE_V32, mainlineV32(Lang.t(R.string.driver_rec_tested, g)), V32_MATCH, TESTED,
+                        Lang.t(R.string.rec_note_mainline_730)));
+            }
             if (zr != null) d.add(remote("TurnipZ v0.5.0", zr, "turnipz", TRY, null));
             final String family = adreno < 630 ? "adreno-620-629" : adreno < 730 ? "adreno-630-729" : adreno < 740 ? "adreno-730-739" : "adreno-740-799";
             final String warn = adreno >= 730 && adreno < 740 ? Lang.t(R.string.rec_warn_hot) : null;
@@ -303,7 +320,9 @@ final class Recommendation {
 
     // --- the entries -----------------------------------------------------------------------------------------------------
 
-    private static final String JIM = "JimVulkan mali-panvk r10", MALISX2 = "malisx2 0.7.0";
+    private static final String JIM = "JimVulkan mali-panvk r10", MALISX2 = "malisx2 0.7.0", MAINLINE_V32 = "Mainline Turnip v32";
+    /** Found in an installed v32's label by its zip's name ("mainline-turnip-V32.zip"; the "sync" variant's does not hold it). */
+    private static final String V32_MATCH = "mainline-turnip-v32";
 
     private static Driver remote(String name, DriverManager.Remote r, String match, int status, String note) {
         return new Driver(Driver.REMOTE, name, r, match, status, note);
@@ -337,6 +356,18 @@ final class Recommendation {
     private static DriverManager.Remote gen8V39() {
         return new DriverManager.Remote(Lang.t(R.string.driver_rec_gen8_v39), "turnip-gen8-v39", "Turnip_Gen8_V39.zip",
                 "https://github.com/StevenMXZ/Adreno-Tools-Drivers/releases/download/v39/Turnip_Gen8_V39.zip", "2026-11-07", 2668050, false);
+    }
+
+    /**
+     * B4S, 2026-12-11 (owner): Mainline Turnip v32 (whitebelyash/AdrenoToolsDrivers tu_v32, Mesa 26.3-devel 9c7e022677;
+     * not its "sync" variant), in the rows whose testers ran it (Adreno 618, 730-739, 8xx). "Unduh driver" no longer lists
+     * every release of that repo (SettingsPage.showDownloads: this table only). The tag is the release's own, so
+     * source.txt reads "unduhan tu_v32" as a download from that list did.
+     */
+    private static DriverManager.Remote mainlineV32(String why) {
+        return new DriverManager.Remote(Lang.t(R.string.driver_rec_mainline_v32, why), "tu_v32", "mainline-turnip-V32.zip",
+                "https://github.com/whitebelyash/AdrenoToolsDrivers/releases/download/tu_v32/mainline-turnip-V32.zip",
+                "2026-09-19", 2640415, false);
     }
 
     private static DriverManager.Remote radvXclipse() {

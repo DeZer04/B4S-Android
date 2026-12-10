@@ -594,10 +594,6 @@
     <string name="driver_error_move">Tidak bisa memindahkan driver ke %1$s.</string>
     <string name="driver_error_reread">Driver terpasang, tapi tidak bisa dibaca lagi.</string>
     <string name="driver_error_not_zip">File ini bukan zip yang utuh.</string>
-    <string name="driver_error_list">Daftar driver dari GitHub tidak bisa dibaca.</string>
-    <string name="driver_error_rate_limit">Batas akses GitHub habis (60 per jam tanpa akun). Coba lagi setelah jam %1$s.</string>
-    <string name="driver_error_refused">GitHub menolak permintaan (HTTP %1$d). Coba lagi nanti.</string>
-    <string name="driver_error_http">GitHub menjawab HTTP %1$d. Coba lagi nanti.</string>
     <string name="driver_error_offline">Tidak bisa terhubung ke GitHub. Periksa koneksi internet.</string>
     <string name="driver_error_download_http">Unduhan gagal (HTTP %1$d).</string>
     <string name="driver_error_connection_lost">Koneksi terputus saat mengunduh. Coba lagi.</string>
@@ -606,6 +602,7 @@
     <string name="driver_rec_turnipz">%1$s (TurnipZ v0.5.0, Mesa 27.0: stabil di POCO F4 / Adreno 650)</string>
     <string name="driver_rec_gen8_v37">Coba dulu untuk %1$s, teruji di Snapdragon 8 Elite dan POCO F7 (Turnip Gen8 V37)</string>
     <string name="driver_rec_gen8_v39">Terbaru, tapi pernah macet di Adreno 825 dan 830 (Turnip Gen8 V39, Mesa 27.0)</string>
+    <string name="driver_rec_mainline_v32">%1$s (Mainline Turnip v32, Mesa 26.3, khusus Adreno)</string>
     <string name="driver_rec_try">Bisa dicoba untuk %1$s</string>
     <string name="driver_rec_tested">Teruji di %1$s</string>
     <string name="driver_rec_xclipse">Teruji di Galaxy S26 / Xclipse 960 (radv-xclipse v1.9.0, Mesa 27.0)</string>
@@ -625,6 +622,9 @@
     <string name="rec_note_system_adreno8">Driver Qualcomm bawaan HP: cadangan kalau Turnip Gen8 bermasalah.</string>
     <string name="rec_note_turnipz_6xx">Tester OPPO (Adreno 610): 15 menit, rata-rata 30 fps.</string>
     <string name="rec_note_turnipz_650">POCO F4 (Adreno 650): 44 menit tanpa crash; Turnip bawaan kehilangan device setelah 6-30 menit, terutama saat HP panas.</string>
+    <string name="rec_note_mainline_618">POCO X3 NFC (Adreno 618): 27 menit tanpa crash, rata-rata 26 fps.</string>
+    <string name="rec_note_mainline_730">POCO F4 GT (Adreno 730): Kualitas + bayangan, battle stabil 30 fps, sesi 15 menit lebih.</string>
+    <string name="rec_note_mainline_8xx">Xiaomi 15 (Adreno 830): sesi 8-11 menit, battle 35 fps di batas 60, dengan build lama. V37 yang teruji di build sekarang.</string>
     <string name="rec_note_auto_turnip">Turnip yang dibawa aplikasi, dipakai otomatis: teruji di Poco X6 (Adreno 710) dan Redmi Note 13 Pro.</string>
     <string name="rec_warn_hot">Snapdragon 8 Gen 1 cepat panas dan turun ke sekitar 1 GHz: kalau fps turun, dinginkan HP sebentar.</string>
     <string name="rec_note_xclipse">Galaxy S26 (Xclipse 960): preset Tinggi di 60 fps; layar bisa hitam sebentar saat cutscene.</string>
@@ -803,7 +803,7 @@
 
     <!-- set_drv: Pengaturan › Driver GPU -->
     <string name="set_drv_download">Unduh driver…</string>
-    <string name="set_drv_download_about">Daftar build Turnip dari GitHub (%1$s), termasuk build untuk Adreno 8xx.</string>
+    <string name="set_drv_download_about">Driver yang sudah ada log tester-nya untuk GPU ini. Versi lain dari GitHub (%1$s) bisa diimpor.</string>
     <string name="set_drv_import">Impor driver (.zip)</string>
     <string name="set_drv_import_about">Paket driver AdrenoTools (zip berisi meta.json dan file .so).</string>
     <string name="set_drv_delete">Hapus driver…</string>
@@ -848,12 +848,8 @@
     <string name="set_drv_mali_bifrost">Mali generasi ini (G52/G72/G76) masih berat: 3-10 fps di battle. Setelan aman dipasang otomatis.</string>
     <string name="set_drv_mali_none">Belum ada driver yang terbukti untuk GPU ini.</string>
     <string name="set_drv_list_title">Unduh driver</string>
-    <string name="set_drv_list_loading">Mengambil daftar driver dari GitHub…</string>
-    <string name="set_drv_list_failed">Daftar driver tidak bisa diambil</string>
-    <string name="set_drv_list_about">Disarankan: \"Otomatis\" (Turnip bawaan aplikasi, yang dipakai di semua pengujian), tidak perlu unduh. Build Turnip lain (Mesa, MIT) dari %1$s. \"sync\": varian dengan sinkronisasi lain; coba yang biasa dulu. A8XX/gen8: untuk Adreno 8xx.</string>
-    <string name="set_drv_release_pre">%1$s (pra-rilis)</string>
-    <string name="set_drv_list_empty">Tidak ada file driver di rilis-rilisnya.</string>
-    <string name="set_drv_reload">Muat Ulang</string>
+    <string name="set_drv_list_about">Disarankan: \"Otomatis\" (Turnip bawaan aplikasi, yang dipakai di semua pengujian), tidak perlu unduh. Daftar ini hanya berisi driver yang sudah ada log tester-nya untuk GPU sejenis. Versi lain (misalnya Mainline Turnip selain v32; Mesa, MIT) bisa diunduh dari halaman %1$s, lalu dipasang lewat \"%2$s\".</string>
+    <string name="set_drv_list_none">Belum ada driver unduhan yang teruji untuk GPU ini.</string>
     <string name="set_drv_starting">Mulai…</string>
     <string name="set_drv_downloading">Mengunduh driver</string>
     <string name="set_drv_progress">%1$.1f dari %2$.1f MB</string>

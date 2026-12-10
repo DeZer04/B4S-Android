@@ -27,6 +27,10 @@ controls, an Auto FPS limit and a lighter CPU load; the background music no long
   Exynos 9820/9825/990 (Galaxy S10, Note10, S20), which lack LDAPR (see Faster). The launcher tells such phones to
   install it. Same package and key as the normal APK, so either installs over the other
   ([armv80-2026-12-10.md](docs/research/armv80-2026-12-10.md)).
+- **Download drivers (Adreno) lists only drivers tested in the testers' logs**, the recommendation table's downloads
+  (Mainline Turnip v32 among them for the Adreno 618, 730 and 8xx), no longer every release of
+  whitebelyash/AdrenoToolsDrivers from GitHub's API (no more loading, reload or rate-limit errors). Other versions can
+  still be downloaded from that repo's GitHub page and added with Import driver (.zip).
 
 ### Fixed
 

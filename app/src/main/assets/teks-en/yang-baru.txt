@@ -31,6 +31,7 @@
 
 ## Changed
 - The app's name is now Basara 4 Sumeragi (the Lite edition: Basara 4 Sumeragi Lite). The save, the folders (/sdcard/B4S, Lite: /sdcard/B4S-Lite) and the settings stay the same.
+- Download drivers (Adreno): the list now only holds drivers tested in the testers' logs (Mainline Turnip v32 among them for the Adreno 618, 730 and 8xx), no longer every release; other versions can still be downloaded from their GitHub page and imported.
 
 ## Faster
 * The game code now uses a lighter ARMv8.2 memory read instruction (LDAPR). On a POCO X6: 3–5 % less CPU on the game's main thread and 6–9 % less on its job threads, battle FPS up 2–5 %. Samsung phones with an Exynos 9820, 9825 or 990 (Galaxy S10, Note10, S20) lack this instruction: the launcher suggests the ARMv8.0 APK for them. The ARMv8.0 APK keeps the old code.

@@ -574,10 +574,6 @@
     <string name="driver_error_move">Cannot move the driver to %1$s.</string>
     <string name="driver_error_reread">The driver was installed, but it cannot be read back.</string>
     <string name="driver_error_not_zip">This file is not a complete zip.</string>
-    <string name="driver_error_list">The driver list from GitHub cannot be read.</string>
-    <string name="driver_error_rate_limit">GitHub\'s access limit is used up (60 per hour without an account). Try again after %1$s.</string>
-    <string name="driver_error_refused">GitHub refused the request (HTTP %1$d). Try again later.</string>
-    <string name="driver_error_http">GitHub answered HTTP %1$d. Try again later.</string>
     <string name="driver_error_offline">Cannot connect to GitHub. Check your internet connection.</string>
     <string name="driver_error_download_http">Download failed (HTTP %1$d).</string>
     <string name="driver_error_connection_lost">The connection dropped while downloading. Try again.</string>
@@ -586,6 +582,7 @@
     <string name="driver_rec_turnipz">%1$s (TurnipZ v0.5.0, Mesa 27.0: stable on the POCO F4 / Adreno 650)</string>
     <string name="driver_rec_gen8_v37">Try this first on %1$s, tested on the Snapdragon 8 Elite and the POCO F7 (Turnip Gen8 V37)</string>
     <string name="driver_rec_gen8_v39">Newest, but it has frozen on the Adreno 825 and 830 (Turnip Gen8 V39, Mesa 27.0)</string>
+    <string name="driver_rec_mainline_v32">%1$s (Mainline Turnip v32, Mesa 26.3, Adreno only)</string>
     <string name="driver_rec_try">Worth trying on %1$s</string>
     <string name="driver_rec_tested">Tested on %1$s</string>
     <string name="driver_rec_xclipse">Tested on the Galaxy S26 / Xclipse 960 (radv-xclipse v1.9.0, Mesa 27.0)</string>
@@ -605,6 +602,9 @@
     <string name="rec_note_system_adreno8">The phone\'s own Qualcomm driver: the fallback when Turnip Gen8 has problems.</string>
     <string name="rec_note_turnipz_6xx">An OPPO tester (Adreno 610): 15 minutes, median 30 fps.</string>
     <string name="rec_note_turnipz_650">POCO F4 (Adreno 650): 44 minutes without a crash; the bundled Turnip lost the device after 6-30 minutes, mostly when hot.</string>
+    <string name="rec_note_mainline_618">POCO X3 NFC (Adreno 618): 27 minutes without a crash, 26 fps on average.</string>
+    <string name="rec_note_mainline_730">POCO F4 GT (Adreno 730): Quality + shadows, battles steady at 30 fps, sessions of 15 minutes and more.</string>
+    <string name="rec_note_mainline_8xx">Xiaomi 15 (Adreno 830): 8-11 minute sessions, battles at 35 fps with a cap of 60, on older builds. V37 is the one tested on the current build.</string>
     <string name="rec_note_auto_turnip">The Turnip that comes with the app, used automatically: tested on the Poco X6 (Adreno 710) and Redmi Note 13 Pro.</string>
     <string name="rec_warn_hot">The Snapdragon 8 Gen 1 heats up fast and drops to about 1 GHz: when fps falls, let the phone cool down.</string>
     <string name="rec_note_xclipse">Galaxy S26 (Xclipse 960): the High preset at 60 fps; the screen can go black for a moment in cutscenes.</string>
@@ -783,7 +783,7 @@
 
     <!-- set_drv: Settings › GPU driver -->
     <string name="set_drv_download">Download drivers…</string>
-    <string name="set_drv_download_about">Turnip builds listed from GitHub (%1$s), including builds for Adreno 8xx.</string>
+    <string name="set_drv_download_about">Drivers with testers\' logs for this GPU. Other versions from GitHub (%1$s) can be imported.</string>
     <string name="set_drv_import">Import driver (.zip)</string>
     <string name="set_drv_import_about">An AdrenoTools driver package (a zip with meta.json and a .so file).</string>
     <string name="set_drv_delete">Delete drivers…</string>
@@ -828,12 +828,8 @@
     <string name="set_drv_mali_bifrost">Malis of this generation (G52/G72/G76) still struggle: 3-10 fps in battle. Safe settings are applied automatically.</string>
     <string name="set_drv_mali_none">No driver is proven on this GPU yet.</string>
     <string name="set_drv_list_title">Download drivers</string>
-    <string name="set_drv_list_loading">Getting the driver list from GitHub…</string>
-    <string name="set_drv_list_failed">The driver list could not be loaded</string>
-    <string name="set_drv_list_about">Recommended: \"Automatic\" (the bundled Turnip, used in all testing), no download needed. Other Turnip builds (Mesa, MIT) from %1$s. \"sync\": a variant with different synchronisation; try the normal one first. A8XX/gen8: for Adreno 8xx.</string>
-    <string name="set_drv_release_pre">%1$s (pre-release)</string>
-    <string name="set_drv_list_empty">Its releases have no driver files.</string>
-    <string name="set_drv_reload">Reload</string>
+    <string name="set_drv_list_about">Recommended: \"Automatic\" (the bundled Turnip, used in all testing), no download needed. This list only holds drivers with testers\' logs on a GPU like this one. Other versions (Mainline Turnip other than v32, for example; Mesa, MIT) can be downloaded from the %1$s page and added with \"%2$s\".</string>
+    <string name="set_drv_list_none">No downloadable driver has been tested on this GPU yet.</string>
     <string name="set_drv_starting">Starting…</string>
     <string name="set_drv_downloading">Downloading driver</string>
     <string name="set_drv_progress">%1$.1f of %2$.1f MB</string>
