@@ -550,7 +550,7 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
      */
     private void applyDisplayResolution() {
         if (mSurface == null) return;
-        final int lines = AppFiles.DISPLAY_LINES[AppFiles.display(this)]; // env.txt's B4S_DISPLAY wins (phone tests)
+        final int lines = AppFiles.surfaceLines(this); // env.txt's B4S_DISPLAY wins (phone tests); 2K: the game's size
         final int[] screen = screenSides();
         final boolean stretch = AppFiles.stretch(this); // env.txt's B4S_FIT wins
         mSurface.setLayoutParams(new android.widget.RelativeLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
@@ -596,7 +596,16 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         if (shortSide <= 0) return null;
         if (lines < 0) {
             final int[] game = AppFiles.gameRenderSize(this);
-            return stretch ? game : screenShaped(game, longSide, shortSide, mali() && !AppFiles.maliNativeSurface(this));
+            final boolean maliGuard = mali() && !AppFiles.maliNativeSurface(this);
+            // B4S, 2026-12-10 (agent RES2K, docs/research/res-2k-2026-12-10.md): a game frame of more than 1080 lines (2K) on a
+            // guarded Mali gets the Mali rule's surface (at most 1080 lines), the size the renderer's backstop
+            // (b4s_mali_surface.h) would give the swapchain anyway; the presenter scales the frame down into it. Frames of
+            // 1080 lines or fewer, every preset before 2K, take the branch below as before.
+            if (maliGuard && game[1] > AppFiles.MALI_SURFACE_MAX_LINES) {
+                final int[] capped = maliCappedSurface(longSide, shortSide);
+                return stretch ? stretchedSize(capped[1]) : capped;
+            }
+            return stretch ? game : screenShaped(game, longSide, shortSide, maliGuard);
         }
         // B4S, 2026-12-09 (docs/research/mali-0x88-native-surface-2026-12-09.md): on a Mali the surface never follows the
         // window. JimVulkan r10 lost the device (kbase exception 0x88, GPU_SHAREABILITY_FAULT) in every session where it did
@@ -652,6 +661,11 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
     private int[] maliFixedSurface(int lines, int longSide, int shortSide) {
         if (!mali() || AppFiles.maliNativeSurface(this) || shortSide <= 0 || lines < 0) return null;
         if (lines > 0 && lines < shortSide * 0.95f) return null;
+        return maliCappedSurface(longSide, shortSide);
+    }
+
+    /** The Mali rule's surface: the screen's shape at its short side or 1080 lines, whichever is less, width a multiple of 16. */
+    private static int[] maliCappedSurface(int longSide, int shortSide) {
         final int fixedLines = Math.min(shortSide, AppFiles.MALI_SURFACE_MAX_LINES) & ~1;
         final int fixedWidth = Math.max(16, (Math.round(longSide * (float) fixedLines / shortSide) + 8) / 16 * 16);
         return new int[] {fixedWidth, fixedLines};
@@ -668,6 +682,14 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         if (lines < 0) {
             final int[] game = AppFiles.gameRenderSize(this);
             s.append(", the game's ").append(game[0]).append('x').append(game[1]);
+            // B4S, 2026-12-10 (agent RES2K): 2K overrides "Resolusi layar"; on a guarded Mali it is shown at 1080 lines.
+            if (AppFiles.surfaceFollowsGame(this)) {
+                s.append(" (2K: the game's size whatever Resolusi layar says");
+                if (mali() && !AppFiles.maliNativeSurface(this) && game[1] > AppFiles.MALI_SURFACE_MAX_LINES) {
+                    s.append("; Mali: at most ").append(AppFiles.MALI_SURFACE_MAX_LINES).append(" lines, the frame scaled down");
+                }
+                s.append(')');
+            }
         }
         if (stretch) {
             s.append(", Regang penuh: stretched to the whole screen");
@@ -682,7 +704,7 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
     private String surfaceNote() {
         try {
             final int[] screen = screenSides();
-            final int lines = AppFiles.DISPLAY_LINES[AppFiles.display(this)];
+            final int lines = AppFiles.surfaceLines(this);
             final boolean stretch = AppFiles.stretch(this);
             return " (" + surfaceDescription(lines, screen[0], screen[1], stretch, surfaceSize(lines, screen[0], screen[1], stretch))
                     + ")" + maliSurfaceNote() + "; fit: " + AppFiles.fitDescription(this);
@@ -696,7 +718,7 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
     private String maliSurfaceNote() {
         try {
             final int[] screen = screenSides();
-            final int[] fixed = maliFixedSurface(AppFiles.DISPLAY_LINES[AppFiles.display(this)], screen[0], screen[1]);
+            final int[] fixed = maliFixedSurface(AppFiles.surfaceLines(this), screen[0], screen[1]);
             if (fixed != null) {
                 return " (Mali: fixed " + fixed[0] + "x" + fixed[1] + ", at most " + AppFiles.MALI_SURFACE_MAX_LINES
                         + " lines; B4S_MALI_SURFACE=native for the screen's size)";

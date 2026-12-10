@@ -78,8 +78,15 @@ final class AppFiles {
      * Super Ringan: Super Ringan's switches at 500x280 (make_patches.py --resolution 270p: whole 20 px motion blur
      * tiles, 16:9 within 0.5 %), 61 % of 360p's pixels, for the Bifrost Malis (G52, G76) at 3-10 fps. Its three
      * sRender setup functions have no 500x280 variant in librecomp and run under FEX, once at start.
+     * B4S, 2026-12-10 (agent RES2K, docs/research/res-2k-2026-12-10.md): 1080p (index 7) and 2K (eksperimen) (index 8),
+     * listed first, for flagship GPUs only (highResOffered; never in B4S Lite): the game's own 1920x1080 (patches-1080p.bin:
+     * the fixes every preset has, no render size writes) and 2560x1440 (patches-1440p.bin, krixsan's 1440p without his
+     * no-op icon writes and the Garlic heap the module cannot apply). Both keep every effect and, with Kualitas bayangan
+     * Otomatis, the game's 2048² shadows (presetShadowSize: no "shadow512" in the names). 2K always presents at the game's
+     * size (surfaceFollowsGame).
      */
-    static final String[] PRESET_NAMES = {"Kualitas", "Seimbang", "Ringan", "Kustom", "Tinggi", "Super Ringan", "Ultra Ringan"};
+    static final String[] PRESET_NAMES = {"Kualitas", "Seimbang", "Ringan", "Kustom", "Tinggi", "Super Ringan", "Ultra Ringan",
+            "1080p", "2K (eksperimen)"};
     static final String[] PRESET_ABOUT = {
             "540p, bayangan 512, semua efek. Untuk HP kelas atas (Snapdragon 8 Gen 1 ke atas).",
             "Kualitas dengan motion blur sederhana dan pantulan air lebih ringan (¼ layar). Untuk Snapdragon 7s Gen 2 (Poco X6) dan sekelasnya.",
@@ -92,18 +99,24 @@ final class AppFiles {
                     + (BuildConfig.LITE ? "" : " Penajam gambar (GSR) membantu supaya tidak terlalu buram."),
             "Super Ringan di 270p (500x280): gambar paling lembut, GPU paling ringan. Untuk HP di bawah Helio G99 "
                     + "(Mali-G52, G76) atau yang masih patah-patah di Super Ringan."
-                    + (BuildConfig.LITE ? "" : " Nyalakan Penajam gambar (GSR).")};
+                    + (BuildConfig.LITE ? "" : " Nyalakan Penajam gambar (GSR)."),
+            "1920x1080 seperti di PS4, bayangan 2048, semua efek. Untuk HP flagship (Snapdragon 8 Gen 2 ke atas, Dimensity "
+                    + "9xxx, Exynos 2400 ke atas). Sekitar 2x beban GPU Tinggi: HP lebih cepat panas.",
+            "2560x1440, bayangan 2048, semua efek. Peringatan: sangat berat untuk GPU (sekitar 7x piksel Kualitas, 1,8x "
+                    + "1080p), HP cepat panas, memori GPU sekitar 0,5-0,9 GB lebih besar; battle bisa di bawah 30 fps. Gambar "
+                    + "selalu dikirim ke layar seukuran game. Di layar HP 1080 baris hasilnya lebih halus, bukan lebih tajam."};
     // B4S, 2026-12-09: B4S Lite has no "Penajam gambar" (imageSharpener), so its texts above do not point at it.
     // B4S, 2026-12-08 (1.0): the presets below Kualitas keep the water's live reflection at a quarter of the screen
     // (--water-reflection-quarter) instead of none: without it the stages whose water has no static map drew it black
     // (testers, Seimbang and lighter since dev21; Kualitas in dev48). Kualitas is back to the half-screen reflection.
     static final String[] PRESET_FILES = {"patches-540p-shadow512.bin", "patches-540p-shadow512-mobile.bin",
             "patches-480p-shadow512-mobile-max.bin", null, "patches-720p.bin", "patches-360p-shadow512-mobile-max.bin",
-            "patches-270p-shadow512-mobile-max.bin"};
-    /** env.txt's B4S_PRESET values (scripted tests choose a preset without the screen). */
-    static final String[] PRESET_KEYS = {"kualitas", "seimbang", "ringan", "kustom", "tinggi", "superringan", "ultraringan"};
+            "patches-270p-shadow512-mobile-max.bin", "patches-1080p.bin", "patches-1440p.bin"};
+    /** env.txt's B4S_PRESET values (scripted tests choose a preset without the screen); "1440p" is read as "2k" too. */
+    static final String[] PRESET_KEYS = {"kualitas", "seimbang", "ringan", "kustom", "tinggi", "superringan", "ultraringan",
+            "1080p", "2k"};
     static final int PRESET_BALANCED = 1, PRESET_LIGHT = 2, PRESET_CUSTOM = 3, PRESET_HIGH = 4, PRESET_SUPER_LIGHT = 5,
-            PRESET_ULTRA_LIGHT = 6;
+            PRESET_ULTRA_LIGHT = 6, PRESET_1080 = 7, PRESET_2K = 8;
     /**
      * B4S, 2026-12-09 (docs/research/lite-edition-2026-12-09.md, B6): the preset and "Bayangan" until the player picks
      * one: Kualitas with shadows, and in B4S Lite (BuildConfig.LITE) Super Ringan without them.
@@ -114,14 +127,78 @@ final class AppFiles {
      * The order the launcher lists the presets in (heaviest first, Kustom last): indexes into PRESET_NAMES.
      * B4S, 2026-12-09: B4S Lite lists only the four light ones (litePresetShown); a saved Tinggi, Kualitas or Kustom reads
      * as PRESET_DEFAULT there (presetChoice).
+     * B4S, 2026-12-10 (agent RES2K): 2K and 1080p first, shown only where highResOffered says (presetListed); not in Lite.
      */
     static final int[] PRESET_ORDER = BuildConfig.LITE ? new int[] {PRESET_BALANCED, PRESET_LIGHT, PRESET_SUPER_LIGHT,
-            PRESET_ULTRA_LIGHT} : new int[] {PRESET_HIGH, 0, PRESET_BALANCED, PRESET_LIGHT, PRESET_SUPER_LIGHT, PRESET_ULTRA_LIGHT,
-            PRESET_CUSTOM};
+            PRESET_ULTRA_LIGHT} : new int[] {PRESET_2K, PRESET_1080, PRESET_HIGH, 0, PRESET_BALANCED, PRESET_LIGHT,
+            PRESET_SUPER_LIGHT, PRESET_ULTRA_LIGHT, PRESET_CUSTOM};
 
     /** B4S, 2026-12-09: whether B4S Lite offers `preset` (Seimbang, Ringan, Super Ringan, Ultra Ringan). */
     static boolean litePresetShown(int preset) {
         return preset == PRESET_BALANCED || preset == PRESET_LIGHT || preset == PRESET_SUPER_LIGHT || preset == PRESET_ULTRA_LIGHT;
+    }
+
+    // --- B4S, 2026-12-10 (agent RES2K, docs/research/res-2k-2026-12-10.md): 1080p and 2K for flagship GPUs ----------------
+
+    /** The presets above the 720p Tinggi: 1080p and 2K (eksperimen). */
+    static boolean highResPreset(int preset) {
+        return preset == PRESET_1080 || preset == PRESET_2K;
+    }
+
+    /** Pengaturan › Lanjutan: list 1080p and 2K on any GPU (off by default; the normal edition only). */
+    static final String HIGH_RES_ANY_KEY = "hires_any_gpu";
+    /** The RAM the rule asks for: an "8 GB" phone reports about 7.3-7.7 GB to Android (testers' device.txt). */
+    static final long HIGH_RES_MIN_RAM_MB = 7000;
+
+    static boolean highResAnyGpu(Context c) {
+        return !BuildConfig.LITE && prefs(c).getBoolean(HIGH_RES_ANY_KEY, false);
+    }
+
+    /**
+     * Whether the preset sheet lists 1080p and 2K: never in B4S Lite; else a flagship GPU (DeviceInfo.highResGpu) with at
+     * least HIGH_RES_MIN_RAM_MB of RAM, or the Lanjutan switch (highResAnyGpu). A saved 1080p/2K stays in force and listed
+     * either way (presetListed): the rule only decides what is offered.
+     */
+    static boolean highResOffered(Context c) {
+        if (BuildConfig.LITE) return false;
+        if (highResAnyGpu(c)) return true;
+        return highResRuleMet(prefs(c).getString("gpu_name", ""), DeviceInfo.ramMb(c));
+    }
+
+    /** highResOffered's rule without the switch (pure, for the logs and the PC test). */
+    static boolean highResRuleMet(String gpu, long ramMb) {
+        return DeviceInfo.highResGpu(gpu) && (ramMb <= 0 || ramMb >= HIGH_RES_MIN_RAM_MB);
+    }
+
+    /** The preset sheet lists `preset`: every preset of PRESET_ORDER, 1080p and 2K only when offered or chosen now. */
+    static boolean presetListed(Context c, int preset, int selected) {
+        return !highResPreset(preset) || preset == selected || highResOffered(c);
+    }
+
+    /** For device.txt and game.log: whether 1080p/2K are offered here and why. */
+    static String highResDescription(Context c) {
+        final String gpu = prefs(c).getString("gpu_name", "");
+        final long ram = DeviceInfo.ramMb(c);
+        if (BuildConfig.LITE) return "not offered (B4S Lite)";
+        final boolean rule = highResRuleMet(gpu, ram);
+        return (rule || highResAnyGpu(c) ? "offered" : "not offered") + " (GPU rule " + (DeviceInfo.highResGpu(gpu) ? "met" : "not met")
+                + ", RAM " + ram + " MB" + (ram > 0 && ram < HIGH_RES_MIN_RAM_MB ? " under " + HIGH_RES_MIN_RAM_MB : "")
+                + (highResAnyGpu(c) ? "; Lanjutan switch on" : "") + ")";
+    }
+
+    /**
+     * 2K presents at the game's own size ("2K must present at a matching surface"): the surface follows the game whatever
+     * "Resolusi layar" says, as "Sama dengan game" does (GameActivity.surfaceSize), and on a Mali the 1080-line cap still
+     * applies unless the driver is the G925 one or env.txt says B4S_MALI_SURFACE=native. True for a render of more than
+     * 1080 lines (2K, its wide sizes).
+     */
+    static boolean surfaceFollowsGame(Context c) {
+        return gameRenderSize(c)[1] > 1080;
+    }
+
+    /** The "Resolusi layar" lines in force (DISPLAY_LINES, env.txt's B4S_DISPLAY), -1 (the game's size) with surfaceFollowsGame. */
+    static int surfaceLines(Context c) {
+        return surfaceFollowsGame(c) ? -1 : DISPLAY_LINES[display(c)];
     }
 
     /**
@@ -365,6 +442,7 @@ final class AppFiles {
         final String value = readEnvFile().get("B4S_PRESET");
         if (value == null) return -1;
         final String key = value.toLowerCase(Locale.ROOT).replaceAll("[\\s_-]", "");
+        if (key.equals("1440p")) return PRESET_2K; // B4S, 2026-12-10 (agent RES2K): the 2K preset by its size
         for (int i = 0; i < PRESET_KEYS.length; i++) {
             if (PRESET_KEYS[i].equals(key)) return i;
         }
@@ -511,7 +589,9 @@ final class AppFiles {
                 + (shadows(c) ? "; shadows on" : "; shadows off (+ " + NO_SHADOW_PATCH + ")")
                 + (shadowsForced >= 0 ? " from env.txt B4S_SHADOWS" : "")
                 + shadowQualityDescription(c) // B4S, 2026-12-09 (agent SHADOWRES): "Kualitas bayangan"
-                + wideDescription(c);
+                + wideDescription(c)
+                // B4S, 2026-12-10 (agent RES2K): whether this phone is offered 1080p/2K, with either in force
+                + (highResPreset(preset) ? "; 1080p/2K " + highResDescription(c) : "");
     }
 
     /**
@@ -565,7 +645,7 @@ final class AppFiles {
     static final String[] SHADOW_QUALITY_NAMES = {"Otomatis", "Rendah (512²)", "Sedang (1024²)", "Tinggi (2048²)"};
     static final int[] SHADOW_QUALITY_SIZES = {0, 512, 1024, 2048};
     static final String[] SHADOW_QUALITY_ABOUT = {
-            "Ikut preset: Tinggi memakai 2048², preset lain 512².",
+            "Ikut preset: Tinggi, 1080p dan 2K memakai 2048², preset lain 512².",
             "Peta bayangan 512². Paling ringan; tepi bayangan kasar (terlihat berpiksel), terutama di 540p ke bawah.",
             "Peta bayangan 1024². Tepi bayangan jauh lebih halus. Sekitar +1,5–2 ms GPU per frame dibanding Rendah (Poco X6).",
             "Peta bayangan 2048² seperti di PS4. Paling halus, sekitar +8 ms GPU per frame dibanding Rendah dan memori GPU "
@@ -702,7 +782,10 @@ final class AppFiles {
      * B4S, 2026-12-10 (docs/research/wide-tier-2026-12-10.md, plan 1.2 Q4): the presets' 16:9 render sizes, lowest first
      * (baseRenderSize's). Layar lebar starts from one of them: the preset's own, or with wideTierLower the one below it.
      */
-    static final int[][] RENDER_TIERS = {{500, 280}, {640, 360}, {860, 480}, {960, 540}, {1280, 720}};
+    // B4S, 2026-12-10 (agent RES2K): 1080 and 1440 lines for the 1080p and 2K presets (2K Lebih ringan: 1080 lines wide,
+    // 1080p Lebih ringan: 720). The tiers below 720 are unchanged, so every older preset gets the same tier as before.
+    static final int[][] RENDER_TIERS = {{500, 280}, {640, 360}, {860, 480}, {960, 540}, {1280, 720}, {1920, 1080},
+            {2560, 1440}};
     /**
      * Layar lebar one tier lower ("lebar setara"): the wide frame at about the pixels of the preset's 16:9 one (2712x1220,
      * Kualitas/Seimbang: 1060x480, -2 % against 960x540, instead of 1200x540, +25 %). Off: the owner keeps the preset's
@@ -770,14 +853,28 @@ final class AppFiles {
     static int[] wideSize(Context c, boolean lower) {
         if (!wideOn(c)) return null;
         final int[] base = baseRenderSize(c);
-        if (preset(c) == PRESET_CUSTOM || base[1] >= 1080) return null;
+        // B4S, 2026-12-10 (agent RES2K): was `base[1] >= 1080` (no patch file: Kustom's "Tanpa patch"). The 1080p and 2K
+        // presets have files with the fixes the layer needs under it (the HUD projection's, make_patches.py --resolution
+        // 1080p), so only Kustom and a preset without a file stay out.
+        if (preset(c) == PRESET_CUSTOM || patchName(c).isEmpty()) return null;
         final int[] screen = screenSides(c);
-        final int w = screen[0], h = screen[1];
+        return wideSizeFor(base, lower, screen[0], screen[1]);
+    }
+
+    /** wideSize for a preset's 16:9 size `base` on a `w` x `h` screen (pure: the PC test runs it), or null. */
+    static int[] wideSizeFor(int[] base, boolean lower, int w, int h) {
         if (!widerThan16x9(w, h)) return null;
         final int[] tier = wideTier(base, lower);
-        final int wide = Math.round(tier[1] * (float) w / h / 20f) * 20;
+        final int wide = Math.min(Math.round(tier[1] * (float) w / h / 20f) * 20, WIDE_MAX_WIDTH);
         return wide > tier[0] ? new int[] {wide, tier[1]} : null;
     }
+
+    /**
+     * B4S, 2026-12-10 (agent RES2K): the widest wide frame, in whole 20 px tiles under 3840. From 3840 on uGUIIcon's
+     * integer scale (x W / 1920, make_patches.py ICON_INTEGER_SCALE_FROM) doubles the icons; no phone gets near (1440 lines
+     * on a 21:9 screen: 3360).
+     */
+    static final int WIDE_MAX_WIDTH = 3820;
 
     /** The screen's {long side, short side} in pixels (the largest window), {0, 0} when Android does not say. */
     static int[] screenSides(Context c) {
@@ -1260,7 +1357,14 @@ final class AppFiles {
         // B4S, 2026-12-08 (dev48.1): from the name only. dev48 asked patchFile here, whose patchLayers asks wideSize, which
         // asked this again: an endless recursion (each step reading env.txt) that froze Pengaturan and the game's start.
         // A named preset file is copied from the APK at the start (installPatchFile), so its size follows the name.
+        return renderSizeOf(name);
+    }
+
+    /** A patch file's 16:9 render size from its name ("" = none: the game's 1920x1080). Pure: the PC test runs it. */
+    static int[] renderSizeOf(String name) {
         if (name.isEmpty()) return new int[] {1920, 1080};
+        if (name.contains("1440p")) return new int[] {2560, 1440}; // B4S, 2026-12-10: 2K (make_patches.py --resolution 1440p)
+        if (name.contains("1080p")) return new int[] {1920, 1080}; // B4S, 2026-12-10: 1080p (the game's own size)
         if (name.contains("270p")) return new int[] {500, 280}; // Ultra Ringan (make_patches.py --resolution 270p)
         if (name.contains("360p")) return new int[] {640, 360}; // Super Ringan (already whole 20 px tiles)
         if (name.contains("480p")) return new int[] {860, 480}; // whole 20 px motion blur tiles (make_patches.py)
@@ -1280,6 +1384,8 @@ final class AppFiles {
      */
     static File prepareMenuTargetMod(Context c) {
         final int[] size = gameRenderSize(c);
+        // B4S, 2026-12-10 (agent RES2K): 1080p, 2K and their wide sizes keep the game's own 1920x1080 target (the rtex
+        // loader only halves a target larger than the screen); the menu draws it into its 16:9 layout, scaled.
         if (size[1] >= 1080) return null;
         final byte[] d = new byte[16];
         try (RandomAccessFile f = new RandomAccessFile(new File(app0Dir(c), MENU_TARGET), "r")) {

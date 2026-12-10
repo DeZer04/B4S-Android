@@ -105,7 +105,10 @@ final class SettingsPage {
             card.addView(display);
         } else {
             card.addView(choice("Resolusi layar", "Ukuran gambar yang dikirim ke layar." + envLine("B4S_DISPLAY",
-                    AppFiles.DISPLAY_NAMES[AppFiles.display(a)]), AppFiles.DISPLAY_NAMES, "display", AppFiles.displayChoice(a)));
+                    AppFiles.DISPLAY_NAMES[AppFiles.display(a)])
+                    // B4S, 2026-12-10 (agent RES2K): 2K presents at the game's size (AppFiles.surfaceFollowsGame)
+                    + (AppFiles.surfaceFollowsGame(a) ? "\nPreset 2K selalu memakai ukuran game; pilihan ini dipakai lagi di "
+                            + "preset lain." : ""), AppFiles.DISPLAY_NAMES, "display", AppFiles.displayChoice(a)));
         }
         // B4S, 2026-12-09 (docs/research/fit-stretch-2026-12-09.md): Pas or Regang penuh, both editions.
         card.addView(fitChoice());
@@ -367,6 +370,14 @@ final class SettingsPage {
         group("Pengujian");
         card.addView(toggle("Statistik performa di log", "Baris GPU dan frame per detik di game.log (untuk laporan).",
                 "gpu_stats", AppFiles.gpuStats(a)));
+        // B4S, 2026-12-10 (agent RES2K, docs/research/res-2k-2026-12-10.md): the override of the flagship rule for 1080p/2K.
+        if (!BuildConfig.LITE) {
+            card.addView(toggle("Preset 1080p dan 2K di semua HP", "Menampilkan preset 1080p dan 2K (eksperimen) di Preset grafis "
+                    + "walau GPU HP ini tidak termasuk kelas flagship (" + (AppFiles.highResRuleMet(
+                    AppFiles.prefs(a).getString("gpu_name", ""), DeviceInfo.ramMb(a)) ? "HP ini sudah termasuk" : "HP ini tidak termasuk")
+                    + "). Sangat berat untuk GPU: battle bisa patah-patah dan HP cepat panas.", AppFiles.HIGH_RES_ANY_KEY,
+                    AppFiles.highResAnyGpu(a)));
+        }
         // The lines env.txt has now: they win over the settings in the other sections (B4S_PRESET, B4S_DISPLAY, ...).
         final StringBuilder env = new StringBuilder("Untuk pengembang: baris KEY=VALUE yang dipakai terakhir saat game mulai.");
         final java.util.Map<String, String> lines = AppFiles.readEnvFile();
@@ -423,6 +434,8 @@ final class SettingsPage {
             final Sheet s = new Sheet(a, "Preset grafis", "Berlaku saat game dimulai berikutnya. Preset yang lebih ringan membuat "
                     + "battle lebih lancar dan HP lebih lambat panas, dengan efek grafis yang lebih sedikit.");
             for (int i : AppFiles.PRESET_ORDER) { // B4S, 2026-12-07: Tinggi (index 4) first, Kustom last
+                // B4S, 2026-12-10 (agent RES2K): 2K and 1080p only on a flagship GPU (or Lanjutan's switch, or chosen already)
+                if (!AppFiles.presetListed(a, i, selected)) continue;
                 final int pick = i;
                 s.option(AppFiles.PRESET_NAMES[i] + (i == suggested ? " (disarankan untuk HP ini)" : ""), AppFiles.PRESET_ABOUT[i],
                         i == selected, () -> {

@@ -95,6 +95,33 @@ final class DeviceInfo {
     }
 
     /**
+     * B4S, 2026-12-10 (agent RES2K, docs/research/res-2k-2026-12-10.md): a flagship GPU, the ones the 1080p and 2K presets
+     * are offered on (AppFiles.highResOffered, with the RAM rule): Adreno 740-799 (Snapdragon 8 Gen 2, 8 Gen 3) and 825 or
+     * newer (8s Gen 4, 8 Elite and later; 810 is a midrange part), an Immortalis or a Mali-G720/G925-class part with 10
+     * cores or more (Dimensity 9300, 9400, 9500: "Mali-G925-Immortalis MC11"), a Samsung Xclipse 940 or newer (Exynos 2400,
+     * 2500, 2600). Not the Adreno 730/735 (8 Gen 1, 8s Gen 3), the Mali-G720 MC7/MC8 (Dimensity 8400/8450) or the Xclipse
+     * 540/920: Tinggi is their top. Inferred from the GPU classes, not measured at 1080p/2K on any phone.
+     */
+    static boolean highResGpu(String gpu) {
+        if (gpu == null || gpu.isEmpty()) return false;
+        final String g = gpu.toLowerCase(Locale.ROOT);
+        if (isAdreno(gpu)) {
+            final int model = adrenoModel(gpu);
+            return (model >= 740 && model < 800) || (model >= 825 && model < 1000);
+        }
+        if (g.contains("immortalis")) return maliModel(gpu) == 0 || maliModel(gpu) >= 715;
+        if (isMali(gpu)) {
+            final java.util.regex.Matcher mc = java.util.regex.Pattern.compile("mc(\\d+)").matcher(g);
+            return maliModel(gpu) >= 720 && mc.find() && Integer.parseInt(mc.group(1)) >= 10;
+        }
+        if (isXclipse(gpu)) {
+            final java.util.regex.Matcher m = java.util.regex.Pattern.compile("xclipse\\s*(\\d{3})").matcher(g);
+            return m.find() && Integer.parseInt(m.group(1)) >= 940;
+        }
+        return false;
+    }
+
+    /**
      * B4S, 2026-12-08: a Mali of the 5th generation and up (G720, G725, G925 and later) with 6 cores or more. A POCO
      * X7 Pro (Mali-G720 MC7, JimVulkan r10) held 30 fps with shadows on Ringan, Seimbang and Kualitas in the Osaka
      * battle (p10 29.8 / 30.0 / 29.1), its thermal headroom at most 0.40.
@@ -272,6 +299,7 @@ final class DeviceInfo {
         final File recomp = new File(c.getApplicationInfo().nativeLibraryDir, "librecomp.so");
         s.append("frame rate: ").append(AppFiles.frameRateDescription(c)).append('\n');
         s.append("graphics preset: ").append(AppFiles.presetDescription(c)).append('\n');
+        s.append("1080p/2K presets: ").append(AppFiles.highResDescription(c)).append('\n'); // B4S, 2026-12-10 (agent RES2K)
         // B4S, 2026-12-09 (docs/research/fit-stretch-2026-12-09.md): Resolusi layar and Isi layar.
         s.append("display: ").append(AppFiles.DISPLAY_NAMES[AppFiles.display(c)]).append("; fit: ").append(AppFiles.fitDescription(c))
                 .append('\n');
