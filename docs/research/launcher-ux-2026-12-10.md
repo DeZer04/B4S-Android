@@ -447,7 +447,7 @@ present. Text is never placed straight on art.
 
 | Slot | Screens | Art | Readability | Fallback |
 |---|---|---|---|---|
-| Hero | Beranda portrait (268 dp tall), landscape left panel | #1 key art, cover-cropped at 50 % 28 % | gradient scrim: 45 % at the top edge, clear at 20-42 %, 78 % at 76 %, solid at the bottom; Main and chips sit below the hero (portrait) or on ≥ 90 % scrim (landscape); gold frame with corner brackets, red kozane lace as the edge | crest medallion + kozane band (phase 1 B hero) |
+| Hero | Beranda portrait (268 dp tall), landscape left panel | #1 key art, cover-cropped at 50 % 28 % | gradient scrim: 45 % at the top edge, clear at 20-42 %, 78 % at 76 %, solid at the bottom; Main and chips sit below the hero (portrait) or on ≥ 90 % scrim (landscape); no frame around the hero (§10.8), red kozane lace as the edge | crest medallion + kozane band (phase 1 B hero) |
 | Logo | on the hero | #4 + #5 composed, drop shadow | the logo is the only thing on the bright part | "B4S" + "Sengoku Basara 4 Sumeragi" in Shippori Mincho |
 | Roster strip | Beranda (portrait under the chips; landscape right column) | 6-7 faces (#9) in cut-corner gold frames; Yoshiteru, Kyogoku Maria and Sen no Rikyu tagged BARU; "40 ›" for a later roster page | labels outside the tiles | crest tiles + "muncul setelah disiapkan" |
 | Wizard background | steps 4-7 | step 5: #2 pic0; step 6: #8 featured warlord, right-aligned | left-to-right scrim 94 % → 35 %, bottom fade to the page | kozane + crest watermark; step 3 always uses it (no data yet) |
@@ -499,3 +499,20 @@ peak, portrait and landscape.
 6. Logo: our composition of title_000 + title_005 (as in the mockups), or the exact title-screen layout read from the
    rGUI file (more work)?
 7. A switch "Gambar dari game" (on by default) for players who want the plain theme or a shorter preparation?
+
+### 10.8 Design rules for phase 2 (owner's feedback on B, 2026-12-10)
+
+- **No outlines on panels and lists.** Cards, setting rows, status chips, check rows, device rows, driver rows, the
+  recommendation bar and warning lines are told apart by **fill and spacing only**: the lacquer fill (`#1C1618` →
+  `#151113` on the `#0C0A0B` page; the recommendation bar and warning lines keep their green/amber tint) and the gap
+  between them (9 dp in the mockups). No 1 dp border and no gold corner brackets on any of them.
+- **The art panels have no frame either:** the Beranda hero has no gold frame (only the kozane lace at its lower edge),
+  and the landscape art panel has no border.
+- **Kept:** buttons (the red Main plate's inner gold line too), tags and badges (BARU, LITE, Disarankan), segment
+  controls, and the gamepad focus ring. Focus is a state, not decoration: 2 dp gold ring (Lite: white on gold) plus the
+  lighter fill (§5), drawn only on the focused view.
+- **In code:** panel and row backgrounds are fill-only `GradientDrawable`s (`Ui.box(c, fill, 0, radius)`, no
+  `setStroke`); `Ui.card` and the row builders lose their `BORDER` stroke; `Ui.focusBox` keeps the ring for the focused
+  state only. The B4S Lite gold variant follows the same rule.
+- This replaces phase 1 B's "gold hairlines with corner brackets" (§8). `mockups-b.html` and `local-preview-b.html`
+  show it, and `gen_b.py` produces it on regeneration.
