@@ -91,12 +91,12 @@
     <string name="wizard_files_folder">Sudah punya folder hasil ekstrak?</string>
     <string name="wizard_files_folder_about">Pakai folder CUSA01159 yang sudah lengkap (dengan sce_module).</string>
     <string name="wizard_files_folder_in_use">Folder: %1$s</string>
-    <string name="wizard_files_note">Paket “Lite” 9,5 GB yang beredar bukan dump lengkap: hanya jalan lewat Ekstrak. File di Google Drive atau kartu SD lambat: salin ke memori HP (Download) dulu.</string>
+    <string name="wizard_files_note">Pakai dump lengkap dari salinan game milikmu sendiri (game dasar + update 01.02). Paket yang sudah dikurangi atau diubah tidak didukung. File di Google Drive atau kartu SD lambat: salin ke memori HP (Download) dulu.</string>
     <string name="wizard_prepare_title">Siapkan game</string>
     <string name="wizard_prepare_lead">Sekali saja, sebelum main pertama.</string>
     <string name="wizard_prepare_read">Baca langsung (disarankan)</string>
     <string name="wizard_prepare_extract">Ekstrak</string>
-    <string name="wizard_prepare_extract_about">Butuh sekitar 32 GB; lama (puluhan menit). Setelahnya file .pkg boleh dipindah. Untuk paket “Lite” 9,5 GB.</string>
+    <string name="wizard_prepare_extract_about">Butuh sekitar 32 GB; lama (puluhan menit). Setelahnya file .pkg boleh dipindah.</string>
     <string name="wizard_prepare_go">Siapkan</string>
     <string name="wizard_prepare_done">Game sudah disiapkan.</string>
     <string name="wizard_verify">Periksa isi file .pkg</string>

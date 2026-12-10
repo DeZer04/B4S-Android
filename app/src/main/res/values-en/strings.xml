@@ -83,12 +83,12 @@
     <string name="wizard_files_folder">Already have an extracted folder?</string>
     <string name="wizard_files_folder_about">Use a complete CUSA01159 folder (with sce_module).</string>
     <string name="wizard_files_folder_in_use">Folder: %1$s</string>
-    <string name="wizard_files_note">The 9.5 GB “Lite” package going around is not a full dump: it only works with Extract. Files on Google Drive or an SD card are slow: copy them to the phone (Download) first.</string>
+    <string name="wizard_files_note">Use a full dump of your own copy of the game (base game + update 01.02). Reduced or modified packages are not supported. Files on Google Drive or an SD card are slow: copy them to the phone (Download) first.</string>
     <string name="wizard_prepare_title">Prepare the game</string>
     <string name="wizard_prepare_lead">Once, before the first game.</string>
     <string name="wizard_prepare_read">Read in place (recommended)</string>
     <string name="wizard_prepare_extract">Extract</string>
-    <string name="wizard_prepare_extract_about">Needs about 32 GB; slow (tens of minutes). Afterwards the .pkg may be moved. For the 9.5 GB “Lite” package.</string>
+    <string name="wizard_prepare_extract_about">Needs about 32 GB; slow (tens of minutes). Afterwards the .pkg may be moved.</string>
     <string name="wizard_prepare_go">Prepare</string>
     <string name="wizard_prepare_done">The game is prepared.</string>
     <string name="wizard_verify">Check the .pkg\'s contents</string>
