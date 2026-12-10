@@ -224,9 +224,51 @@ final class SettingsPage {
     }
 
     /** The driver choice (its sheet as before), the same download, import and delete as rows, and what the phone has. */
+    /**
+     * The Driver GPU page. B4S, 2026-12-10 (dev14; docs/research/launcher-ux-2026-12-10.md §2, §4): the driver in use, the
+     * table's recommendation for this GPU when it is another one (Pakai / Unduh / Impor in one tap: decision 7, downloads
+     * from the known list after a tap, faux123 import only), the other choices the table names with plain labels (cadangan,
+     * tidak disarankan, tidak bisa), the drivers installed that the table does not name, then the full choice sheet, the
+     * download list, import and delete as before. The table's warning in amber.
+     */
     private void driverRows() {
-        card.addView(driverChoice());
+        final String gpuName = AppFiles.prefs(a).getString("gpu_name", "");
+        final Recommendation rec = Recommendation.forGpu(gpuName);
+        final boolean inUse = !gpuName.isEmpty() && rec.driverInUse(a);
+        driverHero(HomePage.driverShortName(a), inUse, inUse ? rec.driver() : null);
+        if (rec.warning != null) envNote(rec.warning);
+        if (!gpuName.isEmpty() && !inUse) {
+            group(Lang.t(R.string.set_drv_page_rec_title, gpuName));
+            driverEntry(rec.driver(), true);
+        }
+        final List<DriverManager.Installed> named = new ArrayList<>();
+        if (rec.drivers.size() > 1 && !gpuName.isEmpty()) {
+            group(Lang.t(R.string.set_drv_page_others, gpuName));
+            for (int i = 1; i < rec.drivers.size(); i++) driverEntry(rec.drivers.get(i), false);
+        }
+        for (Recommendation.Driver d : rec.drivers) {
+            final DriverManager.Installed have = d.installed();
+            if (have != null) named.add(have);
+        }
+        if (!DeviceInfo.isAdreno(gpuName) && !gpuName.isEmpty()) note(Lang.t(R.string.set_drv_page_turnip_hidden));
         final List<DriverManager.Installed> installed = AppFiles.hasFileAccess() ? DriverManager.list() : new ArrayList<>();
+        boolean headed = false;
+        for (DriverManager.Installed d : installed) {
+            boolean listed = false;
+            for (DriverManager.Installed n : named) listed |= n.value.equals(d.value);
+            if (listed) continue;
+            if (!headed) {
+                group(Lang.t(R.string.set_drv_page_installed));
+                headed = true;
+            }
+            final boolean current = d.value.equals(AppFiles.effectiveDriver(a));
+            final LinearLayout row = row(d.label(), current ? Lang.t(R.string.set_drv_page_in_use) : Lang.t(R.string.set_drv_page_use),
+                    d.vendor.isEmpty() ? null : d.vendor);
+            if (!current) row.setOnClickListener(v -> pickDriver(d.value));
+            card.addView(row);
+        }
+        group(Lang.t(R.string.set_drv_page_manual));
+        card.addView(driverChoice());
         card.addView(button(Lang.t(R.string.set_drv_download), Lang.t(R.string.set_drv_download_about,
                 DriverManager.REPO_URL.replace("https://github.com/", "")), Ui.PLAIN, () -> showDownloads(false)));
         card.addView(button(Lang.t(R.string.set_drv_import), Lang.t(R.string.set_drv_import_about), Ui.PLAIN, a::pickDriverZip));
@@ -1233,6 +1275,108 @@ final class SettingsPage {
         return row;
     }
 
+    /** The driver in use, large, with its tags (Dipakai; Disarankan and the table's status when it is the recommended one). */
+    private void driverHero(String name, boolean recommended, Recommendation.Driver entry) {
+        final LinearLayout box = new LinearLayout(a);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(a.dp(14), a.dp(12), a.dp(14), a.dp(13));
+        box.setBackground(Ui.panel(a, Ui.RADIUS_CARD));
+        final LinearLayout tags = new LinearLayout(a);
+        tags.addView(tag(Lang.t(R.string.set_drv_page_in_use), 0));
+        if (recommended) {
+            tags.addView(tag(Lang.t(R.string.set_drv_page_recommended), 1));
+            if (entry != null) tags.addView(tag(Recommendation.statusName(entry.status), statusTone(entry.status)));
+        }
+        box.addView(tags);
+        final TextView n = Ui.display(a, name, 19, Ui.TEXT);
+        box.addView(n, Ui.matchWidth(a.dp(6)));
+        final String gpu = AppFiles.prefs(a).getString("gpu_name", "");
+        final int[] vk = DeviceInfo.systemVulkan(a);
+        box.addView(Ui.text(a, (gpu.isEmpty() ? Lang.t(R.string.set_drv_gpu_unknown) : gpu) + " · Vulkan " + vk[0] + "." + vk[1], 12, Ui.MUTED),
+                Ui.matchWidth(a.dp(2)));
+        if (entry != null && entry.note != null) box.addView(Ui.text(a, entry.note, 12, Ui.SECONDARY), Ui.matchWidth(a.dp(4)));
+        card.addView(box, cardParams());
+    }
+
+    /**
+     * One driver the table names: its name, its status as a tag, the note, and one action: Pakai (installed), Unduh (a
+     * download), Impor .zip (no download), Pakai Otomatis / the phone's driver; none for one that won't work here.
+     */
+    private void driverEntry(Recommendation.Driver d, boolean first) {
+        final LinearLayout box = new LinearLayout(a);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(a.dp(14), a.dp(11), a.dp(12), a.dp(12));
+        box.setBackground(Ui.panel(a, Ui.RADIUS_CARD));
+        final LinearLayout head = new LinearLayout(a);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        final TextView n = first ? Ui.display(a, d.name, 17, Ui.TEXT) : Ui.text(a, d.name, 14, Ui.TEXT);
+        if (!first) n.setTypeface(Ui.MEDIUM);
+        final LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        np.rightMargin = a.dp(8);
+        head.addView(n, np);
+        head.addView(tag(Recommendation.statusName(d.status), statusTone(d.status)));
+        box.addView(head);
+        if (d.note != null) box.addView(Ui.text(a, d.note, 12, Ui.SECONDARY), Ui.matchWidth(a.dp(4)));
+        final View action = driverAction(d);
+        if (action != null) {
+            final LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT);
+            ap.topMargin = a.dp(9);
+            box.addView(action, ap);
+        }
+        if (d.status == Recommendation.CANNOT || d.status == Recommendation.NOT_ADVISED) box.setAlpha(0.7f);
+        card.addView(box, cardParams());
+    }
+
+    private View driverAction(Recommendation.Driver d) {
+        if (d.status == Recommendation.CANNOT) return null;
+        final boolean primary = d.status == Recommendation.TESTED;
+        switch (d.kind) {
+            case Recommendation.Driver.AUTO:
+                return AppFiles.DRIVER_AUTO.equals(AppFiles.driverChoice(a)) ? null
+                        : Ui.chip(a, Lang.t(R.string.set_drv_page_auto), primary, v -> pickDriver(AppFiles.DRIVER_AUTO));
+            case Recommendation.Driver.SYSTEM:
+                return AppFiles.DRIVER_SYSTEM.equals(AppFiles.driverChoice(a)) || d.status == Recommendation.NOT_ADVISED ? null
+                        : Ui.chip(a, Lang.t(R.string.set_drv_page_use), false, v -> pickDriver(AppFiles.DRIVER_SYSTEM));
+            default:
+                final DriverManager.Installed have = d.installed();
+                if (have != null) {
+                    return have.value.equals(AppFiles.effectiveDriver(a)) ? null
+                            : Ui.chip(a, Lang.t(R.string.set_drv_page_use), primary, v -> pickDriver(have.value));
+                }
+                if (d.status == Recommendation.NOT_ADVISED) return null;
+                if (d.remote != null) return Ui.chip(a, Lang.t(R.string.set_drv_page_download), primary, v -> download(d.remote));
+                return Ui.chip(a, Lang.t(R.string.set_drv_page_import), primary, v -> a.pickDriverZip());
+        }
+    }
+
+    /** 0 gold edge, 1 the accent filled, 2 green, 3 amber, 4 red. */
+    private static int statusTone(int status) {
+        switch (status) {
+            case Recommendation.TESTED:
+                return 2;
+            case Recommendation.FALLBACK:
+                return 3;
+            case Recommendation.NOT_ADVISED:
+            case Recommendation.CANNOT:
+                return 4;
+            default:
+                return 0;
+        }
+    }
+
+    private TextView tag(String label, int tone) {
+        final int fill = tone == 1 ? Ui.ACCENT : 0;
+        final int edge = tone == 1 ? Ui.GOLD : tone == 2 ? Ui.SUCCESS : tone == 3 ? Ui.PENDING : tone == 4 ? Ui.DANGER_TEXT : Ui.GOLD;
+        final int color = tone == 1 ? Ui.ON_ACCENT : tone == 2 ? Ui.SUCCESS : tone == 3 ? Ui.PENDING : tone == 4 ? Ui.DANGER_TEXT : Ui.GOLD2;
+        final TextView t = Ui.tag(a, label, fill, edge, color);
+        final LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        p.rightMargin = a.dp(5);
+        t.setLayoutParams(p);
+        return t;
+    }
+
     private void pickDriver(String value) {
         AppFiles.prefs(a).edit().putString("driver", value).apply();
         refresh();
@@ -1414,6 +1558,7 @@ final class SettingsPage {
             refresh();
             if (done != null) {
                 new Sheet(a, Lang.t(R.string.set_drv_installed), done.label() + (done.vendor.isEmpty() ? "" : " · " + done.vendor))
+                        .paragraph(Lang.t(R.string.set_drv_page_first_session)) // B4S, 2026-12-10 (dev14)
                         .action(Lang.t(R.string.set_drv_use_this), null, true, false, () -> pickDriver(done.value))
                         .action(Lang.t(R.string.common_later), null, false, false, null).show();
             } else if (error != null) {

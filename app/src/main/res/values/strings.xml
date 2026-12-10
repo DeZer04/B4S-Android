@@ -782,6 +782,20 @@
     <string name="set_drv_delete">Hapus driver…</string>
     <string name="set_drv_delete_about">%1$d driver tambahan di %2$s.</string>
     <string name="set_drv_note">GPU: %1$s · driver bawaan HP: Vulkan %2$d.%3$d · Turnip bawaan: %4$s\nDriver tambahan disimpan di %5$s</string>
+
+    <!-- set_drv_page: the Driver GPU page (SettingsPage.driverRows; B4S, 2026-12-10, dev14) -->
+    <string name="set_drv_page_in_use">Dipakai</string>
+    <string name="set_drv_page_recommended">Disarankan</string>
+    <string name="set_drv_page_rec_title">Disarankan untuk %1$s</string>
+    <string name="set_drv_page_others">Pilihan lain untuk %1$s</string>
+    <string name="set_drv_page_installed">Terpasang di HP ini</string>
+    <string name="set_drv_page_use">Pakai</string>
+    <string name="set_drv_page_download">Unduh</string>
+    <string name="set_drv_page_import">Impor .zip</string>
+    <string name="set_drv_page_auto">Pakai Otomatis</string>
+    <string name="set_drv_page_manual">Pilih sendiri</string>
+    <string name="set_drv_page_turnip_hidden">Driver Turnip tidak ditampilkan di sini: hanya untuk Adreno (Snapdragon).</string>
+    <string name="set_drv_page_first_session">Sesi pertama setelah ganti driver bisa tersendat 1-2 menit (shader disusun ulang), setelah itu normal.</string>
     <string name="set_drv_gpu_unknown">belum diketahui</string>
     <string name="set_drv_bundled_missing">tidak ada di APK ini</string>
     <string name="set_drv_choice_auto">Otomatis (Turnip untuk Adreno 6xx/7xx; driver bawaan HP untuk Adreno 8xx dan GPU lain)</string>

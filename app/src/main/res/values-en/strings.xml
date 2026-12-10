@@ -764,6 +764,20 @@
     <string name="set_drv_delete">Delete drivers…</string>
     <string name="set_drv_delete_about">Extra drivers in %2$s: %1$d.</string>
     <string name="set_drv_note">GPU: %1$s · phone\'s own driver: Vulkan %2$d.%3$d · bundled Turnip: %4$s\nExtra drivers are kept in %5$s</string>
+
+    <!-- set_drv_page: the Driver GPU page (SettingsPage.driverRows; B4S, 2026-12-10, dev14) -->
+    <string name="set_drv_page_in_use">In use</string>
+    <string name="set_drv_page_recommended">Recommended</string>
+    <string name="set_drv_page_rec_title">Recommended for %1$s</string>
+    <string name="set_drv_page_others">Other choices for %1$s</string>
+    <string name="set_drv_page_installed">Installed on this phone</string>
+    <string name="set_drv_page_use">Use</string>
+    <string name="set_drv_page_download">Download</string>
+    <string name="set_drv_page_import">Import .zip</string>
+    <string name="set_drv_page_auto">Use Automatic</string>
+    <string name="set_drv_page_manual">Choose yourself</string>
+    <string name="set_drv_page_turnip_hidden">Turnip drivers are not shown here: they are for Adreno (Snapdragon) only.</string>
+    <string name="set_drv_page_first_session">The first session after a driver change can stutter for 1-2 minutes (shaders are rebuilt), then it is normal.</string>
     <string name="set_drv_gpu_unknown">not known yet</string>
     <string name="set_drv_bundled_missing">not in this APK</string>
     <string name="set_drv_choice_auto">Automatic (Turnip for Adreno 6xx/7xx; the phone\'s own driver for Adreno 8xx and other GPUs)</string>
