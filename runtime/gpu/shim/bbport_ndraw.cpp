@@ -12,6 +12,7 @@
 //   - NativeSlot / Begin- / EndNativeDraw / NativeRunDone: the decoder's replay of a version-4 run (liverpool.cpp);
 //   - the M2 hooks (CurrentSlotDraw, the fallbacks and the descriptor-set cache's counts) and the stats line.
 #include "bbport_ndraw.h"
+#include "bbport_ndraw_gate.h"
 #include "bbport_ndraw_walk.h"
 #include "bbport_toggles.h"
 
@@ -352,6 +353,15 @@ extern "C" int b4s_ndraw_build_run(std::uint64_t srender, std::uint64_t gfx, std
 
 namespace BbNdraw {
 
+namespace {
+std::atomic<std::uint32_t> g_gpu_vendor{0}; // B4S round 3: NoteGpuVendor (0: not known yet)
+} // namespace
+
+void NoteGpuVendor(std::uint32_t vendor_id) {
+    std::uint32_t none = 0;
+    g_gpu_vendor.compare_exchange_strong(none, vendor_id, std::memory_order_relaxed); // the first device's
+}
+
 Mode GetMode() {
     static const Mode mode = [] {
         const char* env = std::getenv("B4S_NDRAW_NATIVE");
@@ -362,6 +372,19 @@ Mode GetMode() {
         const Mode m = std::strcmp(env, "1") == 0 || m2 || mesh ? Mode::Native
                        : std::strcmp(env, "compare") == 0       ? Mode::Compare
                                                                 : Mode::Shadow;
+        // B4S, 2026-12-10 (round 3, bbport_ndraw_gate.h): not on an Arm Mali unless asked for
+        if (m == Mode::Native &&
+            !BbNdrawGate::NativeAllowed(g_gpu_vendor.load(std::memory_order_relaxed), EnvOn("B4S_NDRAW_MALI", false))) {
+            std::printf("GPU: nDraw native front end (B4S_NDRAW_NATIVE=%s) left off on this Arm Mali GPU: on a Mali-G57 "
+                        "with PanVK it ran 30 %% slower with more visual errors (docs/research/native-engine-2026-12-10.md "
+                        "§10); every draw goes through PM4 as without it. B4S_NDRAW_MALI=1 turns it on for a test\n",
+                        env);
+            std::fflush(stdout);
+            return Mode::Off;
+        }
+        if (m == Mode::Native && g_gpu_vendor.load(std::memory_order_relaxed) == BbNdrawGate::kVendorArm) {
+            std::printf("GPU: nDraw native front end on an Arm Mali GPU (B4S_NDRAW_MALI=1: a test)\n");
+        }
         std::printf("GPU: nDraw native front end (B4S_NDRAW_NATIVE=%s): %s\n", env,
                     mesh ? "runs of post-pass and indexed-mesh draws built from their objects on the game's render "
                            "threads (no executor PM4), applied by the decoder and the draw-preparation workers in the "
@@ -398,7 +421,8 @@ bool Comparing() {
 }
 
 bool M2() {
-    static const bool m2 = std::strcmp(NativeEnv(), "m2") == 0 || (Mesh() && EnvOn("B4S_NDRAW_SLOT", true));
+    static const bool m2 = (std::strcmp(NativeEnv(), "m2") == 0 && GetMode() == Mode::Native) ||
+                           (Mesh() && EnvOn("B4S_NDRAW_SLOT", true));
     return m2;
 }
 

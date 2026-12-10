@@ -15,6 +15,7 @@
 #include "sdl_window.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "bbport_toggles.h"
+#include "bbport_ndraw.h"
 #include "video_core/renderer_vulkan/vk_checkpoints.h"
 #include "video_core/renderer_vulkan/vk_dlss_ngx.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
@@ -271,6 +272,7 @@ Instance::Instance(const Frontend::WindowSystemInfo& window_info, s32 physical_d
     // dma-buf import flags (b4s/kbase_import_hook.c). The driver is loaded now; the swapchain's imports come later.
     b4s_kbase_import_hook_install(properties.vendorID);
 #endif
+    BbNdraw::NoteGpuVendor(properties.vendorID); // B4S, 2026-12-10: B4S_NDRAW_NATIVE stays off on a Mali (bbport_ndraw_gate.h)
     ASSERT_MSG(properties.apiVersion >= TargetVulkanApiVersion,
                "Vulkan {}.{} is required, but only {}.{} is supported by device!",
                VK_VERSION_MAJOR(TargetVulkanApiVersion), VK_VERSION_MINOR(TargetVulkanApiVersion),

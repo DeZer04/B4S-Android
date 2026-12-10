@@ -38,6 +38,10 @@ namespace BbNdraw {
 /// (mesh: compared with B4S_NDRAW_COMPARE=1). Compare: as Shadow for now (the image compare is a TODO, §15.4).
 enum class Mode : int { Off = 0, Shadow = 1, Native = 2, Compare = 3 };
 Mode GetMode();
+/// B4S, 2026-12-10 (round 3, bbport_ndraw_gate.h): the GPU's Vulkan vendor, noted by the Instance as soon as the
+/// physical device is known (before anything asks GetMode): the native modes stay off on an Arm Mali unless
+/// B4S_NDRAW_MALI=1.
+void NoteGpuVendor(std::uint32_t vendor_id);
 inline bool Active() {
     return GetMode() != Mode::Off;
 }
