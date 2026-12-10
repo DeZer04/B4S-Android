@@ -8,6 +8,8 @@ import java.util.Arrays;
  * for both editions). Checks the preset tables, the render sizes from the file names, the shadow sizes, the wide tiers and
  * wide sizes (every older preset exactly as before this change), the flagship GPU rule on the testers' GPU names, and
  * B4S Lite's list. Exit status 1 on any failure.
+ * B4S, 2026-12-10 (agent LOWEND, docs/research/lowend-2026-12-10.md): Kentang (index 9) in the tables, both editions' order
+ * and the suggestions for the weak GPUs (section 6).
  */
 public final class ResPresetTest {
     private static int failures;
@@ -47,7 +49,7 @@ public final class ResPresetTest {
 
         // 1. The tables line up and keep their old indexes.
         final int n = AppFiles.PRESET_NAMES.length;
-        check(n == 9 && AppFiles.PRESET_ABOUT.length == n && AppFiles.PRESET_FILES.length == n && AppFiles.PRESET_KEYS.length == n,
+        check(n == 10 && AppFiles.PRESET_ABOUT.length == n && AppFiles.PRESET_FILES.length == n && AppFiles.PRESET_KEYS.length == n,
                 "preset tables of " + n + "/" + AppFiles.PRESET_ABOUT.length + "/" + AppFiles.PRESET_FILES.length + "/"
                         + AppFiles.PRESET_KEYS.length);
         final String[] oldFiles = {"patches-540p-shadow512.bin", "patches-540p-shadow512-mobile.bin",
@@ -60,25 +62,34 @@ public final class ResPresetTest {
         check("patches-1440p.bin".equals(AppFiles.PRESET_FILES[AppFiles.PRESET_2K]), "2K file");
         check("1080p".equals(AppFiles.PRESET_KEYS[AppFiles.PRESET_1080]) && "2k".equals(AppFiles.PRESET_KEYS[AppFiles.PRESET_2K]),
                 "env keys");
+        // B4S, 2026-12-10 (agent LOWEND): Kentang after RES2K's 7 and 8 (the index is saved in the prefs).
+        check(AppFiles.PRESET_1080 == 7 && AppFiles.PRESET_2K == 8 && AppFiles.PRESET_POTATO == 9, "indexes 7/8/9");
+        check("patches-270p-shadow512-kentang.bin".equals(AppFiles.PRESET_FILES[AppFiles.PRESET_POTATO]), "Kentang file");
+        check("kentang".equals(AppFiles.PRESET_KEYS[AppFiles.PRESET_POTATO]) && "Kentang".equals(AppFiles.PRESET_NAMES[AppFiles.PRESET_POTATO]),
+                "Kentang key/name");
 
-        // 2. The order: every preset once in the normal app; Lite lists neither 1080p nor 2K (nor shows them).
+        // 2. The order: every preset once in the normal app; Lite lists neither 1080p nor 2K (nor shows them), but Kentang.
         final int[] order = AppFiles.PRESET_ORDER.clone();
         final int[] sorted = order.clone();
         Arrays.sort(sorted);
         if (lite) {
             check(Arrays.equals(order, new int[] {AppFiles.PRESET_BALANCED, AppFiles.PRESET_LIGHT, AppFiles.PRESET_SUPER_LIGHT,
-                    AppFiles.PRESET_ULTRA_LIGHT}), "Lite order " + Arrays.toString(order));
+                    AppFiles.PRESET_ULTRA_LIGHT, AppFiles.PRESET_POTATO}), "Lite order " + Arrays.toString(order));
             check(!AppFiles.litePresetShown(AppFiles.PRESET_1080) && !AppFiles.litePresetShown(AppFiles.PRESET_2K),
                     "Lite shows a high-res preset");
+            check(AppFiles.litePresetShown(AppFiles.PRESET_POTATO), "Lite hides Kentang");
         } else {
-            check(Arrays.equals(sorted, new int[] {0, 1, 2, 3, 4, 5, 6, 7, 8}), "order " + Arrays.toString(order));
+            check(Arrays.equals(sorted, new int[] {0, 1, 2, 3, 4, 5, 6, 7, 8, 9}), "order " + Arrays.toString(order));
             check(order[0] == AppFiles.PRESET_2K && order[1] == AppFiles.PRESET_1080 && order[2] == AppFiles.PRESET_HIGH,
                     "2K, 1080p, Tinggi first");
+            check(order[order.length - 3] == AppFiles.PRESET_ULTRA_LIGHT && order[order.length - 2] == AppFiles.PRESET_POTATO
+                    && order[order.length - 1] == AppFiles.PRESET_CUSTOM, "Ultra Ringan, Kentang, Kustom last");
         }
+        check(!AppFiles.highResPreset(AppFiles.PRESET_POTATO), "Kentang counted as high-res");
 
         // 3. Render sizes from the names, and the shadow sizes of Kualitas bayangan Otomatis.
         final int[][] want = {{960, 540}, {960, 540}, {860, 480}, null, {1280, 720}, {640, 360}, {500, 280}, {1920, 1080},
-                {2560, 1440}};
+                {2560, 1440}, {500, 280}};
         for (int i = 0; i < n; i++) {
             if (AppFiles.PRESET_FILES[i] == null) continue;
             check(Arrays.equals(AppFiles.renderSizeOf(AppFiles.PRESET_FILES[i]), want[i]),
@@ -92,6 +103,7 @@ public final class ResPresetTest {
                 "1080p/2K shadows 2048");
         check(AppFiles.presetShadowSize("patches-720p.bin") == 2048 && AppFiles.presetShadowSize("patches-540p-shadow512.bin") == 512,
                 "older shadow sizes");
+        check(AppFiles.presetShadowSize("patches-270p-shadow512-kentang.bin") == 512, "Kentang shadows 512");
 
         // 4. Wide tiers and wide sizes: the older presets exactly as before; the new ones printed.
         final int[][] screens = {{2712, 1220}, {2400, 1080}, {2340, 1080}, {2160, 1080}, {3088, 1440}, {3200, 1440}, {3120, 1440},
@@ -136,6 +148,28 @@ public final class ResPresetTest {
                 && !AppFiles.highResRuleMet("Adreno (TM) 710", 11279), "RAM rule");
         check(AppFiles.highResPreset(AppFiles.PRESET_1080) && AppFiles.highResPreset(AppFiles.PRESET_2K)
                 && !AppFiles.highResPreset(AppFiles.PRESET_HIGH), "highResPreset");
+
+        // 6. B4S, 2026-12-10 (agent LOWEND): the suggestions for the weak GPUs (testers' names). Bifrost -> Kentang in both
+        // editions; the G57 MC2 and the Adreno 6xx below 630 keep Super Ringan (Lite: Ultra Ringan); shadows off for all.
+        final String[] bifrost = {"Mali-G52 MC2", "Mali-G76 MC4", "Mali-G76 MP12", "Mali-G72 MP3"};
+        for (String g : bifrost) {
+            check(AppFiles.recommendedPreset(g) == AppFiles.PRESET_POTATO, "suggestion for " + g + ": "
+                    + AppFiles.recommendedPreset(g));
+            check(!AppFiles.recommendedShadows(g), "shadows suggested on " + g);
+        }
+        final String[] small = {"Mali-G57 MC2", "Adreno (TM) 610", "Adreno (TM) 618"};
+        for (String g : small) {
+            check(AppFiles.recommendedPreset(g) == (lite ? AppFiles.PRESET_ULTRA_LIGHT : AppFiles.PRESET_SUPER_LIGHT),
+                    "suggestion for " + g + ": " + AppFiles.recommendedPreset(g));
+            check(!AppFiles.recommendedShadows(g), "shadows suggested on " + g);
+        }
+        check(AppFiles.litePreset(AppFiles.PRESET_POTATO) == AppFiles.PRESET_POTATO
+                && AppFiles.litePreset(AppFiles.PRESET_ULTRA_LIGHT) == AppFiles.PRESET_ULTRA_LIGHT
+                && AppFiles.litePreset(AppFiles.PRESET_1080) == -1 && AppFiles.litePreset(AppFiles.PRESET_2K) == -1, "litePreset");
+        check(AppFiles.recommendedPreset("Adreno (TM) 830") == (lite ? AppFiles.PRESET_BALANCED : 0), "Adreno 830 suggestion");
+        System.out.println("suggestions: G52 MC2 -> " + AppFiles.PRESET_NAMES[AppFiles.recommendedPreset("Mali-G52 MC2")]
+                + ", G57 MC2 -> " + AppFiles.PRESET_NAMES[AppFiles.recommendedPreset("Mali-G57 MC2")]
+                + ", Adreno 618 -> " + AppFiles.PRESET_NAMES[AppFiles.recommendedPreset("Adreno (TM) 618")]);
 
         System.out.println(failures == 0 ? "OK" : failures + " FAILED");
         System.exit(failures == 0 ? 0 : 1);

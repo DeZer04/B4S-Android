@@ -65,6 +65,12 @@ PRESET_COMMANDS = {
                                               '--model-lod-scale', '0.5'],
     'patches-270p-shadow512-mobile-max.bin': ['--resolution', '270p', '--shadow-size', '512', *_MAX, '--effect-volume', 'low',
                                               '--model-lod-scale', '0.5'],
+    # B4S, 2026-12-10 (agent LOWEND, docs/research/lowend-2026-12-10.md): Kentang, Ultra Ringan with effects culled at 30 m,
+    # their LOD distances halved, no stage overlay planes and the stage models' LOD x0.35 (--effect-cull-max comes twice:
+    # argparse keeps the last, 3000).
+    'patches-270p-shadow512-kentang.bin': ['--resolution', '270p', '--shadow-size', '512', *_MAX, '--effect-volume', 'low',
+                                           '--effect-cull-max', '3000', '--effect-lod-scale', '0.5', '--no-stage-image-filter',
+                                           '--model-lod-scale', '0.35'],
     'patches-540p-shadow1024.bin': ['--resolution', '540p', '--shadow-size', '1024'],
     'patches-540p-views.bin': ['--resolution', '540p', '--scene-views'],
     'patches-540p.bin': ['--resolution', '540p'],

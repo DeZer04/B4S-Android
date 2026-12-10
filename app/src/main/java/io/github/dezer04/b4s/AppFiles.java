@@ -85,8 +85,12 @@ final class AppFiles {
      * Otomatis, the game's 2048² shadows (presetShadowSize: no "shadow512" in the names). 2K always presents at the game's
      * size (surfaceFollowsGame).
      */
+    // B4S, 2026-12-10 (agent LOWEND, docs/research/lowend-2026-12-10.md): Kentang, index 9 (after RES2K's 7 and 8, as the
+    // index is saved), listed after Ultra Ringan: Ultra Ringan's file with the effects culled at 30 m, their detail halved,
+    // the stage overlay planes not drawn and the stage models' LOD distances x0.35; shadows always off (shadows()), and the
+    // renderer's pass-merging upload switches (GameActivity, potato()). In B4S Lite too.
     static final String[] PRESET_NAMES = {"Kualitas", "Seimbang", "Ringan", "Kustom", "Tinggi", "Super Ringan", "Ultra Ringan",
-            "1080p", "2K (eksperimen)"};
+            "1080p", "2K (eksperimen)", "Kentang"};
     static final String[] PRESET_ABOUT = {
             "540p, bayangan 512, semua efek. Untuk HP kelas atas (Snapdragon 8 Gen 1 ke atas).",
             "Kualitas dengan motion blur sederhana dan pantulan air lebih ringan (¼ layar). Untuk Snapdragon 7s Gen 2 (Poco X6) dan sekelasnya.",
@@ -104,19 +108,22 @@ final class AppFiles {
                     + "9xxx, Exynos 2400 ke atas). Sekitar 2x beban GPU Tinggi: HP lebih cepat panas.",
             "2560x1440, bayangan 2048, semua efek. Peringatan: sangat berat untuk GPU (sekitar 7x piksel Kualitas, 1,8x "
                     + "1080p), HP cepat panas, memori GPU sekitar 0,5-0,9 GB lebih besar; battle bisa di bawah 30 fps. Gambar "
-                    + "selalu dikirim ke layar seukuran game. Di layar HP 1080 baris hasilnya lebih halus, bukan lebih tajam."};
+                    + "selalu dikirim ke layar seukuran game. Di layar HP 1080 baris hasilnya lebih halus, bukan lebih tajam.",
+            "Ultra Ringan dipangkas lagi, untuk HP paling lemah (Mali-G52, G76, Adreno 610/618): efek jauh (lebih dari 30 m) "
+                    + "tidak digambar, detail efek dan model panggung turun lebih dekat, lapisan warna layar panggung mati, "
+                    + "bayangan selalu mati. Gambar lebih sederhana, tapi beban GPU dan CPU paling kecil."};
     // B4S, 2026-12-09: B4S Lite has no "Penajam gambar" (imageSharpener), so its texts above do not point at it.
     // B4S, 2026-12-08 (1.0): the presets below Kualitas keep the water's live reflection at a quarter of the screen
     // (--water-reflection-quarter) instead of none: without it the stages whose water has no static map drew it black
     // (testers, Seimbang and lighter since dev21; Kualitas in dev48). Kualitas is back to the half-screen reflection.
     static final String[] PRESET_FILES = {"patches-540p-shadow512.bin", "patches-540p-shadow512-mobile.bin",
             "patches-480p-shadow512-mobile-max.bin", null, "patches-720p.bin", "patches-360p-shadow512-mobile-max.bin",
-            "patches-270p-shadow512-mobile-max.bin", "patches-1080p.bin", "patches-1440p.bin"};
+            "patches-270p-shadow512-mobile-max.bin", "patches-1080p.bin", "patches-1440p.bin", "patches-270p-shadow512-kentang.bin"};
     /** env.txt's B4S_PRESET values (scripted tests choose a preset without the screen); "1440p" is read as "2k" too. */
     static final String[] PRESET_KEYS = {"kualitas", "seimbang", "ringan", "kustom", "tinggi", "superringan", "ultraringan",
-            "1080p", "2k"};
+            "1080p", "2k", "kentang"};
     static final int PRESET_BALANCED = 1, PRESET_LIGHT = 2, PRESET_CUSTOM = 3, PRESET_HIGH = 4, PRESET_SUPER_LIGHT = 5,
-            PRESET_ULTRA_LIGHT = 6, PRESET_1080 = 7, PRESET_2K = 8;
+            PRESET_ULTRA_LIGHT = 6, PRESET_1080 = 7, PRESET_2K = 8, PRESET_POTATO = 9;
     /**
      * B4S, 2026-12-09 (docs/research/lite-edition-2026-12-09.md, B6): the preset and "Bayangan" until the player picks
      * one: Kualitas with shadows, and in B4S Lite (BuildConfig.LITE) Super Ringan without them.
@@ -128,14 +135,21 @@ final class AppFiles {
      * B4S, 2026-12-09: B4S Lite lists only the four light ones (litePresetShown); a saved Tinggi, Kualitas or Kustom reads
      * as PRESET_DEFAULT there (presetChoice).
      * B4S, 2026-12-10 (agent RES2K): 2K and 1080p first, shown only where highResOffered says (presetListed); not in Lite.
+     * B4S, 2026-12-10 (agent LOWEND): Kentang after Ultra Ringan, in both editions.
      */
     static final int[] PRESET_ORDER = BuildConfig.LITE ? new int[] {PRESET_BALANCED, PRESET_LIGHT, PRESET_SUPER_LIGHT,
-            PRESET_ULTRA_LIGHT} : new int[] {PRESET_2K, PRESET_1080, PRESET_HIGH, 0, PRESET_BALANCED, PRESET_LIGHT,
-            PRESET_SUPER_LIGHT, PRESET_ULTRA_LIGHT, PRESET_CUSTOM};
+            PRESET_ULTRA_LIGHT, PRESET_POTATO} : new int[] {PRESET_2K, PRESET_1080, PRESET_HIGH, 0, PRESET_BALANCED, PRESET_LIGHT,
+            PRESET_SUPER_LIGHT, PRESET_ULTRA_LIGHT, PRESET_POTATO, PRESET_CUSTOM};
 
-    /** B4S, 2026-12-09: whether B4S Lite offers `preset` (Seimbang, Ringan, Super Ringan, Ultra Ringan). */
+    /** B4S, 2026-12-09: whether B4S Lite offers `preset` (Seimbang, Ringan, Super Ringan, Ultra Ringan; 2026-12-10 Kentang). */
     static boolean litePresetShown(int preset) {
-        return preset == PRESET_BALANCED || preset == PRESET_LIGHT || preset == PRESET_SUPER_LIGHT || preset == PRESET_ULTRA_LIGHT;
+        return preset == PRESET_BALANCED || preset == PRESET_LIGHT || preset == PRESET_SUPER_LIGHT || preset == PRESET_ULTRA_LIGHT
+                || preset == PRESET_POTATO;
+    }
+
+    /** B4S, 2026-12-10 (agent LOWEND): the Kentang preset in force (env.txt's B4S_PRESET=kentang included). */
+    static boolean potato(Context c) {
+        return preset(c) == PRESET_POTATO;
     }
 
     // --- B4S, 2026-12-10 (agent RES2K, docs/research/res-2k-2026-12-10.md): 1080p and 2K for flagship GPUs ----------------
@@ -435,8 +449,8 @@ final class AppFiles {
     }
 
     /**
-     * env.txt's B4S_PRESET (kualitas, seimbang, ringan, superringan, kustom, tinggi) as an index; -1 when unset or
-     * unknown. Spaces, '-' and '_' are ignored ("super-ringan" = "superringan").
+     * env.txt's B4S_PRESET (kualitas, seimbang, ringan, superringan, kustom, tinggi; ultraringan, 1080p, 2k, kentang:
+     * PRESET_KEYS) as an index; -1 when unset or unknown. Spaces, '-' and '_' are ignored ("super-ringan" = "superringan").
      */
     static int presetFromEnv() {
         final String value = readEnvFile().get("B4S_PRESET");
@@ -486,7 +500,8 @@ final class AppFiles {
      *   normal Seimbang          -> Ringan        (Adreno 730; Mali-G720/G925 with 6+ cores)
      *   normal Ringan            -> Super Ringan  (Adreno 630-729; Mali-G610/G615/G710 and other big Malis)
      *   normal Super Ringan      -> Ultra Ringan  (Adreno below 630; small Malis such as the G57 MC2)
-     *   normal Ultra Ringan      -> Ultra Ringan  (Bifrost Malis: G52, G76)
+     *   normal Ultra Ringan      -> Ultra Ringan
+     *   normal Kentang           -> Kentang       (B4S, 2026-12-10: Bifrost Malis: G52, G76)
      *   none (-1)                -> none          (Xclipse, other GPUs, an unknown name)
      */
     static int litePreset(int normal) {
@@ -501,6 +516,8 @@ final class AppFiles {
             case PRESET_SUPER_LIGHT:
             case PRESET_ULTRA_LIGHT:
                 return PRESET_ULTRA_LIGHT;
+            case PRESET_POTATO:
+                return PRESET_POTATO;
             default:
                 return -1;
         }
@@ -510,7 +527,8 @@ final class AppFiles {
     private static int normalRecommendedPreset(String gpu) {
         if (DeviceInfo.isMali(gpu)) {
             // B4S, 2026-12-08: a Bifrost Mali (G52, G76: 3-10 fps on Super Ringan) gets Ultra Ringan (270p).
-            if (DeviceInfo.bifrostMali(gpu)) return PRESET_ULTRA_LIGHT;
+            // B4S, 2026-12-10 (agent LOWEND): Kentang, Ultra Ringan cut further (still 4-13 fps there).
+            if (DeviceInfo.bifrostMali(gpu)) return PRESET_POTATO;
             if (DeviceInfo.smallMali(gpu)) return PRESET_SUPER_LIGHT;
             return DeviceInfo.bigNewMali(gpu) ? PRESET_BALANCED : PRESET_LIGHT;
         }
@@ -522,17 +540,18 @@ final class AppFiles {
         return -1;
     }
 
-    /** B4S, 2026-12-07: Ringan, Super Ringan and Ultra Ringan cap anisotropic filtering at 4x (GameActivity sets B4S_MAX_ANISO). */
+    /** B4S, 2026-12-07: Ringan, Super Ringan and Ultra Ringan (and Kentang) cap anisotropic filtering at 4x (GameActivity sets B4S_MAX_ANISO). */
     static boolean anisoCap4(Context c) {
         final int preset = preset(c);
-        return preset == PRESET_LIGHT || preset == PRESET_SUPER_LIGHT || preset == PRESET_ULTRA_LIGHT;
+        return preset == PRESET_LIGHT || preset == PRESET_SUPER_LIGHT || preset == PRESET_ULTRA_LIGHT || preset == PRESET_POTATO;
     }
 
     /** Shadows in the suggested settings (recommendedPreset's notes): off on (Ultra/Super) Ringan's lightest and on a Mali older than bigNewMali. */
     static boolean recommendedShadows(String gpu) {
         if (BuildConfig.LITE) return false; // B4S, 2026-12-09: B4S Lite suggests no shadows on any GPU
         final int preset = recommendedPreset(gpu);
-        return preset != PRESET_SUPER_LIGHT && preset != PRESET_ULTRA_LIGHT && (!DeviceInfo.isMali(gpu) || DeviceInfo.bigNewMali(gpu));
+        return preset != PRESET_SUPER_LIGHT && preset != PRESET_ULTRA_LIGHT && preset != PRESET_POTATO
+                && (!DeviceInfo.isMali(gpu) || DeviceInfo.bigNewMali(gpu));
     }
 
     /**
@@ -631,7 +650,8 @@ final class AppFiles {
      */
     static boolean shadows(Context c) {
         final int forced = shadowsFromEnv();
-        return forced >= 0 ? forced == 1 : shadowsChoice(c);
+        // B4S, 2026-12-10 (agent LOWEND): Kentang draws no shadows whatever "Bayangan" says (env.txt still wins, for tests).
+        return forced >= 0 ? forced == 1 : shadowsChoice(c) && !potato(c);
     }
 
     /**

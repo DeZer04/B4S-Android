@@ -293,6 +293,14 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         // workers. Poco X6: process CPU -11 %, Super Ringan at a 60 fps limit +3..+7.5 % fps, fewer uneven frames. Kualitas
         // keeps them until an A/B on a hot phone (its GPU command thread nears 33 ms at a 1.9 GHz cap). env.txt wins.
         if (AppFiles.anisoCap4(this)) setenv("BB_PREP_WORKERS", "0");
+        // B4S, 2026-12-10 (agent LOWEND, docs/research/lowend-2026-12-10.md): Kentang also uploads the per-frame vertex pages
+        // once per decoder window instead of once per draw (fewer copies on the GPU command thread, and on a tiler fewer render
+        // pass begins), and on a Mali puts the uploads still needed inside a pass in front of it (mali-lowend-2026-12-08.md
+        // §1: passes -60 %, the X7 Pro's sprite passes -36 % of GPU time). Off in every other preset. env.txt wins.
+        if (AppFiles.potato(this)) {
+            setenv("BB_TBR_UPLOAD_ONCE", "1");
+            if (mali()) setenv("BB_TBR_PREPASS", "1");
+        }
         // Step 5: frames released on the display's vsync on Adreno (a 121 Hz panel held 1 frame in 22 for 5 refreshes;
         // neutral at a 60 fps limit on the Poco). Malis (PanVK FIFO with its present thread) not tried yet. env.txt wins.
         if (!mali()) setenv("B4S_PACE_VSYNC", "1");
