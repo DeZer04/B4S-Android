@@ -42,8 +42,11 @@ public final class GamePreparer {
     public static final String ROLE_BASE = "base", ROLE_UPDATE = "update", ROLE_DLC = "dlc";
     /** The menus' movie render target (AppFiles.prepareMenuTargetMod patches a copy of it). */
     public static final String MENU_TARGET = "nativePS4/movie/RenderTargetTexture_ps4.rtex";
-    /** sce_sys files the read mode copies next to the index (the loader reads param.sfo, the launcher the icon). */
-    static final String[] SMALL_FILES = {"sce_sys/param.sfo", "sce_sys/icon0.png", "sce_sys/pic1.png", MENU_TARGET};
+    /**
+     * sce_sys files the read mode copies next to the index (the loader reads param.sfo, the launcher the pictures; B4S,
+     * 2026-12-10, agent LAUNCHER2-ART: pic0.png too, the wizard's title background, launcher-ux section 10.4).
+     */
+    static final String[] SMALL_FILES = {"sce_sys/param.sfo", "sce_sys/icon0.png", "sce_sys/pic1.png", "sce_sys/pic0.png", MENU_TARGET};
 
     private GamePreparer() {}
 

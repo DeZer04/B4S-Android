@@ -43,6 +43,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import io.github.dezer04.b4s.art.ArtExtractor;
+import io.github.dezer04.b4s.art.ArtStore;
 import io.github.dezer04.b4s.boot.BootException;
 import io.github.dezer04.b4s.boot.BootFiles;
 import io.github.dezer04.b4s.boot.BootLinker;
@@ -205,6 +207,7 @@ public final class LauncherActivity extends Activity {
                 return;
             }
         }
+        startArt();
         final CrashReport.Report crash = CrashReport.checkLastGameExit(this);
         if (crash != null) crashNotice(crash);
         // B4S, 2026-12-08 (quick win 4): "Yang baru" once after an update; never over a crash notice (it waits for the next open).
@@ -895,12 +898,16 @@ public final class LauncherActivity extends Activity {
                     continue;
                 }
                 final String title = checked.info.title != null ? checked.info.title : "";
+                final GameSource.Pkg was = source.base();
+                if (GamePreparer.ROLE_BASE.equals(checked.role) && was != null && (!was.uri.equals(u.toString()) || was.size != size)) {
+                    ArtStore.delete(this); // B4S, 2026-12-10: another base game: the art made from the old one goes
+                }
                 source.put(new GameSource.Pkg(u.toString(), name, checked.role, checked.info.titleId,
                         checked.info.appVersion != null ? checked.info.appVersion : "?", checked.info.contentId, title, size));
                 final int what = GamePreparer.ROLE_BASE.equals(checked.role) ? R.string.launch_check_ok_base
                         : GamePreparer.ROLE_UPDATE.equals(checked.role) ? R.string.launch_check_ok_update : R.string.launch_check_ok_dlc;
                 lines.add(new String[] {name, Lang.t(what, checked.info.titleId, checked.info.appVersion, GameSource.gb(size)), "1"});
-                if (GamePreparer.ROLE_BASE.equals(checked.role)) saveIcon(u);
+                if (GamePreparer.ROLE_BASE.equals(checked.role)) savePictures(u);
             }
             source.save(this);
             main.post(() -> {
@@ -912,21 +919,18 @@ public final class LauncherActivity extends Activity {
         }, "b4s:check").start();
     }
 
-    /** The base game's icon0.png from its PKG entries, for the start screen (a few hundred KB). */
-    private void saveIcon(Uri u) {
+    /**
+     * The base game's sce_sys pictures from its PKG entries, for the screens before the game is prepared: icon0.png and,
+     * B4S, 2026-12-10 (agent LAUNCHER2-ART, launcher-ux section 10.4), pic0.png and pic1.png too (a few MB), next to the
+     * index (GameArt.copyFromPackage). Nothing with "Gambar dari game" off.
+     */
+    private void savePictures(Uri u) {
+        if (!ArtStore.enabled(this)) return;
         try (FileInputStream in = stream(getContentResolver().openFileDescriptor(u, "r"));
              io.github.dezer04.b4s.pkg.PkgFileSystem fs = io.github.dezer04.b4s.pkg.PkgFileSystem.open(in.getChannel(), "base", 4)) {
-            final io.github.dezer04.b4s.pkg.PkgNode n = fs.stat("sce_sys/icon0.png");
-            if (n == null) return;
-            final File out = AppFiles.iconFile(this);
-            if (!out.getParentFile().isDirectory() && !out.getParentFile().mkdirs()) return;
-            try (InputStream s = fs.openStream(n); OutputStream o = new FileOutputStream(out)) {
-                final byte[] buf = new byte[1 << 16];
-                int k;
-                while ((k = s.read(buf)) > 0) o.write(buf, 0, k);
-            }
+            GameArt.copyFromPackage(this, fs);
         } catch (IOException | RuntimeException e) {
-            android.util.Log.w("B4S/app", "icon: " + e);
+            android.util.Log.w("B4S/app", "pictures: " + e);
         }
     }
 
@@ -1014,6 +1018,7 @@ public final class LauncherActivity extends Activity {
             return;
         }
         AppFiles.prefs(this).edit().putString("game_folder", game.getPath()).apply();
+        ArtStore.delete(this); // B4S, 2026-12-10: the art made from the old source goes (made again from this folder)
         if (!GameSource.load(this).pkgs.isEmpty()) clearPackages();
         GameSource.clearPrepared(this);
         refresh();
@@ -1043,6 +1048,7 @@ public final class LauncherActivity extends Activity {
     void forgetGameFolder() {
         AppFiles.prefs(this).edit().remove("game_folder").apply();
         GameSource.clearPrepared(this);
+        ArtStore.delete(this); // B4S, 2026-12-10 (agent LAUNCHER2-ART): the pictures from the game go with its source
         refresh();
     }
 
@@ -1058,6 +1064,7 @@ public final class LauncherActivity extends Activity {
         s.pkgs.clear();
         s.save(this);
         GameSource.clearPrepared(this);
+        ArtStore.delete(this); // B4S, 2026-12-10 (agent LAUNCHER2-ART): the pictures from the game go with its source
         refresh();
     }
 
@@ -1191,6 +1198,7 @@ public final class LauncherActivity extends Activity {
                         preparePackages(source, listener, cancel);
                         source.markPrepared(this);
                     }
+                    prepareArt(listener, cancel);
                     log.println("done");
                 } catch (GamePreparer.Problem e) {
                     cancelled = e.kind == GamePreparer.Problem.Kind.CANCELLED;
@@ -1219,6 +1227,36 @@ public final class LauncherActivity extends Activity {
                 }
             });
         }, "b4s:prepare").start();
+    }
+
+    /**
+     * B4S, 2026-12-10 (agent LAUNCHER2-ART, docs/research/launcher-ux-2026-12-10.md section 10.4): "Menyiapkan gambar", the
+     * last stage of a successful preparation: the launcher's pictures from the game just prepared, for about 3 s (the rest
+     * goes on in the background right after). It never fails the preparation: a problem is a line in prepare.log and the
+     * slot keeps its fallback. Batal stops it. Nothing with "Gambar dari game" off.
+     */
+    private void prepareArt(GamePreparer.Listener listener, AtomicBoolean cancel) {
+        if (!ArtStore.enabled(this)) {
+            listener.log("art: off (Gambar dari game), nothing made");
+            return;
+        }
+        listener.step(Lang.t(R.string.launch_prepare_step_art), 100);
+        ArtExtractor.prepare(this, cancel, listener::log);
+    }
+
+    /**
+     * B4S, 2026-12-10 (agent LAUNCHER2-ART): in the background, the pictures from the game not made yet (a pass stopped by
+     * the game's start goes on here) and once per launcher process one more warlord (ArtExtractor.lazy; nothing to do costs
+     * nothing), only when the game is ready and not running; the pages are drawn again when something was made or deleted
+     * (ArtStore.listen).
+     */
+    private void startArt() {
+        final java.lang.ref.WeakReference<LauncherActivity> me = new java.lang.ref.WeakReference<>(this);
+        ArtStore.listen(() -> {
+            final LauncherActivity a = me.get();
+            if (a != null && !a.isDestroyed()) a.main.post(a::refresh);
+        });
+        if (ArtStore.enabled(this) && state() == State.READY && !GameCacheSetting.gameRunning(this)) ArtExtractor.lazy(this, false);
     }
 
     /** /sdcard/B4S/logs/prepare.log for "Kirim log" (a PrintWriter that drops lines when it can't write). */
@@ -1256,7 +1294,7 @@ public final class LauncherActivity extends Activity {
             GameSource.clearPrepared(this);
             GamePreparer.prepare(base, update, dlc, source.mode, paths, listener, cancel);
             final File icon = new File(source.mode == GamePreparer.MODE_READ ? paths.smallDir : paths.gameDir, "sce_sys/icon0.png");
-            if (icon.isFile()) copy(icon, AppFiles.iconFile(this));
+            if (icon.isFile() && ArtStore.enabled(this)) copy(icon, AppFiles.iconFile(this));
         } finally {
             for (FileInputStream s : streams) closeQuietly(s);
         }
@@ -1298,7 +1336,7 @@ public final class LauncherActivity extends Activity {
                         String.join("; ", r.notes));
             }
             final File icon = new File(dir, "sce_sys/icon0.png");
-            if (icon.isFile()) copy(icon, AppFiles.iconFile(this));
+            if (icon.isFile() && ArtStore.enabled(this)) copy(icon, AppFiles.iconFile(this));
             // B4S, 2026-12-09: the add-ons in the DLC folder declared for this game too (GamePreparer does it for packages).
             try {
                 GamePreparer.rewriteDlcProfile(dlcPaths(), listener);
@@ -1471,6 +1509,7 @@ public final class LauncherActivity extends Activity {
     }
 
     private void launch() {
+        ArtExtractor.stop(); // B4S, 2026-12-10: the launcher's background art pass leaves the CPU and memory to the game
         startActivity(new Intent(this, GameActivity.class));
     }
 

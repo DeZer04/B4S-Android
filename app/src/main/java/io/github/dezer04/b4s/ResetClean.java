@@ -15,6 +15,8 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
 
+import io.github.dezer04.b4s.art.ArtStore;
+
 /**
  * B4S, 2026-12-08 (docs/research/fitur-tambahan-2026-12-08.md, quick win 5; after the sibling port's DevTools "Reset and
  * Clear", same author): Pengaturan › Data game › Reset & Bersihkan, one sheet to tick what to clear, done at once:
@@ -22,6 +24,8 @@ import java.util.Set;
  *   files/gpu-system for the phone's own driver, GameActivity.prepareEnvironment) and Mesa's own shader cache
  *   (cache/mesa_shader_cache), with the recipe made from them (files/shaders, ShaderPrepare; B4S, 2026-12-10); the next
  *   start builds them again and takes longer;
+ *   B4S, 2026-12-10 (agent LAUNCHER2-ART): with the launcher's pictures from the game (files/art and the copies next to
+ *   the index, ArtStore.delete), made again at the next launcher start;
  * - the settings back to their defaults (every preference but the chosen game files, what was learnt of the phone and the
  *   notices already seen);
  * - env.txt, written as "# default settings" (as tools/phone's scripts leave it);
@@ -115,6 +119,7 @@ final class ResetClean {
                         new File(app.getCacheDir(), "mesa_shader_cache"), ShaderPrepare.dir(app)}) {
                     SaveData.deleteTree(f);
                 }
+                ArtStore.delete(app);
                 done.append(Lang.t(R.string.reset_done_shaders));
             }
             if (picked[SETTINGS]) done.append(done.length() > 0 ? ", " : "").append(Lang.t(R.string.reset_done_settings));

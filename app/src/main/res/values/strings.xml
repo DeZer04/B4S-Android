@@ -36,6 +36,10 @@
     <string name="set_adv_language_title" translatable="false">Bahasa / Language</string>
     <string name="set_adv_language_about">Bahasa launcher dan menu dalam game. Otomatis: Bahasa Indonesia kalau bahasa HP Indonesia, selain itu English. Menu dalam game ikut berganti saat game dimulai berikutnya.</string>
     <string name="set_adv_language_value_auto">Otomatis: %1$s</string>
+    <string name="set_art_title">Gambar dari game</string>
+    <string name="set_art_about">Launcher memakai gambar dari file game milikmu sendiri (gambar utama, logo, wajah para panglima). Gambarnya dibuat saat game disiapkan dan hanya disimpan di dalam aplikasi. Matikan untuk tema polos dan persiapan yang lebih singkat.</string>
+    <string name="set_art_deleted">Gambar dari game dihapus.</string>
+    <string name="set_art_making">Gambar dari game dibuat di latar belakang.</string>
 
     <!-- nav: the launcher's pages and Pengaturan's sections (LauncherActivity, SettingsMenu) -->
     <string name="nav_tab_home">Beranda</string>
@@ -255,6 +259,7 @@
     <string name="launch_prepare_stopping">Menghentikan… (bagian yang sudah selesai disimpan)</string>
     <string name="launch_prepare_step_bundled">Memasang file boot bawaan aplikasi</string>
     <string name="launch_prepare_step_boot_linked">Membuat boot-linked.bin</string>
+    <string name="launch_prepare_step_art">Menyiapkan gambar</string>
     <string name="launch_prepare_failed">Gagal: %1$s</string>
     <string name="launch_prepare_stopped">Dihentikan. Siapkan lagi untuk melanjutkan.</string>
     <string name="launch_prepare_error_title">Game belum bisa disiapkan</string>
@@ -1086,7 +1091,7 @@
     <string name="reset_settings_name">Reset setelan</string>
     <string name="reset_env_name">Hapus env.txt</string>
     <string name="reset_logs_name">Hapus log</string>
-    <string name="reset_shaders_about">Cache shader dan pipeline GPU dihapus. Start berikutnya menyusun shader lagi: loading lebih lama dan battle pertama bisa sedikit patah-patah. Coba ini kalau game crash saat mulai atau gambar rusak setelah update.</string>
+    <string name="reset_shaders_about">Cache shader dan pipeline GPU dihapus, juga gambar dari game di launcher (dibuat lagi saat launcher dibuka berikutnya). Start berikutnya menyusun shader lagi: loading lebih lama dan battle pertama bisa sedikit patah-patah. Coba ini kalau game crash saat mulai atau gambar rusak setelah update.</string>
     <string name="reset_settings_about">Semua setelan kembali ke bawaan: grafis, performa, kontrol (layout, opasitas, ukuran, getar), driver GPU, cheat. File game, save, driver yang diimpor, tombol gamepad dan bahasa tetap.</string>
     <string name="reset_env_about">Opsi pengujian dikosongkan (env.txt ditulis \"# default settings\").</string>
     <string name="reset_logs_about">game.log, log sebelumnya, savedata.log dan laporan crash terakhir dihapus.</string>

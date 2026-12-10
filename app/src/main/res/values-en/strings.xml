@@ -31,6 +31,10 @@
     <string name="lang_choice_auto">Automatic (phone language)</string>
     <string name="set_adv_language_about">Language of the launcher and the in-game menu. Automatic: Bahasa Indonesia when the phone is set to Indonesian, English otherwise. The in-game menu switches the next time the game starts.</string>
     <string name="set_adv_language_value_auto">Automatic: %1$s</string>
+    <string name="set_art_title">Pictures from the game</string>
+    <string name="set_art_about">The launcher uses pictures from your own game files (the key art, the logo, the warlords\' faces). They are made when the game is prepared and kept only inside the app. Turn this off for the plain theme and a shorter preparation.</string>
+    <string name="set_art_deleted">The pictures from the game were deleted.</string>
+    <string name="set_art_making">The pictures from the game are being made in the background.</string>
 
     <!-- nav: the launcher's pages and the Settings sections (LauncherActivity, SettingsMenu) -->
     <string name="nav_tab_home">Home</string>
@@ -238,6 +242,7 @@
     <string name="launch_prepare_stopping">Stopping… (the parts already done are kept)</string>
     <string name="launch_prepare_step_bundled">Installing the app\'s bundled boot files</string>
     <string name="launch_prepare_step_boot_linked">Making boot-linked.bin</string>
+    <string name="launch_prepare_step_art">Preparing the pictures</string>
     <string name="launch_prepare_failed">Failed: %1$s</string>
     <string name="launch_prepare_stopped">Stopped. Prepare again to continue.</string>
     <string name="launch_prepare_error_title">The game could not be prepared</string>
@@ -1069,7 +1074,7 @@
     <string name="reset_settings_name">Reset settings</string>
     <string name="reset_env_name">Delete env.txt</string>
     <string name="reset_logs_name">Delete logs</string>
-    <string name="reset_shaders_about">The GPU shader and pipeline caches are deleted. The next start builds the shaders again: loading takes longer and the first battle may stutter a little. Try this if the game crashes at start or the image looks broken after an update.</string>
+    <string name="reset_shaders_about">The GPU shader and pipeline caches are deleted, and the launcher\'s pictures from the game (made again the next time the launcher opens). The next start builds the shaders again: loading takes longer and the first battle may stutter a little. Try this if the game crashes at start or the image looks broken after an update.</string>
     <string name="reset_settings_about">Every setting goes back to its default: graphics, performance, controls (layout, opacity, size, vibration), GPU driver, cheats. The game files, saves, imported drivers, gamepad buttons and the language stay.</string>
     <string name="reset_env_about">The testing options are cleared (env.txt is written as \"# default settings\").</string>
     <string name="reset_logs_about">game.log, the previous log, savedata.log and the last crash reports are deleted.</string>
