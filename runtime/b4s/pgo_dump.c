@@ -20,7 +20,9 @@
  * then renamed over the file, never in place: written in place, the profile runtime merged every write into the file
  * (Utage 9c08a59: in a 23-minute run the boot counted 47 times), and a log zip made during a write would take half a
  * file. */
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>

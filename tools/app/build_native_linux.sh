@@ -145,10 +145,16 @@ echo "warnings: $(grep 'warning:' "$LOG" | grep -Evc "$PGO_WARN" || true) (log $
 if [ "$PGO" = use ]; then
   # Each function once (an inline or template function is compiled in many files).
   total=$("$PROFDATA" show "$LOCAL_PROFILE" | awk '/^Total functions/ {print $NF}')
-  changed=$({ grep -oE 'hash mismatch\) [^ ]+' "$LOG" || true; } | awk '{print $NF}' | sort -u | wc -l)
-  missing=$({ grep -oE 'no profile data available for function [^ ]+' "$LOG" || true; } | awk '{print $NF}' | sort -u | wc -l)
-  echo "profile match: $total functions in the profile; built without it: $changed changed since the profile" \
-    "(hash mismatch), $missing not in it"
+  { grep -oE 'hash mismatch\) [^ ]+' "$LOG" || true; } | awk '{print $NF}' | sort -u > "$LOG.changed.txt"
+  { grep -oE 'no profile data available for function [^ ]+' "$LOG" || true; } | awk '{print $NF}' | sort -u > "$LOG.missing.txt"
+  # The 1000 hottest functions of the profile (largest block counts), without the "<source path>;" of file-local ones:
+  # how many of them this build compiles without their counts is the staleness that matters.
+  "$PROFDATA" show --topn=1000 "$LOCAL_PROFILE" | sed -n 's/^ *\(.*\), max count = .*/\1/p' | sed 's/^.*;//' | sort -u \
+    > "$LOG.hot.txt"
+  hot_lost=$(sort -u "$LOG.changed.txt" "$LOG.missing.txt" | comm -12 - "$LOG.hot.txt" | wc -l)
+  echo "profile match: $total functions in the profile; built without it: $(wc -l < "$LOG.changed.txt") changed since" \
+    "the profile (hash mismatch), $(wc -l < "$LOG.missing.txt") not in it; of its $(wc -l < "$LOG.hot.txt") hottest," \
+    "$hot_lost built without it (lists: $LOG.{changed,missing,hot}.txt)"
 fi
 
 echo "== stripped libraries ($OUT)"
