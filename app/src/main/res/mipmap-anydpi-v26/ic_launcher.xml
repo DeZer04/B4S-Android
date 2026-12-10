@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- B4S, 2026-12-11 (agent LOGO): the owner's logo, the kabuto with the mitsudomoe crest (tools/app/make_icons.py): its flat
+     background as the background layer, the emblem on a transparent 108 dp foreground inside the 66 dp safe circle, and
+     its silhouette for Android 13's themed icons. B4S Lite has its own emblem (with the "lite" banner) and background
+     colour in app/src/lite/res under the same names. -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@color/ic_launcher_background" />
-    <foreground android:drawable="@drawable/ic_launcher_foreground" />
+    <foreground android:drawable="@mipmap/ic_launcher_foreground" />
+    <monochrome android:drawable="@mipmap/ic_launcher_monochrome" />
 </adaptive-icon>

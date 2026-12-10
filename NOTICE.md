@@ -181,10 +181,12 @@ freely, subject to the following restrictions:
 
 The launcher's theme (direction B "Zirah Emas", 2026-12-10) is drawn for this project: the B4S crest
 (`app/src/main/res/drawable/b4s_crest.xml`), the armour-scale (kozane) band, the lace and the cut-corner plates
-(`Shapes.java`) and the globe icon. **No Capcom artwork, logo or character art is in the APK or in this repository.**
+(`Shapes.java`) and the globe icon. The app's logo, the kabuto with the mitsudomoe crest (the launcher icon and the
+emblem in the launcher; B4S Lite's with its "lite" banner), is the project's own, made by the owner (2026-12-11).
+**No Capcom artwork, logo or character art is in the APK or in this repository.**
 Pictures of the game (its key art, logo, warlords' faces, menu movie frames) are decoded at run time **from the
 player's own game files** into the app's private storage and shown only on that phone; `tools/app/check_no_game_art.py`
-keeps raster images and game containers out of `app/src/*/res` and `assets`. Sengoku Basara and its art are Capcom's;
+keeps raster images and game containers out of `app/src/*/res` and `assets`, the logo's files (by sha256) aside. Sengoku Basara and its art are Capcom's;
 B4S-Android is not affiliated with Capcom.
 
 The two typefaces are under the SIL Open Font License 1.1, with no Reserved Font Name; the files in the APK are

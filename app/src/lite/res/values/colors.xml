@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- B4S Lite (the lite flavor, app/build.gradle). B4S, 2026-12-11 (agent LOGO): its icon's background, the Lite logo's own
+     flat dark brown (logo-lite.png, tools/app/make_icons.py), under its emblem with the "lite" banner. -->
+<resources>
+    <color name="ic_launcher_background">#FF342002</color>
+</resources>

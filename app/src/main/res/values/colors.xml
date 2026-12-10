@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ic_launcher_background">#FF4A0E10</color>
+    <!-- B4S, 2026-12-11 (agent LOGO): the logo's own flat background (logo-normal.png, tools/app/make_icons.py); was
+         #4A0E10. B4S Lite's: app/src/lite/res/values/colors.xml. -->
+    <color name="ic_launcher_background">#FF4E080A</color>
 </resources>
