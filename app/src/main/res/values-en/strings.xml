@@ -371,6 +371,11 @@
     <string name="home_version_native">Native game code: librecomp.so, %1$d MB</string>
     <string name="home_version_fex">No librecomp.so: all game code runs through FEX</string>
     <string name="home_version_safe_mode">Safe mode on</string>
+    <!-- B4S, 2026-12-10: the PGO profiling build (BuildConfig.PGO; docs/research/pgo-thinlto-2026-12-10.md) -->
+    <string name="pgo_label">Profiling build (PGO)</string>
+    <string name="pgo_value">A measuring build: the game may run slower than usual</string>
+    <string name="pgo_sub">Send Log also carries a profile of B4S code. No personal data, no game data.</string>
+    <string name="pgo_sheet_body">This build counts which parts of B4S code (libmain) run most often on your phone. The counts from many phones are used to make the next normal build faster.\n\nBecause it counts as it runs, the game may be a little slower (about 5–25 % more CPU work). If it is too heavy, use a lighter preset.\n\nThe profile is kept in the app folder and goes along with Send Log (the pgo folder in the zip). It holds only counts and the names of B4S code functions: no personal data, no game data or saves.\n\nHow to help: play about 10 minutes of battle, then a story stage or the menus, with the driver and preset you usually use. Close the game, tap Send Log, then install the normal APK again.</string>
 
     <!-- lite: B4S Lite's Home, tips and suggested settings (LiteEdition) -->
     <string name="lite_detail_driver">Driver: %1$s</string>

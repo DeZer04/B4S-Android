@@ -38,6 +38,7 @@ final class LiteEdition {
     private final TextView detail;
     private final LinearLayout update;
     private final TextView updateTitle;
+    private final TextView pgo;
     private final LinearLayout tips;
 
     LiteEdition(LauncherActivity activity, View art, View author, View primary, View restart, View support, View status, View log) {
@@ -56,6 +57,18 @@ final class LiteEdition {
         detail.setOnClickListener(v -> {
             if (!a.busy()) a.openSettings(SettingsMenu.GRAPHICS);
         });
+        // B4S, 2026-12-10: the PGO profiling build's note under the status (HomePage.pgoSheet on a tap).
+        if (BuildConfig.PGO) {
+            pgo = Ui.text(a, Lang.t(R.string.pgo_value) + "\n" + Lang.t(R.string.pgo_sub) + "  ›", 12, Ui.ACCENT_PRESSED);
+            pgo.setGravity(Gravity.CENTER);
+            pgo.setPadding(a.dp(8), a.dp(6), a.dp(8), a.dp(6));
+            pgo.setBackground(Ui.touchBox(a, 0, 0, Ui.RADIUS_CONTROL));
+            pgo.setOnClickListener(v -> {
+                if (!a.busy()) HomePage.pgoSheet(a);
+            });
+        } else {
+            pgo = null;
+        }
         // The update notice: the accent's frame, so it is seen at once; a tap checks again and shows what is new.
         update = new LinearLayout(a);
         update.setGravity(Gravity.CENTER_VERTICAL);
@@ -116,6 +129,7 @@ final class LiteEdition {
         add(column, restart, w, 8);
         add(column, status, w, 10);
         add(column, detail, w, 2);
+        if (pgo != null) add(column, pgo, w, 8);
     }
 
     /**

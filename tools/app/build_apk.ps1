@@ -22,6 +22,12 @@
 # -Armv80 (default build\armv80; build_native_linux.sh CPU=v80 and build_module.sh MARCH=armv8-a on Linux) and go over a
 # copy of the staged libraries in build\app-native-armv80 (hooks too when -Armv80 has them). Same package and key as the
 # normal build: build\apk\b4s-<version>-android-armv8.0.apk (b4slite- with -Edition lite).
+# -Pgo <folder> (B4S, 2026-12-10, docs/research/pgo-thinlto-2026-12-10.md): the PGO profiling build for testers, with
+# -Mode apk only: <folder>'s libmain.so (build_native_linux.sh PGO=generate: $WS/out-pgogen/jniLibs/arm64-v8a, or with
+# -Cpu v80 out-armv80-pgogen) over a copy of the staged libraries (those of build\app-native-armv80 with -Cpu v80) in
+# build\app-native-pgo; gradle -Pb4sPgo=true (versionName + "-pgo", the launcher's note, Kirim Log takes the counters).
+# Same package and key: give it the versionCode installed now, so the normal APK goes back over it.
+# Output: build\apk\b4s-<version>-pgo-android-<abi>.apk (b4slite- with -Edition lite).
 #
 # Tools: the defaults are the owner's paths; elsewhere pass -Ndk, -Cmake, -Ninja, -JavaHome, -Gradle, or put
 # cmake, ninja and gradle on PATH (JAVA_HOME from the environment). The sources outside the repository
@@ -37,6 +43,7 @@ param(
     [ValidateSet('normal', 'lite', 'both')][string]$Edition = 'normal',
     [ValidateSet('arm64', 'v80')][string]$Cpu = 'arm64',
     [string]$Armv80 = '',
+    [string]$Pgo = '',
     [string]$Ndk = 'E:\Installers\andr_1\ndk\28.2.13676358',
     [string]$Driver = '',
     [string]$Recomp = '',
@@ -162,6 +169,20 @@ function StageArmv80 {
     }
 }
 
+# -Pgo: build\app-native-pgo = the staged libraries (those of -Cpu's build) with -Pgo's instrumented libmain.so.
+function StagePgo {
+    $from = if ($Cpu -eq 'v80') { Join-Path $root 'build\app-native-armv80\jniLibs\arm64-v8a' } else { Join-Path $native 'jniLibs\arm64-v8a' }
+    $lib = Join-Path $Pgo 'libmain.so'
+    if (-not (Test-Path $lib)) { throw "-Pgo: no libmain.so in $Pgo" }
+    if (-not (Test-Path (Join-Path $from 'libmain.so'))) { throw "-Pgo: nothing staged in $from" }
+    $libDir = Join-Path $root 'build\app-native-pgo\jniLibs\arm64-v8a'
+    if (Test-Path (Split-Path $libDir)) { Remove-Item (Split-Path $libDir) -Recurse -Force }
+    New-Item -ItemType Directory -Force $libDir | Out-Null
+    Copy-Item (Join-Path $from '*.so') $libDir
+    Copy-Item $lib (Join-Path $libDir 'libmain.so') -Force
+    "PGO libmain.so sha256 $((Get-FileHash $lib -Algorithm SHA256).Hash)"
+}
+
 function Apk {
     if ($JavaHome) { $env:JAVA_HOME = $JavaHome }
     elseif (Test-Path 'E:\Installers\andr\jbr') { $env:JAVA_HOME = 'E:\Installers\andr\jbr' }
@@ -175,7 +196,9 @@ function Apk {
     if (-not $Online) { $gargs = @('--offline') + $gargs }
     if ($Signing) { $gargs += "-Pb4sSigning=$(P $Signing)" }
     if ($Cpu -eq 'v80') { StageArmv80; $gargs += '-Pb4sCpu=armv8.0' }
+    if ($Pgo) { StagePgo; $gargs += '-Pb4sPgo=true' }
     $abi = if ($Cpu -eq 'v80') { 'armv8.0' } else { 'arm64' }
+    $kind = if ($Pgo) { '-pgo' } else { '' }
     Push-Location (Join-Path $root 'app')
     $ErrorActionPreference = 'Continue'
     & $gradle @gargs 2>&1 | ForEach-Object { "$_" } | Out-File (Join-Path $logs 'gradle.log') -Encoding utf8
@@ -191,12 +214,13 @@ function Apk {
         $apk = Get-ChildItem (Join-Path $root "app\build\outputs\apk\$flavor\release") -Filter *.apk -ErrorAction SilentlyContinue |
             Sort-Object LastWriteTime -Descending | Select-Object -First 1
         if (-not $apk -or $apk.LastWriteTime -lt $t) { "gradle produced no new $e APK"; exit 1 }
-        $out = Join-Path $outDir "$($editions[$e][2])-$Version-android-$abi.apk"
+        $out = Join-Path $outDir "$($editions[$e][2])-$Version$kind-android-$abi.apk"
         Copy-Item $apk.FullName $out -Force
         "built $out ($('{0:N1}' -f ((Get-Item $out).Length / 1MB)) MB) sha256 $((Get-FileHash $out -Algorithm SHA256).Hash)"
     }
 }
 
+if ($Pgo -and $Mode -ne 'apk') { throw '-Pgo packs the instrumented libmain.so built on Linux: use it with -Mode apk' }
 if ($Cpu -eq 'v80' -and $Mode -ne 'apk') { throw '-Cpu v80 packs the ARMv8.0 libraries built on Linux: use it with -Mode apk' }
 switch ($Mode) {
     'configure' { Configure }

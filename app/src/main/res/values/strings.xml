@@ -388,6 +388,11 @@
     <string name="home_version_native">Kode game native: librecomp.so, %1$d MB</string>
     <string name="home_version_fex">Tanpa librecomp.so: semua kode game lewat FEX</string>
     <string name="home_version_safe_mode">Mode aman aktif</string>
+    <!-- B4S, 2026-12-10: the PGO profiling build (BuildConfig.PGO; docs/research/pgo-thinlto-2026-12-10.md) -->
+    <string name="pgo_label">Build profil (PGO)</string>
+    <string name="pgo_value">Build pengukuran: game bisa lebih lambat dari biasa</string>
+    <string name="pgo_sub">Kirim Log ikut membawa data profil kode B4S. Tanpa data pribadi, tanpa data game.</string>
+    <string name="pgo_sheet_body">Versi ini menghitung bagian kode B4S (libmain) mana yang paling sering jalan di HP kamu. Hasil hitungan dari banyak HP dipakai untuk membuat versi biasa berikutnya lebih cepat.\n\nKarena ikut menghitung, game bisa sedikit lebih lambat (perkiraan 5–25 % lebih berat di CPU). Kalau terlalu berat, pakai preset yang lebih ringan.\n\nData profil disimpan di folder aplikasi dan ikut terkirim lewat Kirim Log (folder pgo di dalam zip). Isinya hanya angka hitungan dan nama fungsi kode B4S: tidak ada data pribadi, tidak ada data atau simpanan game.\n\nCara bantu: main battle sekitar 10 menit, lalu satu stage cerita atau menu, dengan driver dan preset yang biasa kamu pakai. Tutup game, tekan Kirim Log, lalu pasang lagi APK biasa.</string>
 
     <!-- lite: B4S Lite's Beranda, tips and suggested settings (LiteEdition) -->
     <string name="lite_detail_driver">Driver: %1$s</string>

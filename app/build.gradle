@@ -11,6 +11,11 @@ plugins {
 // ARMv8.0 native libraries (build/app-native-armv80) for phones whose cores lack LSE (Snapdragon 680 class). Same package
 // and key as the normal build, so either installs over the other; its release asset ends -android-armv8.0.apk.
 def cpuV80 = project.findProperty('b4sCpu') == 'armv8.0'
+// B4S, 2026-12-10 (docs/research/pgo-thinlto-2026-12-10.md): -Pb4sPgo=true (tools/app/build_apk.ps1 -Pgo <folder>) packs the
+// instrumented libmain.so (B4S_PGO=generate, staged by build_apk.ps1 in build/app-native-pgo) for the testers who collect
+// a PGO profile: the same package and key (it installs over the normal app, and the normal app over it again), "-pgo"
+// after the version name, the launcher's note (HomePage, LiteEdition), and Kirim Log takes the counters (LogShare).
+def pgo = project.findProperty('b4sPgo') == 'true'
 
 android {
     namespace 'io.github.dezer04.b4s'
@@ -42,6 +47,8 @@ android {
         buildConfigField 'boolean', 'HUD_MINIMAL_DEFAULT', 'false'
         // The ARMv8.0 build (-Pb4sCpu=armv8.0): no CPU check before the game, its own release asset (Updater.APK_SUFFIX).
         buildConfigField 'boolean', 'CPU_V80', cpuV80 ? 'true' : 'false'
+        // The PGO profiling build (-Pb4sPgo=true).
+        buildConfigField 'boolean', 'PGO', pgo ? 'true' : 'false'
     }
 
     // B4S, 2026-12-09: two editions from one source, installable side by side. "normal" is the app as before
@@ -84,6 +91,8 @@ android {
         release {
             minifyEnabled false
             signingConfig signingFile != null ? signingConfigs.release : signingConfigs.debug
+            // After the edition's suffix: 1.1.1-pgo, 1.1.1-lite-pgo.
+            if (pgo) versionNameSuffix '-pgo'
         }
     }
 
@@ -102,7 +111,9 @@ android {
             // Staged by tools/app/build_apk.ps1 -Mode stage from the native build (build/app-android):
             // libmain.so and libadrenotools' hooks, and the bundled Turnip driver. The ARMv8.0 build's libraries are
             // staged apart by build_apk.ps1 -Cpu v80 (the normal ones with its libmain.so and librecomp.so over them).
-            jniLibs.srcDirs = [cpuV80 ? '../build/app-native-armv80/jniLibs' : '../build/app-native/jniLibs']
+            // The PGO build's (-Pb4sPgo=true): build_apk.ps1 -Pgo's copy with the instrumented libmain.so.
+            jniLibs.srcDirs = [pgo ? '../build/app-native-pgo/jniLibs' : cpuV80 ? '../build/app-native-armv80/jniLibs'
+                    : '../build/app-native/jniLibs']
             // generated/b4s-notice: NOTICE.md for the launcher's About tab (copyNotice below).
             assets.srcDirs = ['../build/app-native/assets', 'src/main/assets', layout.buildDirectory.dir('generated/b4s-notice').get().asFile]
         }

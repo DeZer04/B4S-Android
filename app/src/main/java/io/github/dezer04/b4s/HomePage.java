@@ -188,6 +188,8 @@ final class HomePage {
             return;
         }
         infoRows.removeAllViews();
+        if (BuildConfig.PGO) infoRow(R.drawable.ic_info, Lang.t(R.string.pgo_label), Lang.t(R.string.pgo_value), Lang.t(R.string.pgo_sub),
+                Ui.ACCENT_PRESSED, () -> pgoSheet(a)); // B4S, 2026-12-10: the PGO profiling build (docs/research/pgo-thinlto-2026-12-10.md)
         updateRow();
         gameRow(st);
         driverRow();
@@ -198,6 +200,12 @@ final class HomePage {
     }
 
     // --- the status block ------------------------------------------------------------------------------
+
+    /** B4S, 2026-12-10: what the PGO profiling build (BuildConfig.PGO) is, for the row above and B4S Lite's note. */
+    static void pgoSheet(LauncherActivity a) {
+        new Sheet(a, Lang.t(R.string.pgo_label), Lang.t(R.string.pgo_value)).paragraph(Lang.t(R.string.pgo_sheet_body))
+                .action(Lang.t(R.string.common_ok), null, true, false, null).show();
+    }
 
     /**
      * B4S, 2026-12-08 (Updater): a newer release the last check found (the quiet one when the launcher opens, or Cek

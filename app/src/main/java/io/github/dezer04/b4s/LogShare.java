@@ -7,6 +7,7 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.widget.Toast;
@@ -210,6 +211,7 @@ final class LogShare {
         final File zip = new File(dir, "b4s-log-" + BuildConfig.VERSION_NAME + "-" + stamp + ".zip");
         try (ZipOutputStream out = new ZipOutputStream(new FileOutputStream(zip))) {
             put(out, "device.txt", DeviceInfo.report(c).getBytes(StandardCharsets.UTF_8));
+            if (BuildConfig.PGO) addPgo(out, c);
             final File crash = CrashReport.dir(c);
             for (String n : new String[] {"last_crash.txt", "last_crash_trace.txt", "last_crash_tombstone.pb"}) {
                 add(out, new File(crash, n), n);
@@ -262,6 +264,35 @@ final class LogShare {
             while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
         }
         out.closeEntry();
+    }
+
+    /**
+     * B4S, 2026-12-10 (docs/research/pgo-thinlto-2026-12-10.md): the PGO build's counters, which the instrumented libmain.so
+     * writes into the app's files folder, one file per session (b4s/pgo_dump.c: files/pgo/libmain-<date>-<time>-<pid>.profraw,
+     * rewritten whole every 30 s). The newest PGO_SESSIONS, whole (compressed by the zip), as
+     * pgo/<maker>-<device>-<date>-<time>-<pid>.profraw: tools/pgo/merge.sh import sorts them by phone. Counters and names
+     * of libmain's functions only: no personal data, no game data.
+     */
+    private static final int PGO_SESSIONS = 4;
+
+    private static void addPgo(ZipOutputStream out, Context c) throws IOException {
+        final File[] files = new File(c.getFilesDir(), "pgo").listFiles((d, n) -> n.startsWith("libmain-") && n.endsWith(".profraw"));
+        if (files == null || files.length == 0) {
+            put(out, "pgo/none.txt", "PGO build: no counters written yet (play first).\n".getBytes(StandardCharsets.UTF_8));
+            return;
+        }
+        java.util.Arrays.sort(files, (x, y) -> y.getName().compareTo(x.getName())); // newest first (the names hold the time)
+        final String phone = (Build.MANUFACTURER + "-" + Build.DEVICE).replaceAll("[^A-Za-z0-9_.]+", "_");
+        for (int i = 0; i < files.length && i < PGO_SESSIONS; i++) {
+            final String session = files[i].getName().substring("libmain-".length());
+            out.putNextEntry(new ZipEntry("pgo/" + phone + "-" + session));
+            try (InputStream in = new FileInputStream(files[i])) {
+                final byte[] buf = new byte[1 << 16];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            }
+            out.closeEntry();
+        }
     }
 
     private static void put(ZipOutputStream out, String name, byte[] data) throws IOException {
