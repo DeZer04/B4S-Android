@@ -1,0 +1,157 @@
+name: Bug report
+description: Something does not work (crash, code 23 or 139, black screen, freeze, slow, wrong picture or sound). / Laporkan masalah.
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. One problem per issue, please. Check the
+        [FAQ](https://github.com/PotatoRecomp/B4S-Android#troubleshooting-and-faq) first.
+        **Never attach or link game files** (`.pkg`, `eboot.bin`, game folders or archives made from them).
+
+        *Terima kasih sudah melapor. Satu masalah per issue. Cek dulu
+        [FAQ](https://github.com/PotatoRecomp/B4S-Android/blob/static-recomp/README.id.md#masalah-dan-faq).
+        **Jangan pernah melampirkan atau menautkan file game.***
+
+  - type: input
+    id: phone
+    attributes:
+      label: Phone model
+      description: "Brand and model, e.g. POCO X6, Galaxy A56. / Merek dan tipe HP."
+      placeholder: POCO X6
+    validations:
+      required: true
+
+  - type: input
+    id: chipset
+    attributes:
+      label: Chipset
+      description: "The SoC, e.g. Snapdragon 7s Gen 2, Helio G99, Dimensity 8400, Exynos 9820. / Chipset HP."
+      placeholder: Snapdragon 7s Gen 2
+    validations:
+      required: true
+
+  - type: input
+    id: gpu
+    attributes:
+      label: GPU
+      description: "As the launcher names it (Home's \"Recommended for …\" card), e.g. Adreno (TM) 710, Mali-G57 MC2. / Nama GPU seperti di kartu \"Rekomendasi untuk …\" di Beranda."
+      placeholder: Adreno (TM) 710
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: App version
+      description: "Shown in About, e.g. 1.1.1-dev14 or 1.1.0. / Versi aplikasi, ada di Tentang."
+      placeholder: 1.1.1-dev14
+    validations:
+      required: true
+
+  - type: dropdown
+    id: edition
+    attributes:
+      label: Edition
+      description: "Which APK is installed. / APK yang terpasang."
+      options:
+        - Normal (b4s-…-android-arm64.apk)
+        - Lite (b4slite-…-android-arm64.apk)
+        - ARMv8.0 (b4s-…-android-armv8.0.apk)
+    validations:
+      required: true
+
+  - type: input
+    id: driver
+    attributes:
+      label: GPU driver
+      description: "Settings › GPU driver, e.g. Automatic (bundled Turnip), TurnipZ v0.5.0, Turnip Gen8 V37, malisx2 0.7.0, PanVK faux123 v1.1.9, JimVulkan r10, radv-xclipse v1.9.0, the phone's own driver. / Driver yang dipakai (Pengaturan › Driver GPU)."
+      placeholder: Automatic (bundled Turnip)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: preset
+    attributes:
+      label: Graphics preset
+      description: "Settings › Graphics. / Preset grafis (Pengaturan › Grafis)."
+      options:
+        - 2K (experimental) / 2K (eksperimen)
+        - 1080p
+        - High / Tinggi
+        - Quality / Kualitas
+        - Balanced / Seimbang
+        - Light / Ringan
+        - Super Light / Super Ringan
+        - Ultra Light / Ultra Ringan
+        - Potato / Kentang
+        - Custom / Kustom
+    validations:
+      required: true
+
+  - type: input
+    id: fps
+    attributes:
+      label: FPS limit
+      description: "Settings › Performance, e.g. 30, 24, 60, Auto (max 30). / Batas FPS (Pengaturan › Performa)."
+      placeholder: "30"
+    validations:
+      required: true
+
+  - type: input
+    id: other-settings
+    attributes:
+      label: Other settings that matter (optional)
+      description: "Shadows, widescreen, screen fill, frame generation, lines in env.txt. / Setelan lain: bayangan, layar lebar, frame generation, isi env.txt."
+
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: "What you saw, and what you expected instead. Include the launcher's message and its code if it showed one. / Apa yang terjadi dan apa yang seharusnya; tulis pesan dan kode dari launcher kalau ada."
+    validations:
+      required: true
+
+  - type: textarea
+    id: when
+    attributes:
+      label: When and where
+      description: "Where in the game (title, menu, story briefing, battle, cutscene), how long after starting, and whether it happens every time. Steps to make it happen again, if you know them. / Di bagian mana, berapa lama setelah mulai, selalu terjadi atau tidak, dan langkah untuk mengulanginya."
+      placeholder: |
+        Osaka free battle, about 10 minutes in, every time after a BASARA art.
+    validations:
+      required: true
+
+  - type: markdown
+    attributes:
+      value: |
+        ### The log zip is required / Zip log wajib
+
+        Right after the problem, make the log zip and attach it below (drag the file into the box):
+        - **1.1.1 and newer:** Home › *Having problems? Send Log*, or Settings › Advanced › Diagnostics › **Send Log**.
+        - **1.1.0 and older:** Pengaturan › Lanjutan › **Kirim Log**.
+
+        For a frame-rate report, turn on *Performance stats in the log* (Diagnostics) first and play a few minutes.
+
+        *Segera setelah masalah terjadi, buat zip log dan lampirkan di bawah: Beranda › Ada masalah? Kirim Log, atau
+        Pengaturan › Lanjutan › Diagnostik › Kirim Log (1.1.0 ke bawah: Pengaturan › Lanjutan › Kirim Log).*
+
+  - type: textarea
+    id: log
+    attributes:
+      label: Send Log zip
+      description: "Drag the zip here. Without it the problem can rarely be found. / Seret file zip ke sini. Tanpa log, masalah jarang bisa ditemukan."
+      placeholder: Drag the Send Log zip here.
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: rules
+    attributes:
+      label: Confirm / Konfirmasi
+      options:
+        - label: "I use my own copy of the game (CUSA01159 with update 01.02). / Saya memakai salinan game milik saya sendiri."
+          required: true
+        - label: "This issue contains no game files and no links to them. / Issue ini tidak berisi file game atau tautan ke file game."
+          required: true
