@@ -254,6 +254,22 @@ a B4S crest drawn for this project (a ring with three blades, kamon-like), ink b
 drawables), seigaiha and kozane (armour-scale) patterns drawn in code, lacquer/gold gradients. Beranda may still show the
 player's own `pic1.png` read at run time (`GameArt`), as today; the design must look complete without it.
 
+**The app's logo (B4S, 2026-12-11, owner; agent LOGO).** The owner made the project's own logo: a gold and red kabuto with
+a mitsudomoe crest on a flat deep red (`#4E080A`); B4S Lite's is the same kabuto with a "lite" banner on a dark brown
+(`#342002`). Not game art: nothing in it is Capcom's.
+- **Launcher icon** (each edition its own): an adaptive icon with the logo's own flat colour as the background, the emblem
+  on a transparent foreground inside the 66 dp safe circle (horn tips and Lite's banner included, so circle, squircle and
+  rounded-square masks leave it whole), and its silhouette as Android 13's themed (monochrome) layer.
+- **In the launcher** (`Ui.emblem`, untinted): where the crest stood for the app itself: Beranda's hero without art (the
+  gold-ringed medallion, 84 dp inside it), Tentang's header, the landscape rail's head. The crest stays the tinted stand-in
+  for the game-art slots (the roster's tiles, the wizard's watermark).
+- **Wordmark**: beside or under the emblem the app's name is set in the display face, "BASARA 4" large over "SUMERAGI"
+  (Lite: "SUMERAGI LITE") spaced in gold (HomePage.wordmark), never the game's logo, which shows only as art decoded from
+  the player's own files (§10.5, the Logo slot).
+- They are the only raster images in the APK: `tools/app/make_icons.py` writes them (lossless WebP) from the owner's
+  1254 px sources, kept outside the repository, and `tools/app/check_no_game_art.py` allows exactly those files, by path
+  and sha256.
+
 ---
 
 ## 7. Phase 2 plan
@@ -447,8 +463,8 @@ present. Text is never placed straight on art.
 
 | Slot | Screens | Art | Readability | Fallback |
 |---|---|---|---|---|
-| Hero | Beranda portrait (268 dp tall), landscape left panel | #1 key art, cover-cropped at 50 % 28 % | gradient scrim: 45 % at the top edge, clear at 20-42 %, 78 % at 76 %, solid at the bottom; Main and chips sit below the hero (portrait) or on ≥ 90 % scrim (landscape); no frame around the hero (§10.8), red kozane lace as the edge | crest medallion + kozane band (phase 1 B hero) |
-| Logo | on the hero | #4 + #5 composed, drop shadow | the logo is the only thing on the bright part | "B4S" + "Sengoku Basara 4 Sumeragi" in Shippori Mincho |
+| Hero | Beranda portrait (268 dp tall), landscape left panel | #1 key art, cover-cropped at 50 % 28 % | gradient scrim: 45 % at the top edge, clear at 20-42 %, 78 % at 76 %, solid at the bottom; Main and chips sit below the hero (portrait) or on ≥ 90 % scrim (landscape); no frame around the hero (§10.8), red kozane lace as the edge | emblem medallion + kozane band (phase 1 B hero; the owner's logo since 2026-12-11, §6) |
+| Logo | on the hero | #4 + #5 composed, drop shadow | the logo is the only thing on the bright part | "BASARA 4" over "SUMERAGI" (Lite: "SUMERAGI LITE") in Shippori Mincho (2026-12-11; was "B4S" + "Sengoku Basara 4 Sumeragi") |
 | Roster strip | Beranda (portrait under the chips; landscape right column) | 6-7 faces (#9) in cut-corner gold frames; Yoshiteru, Kyogoku Maria and Sen no Rikyu tagged BARU; "40 ›" for a later roster page | labels outside the tiles | crest tiles + "muncul setelah disiapkan" |
 | Wizard background | steps 4-7 | step 5: #2 pic0; step 6: #8 featured warlord, right-aligned | left-to-right scrim 94 % → 35 %, bottom fade to the page | kozane + crest watermark; step 3 always uses it (no data yet) |
 | Header band | Pengaturan (Dasar, Lanjutan), Driver GPU, the gamepad focus rail | #13 frames: cs-bg (Pengaturan), fr-bg (Driver, rail) | 92 % → 35 % left to right + bottom fade; serif title with a text shadow; rows always on solid lacquer panels | red lacquer gradient |
