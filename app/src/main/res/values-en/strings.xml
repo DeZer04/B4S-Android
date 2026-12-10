@@ -498,8 +498,8 @@
     <!-- B4S, 2026-12-10: the PGO profiling build (BuildConfig.PGO; docs/research/pgo-thinlto-2026-12-10.md) -->
     <string name="pgo_label">Profiling build (PGO)</string>
     <string name="pgo_value">A measuring build: the game may run slower than usual</string>
-    <string name="pgo_sub">Send Log also carries a profile of B4S code. No personal data, no game data.</string>
-    <string name="pgo_sheet_body">This build counts which parts of B4S code (libmain) run most often on your phone. The counts from many phones are used to make the next normal build faster.\n\nBecause it counts as it runs, the game may be a little slower (about 10–25 % slower when your phone is limited by its CPU). If it is too heavy, use a lighter preset.\n\nThe profile is kept in the app folder and goes along with Send Log (the pgo folder in the zip). It holds only counts and the names of B4S code functions: no personal data, no game data or saves.\n\nHow to help: play about 10 minutes of battle, then a story stage or the menus, with the driver and preset you usually use. Close the game, tap Send Log, then install the normal APK again.</string>
+    <string name="pgo_sub">Send Log also carries a profile of Basara 4 Sumeragi code. No personal data, no game data.</string>
+    <string name="pgo_sheet_body">This build counts which parts of Basara 4 Sumeragi code (libmain) run most often on your phone. The counts from many phones are used to make the next normal build faster.\n\nBecause it counts as it runs, the game may be a little slower (about 10–25 % slower when your phone is limited by its CPU). If it is too heavy, use a lighter preset.\n\nThe profile is kept in the app folder and goes along with Send Log (the pgo folder in the zip). It holds only counts and the names of Basara 4 Sumeragi code functions: no personal data, no game data or saves.\n\nHow to help: play about 10 minutes of battle, then a story stage or the menus, with the driver and preset you usually use. Close the game, tap Send Log, then install the normal APK again.</string>
 
     <!-- lite: B4S Lite's Home, tips and suggested settings (LiteEdition) -->
     <string name="lite_update_title">Update available: %1$s</string>
@@ -516,7 +516,7 @@
     <string name="lite_setting_fps_limit">FPS limit</string>
     <string name="lite_tip_driver_download">Download drivers</string>
     <string name="lite_suggestion_line">%1$s, no shadows, 30 FPS, Minimal HUD</string>
-    <string name="lite_suggestion_sub">For %1$s on B4S Lite: one step lighter than the normal B4S suggestion, so the game runs smoothly without stutter and the phone does not heat up quickly.</string>
+    <string name="lite_suggestion_sub">For %1$s on Basara 4 Sumeragi Lite: one step lighter than the normal Basara 4 Sumeragi suggestion, so the game runs smoothly without stutter and the phone does not heat up quickly.</string>
     <string name="lite_suggestion_item_hud">• Minimal HUD on</string>
     <string name="lite_suggestion_item_tex_safe">• Texture quality Automatic, Safe mode off</string>
     <string name="lite_suggestion_item_image_latency">• Image at the game\'s size, low latency mode on</string>
@@ -551,7 +551,7 @@
     <string name="about_source_title">Source code</string>
     <string name="about_source_later">The source code (GPL) will be published with the public release. For now, ask the developer.</string>
     <string name="about_thanks">Thanks to the testers and everyone who supports this project on Saweria (saweria.co/deozz).</string>
-    <string name="about_disclaimer">An unofficial fan project, not affiliated with Capcom; Sengoku Basara belongs to Capcom. This app contains no game data: use the game files from your own copy.</string>
+    <string name="about_disclaimer">An unofficial fan port, not affiliated with or endorsed by Capcom; Sengoku Basara belongs to Capcom. This app contains no game data: use the game files from your own copy.</string>
     <string name="about_update_found">Update available: %1$s. Tap Check for Updates to see what\'s new and install it.</string>
     <string name="about_update_last_checked">Last checked %1$s.</string>
     <string name="about_update_last_checked_note">Last checked %1$s: %2$s</string>
@@ -609,7 +609,7 @@
     <string name="rec_warn_hot">The Snapdragon 8 Gen 1 heats up fast and drops to about 1 GHz: when fps falls, let the phone cool down.</string>
     <string name="rec_note_xclipse">Galaxy S26 (Xclipse 960): the High preset at 60 fps; the screen can go black for a moment in cutscenes.</string>
     <string name="rec_note_system_xclipse">Samsung\'s driver has no BC textures: dark backgrounds (Galaxy A56).</string>
-    <string name="rec_warn_xclipse">No B4S log with radv-xclipse on this GPU yet: send a log after playing. Never use Turnip (Adreno only).</string>
+    <string name="rec_warn_xclipse">No Basara 4 Sumeragi log with radv-xclipse on this GPU yet: send a log after playing. Never use Turnip (Adreno only).</string>
     <string name="rec_note_system_mali">The phone\'s own Mali driver crashes at the first frame (POCO X7 Pro, Dimensity 9500).</string>
     <string name="rec_note_faux_bifrost">Runs on the Mali-G52 and G76. There is no official download: import its .zip. Never use soulexit on a G52 (models turn into spikes).</string>
     <string name="rec_note_malisx2_v7">malisx2 is only Vulkan 1.1 on this GPU; the game needs 1.3.</string>
@@ -621,7 +621,7 @@
     <string name="rec_note_faux_g610">Mali-G610 (GT 20 Pro): battles at 47-50 fps with a 60 cap. There is no official download: import its .zip.</string>
     <string name="rec_note_jim_surface">The picture sent to the screen is capped at 1080 lines with this driver. Mali-G615 (Dimensity 7300): 28-30 fps; POCO X7 Pro: 30 fps.</string>
     <string name="rec_note_malisx2_g720">POCO X7 Pro (Mali-G720): 30 fps. The first session stutters (shaders are rebuilt).</string>
-    <string name="rec_note_malisx2_try">Supported by malisx2, no B4S log yet: send a log after playing. The first session stutters (shaders are rebuilt).</string>
+    <string name="rec_note_malisx2_try">Supported by malisx2, no Basara 4 Sumeragi log yet: send a log after playing. The first session stutters (shaders are rebuilt).</string>
     <string name="rec_warn_unknown">No tester has run this GPU yet. After playing, send a log so it can be recommended.</string>
     <string name="rec_note_powervr">There is no alternative driver for PowerVR yet.</string>
     <string name="rec_warn_powervr">The game is very heavy on this GPU: 9 fps on a tester\'s phone, GPU stalls, possible “not responding”.</string>
@@ -1100,8 +1100,8 @@
     <string name="save_backup_done_about">%1$d files, %2$s.</string>
     <string name="save_backup_done_keep">Keep this zip somewhere safe (Drive, a PC). Import Save here puts it back.</string>
     <string name="save_share">Share</string>
-    <string name="save_share_subject">B4S save %1$s</string>
-    <string name="save_share_text">Sengoku Basara 4 Sumeragi save backup (B4S-Android %1$s).</string>
+    <string name="save_share_subject">Basara 4 Sumeragi save %1$s</string>
+    <string name="save_share_text">Sengoku Basara 4 Sumeragi save backup (made with Basara 4 Sumeragi %1$s).</string>
     <string name="save_share_chooser">Share save backup</string>
 
     <string name="save_import_title">Import save</string>
@@ -1184,10 +1184,10 @@
     <string name="save_note_encrypted_skipped">Encrypted PS4 save files (sdimg_…) in this source were skipped.</string>
     <string name="save_note_newest_wins">There is more than one save for %1$s: the newest is used (%2$s).</string>
     <string name="save_backup_manifest_bad">Damaged backup manifest: %1$s</string>
-    <string name="save_backup_not_ours">This zip is not a B4S save backup (a different manifest format).</string>
+    <string name="save_backup_not_ours">This zip is not a Basara 4 Sumeragi save backup (a different manifest format).</string>
     <string name="save_backup_other_title">This backup is for %1$s, not %2$s.</string>
-    <string name="save_kind_backup">B4S-Android save backup %1$s, made %2$s</string>
-    <string name="save_kind_backup_device">B4S-Android save backup %1$s, made %2$s on %3$s</string>
+    <string name="save_kind_backup">Basara 4 Sumeragi save backup %1$s, made %2$s</string>
+    <string name="save_kind_backup_device">Basara 4 Sumeragi save backup %1$s, made %2$s on %3$s</string>
     <string name="save_backup_no_file_list">The backup manifest has no file list.</string>
     <string name="save_note_backup_user">This backup is from user id %1$s; it is put in as user id %2$s.</string>
     <string name="save_backup_bad_path">The backup manifest holds an invalid path.</string>
@@ -1279,7 +1279,7 @@
     <string name="update_fail_sha_http">The release\'s SHA-256 could not be downloaded (HTTP %1$d).</string>
     <string name="update_fail_sha_unnamed">The release\'s SHA-256 file does not name %1$s.</string>
     <string name="update_fail_not_apk">The file in this release is not a readable APK.</string>
-    <string name="update_fail_other_package">The file in this release is not a B4S-Android APK (%1$s).</string>
+    <string name="update_fail_other_package">The file in this release is not a Basara 4 Sumeragi APK (%1$s).</string>
     <string name="update_fail_not_newer">The APK in this release (build %1$d) is not newer than the installed one (build %2$d).</string>
     <string name="update_fail_wrong_key">This update is signed with a different key than the installed app, so Android cannot install it over the app.</string>
 
@@ -1288,8 +1288,8 @@
     <string name="update_check_title">Check for updates</string>
     <string name="update_check_wait">Checking the releases on GitHub…</string>
     <string name="update_none_title">No update yet</string>
-    <string name="update_none_latest">B4S-Android %1$s is the latest version.</string>
-    <string name="update_none_current">Current version: B4S-Android %1$s.</string>
+    <string name="update_none_latest">Basara 4 Sumeragi %1$s is the latest version.</string>
+    <string name="update_none_current">Current version: Basara 4 Sumeragi %1$s.</string>
     <string name="update_test_source">Test update source: %1$s</string>
     <string name="update_notes_installed">Installed %1$s · %2$s download from GitHub</string>
     <string name="update_notes_installed_size_unknown">Installed %1$s · download size from GitHub unknown</string>
@@ -1372,7 +1372,7 @@
     <string name="log_packed">The log is packed: %1$s. Share the file through any app, or send it to the developer\'s Telegram (%2$s).</string>
     <string name="log_share_file">Share Log File</string>
     <string name="log_share_file_about">WhatsApp, Telegram, Drive, email, or another app</string>
-    <string name="log_chooser">Send B4S log</string>
+    <string name="log_chooser">Send Basara 4 Sumeragi log</string>
     <string name="log_telegram">Developer\'s Telegram</string>
     <string name="log_telegram_about">Open the chat %1$s, then send the log file there</string>
     <string name="log_caption_story">Tell us what happened:</string>

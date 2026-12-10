@@ -518,8 +518,8 @@
     <!-- B4S, 2026-12-10: the PGO profiling build (BuildConfig.PGO; docs/research/pgo-thinlto-2026-12-10.md) -->
     <string name="pgo_label">Build profil (PGO)</string>
     <string name="pgo_value">Build pengukuran: game bisa lebih lambat dari biasa</string>
-    <string name="pgo_sub">Kirim Log ikut membawa data profil kode B4S. Tanpa data pribadi, tanpa data game.</string>
-    <string name="pgo_sheet_body">Versi ini menghitung bagian kode B4S (libmain) mana yang paling sering jalan di HP kamu. Hasil hitungan dari banyak HP dipakai untuk membuat versi biasa berikutnya lebih cepat.\n\nKarena ikut menghitung, game bisa sedikit lebih lambat (perkiraan 10–25 % lebih lambat bila HP kamu dibatasi CPU). Kalau terlalu berat, pakai preset yang lebih ringan.\n\nData profil disimpan di folder aplikasi dan ikut terkirim lewat Kirim Log (folder pgo di dalam zip). Isinya hanya angka hitungan dan nama fungsi kode B4S: tidak ada data pribadi, tidak ada data atau simpanan game.\n\nCara bantu: main battle sekitar 10 menit, lalu satu stage cerita atau menu, dengan driver dan preset yang biasa kamu pakai. Tutup game, tekan Kirim Log, lalu pasang lagi APK biasa.</string>
+    <string name="pgo_sub">Kirim Log ikut membawa data profil kode Basara 4 Sumeragi. Tanpa data pribadi, tanpa data game.</string>
+    <string name="pgo_sheet_body">Versi ini menghitung bagian kode Basara 4 Sumeragi (libmain) mana yang paling sering jalan di HP kamu. Hasil hitungan dari banyak HP dipakai untuk membuat versi biasa berikutnya lebih cepat.\n\nKarena ikut menghitung, game bisa sedikit lebih lambat (perkiraan 10–25 % lebih lambat bila HP kamu dibatasi CPU). Kalau terlalu berat, pakai preset yang lebih ringan.\n\nData profil disimpan di folder aplikasi dan ikut terkirim lewat Kirim Log (folder pgo di dalam zip). Isinya hanya angka hitungan dan nama fungsi kode Basara 4 Sumeragi: tidak ada data pribadi, tidak ada data atau simpanan game.\n\nCara bantu: main battle sekitar 10 menit, lalu satu stage cerita atau menu, dengan driver dan preset yang biasa kamu pakai. Tutup game, tekan Kirim Log, lalu pasang lagi APK biasa.</string>
 
     <!-- lite: B4S Lite's Beranda, tips and suggested settings (LiteEdition) -->
     <string name="lite_update_title">Update tersedia: %1$s</string>
@@ -536,7 +536,7 @@
     <string name="lite_setting_fps_limit">Batas FPS</string>
     <string name="lite_tip_driver_download">Unduh driver</string>
     <string name="lite_suggestion_line">%1$s, tanpa bayangan, 30 FPS, HUD minimal</string>
-    <string name="lite_suggestion_sub">Untuk %1$s di B4S Lite: satu tingkat lebih ringan dari saran B4S biasa, supaya lancar tanpa stutter dan HP tidak cepat panas.</string>
+    <string name="lite_suggestion_sub">Untuk %1$s di Basara 4 Sumeragi Lite: satu tingkat lebih ringan dari saran Basara 4 Sumeragi biasa, supaya lancar tanpa stutter dan HP tidak cepat panas.</string>
     <string name="lite_suggestion_item_hud">• HUD minimal aktif</string>
     <string name="lite_suggestion_item_tex_safe">• Kualitas tekstur Otomatis, Mode aman mati</string>
     <string name="lite_suggestion_item_image_latency">• Gambar seukuran game, mode latensi rendah aktif</string>
@@ -571,7 +571,7 @@
     <string name="about_source_title">Kode sumber</string>
     <string name="about_source_later">Kode sumber (GPL) akan dipublikasikan bersama rilis publik. Untuk sekarang tanyakan ke pengembang.</string>
     <string name="about_thanks">Terima kasih untuk para tester dan semua yang mendukung project ini di Saweria (saweria.co/deozz).</string>
-    <string name="about_disclaimer">Proyek penggemar tidak resmi, tidak berafiliasi dengan Capcom; Sengoku Basara milik Capcom. Aplikasi ini tidak berisi data game: pakai file game dari salinan milikmu sendiri.</string>
+    <string name="about_disclaimer">Port penggemar tidak resmi, tidak berafiliasi dengan maupun direstui oleh Capcom; Sengoku Basara milik Capcom. Aplikasi ini tidak berisi data game: pakai file game dari salinan milikmu sendiri.</string>
     <string name="about_update_found">Update tersedia: %1$s. Ketuk Cek Update untuk melihat yang baru dan memasang.</string>
     <string name="about_update_last_checked">Terakhir dicek %1$s.</string>
     <string name="about_update_last_checked_note">Terakhir dicek %1$s: %2$s</string>
@@ -629,7 +629,7 @@
     <string name="rec_warn_hot">Snapdragon 8 Gen 1 cepat panas dan turun ke sekitar 1 GHz: kalau fps turun, dinginkan HP sebentar.</string>
     <string name="rec_note_xclipse">Galaxy S26 (Xclipse 960): preset Tinggi di 60 fps; layar bisa hitam sebentar saat cutscene.</string>
     <string name="rec_note_system_xclipse">Driver Samsung tanpa tekstur BC: latar jadi gelap (Galaxy A56).</string>
-    <string name="rec_warn_xclipse">Belum ada log B4S dengan radv-xclipse di GPU ini: kirim log setelah main. Jangan pakai Turnip (khusus Adreno).</string>
+    <string name="rec_warn_xclipse">Belum ada log Basara 4 Sumeragi dengan radv-xclipse di GPU ini: kirim log setelah main. Jangan pakai Turnip (khusus Adreno).</string>
     <string name="rec_note_system_mali">Driver Mali bawaan HP crash di frame pertama (POCO X7 Pro, Dimensity 9500).</string>
     <string name="rec_note_faux_bifrost">Jalan di Mali-G52 dan G76. Tidak ada link unduhan resmi: impor file .zip-nya. Jangan pakai soulexit di G52 (model jadi runcing).</string>
     <string name="rec_note_malisx2_v7">malisx2 hanya Vulkan 1.1 di GPU ini; game butuh 1.3.</string>
@@ -641,7 +641,7 @@
     <string name="rec_note_faux_g610">Mali-G610 (GT 20 Pro): battle 47-50 fps di batas 60. Tidak ada link unduhan resmi: impor file .zip-nya.</string>
     <string name="rec_note_jim_surface">Gambar ke layar dibatasi 1080 baris dengan driver ini. Mali-G615 (Dimensity 7300): 28-30 fps; POCO X7 Pro: 30 fps.</string>
     <string name="rec_note_malisx2_g720">POCO X7 Pro (Mali-G720): 30 fps. Sesi pertama tersendat (shader disusun ulang).</string>
-    <string name="rec_note_malisx2_try">Didukung malisx2, belum ada log B4S: kirim log setelah main. Sesi pertama tersendat (shader disusun ulang).</string>
+    <string name="rec_note_malisx2_try">Didukung malisx2, belum ada log Basara 4 Sumeragi: kirim log setelah main. Sesi pertama tersendat (shader disusun ulang).</string>
     <string name="rec_warn_unknown">GPU ini belum diuji tester. Setelah main, kirim log supaya bisa direkomendasikan.</string>
     <string name="rec_note_powervr">Belum ada driver alternatif untuk PowerVR.</string>
     <string name="rec_warn_powervr">Game sangat berat di GPU ini: 9 fps di HP tester, GPU tersendat, bisa “tidak merespons”.</string>
@@ -1120,8 +1120,8 @@
     <string name="save_backup_done_about">%1$d file, %2$s.</string>
     <string name="save_backup_done_keep">Simpan zip ini di tempat aman (Drive, PC). Impor Save di sini memasangnya kembali.</string>
     <string name="save_share">Bagikan</string>
-    <string name="save_share_subject">Save B4S %1$s</string>
-    <string name="save_share_text">Backup save Sengoku Basara 4 Sumeragi (B4S-Android %1$s).</string>
+    <string name="save_share_subject">Save Basara 4 Sumeragi %1$s</string>
+    <string name="save_share_text">Backup save Sengoku Basara 4 Sumeragi (dibuat dengan Basara 4 Sumeragi %1$s).</string>
     <string name="save_share_chooser">Bagikan backup save</string>
 
     <string name="save_import_title">Impor save</string>
@@ -1204,10 +1204,10 @@
     <string name="save_note_encrypted_skipped">File save PS4 terenkripsi (sdimg_…) di sumber ini dilewati.</string>
     <string name="save_note_newest_wins">Ada lebih dari satu save untuk %1$s: yang terbaru dipakai (%2$s).</string>
     <string name="save_backup_manifest_bad">Manifest backup rusak: %1$s</string>
-    <string name="save_backup_not_ours">Zip ini bukan backup save B4S (format manifest lain).</string>
+    <string name="save_backup_not_ours">Zip ini bukan backup save Basara 4 Sumeragi (format manifest lain).</string>
     <string name="save_backup_other_title">Backup ini untuk %1$s, bukan %2$s.</string>
-    <string name="save_kind_backup">Backup Save B4S-Android %1$s, dibuat %2$s</string>
-    <string name="save_kind_backup_device">Backup Save B4S-Android %1$s, dibuat %2$s di %3$s</string>
+    <string name="save_kind_backup">Backup Save Basara 4 Sumeragi %1$s, dibuat %2$s</string>
+    <string name="save_kind_backup_device">Backup Save Basara 4 Sumeragi %1$s, dibuat %2$s di %3$s</string>
     <string name="save_backup_no_file_list">Manifest backup tidak berisi daftar file.</string>
     <string name="save_note_backup_user">Backup ini dari user id %1$s; dipasang sebagai user id %2$s.</string>
     <string name="save_backup_bad_path">Manifest backup berisi path yang tidak sah.</string>
@@ -1299,7 +1299,7 @@
     <string name="update_fail_sha_http">SHA-256 rilis tidak bisa diunduh (HTTP %1$d).</string>
     <string name="update_fail_sha_unnamed">File SHA-256 rilis tidak menyebut %1$s.</string>
     <string name="update_fail_not_apk">File di rilis ini bukan APK yang bisa dibaca.</string>
-    <string name="update_fail_other_package">File di rilis ini bukan APK B4S-Android (%1$s).</string>
+    <string name="update_fail_other_package">File di rilis ini bukan APK Basara 4 Sumeragi (%1$s).</string>
     <string name="update_fail_not_newer">APK di rilis ini (build %1$d) tidak lebih baru dari yang terpasang (build %2$d).</string>
     <string name="update_fail_wrong_key">Update ini ditandatangani dengan kunci yang berbeda dari aplikasi yang terpasang, jadi Android tidak bisa memasangnya di atasnya.</string>
 
@@ -1308,8 +1308,8 @@
     <string name="update_check_title">Cek update</string>
     <string name="update_check_wait">Memeriksa rilis di GitHub…</string>
     <string name="update_none_title">Belum ada update</string>
-    <string name="update_none_latest">B4S-Android %1$s sudah versi terbaru.</string>
-    <string name="update_none_current">Versi sekarang: B4S-Android %1$s.</string>
+    <string name="update_none_latest">Basara 4 Sumeragi %1$s sudah versi terbaru.</string>
+    <string name="update_none_current">Versi sekarang: Basara 4 Sumeragi %1$s.</string>
     <string name="update_test_source">Sumber update uji: %1$s</string>
     <string name="update_notes_installed">Terpasang %1$s · unduhan %2$s dari GitHub</string>
     <string name="update_notes_installed_size_unknown">Terpasang %1$s · ukuran unduhan tidak diketahui dari GitHub</string>
@@ -1392,7 +1392,7 @@
     <string name="log_packed">Log sudah dikemas: %1$s. Bagikan file-nya lewat aplikasi apa saja, atau kirim ke Telegram pengembang (%2$s).</string>
     <string name="log_share_file">Bagikan File Log</string>
     <string name="log_share_file_about">WhatsApp, Telegram, Drive, email, atau aplikasi lain</string>
-    <string name="log_chooser">Kirim log B4S</string>
+    <string name="log_chooser">Kirim log Basara 4 Sumeragi</string>
     <string name="log_telegram">Telegram Pengembang</string>
     <string name="log_telegram_about">Buka chat %1$s, lalu kirim file log ke sana</string>
     <string name="log_caption_story">Ceritakan apa yang terjadi:</string>
