@@ -1,0 +1,11 @@
+# B4S-Android: per-phone weights for tools/pgo/merge.sh (docs/research/pgo-thinlto-2026-12-10.md §4).
+# <phone prefix> <weight>: a phone is the Kirim Log zip's pgo/<maker>-<device>-... name (Build.MANUFACTURER-Build.DEVICE);
+# the first column matches its start. A phone not listed weighs 1. merge.sh first makes every phone equal (its counts
+# scaled to the same total), then multiplies by this weight: 2 = counts twice as much as a phone at 1.
+# The first PGO round's testers (2026-12-10; fill in the exact names from their zips):
+#   PowerVR BXM-8-256, Dimensity 7020    Xiaomi-citrine
+#   Mali-G57, Helio G100                  Infinix-...
+#   Adreno 618, Snapdragon 732G          Xiaomi-surya (POCO X3 NFC)
+#   Adreno 610, Snapdragon 680 (ARMv8.0) OPPO-... (CPH2631)
+#   Adreno 710, 7s Gen 2 (owner)         Xiaomi-garnet (POCO X6)
+Xiaomi-citrine 1

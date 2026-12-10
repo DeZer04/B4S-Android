@@ -55,9 +55,9 @@ option(B4S_HIDDEN_VISIBILITY "Export only JNI_OnLoad, Java_* and SDL_main from l
 # HLE runtime, and with B4S_HIDDEN_VISIBILITY the removal of functions nothing calls. Objects and archives then
 # hold LLVM bitcode; the link does the code generation (longer, all cores).
 # B4S_PGO (off; B4S, 2026-12-10, docs/research/pgo-thinlto-2026-12-10.md): profile-guided optimization of the same
-# code. generate = an instrumented build that writes its counters on the phone (b4s/pgo_dump.c, into
-# <B4S_WORKDIR>/pgo); use = a build with the merged profile B4S_PGO_PROFILE, whose file names must be this tree's
-# (tools/app/build_native_linux.sh PGO=use puts tools/phone/pgo_collect.sh's merged profile into them). A build-time
+# code. generate = an instrumented build that writes its counters on the phone (b4s/pgo_dump.c, into the app's files
+# folder, which Kirim Log zips); use = a build with the merged profile B4S_PGO_PROFILE, whose file names must be this
+# tree's (tools/app/build_native_linux.sh PGO=use puts tools/pgo/merge.sh's merged profile into them). A build-time
 # switch only: there is no environment switch.
 # Both leave libadrenotools and its hook libraries as they were (no LTO, no counters: the hooks are loaded into the
 # GPU driver's linker namespace and have no profile runtime); see the B4S_APP block below.
