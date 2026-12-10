@@ -8,6 +8,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.LayerDrawable;
 import android.util.Log;
 
+import java.io.Closeable;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -15,23 +16,130 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 
+import io.github.dezer04.b4s.art.ArtCodec;
+import io.github.dezer04.b4s.art.ArtExtractor;
+import io.github.dezer04.b4s.art.ArtSource;
+import io.github.dezer04.b4s.art.ArtStore;
+import io.github.dezer04.b4s.pkg.GamePreparer;
+import io.github.dezer04.b4s.pkg.OverlayFs;
 import io.github.dezer04.b4s.pkg.PkgFileSystem;
+import io.github.dezer04.b4s.pkg.PkgFs;
 import io.github.dezer04.b4s.pkg.PkgNode;
 
 /**
- * The game's own pictures for Beranda's header: the PS4 background (sce_sys/pic1.png, 1920x1080) and the icon
- * (sce_sys/icon0.png). They are Capcom's, so neither the APK nor the repository carries them: they are read at
- * run time from the player's own files (the prepared small files, the game folder, or the base .pkg through the
- * launcher's pkg reader) and kept in the app's private files next to the index (files/pkg/pic1.png, icon0.png:
- * AppFiles.iconFile). Without them a plain backdrop drawn in code stands in (placeholder).
+ * The game's own pictures for the launcher. They are Capcom's, so neither the APK nor the repository carries them: they are
+ * read at run time from the player's own files.
+ * B4S, 2026-12-10 (agent LAUNCHER2-ART, docs/research/launcher-ux-2026-12-10.md §10): folded into art/ArtStore (the slots,
+ * files/art) and art/ArtExtractor (the decoding). What stays here is the launcher package's side, which the art package
+ * cannot see (GameSource, AppFiles are package-private): {@link #GAME}, the chosen game for ArtExtractor (its signature,
+ * its files, whether it is ready), installed by B4SApp; the copies of sce_sys/pic0.png, pic1.png and icon0.png next to the
+ * index (files/pkg, as before, now with pic0), made when the base .pkg is picked and still read by ArtStore before the art
+ * is made; and Beranda's current calls (find, decode, backdropFile, placeholder) until HomePage takes its pictures from
+ * ArtStore. With "Gambar dari game" off nothing is copied.
  */
 final class GameArt {
     private static final String TAG = "B4S/app";
-    /** pic1.png is ~2 MB; anything much larger is not the picture we expect. */
+    /** pic1.png is ~3 MB; anything much larger is not the picture we expect. */
     private static final long MAX_BYTES = 16L << 20;
+    /** The sce_sys pictures copied next to the index. */
+    static final String[] PICTURES = {"pic1.png", "pic0.png", "icon0.png"};
 
     private GameArt() {
     }
+
+    // --- the chosen game, for ArtExtractor ------------------------------------------------------------
+
+    static final ArtExtractor.Game GAME = new ArtExtractor.Game() {
+        @Override
+        public String signature(Context c) {
+            return GameArt.signature(c);
+        }
+
+        @Override
+        public ArtSource open(Context c) throws IOException {
+            return GameArt.open(c);
+        }
+
+        @Override
+        public boolean ready(Context c) {
+            return GameArt.ready(c);
+        }
+    };
+
+    /** Files of a game folder whose sizes are part of its signature (another dump in the same place is another source). */
+    private static final String[] FOLDER_SIGNED = {"sce_sys/param.sfo", "sce_sys/pic1.png", ArtCodec.TITLE_ARC, ArtCodec.CONFIG_ARC,
+            ArtCodec.CHARSEL_ARC};
+
+    /**
+     * What the art is made from: the base game and update packages (their address and size) and the mode, or the game
+     * folder (its path and its files' sizes). Add-ons are not part of it (they hold no launcher art). Null without a game.
+     */
+    static String signature(Context c) {
+        final GameSource s = GameSource.load(c);
+        switch (s.kind()) {
+            case PACKAGES: {
+                final GameSource.Pkg b = s.base(), u = s.update();
+                if (b == null) return null;
+                return "pkg|" + s.mode + "|" + b.uri + ':' + b.size + (u != null ? "|" + u.uri + ':' + u.size : "");
+            }
+            case FOLDER: {
+                final StringBuilder sb = new StringBuilder("folder|").append(s.folder.getPath());
+                for (String p : FOLDER_SIGNED) sb.append('|').append(new File(s.folder, p).length());
+                return sb.toString();
+            }
+            default:
+                return null;
+        }
+    }
+
+    /** Prepared (packages) or a complete game folder: the art may be made now. */
+    static boolean ready(Context c) {
+        final GameSource s = GameSource.load(c);
+        switch (s.kind()) {
+            case PACKAGES:
+                return s.base() != null && s.update() != null && s.prepared(c);
+            case FOLDER:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /**
+     * The game's files: the game folder; the extracted folder (packages, extract mode); or the packages read in place
+     * (the update over the base game; the sce_sys pictures from the base game's entry table).
+     */
+    static ArtSource open(Context c) throws IOException {
+        final GameSource s = GameSource.load(c);
+        switch (s.kind()) {
+            case FOLDER:
+                return ArtSource.folder(s.folder);
+            case PACKAGES:
+                break;
+            default:
+                return null;
+        }
+        if (s.mode == GamePreparer.MODE_EXTRACT) return ArtSource.folder(AppFiles.gameDir());
+        final GameSource.Pkg base = s.base(), update = s.update();
+        if (base == null) return null;
+        FileInputStream bi = null, ui = null;
+        PkgFileSystem b = null, u = null;
+        try {
+            bi = LauncherActivity.stream(base.open(c));
+            b = PkgFileSystem.open(bi.getChannel(), base.name, 16);
+            if (update != null) {
+                ui = LauncherActivity.stream(update.open(c));
+                u = PkgFileSystem.open(ui.getChannel(), update.name, 4);
+            }
+            final PkgFs game = u != null ? new OverlayFs(b, u, false) : b;
+            return ArtSource.packages(game, b, base.name, bi, b, ui, u);
+        } catch (IOException | RuntimeException e) {
+            for (Closeable x : new Closeable[] {u, ui, b, bi}) closeQuietly(x);
+            throw e;
+        }
+    }
+
+    // --- the copies next to the index (files/pkg) -------------------------------------------------------
 
     /** The cached background (app-private). */
     static File backdropFile(Context c) {
@@ -39,16 +147,33 @@ final class GameArt {
     }
 
     /**
-     * Finds the background and the icon among the player's files when they are not cached yet, and copies them
-     * next to the index. Off the main thread: a .pkg is opened and its sce_sys entries decrypted (fake-signed).
-     * True when a picture was found now.
+     * B4S, 2026-12-10: sce_sys/pic1.png, pic0.png and icon0.png of a just-picked base game (its entry table) next to the
+     * index, for the screens before the game is prepared (LauncherActivity.checkPicked). Nothing with the switch off.
+     */
+    static void copyFromPackage(Context c, PkgFs base) {
+        if (!ArtStore.enabled(c)) return;
+        for (String name : PICTURES) {
+            final PkgNode n = base.stat("sce_sys/" + name);
+            if (n == null || n.isDirectory() || n.size() <= 0 || n.size() > MAX_BYTES) continue;
+            try (InputStream in = base.openStream(n)) {
+                copy(in, new File(AppFiles.pkgDir(c), name));
+            } catch (IOException | RuntimeException e) {
+                Log.w(TAG, "game art " + name + ": " + e);
+            }
+        }
+    }
+
+    /**
+     * Finds the pictures among the player's files when they are not cached yet, and copies them next to the index. Off
+     * the main thread: a .pkg is opened and its sce_sys entries decrypted (fake-signed). True when a picture was found now.
      */
     static boolean find(Context c) {
+        if (!ArtStore.enabled(c)) return false;
         boolean found = false;
-        for (String name : new String[] {"pic1.png", "icon0.png"}) {
-            final File out = name.equals("pic1.png") ? backdropFile(c) : AppFiles.iconFile(c);
+        for (String name : PICTURES) {
+            final File out = new File(AppFiles.pkgDir(c), name);
             if (out.isFile() && out.length() > 0) continue;
-            // Read mode keeps both next to the index (GamePreparer.SMALL_FILES); a folder or an unpacked game has them.
+            // Read mode keeps them next to the index (GamePreparer.SMALL_FILES); a folder or an unpacked game has them.
             final File[] places = AppFiles.hasFileAccess()
                     ? new File[] {new File(AppFiles.smallDir(c), "sce_sys/" + name), new File(AppFiles.folderDir(c), "sce_sys/" + name),
                             new File(AppFiles.gameDir(), "sce_sys/" + name)}
@@ -142,5 +267,14 @@ final class GameArt {
             }
         }
         if (!tmp.renameTo(out)) throw new IOException("cannot rename " + tmp);
+    }
+
+    private static void closeQuietly(Closeable c) {
+        if (c == null) return;
+        try {
+            c.close();
+        } catch (IOException ignored) {
+            // read-only
+        }
     }
 }
