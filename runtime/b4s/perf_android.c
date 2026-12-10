@@ -1024,12 +1024,13 @@ static void gov_ladder(double hz, unsigned user, unsigned floor, char *out, size
  *    at the controller's own cap (not while the thermal governor holds it lower), and each present's interval in 1 ms
  *    bins (b4s_perf_frame). A frame is late at rate r when it lasted over 1/r plus half a refresh period: it showed one
  *    refresh or more longer than r's period.
- *  - Down, at once: 10 battle s that do not hold the rung (over 20 % of the frames late, or the median under it by
+ *  - Down, at once: 10 battle s that do not hold the rung (over 40 % of the frames late, or the median under it by
  *    max(1.5, r/12): 55 at 60, 27.5 at 30), or a display that does not show it evenly (a skin kept 60 Hz for 24). To the
  *    largest lower rung those 10 s would hold (5 % late or less at its period), else the floor. Also one rung down after
- *    60 battle s with over 8 % late: a steady judder, where a short burst over 10 % is not one (the host test: a 40 the
- *    X7 Pro holds dropped to 30 for one heavy 10 s with 12 %). The rung left is not tried again for its back-off (3 min,
- *    doubled by every failed try, at most 24 min).
+ *    60 battle s with over 8 % late: a steady judder, where a short burst is not one (the host test: with 10 % in 10 s a
+ *    40 the X7 Pro holds dropped to 30 for one heavy 10 s with 12 %, and a 30 an Adreno 610 held at median 30 dropped to
+ *    20 for a burst with 22 %). The rung left is not tried again for its back-off (3 min, doubled by every failed try,
+ *    at most 24 min).
  *  - Up, one rung, only at a loading screen (3 s under 120 draws a frame) and only when all hold: 60 battle s at the rung
  *    with 2 % of the frames late or less; 120 s since the last step; the rung above past its back-off; and, where
  *    measured, the busiest frame thread's CPU time and the GPU's busy time (KGSL, scaled to its top clock) with a 15 %
@@ -1294,7 +1295,7 @@ static void fps_auto_start(unsigned ceiling, float surface, const char *why) {
     char ladder[128];
     auto_ladder_text(ladder, sizeof ladder);
     LOG_INFO("perf", "fps auto: on (%s), \"Otomatis\": ladder %s (panel modes %s; floor %u, B4S_FPS_AUTO_MIN); down when "
-             "10 battle s do not hold a rate (over 20 %% of frames late or the median under it) or 60 s have over 8 %% late, up "
+             "10 battle s do not hold a rate (over 40 %% of frames late or the median under it) or 60 s have over 8 %% late, up "
              "one rate only at a "
              "loading screen after %u clean battle s and %u s since the last step, a rate not held tried again after %u s "
              "(doubled by each failed try)", why, ladder, modes, fps_auto.floor, AUTO_LONG, AUTO_DWELL, AUTO_BACKOFF);
@@ -1482,7 +1483,7 @@ static void fps_auto_tick(unsigned tick, uint64_t n, int mode60, double gpu) {
         /* A rung the display does not show evenly, once it reports its refresh: a skin can keep 60 Hz for 24. */
         const int display = !strcmp(source, "display");
         const int uneven = display && !whole_periods(hz, mine);
-        if (frames && (late * 5 > frames || median < mine - slack || uneven)) {
+        if (frames && (late * 5 > frames * 2 || median < mine - slack || uneven)) {
             int to = -1, last_even = -1;
             for (int j = cur + 1; j < fps_auto.rungs; ++j) {
                 const AutoRung *r = &fps_auto.rung[j];
