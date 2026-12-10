@@ -218,6 +218,27 @@ JNIEXPORT void JNICALL Java_io_github_dezer04_b4s_GameActivity_nativeSetFrameCap
     menu_log(line);
 }
 
+/* B4S, 2026-12-10 (FPSRATA, docs/research/fps-rata-2026-12-10.md): the in-game menu's "Otomatis" (B4S_FPS_AUTO's
+ * controller, b4s/perf_android.c) up to `ceiling` with the surface asked for `surface_rate` (the ladder's panel mode; the
+ * menu set the cap to the ceiling with nativeSetFrameCap first), or off (0: a fixed lock, which nativeSetFrameCap sets
+ * after this). The monitor takes it within a second. */
+void b4s_perf_set_fps_auto(unsigned ceiling, float surface_rate) __attribute__((weak)); /* b4s/perf_android.c */
+
+JNIEXPORT void JNICALL Java_io_github_dezer04_b4s_GameActivity_nativeSetFpsAuto(JNIEnv *env, jclass cls, jint ceiling,
+                                                                                jfloat surface_rate) {
+    (void)env;
+    (void)cls;
+    if (!b4s_perf_set_fps_auto || ceiling < 0 || ceiling > 120) return;
+    b4s_perf_set_fps_auto((unsigned)ceiling, surface_rate);
+    char line[128];
+    if (ceiling > 0)
+        snprintf(line, sizeof line, "Menu: frame rate Otomatis up to %d fps (live; surface frame rate %.0f)", (int)ceiling,
+                 (double)surface_rate);
+    else
+        snprintf(line, sizeof line, "Menu: frame rate Otomatis off (a fixed lock)");
+    menu_log(line);
+}
+
 JNIEXPORT void JNICALL Java_io_github_dezer04_b4s_GameActivity_nativeRescanPads(JNIEnv *env, jclass cls) {
     (void)env;
     (void)cls;
