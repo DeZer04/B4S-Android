@@ -63,6 +63,42 @@
     <string name="nav_section_driver_about">Driver Vulkan yang dipakai game: bawaan aplikasi, bawaan HP, atau unduhan.</string>
     <string name="nav_section_data_about">File .pkg game milikmu, cara memuatnya, Reset &amp; Bersihkan, save data (backup, impor, reset), dan menyiapkan ulang.</string>
     <string name="nav_section_advanced_about">Cheat, Bahasa / Language, update aplikasi, dan untuk masalah dan pengujian: Mode aman, log, env.txt.</string>
+    <string name="nav_section_diag">Diagnostik</string>
+    <string name="nav_section_diag_about">Untuk tester, kalau diminta developer: Mode aman, Kirim Log, laporan crash, statistik di log, env.txt, Reset &amp; Bersihkan.</string>
+
+    <!-- set_level, set_basic: Pengaturan's two levels and Dasar's list (SettingsMenu, SettingsPage.basicRows; B4S, 2026-12-10, dev14) -->
+    <string name="set_level_basic">Dasar</string>
+    <string name="set_level_advanced">Lanjutan</string>
+    <string name="set_back">Kembali</string>
+    <string name="set_basic_about">Yang mengubah gambar dan kelancaran game. Semua pengaturan lain ada di Lanjutan.</string>
+    <string name="set_basic_group_picture">Gambar</string>
+    <string name="set_basic_group_play">Main</string>
+    <string name="set_basic_group_device">Perangkat</string>
+    <string name="set_basic_rec_ok">Sesuai rekomendasi untuk %1$s</string>
+    <string name="set_basic_rec_diff">Berbeda dari rekomendasi untuk %1$s</string>
+    <string name="set_basic_profile_title">Profil grafis</string>
+    <string name="set_basic_profile_light">Paling ringan</string>
+    <string name="set_basic_profile_sharp">Paling tajam</string>
+    <string name="set_basic_profile_rec">◆ disarankan untuk %1$s</string>
+    <string name="set_basic_profile_custom">Kustom: resolusi dipilih sendiri di Lanjutan › Grafis.</string>
+    <string name="set_basic_screen_title">Layar</string>
+    <string name="set_basic_screen_fit">Pas</string>
+    <string name="set_basic_screen_fill">Penuh</string>
+    <string name="set_basic_screen_wide">Lebar</string>
+    <string name="set_basic_screen_about">Pas: bentuk asli 16:9 dengan bar hitam. Penuh: ditarik ke samping tanpa bar. Lebar: dunia lebih luas, GPU lebih berat (eksperimen).</string>
+    <string name="set_basic_fps_about">Batas tampilan; kecepatan game tetap normal. 30 paling rata di layar 60, 90 dan 120 Hz. … : Otomatis, 24, 25, 45, 50, Kustom.</string>
+    <string name="set_basic_hud_about">Dialog dan notifikasi battle disembunyikan. Petunjuk misi (mis. gerbang yang terbuka) ikut tersembunyi.</string>
+    <string name="set_basic_touch_edit">Atur</string>
+    <string name="set_basic_driver_rec">Disarankan: %1$s</string>
+    <string name="set_basic_data_title">Data game &amp; save</string>
+    <string name="set_basic_data_about">File .pkg, cara memuat, cache, backup dan impor save, siapkan ulang.</string>
+    <string name="set_basic_all">Semua pengaturan (Lanjutan)</string>
+    <string name="set_basic_all_about">Kualitas bayangan, resolusi layar, tekstur, frame generation, kontrol, cheat dan lainnya.</string>
+    <string name="set_adv_level_title">Tampilan Pengaturan</string>
+    <string name="set_adv_level_about">Dasar: hanya yang mengubah gambar dan kelancaran. Lanjutan: semua pengaturan per bagian.</string>
+    <string name="set_diag_env_clear">Kosongkan env.txt</string>
+    <string name="set_diag_env_clear_sheet">Semua baris env.txt dihapus (file ditulis “# default settings”). Setelan di Pengaturan berlaku lagi saat game dimulai berikutnya.</string>
+    <string name="set_diag_env_cleared">env.txt dikosongkan.</string>
 
     <!-- opt: the settings' values (AppFiles' tables) -->
     <string name="opt_patch_540p_shadow512">540p + bayangan 512 (tercepat; tanah hitam di beberapa stage)</string>

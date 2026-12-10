@@ -57,6 +57,42 @@
     <string name="nav_section_driver_about">The Vulkan driver the game uses: the app\'s bundled one, the phone\'s own, or a downloaded one.</string>
     <string name="nav_section_data_about">Your game\'s .pkg files, how they are loaded, Reset &amp; Clean, save data (backup, import, reset), and preparing the game again.</string>
     <string name="nav_section_advanced_about">Cheats, Bahasa / Language, app updates, and for problems and testing: Safe mode, logs, env.txt.</string>
+    <string name="nav_section_diag">Diagnostics</string>
+    <string name="nav_section_diag_about">For testers, when the developer asks: Safe mode, Send Log, crash report, statistics in the log, env.txt, Reset &amp; Clean.</string>
+
+    <!-- set_level, set_basic: Pengaturan's two levels and Dasar's list (SettingsMenu, SettingsPage.basicRows; B4S, 2026-12-10, dev14) -->
+    <string name="set_level_basic">Basic</string>
+    <string name="set_level_advanced">Advanced</string>
+    <string name="set_back">Back</string>
+    <string name="set_basic_about">What changes the picture and how smoothly the game runs. Every other setting is in Advanced.</string>
+    <string name="set_basic_group_picture">Picture</string>
+    <string name="set_basic_group_play">Play</string>
+    <string name="set_basic_group_device">Device</string>
+    <string name="set_basic_rec_ok">As recommended for %1$s</string>
+    <string name="set_basic_rec_diff">Differs from the recommendation for %1$s</string>
+    <string name="set_basic_profile_title">Graphics profile</string>
+    <string name="set_basic_profile_light">Lightest</string>
+    <string name="set_basic_profile_sharp">Sharpest</string>
+    <string name="set_basic_profile_rec">◆ recommended for %1$s</string>
+    <string name="set_basic_profile_custom">Custom: the resolution is chosen in Advanced › Graphics.</string>
+    <string name="set_basic_screen_title">Screen</string>
+    <string name="set_basic_screen_fit">Fit</string>
+    <string name="set_basic_screen_fill">Fill</string>
+    <string name="set_basic_screen_wide">Wide</string>
+    <string name="set_basic_screen_about">Fit: the original 16:9 with black bars. Fill: stretched to the sides, no bars. Wide: more of the world, heavier for the GPU (experimental).</string>
+    <string name="set_basic_fps_about">A display cap; the game\'s speed stays normal. 30 is the most even on 60, 90 and 120 Hz screens. … : Automatic, 24, 25, 45, 50, Custom.</string>
+    <string name="set_basic_hud_about">Battle dialogue and notices are hidden. Mission hints (e.g. a gate that opens) are hidden too.</string>
+    <string name="set_basic_touch_edit">Edit</string>
+    <string name="set_basic_driver_rec">Recommended: %1$s</string>
+    <string name="set_basic_data_title">Game data &amp; saves</string>
+    <string name="set_basic_data_about">The .pkg files, how they load, the cache, save backup and import, preparing again.</string>
+    <string name="set_basic_all">All settings (Advanced)</string>
+    <string name="set_basic_all_about">Shadow quality, display resolution, textures, frame generation, controls, cheats and more.</string>
+    <string name="set_adv_level_title">Settings view</string>
+    <string name="set_adv_level_about">Basic: only what changes the picture and smoothness. Advanced: every setting, by section.</string>
+    <string name="set_diag_env_clear">Clear env.txt</string>
+    <string name="set_diag_env_clear_sheet">Every line of env.txt is removed (the file is written as “# default settings”). The settings in Settings apply again the next time the game starts.</string>
+    <string name="set_diag_env_cleared">env.txt cleared.</string>
 
     <!-- opt: the settings' values (AppFiles' tables) -->
     <string name="opt_patch_540p_shadow512">540p + 512 shadows (fastest; black ground on some stages)</string>

@@ -139,7 +139,7 @@ final class AboutPage {
      * The last game run's report (CrashReport: last_crash.txt in the app's files, also in "Kirim log"), with the
      * tail of game.log; or that there is none.
      */
-    private void showCrash() {
+    void showCrash() {
         final File report = new File(CrashReport.dir(a), "last_crash.txt");
         final String text = report.isFile() ? AppFiles.readText(report) : null;
         if (text == null || text.trim().isEmpty()) {

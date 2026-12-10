@@ -200,12 +200,24 @@ public final class LauncherActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        // B4S, 2026-12-10 (dev14): Back on a first-run page leaves it (FirstRunWizard.back), never the app at once.
+        if (!back()) super.onBackPressed();
+    }
+
+    /**
+     * B4S, 2026-12-10 (dev14; docs/research/launcher-ux-2026-12-10.md §5): one step back, as Back and the gamepad's B: a
+     * first-run page (FirstRunWizard.back), a Dasar page to its list, Pengaturan or Tentang to Beranda. False on Beranda.
+     */
+    boolean back() {
         if (wizard != null) {
             wizard.back();
-            return;
+            return true;
         }
-        super.onBackPressed();
+        if (tab == TAB_SETTINGS && settingsMenu != null && settingsMenu.back()) return true;
+        if (tab != TAB_HOME) {
+            showTab(TAB_HOME);
+            return true;
+        }
+        return false;
     }
 
     /**
@@ -483,7 +495,7 @@ public final class LauncherActivity extends Activity {
 
     /** B4S, 2026-12-10 (dev14): Diagnostik (Beranda's env.txt line): Mode aman, env.txt, logs, Reset & Bersihkan. */
     void openDiagnostics() {
-        openSettings(SettingsMenu.ADVANCED);
+        openSettings(SettingsMenu.DIAGNOSTICS);
     }
 
     /** B4S, 2026-12-10 (dev14): a recommended driver's download (Rekomendasi's Terapkan, the first-run flow). */
@@ -494,6 +506,21 @@ public final class LauncherActivity extends Activity {
     /** B4S, 2026-12-10 (dev14): Beranda (the Rekomendasi sheet for LiteEdition, the gamepad's Y). */
     HomePage home() {
         return home;
+    }
+
+    /** B4S, 2026-12-10 (dev14): the open tab (TAB_HOME, TAB_SETTINGS, TAB_ABOUT). */
+    int openTab() {
+        return tab;
+    }
+
+    /** B4S, 2026-12-10 (dev14): Pengaturan (Dasar / Lanjutan, the gamepad's Select). */
+    SettingsMenu settingsMenu() {
+        return settingsMenu;
+    }
+
+    /** B4S, 2026-12-10 (dev14): Diagnostik's "Laporan crash terakhir" (Tentang's sheet). */
+    void showLastCrash() {
+        aboutPage.showCrash();
     }
 
     /** The bar's lacquer with a bronze line at its edge: the top in portrait, the right in landscape. */

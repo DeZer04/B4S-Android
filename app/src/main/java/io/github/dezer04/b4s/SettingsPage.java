@@ -73,6 +73,12 @@ final class SettingsPage {
             case SettingsMenu.ADVANCED:
                 advancedRows();
                 break;
+            case SettingsMenu.DIAGNOSTICS: // B4S, 2026-12-10 (dev14)
+                diagnosticRows();
+                break;
+            case SettingsMenu.BASIC: // B4S, 2026-12-10 (dev14): Dasar's list
+                basicRows();
+                break;
             default:
                 graphicsRows();
         }
@@ -341,6 +347,8 @@ final class SettingsPage {
         card.addView(choice(Lang.t(R.string.set_adv_orientation_title), Lang.t(R.string.set_adv_orientation_about),
                 Lang.texts(AppFiles.LAUNCHER_ORIENTATION_NAMES), "launcher_orientation", AppFiles.launcherOrientation(a)));
         card.addView(languageChoice()); // B4S, 2026-12-10 (agent I18N)
+        card.addView(artToggle()); // B4S, 2026-12-10 (dev14): "Gambar dari game" (ArtStore)
+        card.addView(levelChoice()); // B4S, 2026-12-10 (dev14): Dasar / Lanjutan
         // B4S, 2026-12-09: B4S Lite's tips card on Beranda (LiteEdition), hidden there with its ×, shown again here.
         if (BuildConfig.LITE) {
             card.addView(toggle(Lang.t(R.string.set_adv_lite_tips_title), Lang.t(R.string.set_adv_lite_tips_about), LiteEdition.TIPS_KEY,
@@ -355,12 +363,32 @@ final class SettingsPage {
                 ? Lang.t(R.string.set_adv_update_version_found, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE, found)
                 : Lang.t(R.string.set_adv_update_version, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE),
                 found != null ? Ui.PRIMARY : Ui.PLAIN, () -> a.updates().checkNow()));
+        // B4S, 2026-12-10 (dev14; docs/research/launcher-ux-2026-12-10.md §2, owner §9 q9): Mode aman, the logs, env.txt and
+        // the testing switches are Diagnostik's (its own section and page), at the end of Lanjutan.
+        group(Lang.t(R.string.nav_section_diag));
+        card.addView(button(Lang.t(R.string.nav_section_diag), Lang.t(R.string.nav_section_diag_about), Ui.PLAIN,
+                () -> a.openSettings(SettingsMenu.DIAGNOSTICS)));
+        note(Lang.t(R.string.set_data_folder_note, AppFiles.dataDir()));
+    }
+
+    /**
+     * B4S, 2026-12-10 (dev14; docs/research/launcher-ux-2026-12-10.md §2): Diagnostik, for testers when the developer asks:
+     * Mode aman, Kirim Log, the device info, the last crash, the performance lines in the log, RES2K's override, env.txt
+     * (its active lines, the editor, "Hapus semua"), Reset & Bersihkan. Beranda's amber env.txt line opens it.
+     */
+    private void diagnosticRows() {
         group(Lang.t(R.string.set_adv_group_troubleshoot));
         card.addView(toggle(Lang.t(R.string.set_adv_safe_mode_title), Lang.t(R.string.set_adv_safe_mode_about), "safe_mode",
                 AppFiles.safeMode(a)));
         card.addView(button(Lang.t(R.string.set_adv_send_log), Lang.t(R.string.set_adv_send_log_about), Ui.PRIMARY,
                 () -> LogShare.share(a)));
         card.addView(button(Lang.t(R.string.set_adv_copy_device_info), null, Ui.PLAIN, () -> LogShare.copyDeviceInfo(a)));
+        card.addView(button(Lang.t(R.string.about_last_crash), null, Ui.PLAIN, a::showLastCrash));
+        card.addView(button(Lang.t(R.string.set_data_reset_clean), Lang.t(R.string.set_data_reset_clean_about), Ui.DANGER,
+                () -> ResetClean.show(a, () -> {
+                    a.refresh();
+                    refresh();
+                })));
         group(Lang.t(R.string.set_adv_group_testing));
         card.addView(toggle(Lang.t(R.string.set_adv_gpu_stats_title), Lang.t(R.string.set_adv_gpu_stats_about), "gpu_stats",
                 AppFiles.gpuStats(a)));
@@ -390,7 +418,310 @@ final class SettingsPage {
             env.append('\n').append(Lang.t(R.string.set_adv_env_active, lines.size(), list));
         }
         card.addView(button(Lang.t(R.string.set_adv_env_title), env.toString(), Ui.PLAIN, this::editEnv));
+        if (!lines.isEmpty()) {
+            card.addView(button(Lang.t(R.string.set_diag_env_clear), null, Ui.DANGER, () ->
+                    new Sheet(a, Lang.t(R.string.set_diag_env_clear), Lang.t(R.string.set_diag_env_clear_sheet))
+                            .action(Lang.t(R.string.common_delete), null, false, true, () -> {
+                                try {
+                                    AppFiles.writeText(AppFiles.envFile(), "# default settings\n");
+                                    Toast.makeText(a, Lang.t(R.string.set_diag_env_cleared), Toast.LENGTH_SHORT).show();
+                                } catch (IOException e) {
+                                    Toast.makeText(a, Lang.t(R.string.set_adv_env_save_failed, e.getMessage()), Toast.LENGTH_LONG).show();
+                                }
+                                a.refresh();
+                                refresh();
+                            })
+                            .action(Lang.t(R.string.common_cancel), null, false, false, null).show()));
+        }
         note(Lang.t(R.string.set_data_folder_note, AppFiles.dataDir()));
+    }
+
+    /**
+     * B4S, 2026-12-10 (dev14, owner §10.7 q7): "Gambar dari game", on by default (ArtStore.setEnabled: off deletes the
+     * pictures, on makes them again in the background).
+     */
+    private View artToggle() {
+        final boolean on = io.github.dezer04.b4s.art.ArtStore.enabled(a);
+        final View row = toggle(Lang.t(R.string.set_art_title), Lang.t(R.string.set_art_about), io.github.dezer04.b4s.art.ArtStore.KEY_ENABLED, on);
+        row.setOnClickListener(v -> {
+            io.github.dezer04.b4s.art.ArtStore.setEnabled(a, !on);
+            Toast.makeText(a, Lang.t(on ? R.string.set_art_deleted : R.string.set_art_making), Toast.LENGTH_SHORT).show();
+            a.refresh();
+            refresh();
+        });
+        return row;
+    }
+
+    /** B4S, 2026-12-10 (dev14, owner §9 q3): Pengaturan's view, Dasar or Lanjutan (SettingsMenu.LEVEL_KEY). */
+    private View levelChoice() {
+        final int level = SettingsMenu.level(a);
+        final String title = Lang.t(R.string.set_adv_level_title);
+        final LinearLayout row = row(title, Lang.t(level == SettingsMenu.LEVEL_BASIC ? R.string.set_level_basic : R.string.set_level_advanced),
+                Lang.t(R.string.set_adv_level_about));
+        row.setOnClickListener(v -> {
+            final Sheet s = new Sheet(a, title, Lang.t(R.string.set_adv_level_about));
+            s.option(Lang.t(R.string.set_level_basic), level == SettingsMenu.LEVEL_BASIC, () -> a.settingsMenu().setLevel(SettingsMenu.LEVEL_BASIC));
+            s.option(Lang.t(R.string.set_level_advanced), level == SettingsMenu.LEVEL_ADVANCED,
+                    () -> a.settingsMenu().setLevel(SettingsMenu.LEVEL_ADVANCED));
+            s.action(Lang.t(R.string.common_close), null, false, false, null).show();
+        });
+        return row;
+    }
+
+    // --- B4S, 2026-12-10 (dev14): Pengaturan › Dasar ---------------------------------------------------------------------
+
+    /**
+     * Dasar (docs/research/launcher-ux-2026-12-10.md §2): what changes the game you see, one list: the Rekomendasi bar,
+     * Profil grafis (a scale with the suggested step marked), Bayangan, Layar (Pas / Penuh / Lebar), Batas FPS (20 / 30 / 40
+     * / 60, the rest in its sheet), HUD minimal (with what it hides), the touch controls, the gamepad, the driver and the
+     * game's data. Every row writes the keys the Lanjutan rows write (preset, shadows, fit_mode + widescreen, fps_lock,
+     * lite_hud, touch); Kustom's resolution and everything else stay in Lanjutan.
+     */
+    private void basicRows() {
+        recommendationBar();
+        group(Lang.t(R.string.set_basic_group_picture));
+        card.addView(presetScale());
+        card.addView(shadowsToggle());
+        card.addView(screenChoice());
+        group(Lang.t(R.string.set_basic_group_play));
+        card.addView(fpsSegments());
+        card.addView(toggle(Lang.t(R.string.set_gfx_hud_title), Lang.t(R.string.set_basic_hud_about), AppFiles.LITE_HUD_KEY,
+                AppFiles.liteHud(a)));
+        group(Lang.t(R.string.set_basic_group_device));
+        card.addView(touchRow());
+        card.addView(button(Lang.t(R.string.set_ctrl_pad_title), AppFiles.hasFileAccess() ? GamepadButtons.summary()
+                : Lang.t(R.string.set_ctrl_pad_no_access), Ui.PLAIN, () -> new GamepadButtons(a, this::refresh).show()));
+        final String gpu = AppFiles.prefs(a).getString("gpu_name", "");
+        final Recommendation rec = Recommendation.forGpu(gpu);
+        final LinearLayout driver = row(Lang.t(R.string.nav_section_driver), HomePage.driverShortName(a), gpu.isEmpty() ? null
+                : rec.driverInUse(a) ? Lang.t(R.string.home_chip_settings_ok) : Lang.t(R.string.set_basic_driver_rec, rec.driver().name));
+        driver.setOnClickListener(v -> a.openDriverPage());
+        card.addView(driver);
+        card.addView(button(Lang.t(R.string.set_basic_data_title), Lang.t(R.string.set_basic_data_about), Ui.PLAIN,
+                () -> a.openSettings(SettingsMenu.DATA)));
+        group(Lang.t(R.string.set_level_advanced));
+        card.addView(button(Lang.t(R.string.set_basic_all), Lang.t(R.string.set_basic_all_about), Ui.PLAIN,
+                () -> a.settingsMenu().setLevel(SettingsMenu.LEVEL_ADVANCED)));
+    }
+
+    /** The Rekomendasi bar: green when the settings are the table's for this GPU, amber with Terapkan when they differ. */
+    private void recommendationBar() {
+        final String gpu = AppFiles.prefs(a).getString("gpu_name", null);
+        if (gpu == null || gpu.isEmpty()) return;
+        final Recommendation rec = Recommendation.forGpu(gpu);
+        if (rec.preset < 0) return;
+        final boolean applied = AppFiles.recommendedApplied(a, gpu);
+        final LinearLayout bar = new LinearLayout(a);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(a.dp(12), a.dp(8), a.dp(8), a.dp(8));
+        bar.setMinimumHeight(a.dp(48));
+        bar.setBackground(Ui.box(a, applied ? Ui.SUCCESS_BG : Ui.PENDING_BG, 0, Ui.RADIUS_CARD));
+        final LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(a.dp(16), a.dp(16));
+        ip.rightMargin = a.dp(9);
+        bar.addView(Ui.icon(a, applied ? R.drawable.ic_check : R.drawable.ic_warn, applied ? Ui.SUCCESS : Ui.PENDING, 16), ip);
+        bar.addView(Ui.text(a, Lang.t(applied ? R.string.set_basic_rec_ok : R.string.set_basic_rec_diff, gpu), 12.5f,
+                applied ? Ui.SUCCESS : Ui.PENDING), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        if (!applied) {
+            bar.addView(Ui.chip(a, Lang.t(R.string.common_apply), true, v -> {
+                if (a.busy()) return;
+                a.home().apply(gpu, rec);
+                refresh();
+            }));
+        } else {
+            bar.setFocusable(false);
+        }
+        card.addView(bar, cardParams());
+    }
+
+    /** The presets of the scale, lightest first: PRESET_ORDER backwards without Kustom, 1080p / 2K only where listed. */
+    private int[] scaleOrder(int selected) {
+        final List<Integer> out = new ArrayList<>();
+        for (int k = AppFiles.PRESET_ORDER.length - 1; k >= 0; k--) {
+            final int p = AppFiles.PRESET_ORDER[k];
+            if (p == AppFiles.PRESET_CUSTOM || !AppFiles.presetListed(a, p, selected)) continue;
+            out.add(p);
+        }
+        final int[] order = new int[out.size()];
+        for (int i = 0; i < order.length; i++) order[i] = out.get(i);
+        return order;
+    }
+
+    /**
+     * Profil grafis: one cell per preset, lightest on the left, filled up to the chosen one, the table's suggestion marked
+     * ◆ under its cell; a tap (or a focused cell's A) picks it. Kustom (Lanjutan) leaves the scale empty and says so.
+     */
+    private View presetScale() {
+        final int selected = AppFiles.presetChoice(a);
+        final int forced = AppFiles.presetFromEnv();
+        final String gpu = AppFiles.prefs(a).getString("gpu_name", "");
+        final int suggested = AppFiles.recommendedPreset(gpu);
+        final int[] order = scaleOrder(selected);
+        int at = -1;
+        for (int i = 0; i < order.length; i++) if (order[i] == selected) at = i;
+        final String title = Lang.t(R.string.set_basic_profile_title);
+        final LinearLayout box = new LinearLayout(a);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(a.dp(14), a.dp(11), a.dp(14), a.dp(11));
+        box.setBackground(Ui.panel(a, Ui.RADIUS_CARD));
+        final LinearLayout head = new LinearLayout(a);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        final TextView t = Ui.text(a, title, 14, Ui.TEXT);
+        t.setTypeface(Ui.MEDIUM);
+        head.addView(t, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        final TextView value = Ui.text(a, AppFiles.presetName(selected), 12.5f, Ui.ACCENT_PRESSED);
+        value.setTypeface(Ui.BOLD);
+        head.addView(value);
+        box.addView(head);
+        final LinearLayout cells = new LinearLayout(a);
+        final LinearLayout marks = new LinearLayout(a);
+        for (int i = 0; i < order.length; i++) {
+            final int preset = order[i];
+            final boolean filled = at >= 0 && i <= at;
+            final View cell = new View(a);
+            final int fill = filled ? (BuildConfig.LITE ? Ui.ACCENT : Ui.ACCENT_HI) : 0xFF2B221E;
+            cell.setBackground(Ui.focusBox(a, fill, preset == selected ? Ui.GOLD2 : 0, 2));
+            cell.setContentDescription(AppFiles.presetName(preset));
+            cell.setFocusable(true);
+            cell.setClickable(true);
+            cell.setOnClickListener(v -> {
+                if (preset == AppFiles.presetChoice(a)) return;
+                AppFiles.prefs(a).edit().putInt("preset", preset).apply();
+                a.refresh();
+                refresh();
+                a.settingChangedNeedsRestart(Lang.t(R.string.set_gfx_preset_title));
+            });
+            final LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(0, a.dp(30), 1f);
+            if (i > 0) cp.leftMargin = a.dp(4);
+            cells.addView(cell, cp);
+            final TextView mark = Ui.text(a, preset == suggested ? "◆" : "", 10, Ui.GOLD);
+            mark.setGravity(Gravity.CENTER);
+            final LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) mp.leftMargin = a.dp(4);
+            marks.addView(mark, mp);
+        }
+        box.addView(cells, Ui.matchWidth(a.dp(9)));
+        box.addView(marks, Ui.matchWidth(a.dp(1)));
+        final LinearLayout ends = new LinearLayout(a);
+        ends.addView(Ui.text(a, Lang.t(R.string.set_basic_profile_light), 10.5f, Ui.MUTED),
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        ends.addView(Ui.text(a, Lang.t(R.string.set_basic_profile_sharp), 10.5f, Ui.MUTED));
+        box.addView(ends, Ui.matchWidth(0));
+        final StringBuilder about = new StringBuilder(selected == AppFiles.PRESET_CUSTOM ? Lang.t(R.string.set_basic_profile_custom)
+                : AppFiles.presetAbout(selected));
+        if (suggested >= 0 && !gpu.isEmpty()) about.append('\n').append(Lang.t(R.string.set_basic_profile_rec, gpu));
+        if (forced >= 0) about.append(envText("B4S_PRESET", AppFiles.presetName(forced)));
+        if (AppFiles.twoKBlocked(a) != null) about.append('\n').append(Lang.t(R.string.set_gfx_preset_2k_blocked));
+        box.addView(Ui.text(a, about.toString(), 12, Ui.SECONDARY), Ui.matchWidth(a.dp(6)));
+        box.setLayoutParams(cardParams());
+        return box;
+    }
+
+    /**
+     * Layar: Pas / Penuh / Lebar in one choice, written as the Lanjutan rows' keys: Pas = fit_mode Pas and widescreen off,
+     * Penuh = fit_mode Regang penuh and widescreen off, Lebar = widescreen on (fit_mode kept). Dimmed on a screen no wider
+     * than 16:9 (nothing to fill).
+     */
+    private View screenChoice() {
+        final boolean wide = AppFiles.wideChoice(a);
+        final int active = wide ? 2 : AppFiles.fitChoice(a) == AppFiles.FIT_STRETCH ? 1 : 0;
+        final String title = Lang.t(R.string.set_basic_screen_title);
+        final boolean narrow = AppFiles.stretchBlock(a) == AppFiles.STRETCH_NARROW && AppFiles.wideSize(a) == null && !wide;
+        final LinearLayout box = new LinearLayout(a);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(a.dp(14), a.dp(11), a.dp(14), a.dp(11));
+        box.setBackground(Ui.panel(a, Ui.RADIUS_CARD));
+        final TextView t = Ui.text(a, title, 14, Ui.TEXT);
+        t.setTypeface(Ui.MEDIUM);
+        box.addView(t);
+        final LinearLayout seg = Ui.segments(a, new String[] {Lang.t(R.string.set_basic_screen_fit), Lang.t(R.string.set_basic_screen_fill),
+                Lang.t(R.string.set_basic_screen_wide)}, active, pick -> {
+            final android.content.SharedPreferences.Editor e = AppFiles.prefs(a).edit();
+            if (pick == 2) {
+                e.putBoolean("widescreen", true);
+            } else {
+                e.putBoolean("widescreen", false).putInt(AppFiles.FIT_KEY, pick == 1 ? AppFiles.FIT_STRETCH : AppFiles.FIT_BARS);
+            }
+            e.apply();
+            a.refresh();
+            refresh();
+            a.settingChangedNeedsRestart(title);
+        });
+        if (narrow) {
+            seg.setAlpha(0.55f);
+            for (int i = 0; i < seg.getChildCount(); i++) seg.getChildAt(i).setEnabled(false);
+        }
+        box.addView(seg, Ui.matchWidth(a.dp(8)));
+        final StringBuilder about = new StringBuilder(Lang.t(R.string.set_basic_screen_about));
+        if (narrow) about.append('\n').append(Lang.t(R.string.set_not_wider));
+        final int fitEnv = AppFiles.fitFromEnv(), wideEnv = AppFiles.wideFromEnv();
+        if (fitEnv >= 0) about.append(envText("B4S_FIT", Lang.t(AppFiles.FIT_NAMES[fitEnv])));
+        if (wideEnv >= 0) about.append(envText("B4S_WIDE", Lang.t(wideEnv == 1 ? R.string.set_on : R.string.set_off)));
+        box.addView(Ui.text(a, about.toString(), 12, Ui.SECONDARY), Ui.matchWidth(a.dp(6)));
+        box.setLayoutParams(cardParams());
+        return box;
+    }
+
+    /** Batas FPS: 20 / 30 / 40 / 60 and "…" (the full sheet: Otomatis, 24, 25, 45, 50, Kustom); another lock shows in the title. */
+    private View fpsSegments() {
+        final int saved = AppFiles.fpsLockSaved(a);
+        final boolean autoSaved = AppFiles.fpsAutoSaved(a);
+        final int[] values = {20, 30, 40, 60};
+        int active = -1;
+        for (int i = 0; i < values.length; i++) if (!autoSaved && values[i] == saved) active = i;
+        final String title = Lang.t(R.string.set_perf_fps_title);
+        final LinearLayout box = new LinearLayout(a);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(a.dp(14), a.dp(11), a.dp(14), a.dp(11));
+        box.setBackground(Ui.panel(a, Ui.RADIUS_CARD));
+        final LinearLayout head = new LinearLayout(a);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        final TextView t = Ui.text(a, title, 14, Ui.TEXT);
+        t.setTypeface(Ui.MEDIUM);
+        head.addView(t, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        final TextView value = Ui.text(a, autoSaved ? FpsLock.autoLabel(saved) : saved + " FPS", 12.5f, Ui.ACCENT_PRESSED);
+        value.setTypeface(Ui.BOLD);
+        head.addView(value);
+        box.addView(head);
+        box.addView(Ui.segments(a, new String[] {"20", "30", "40", "60", "…"}, active, pick -> {
+            if (pick == values.length) showFpsSheet();
+            else saveFpsLock(saved, autoSaved, values[pick]);
+        }), Ui.matchWidth(a.dp(8)));
+        final StringBuilder about = new StringBuilder(Lang.t(R.string.set_basic_fps_about));
+        final String hint = Recommendation.fpsHint(a);
+        if (hint != null) about.append('\n').append(hint);
+        if (AppFiles.gameFps30(a)) about.append('\n').append(Lang.t(R.string.set_perf_fps_game30_on, saved));
+        final int forced = AppFiles.fpsLimitFromEnv();
+        if (forced >= 0) about.append(envText("B4S_FPS_LIMIT", forced + " FPS"));
+        box.addView(Ui.text(a, about.toString(), 12, Ui.SECONDARY), Ui.matchWidth(a.dp(6)));
+        box.setLayoutParams(cardParams());
+        return box;
+    }
+
+    /** Tombol sentuh: the switch (the row), and "Atur" for the layout editor. */
+    private View touchRow() {
+        final boolean on = AppFiles.touchControls(a);
+        final LinearLayout row = cardRow();
+        final LinearLayout words = new LinearLayout(a);
+        words.setOrientation(LinearLayout.VERTICAL);
+        final TextView t = Ui.text(a, Lang.t(R.string.set_ctrl_touch_title), 14, Ui.TEXT);
+        t.setTypeface(Ui.MEDIUM);
+        words.addView(t);
+        words.addView(Ui.text(a, Lang.t(R.string.set_ctrl_touch_about), 12, Ui.SECONDARY), Ui.matchWidth(a.dp(2)));
+        final LinearLayout.LayoutParams wp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        wp.rightMargin = a.dp(10);
+        row.addView(words, wp);
+        final TextView edit = Ui.chip(a, Lang.t(R.string.set_basic_touch_edit), false, v -> a.editTouchLayout());
+        final LinearLayout.LayoutParams ep = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT);
+        ep.rightMargin = a.dp(10);
+        row.addView(edit, ep);
+        row.addView(Ui.toggle(a, on));
+        row.setOnClickListener(v -> {
+            AppFiles.prefs(a).edit().putBoolean("touch", !on).apply();
+            a.refresh();
+            refresh();
+        });
+        return row;
     }
 
     /**
@@ -728,7 +1059,21 @@ final class SettingsPage {
         final String value = autoSaved ? FpsLock.autoLabel(saved)
                 : preset ? saved + " FPS" : Lang.t(R.string.set_perf_fps_value_custom, saved);
         final LinearLayout row = row(title, value, about.toString());
-        row.setOnClickListener(v -> {
+        row.setOnClickListener(v -> showFpsSheet());
+        return row;
+    }
+
+    /** Batas FPS's choices (the row's sheet; Dasar's "…"): Otomatis, the presets with 24 where hinted, Kustom. */
+    private void showFpsSheet() {
+        final int saved = AppFiles.fpsLockSaved(a);
+        final float[] rates = AppFiles.panelRates(a);
+        final boolean autoSaved = AppFiles.fpsAutoSaved(a);
+        final int forced = AppFiles.fpsLimitFromEnv();
+        final float hint24 = AppFiles.fpsAuto(a) ? 0f : FpsLock.hint24(rates, forced >= 0 ? forced : saved,
+                AppFiles.prefs(a).getString("gpu_name", ""));
+        final boolean preset = java.util.Arrays.binarySearch(FpsLock.PRESETS, saved) >= 0;
+        final String title = Lang.t(R.string.set_perf_fps_title);
+        {
             final String hz = FpsLock.hzList(rates);
             final Sheet s = new Sheet(a, title, hz.isEmpty() ? Lang.t(R.string.set_perf_fps_sheet) : Lang.t(R.string.set_perf_fps_sheet_hz, hz));
             for (int ceiling : FpsLock.AUTO_CEILINGS) {
@@ -749,8 +1094,7 @@ final class SettingsPage {
             s.option(Lang.t(R.string.set_perf_fps_custom), preset || autoSaved ? Lang.t(R.string.set_perf_fps_custom_about)
                     : Lang.t(R.string.set_perf_fps_custom_now, saved), !preset && !autoSaved, () -> customFpsLock(saved, autoSaved, rates));
             s.action(Lang.t(R.string.common_close), null, false, false, null).show();
-        });
-        return row;
+        }
     }
 
     /** "Kustom…": a slider from FpsLock.MIN to MAX with − / +, the note for the value under it as it moves. */
@@ -1213,14 +1557,18 @@ final class SettingsPage {
         return row;
     }
 
-    /** A row's card (as the sibling port's settings): rounded, a ripple when tapped, a gap under it. */
+    /**
+     * A row's panel: B4S, 2026-12-10 (dev14, direction B): the lacquer fill, no outline (§10.8), lighter with the gold ring
+     * while a gamepad's focus is on it; a gap under it.
+     */
     private LinearLayout cardRow() {
         final LinearLayout row = new LinearLayout(a);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(a.dp(14), a.dp(11), a.dp(14), a.dp(11));
         row.setMinimumHeight(a.dp(56));
-        row.setBackground(Ui.touchBox(a, Ui.CARD, 0, Ui.RADIUS_CARD));
+        row.setBackground(Ui.panelTouch(a, Ui.RADIUS_CARD));
         row.setClickable(true);
+        row.setFocusable(true);
         row.setLayoutParams(cardParams());
         return row;
     }
