@@ -489,3 +489,139 @@ The cache was set aside in session 3: the first session with this build rebuilds
 3. **Optional A/B of the memo on native draws** (only after 1 shows 0 differed): `B4S_SELECT_MEMO=1
    B4S_NDRAW_NATIVE=mesh` against the same plus `B4S_SELECT_MEMO_NATIVE=0`; compare the `CPU per frame` GPU command
    thread row.
+
+## 10. Round 3 (2026-12-10 afternoon): `=mesh` on a Mali-G57 with PanVK
+
+### 10.1 The A/B (measured)
+
+Infinix X6853 (Helio G99, Mali-G57 MC2, PanVK faux123 v1.1.9), dev8, Super Ringan, 30 cap, both sessions with
+`BB_FRAME_STATS=1 B4S_SELECT_MEMO=check`; one without and one with `B4S_NDRAW_NATIVE=mesh` (`up-b4s-log-1.1.1-dev8-
+20261210-095052`, `up-104347`). Medians over the battle windows (≥ 600 draws a frame, ≤ 3 compiles in the window):
+
+| | no mesh (30 windows) | mesh (27 windows) |
+|---|---|---|
+| fps | 12.9 | 8.9 |
+| fps at 600-699 draws a frame (18 / 10 windows) | 12.5 | 9.2 |
+| draws a frame | 658 | 736 (672 native, all in the slot layout; 39 in 14.7 executor runs) |
+| blocked on GPU ticks | 62 % | 71 % |
+| `vkQueueSubmit` on the recording thread, ms a frame (600-699 draws) | 64 (64) | 104 (109) |
+| GPU command thread: ms on a CPU + waiting, µs/draw | 17.8 + 15.4, 26.3 | 20.6 + 17.7, 28.6 |
+| recorder: ms on a CPU, µs/draw; "commands" ms a frame | 18.1, 26.5; 6.4 | 20.6, 28.1; 6.5 |
+| copy threads, ms on a CPU | 4.2 | 4.3 |
+| stream copies a draw: reused / made | 8.32 / 3.20 | 8.91 / 3.41 |
+| set 0 a frame (M2 line): hits / misses / rebinds | - | 464 / 3.7 / 216 |
+| memo check | 0 differed | 0 differed (native draws included) |
+
+What this says (inferred from the measured lines):
+- **The cost is GPU time.** At the same draw counts the recording thread waits 40-45 ms longer a frame in
+  `vkQueueSubmit` (PanVK blocks there while the GPU is behind), the GPU command thread waits for the GPU more often
+  (blocked on GPU ticks 71 against 62 %), and the frame is 35-45 % longer. The CPU side grew by ~8 % per draw only (GPU command thread +2.3 µs, recorder +1.6 µs); the
+  recorder's own Vulkan calls ("commands") did not change.
+- **Not the stream copies** (the same per draw), **not the set-0 cache** (3.7 misses a frame), **not compiles**
+  (median 0 in these windows), **not the memo** (0 differed).
+- **What changes on the GPU with `=mesh`:** every native draw uses a slot-layout pipeline (M2), and only those:
+  - its shaders bounds-check every constant-buffer read in the shader (`EmitReadConstBuffer`: `OpArrayLength`, a
+    compare and two selects per read; the sequential layout reads directly), and force a 32-bit alias on every
+    constant buffer;
+  - its descriptors come in two sets: set 0 bound from the cache and set 1 pushed, every draw (216 rebinds a frame),
+    where the sequential layout pushes one set;
+  - its push constants carry per-stage windows (user data and buffer offsets).
+  The draws, their order and their state are the same (`COMPARE=1` 100 % on the Poco X6; the memo check here).
+  The Poco X6 already showed the slot layout as the slower variant: `=mesh` 25.3 fps, `=mesh B4S_NDRAW_SLOT=0` 26.0
+  (2026-12-06, §19.12). A weak Mali shader core pays the extra ALU per constant read far more.
+- **The extra glitches (inferred):** the tester sees glitches in every session on this phone; `=mesh` makes them
+  worse. Candidates, in order: (1) PanVK pushing set 1 right after set 0 is bound again on every draw (a driver path
+  the PM4 layout never uses; Turnip is fine with it); (2) the set-0 cache reusing a retired set while a GPU this far
+  behind (~100 ms) still reads it (the retirement code reads right: a set is reused only when the tick of its last
+  bind has completed); (3) a constant read past the bound range returning 0 in the slot layout (as on GCN; the PM4
+  layout leaves it to the driver, which on a Mali without robustness2 may return the neighbour's data the game
+  happened to rely on). None is proven.
+
+### 10.2 The gate (built)
+
+`B4S_NDRAW_NATIVE`'s native modes (1, m2, mesh) stay off on Arm Mali GPUs. The Instance notes the GPU's vendor as soon
+as the physical device is known (`BbNdraw::NoteGpuVendor`, before anything asks for the mode); `GetMode()` then
+returns Off on vendor 0x13B5 and logs one line:
+
+```
+GPU: nDraw native front end (B4S_NDRAW_NATIVE=mesh) left off on this Arm Mali GPU: on a Mali-G57 with PanVK it ran 30 % slower with more visual errors (docs/research/native-engine-2026-12-10.md §10); every draw goes through PM4 as without it. B4S_NDRAW_MALI=1 turns it on for a test
+```
+
+- The guest side asks `b4s_ndraw_native_ready()` before it skips the executor, so every draw goes through PM4.
+- `B4S_NDRAW_MALI=1` keeps the native modes on a Mali, with the line `GPU: nDraw native front end on an Arm Mali GPU
+  (B4S_NDRAW_MALI=1: a test)`.
+- Unchanged: Adreno, Xclipse and every other vendor; shadow and compare modes; `B4S_NDRAW_NATIVE` unset (the mode is
+  Off before the vendor is looked at).
+- Test: `tools/ndraw/test/test_ndraw_gate.cpp` (the rule per vendor and override).
+
+### 10.3 The next step: isolate the GPU cost (built: one switch)
+
+`B4S_SLOT_CB_CHECK=0` translates slot-layout stages without the shader's own constant-buffer bounds check (default:
+the check, unchanged). Only slot-layout stages change, and the shader cache folder gets `-ncb`, so the two
+translations never mix (the first session with it compiles its cache). A start-up line says whether
+`VK_EXT_robustness2` still returns zero past a bound range; without it such a read is unspecified, so this is an A/B
+switch, not a default.
+
+**N3 (native binding without push descriptors) is not started:** the cost measured is GPU time, and N3's target is the
+recorder and driver CPU. Whether the descriptor model (two sets, set 1 pushed) is part of the GPU cost is what the arms
+below tell: `B4S_NDRAW_SLOT=0` (native transport, PM4 shaders, one pushed set) against the slot layout with and without
+the bounds check. If `SLOT=0` is as fast as no mesh, the slot layout is the cost: either its bounds check (then cheaper
+checks or robustness2 instead) or its descriptor model (then N3 is the fix).
+
+### 10.4 Build
+
+- Branch `native-r3` from main `38c15cd`: `c03cd34` (gate), `cc85a07` (`B4S_SLOT_CB_CHECK`), `bb75093` (test include),
+  and this section.
+- rn4qsla `~/ag/native`, lock taken, sources checked file by file against git; 27 objects rebuilt, **0 warnings**.
+  `~/ag/native/out/jniLibs/arm64-v8a/libmain.so` (copy `~/ag/native/out/libmain-native-r3.so`), 21,219,904 bytes,
+  sha256 `c4506ef7ab0ce7a42ec17e2f60f2f8e2b26cd67541e6c8ca07b59ab80ace0363`, md5 `77f9c448e3ed84d8f5042772999c4f81`.
+- Offline: `run.sh` with `GAME_CODE` all passed (gate 10 checks, memo 106,928, cache guard 47, the walk against the
+  game's executor); `test_select_memo_spec` seeds 1-3 passed, with the `-ncb` suffix check.
+
+### 10.5 Phone sessions
+
+**G99 tester** (one battle of 5 minutes or more each, the same stage and preset; play the "-ncb" one twice and read
+the second, its cache starts empty):
+
+```
+# A: the baseline of this build
+BB_FRAME_STATS=1
+B4S_SELECT_MEMO=1
+```
+```
+# B: native transport, PM4 layout
+BB_FRAME_STATS=1
+B4S_SELECT_MEMO=1
+B4S_NDRAW_NATIVE=mesh
+B4S_NDRAW_MALI=1
+B4S_NDRAW_SLOT=0
+```
+```
+# C: slot layout without the shader's constant-buffer bounds check
+BB_FRAME_STATS=1
+B4S_SELECT_MEMO=1
+B4S_NDRAW_NATIVE=mesh
+B4S_NDRAW_MALI=1
+B4S_SLOT_CB_CHECK=0
+```
+```
+# D: the gate (expect the "left off on this Arm Mali GPU" line and no "Native mesh" lines)
+BB_FRAME_STATS=1
+B4S_NDRAW_NATIVE=mesh
+```
+
+Read in each: `Frame stats` (fps, GPU ticks), `Submit:` (`vkQueueSubmit` ms a frame), `CPU per frame`, `Native mesh` /
+`M2` lines, and whether the glitches are worse than in A.
+
+**Adreno check (Poco X6), nothing regressed:**
+
+```sh
+b() { SERIAL=<ip:port> COOL=40 SYSSTAT=1 bash tools/phone/battle_bench.sh "$@"; }
+b nr3-base      120 B4S_PRESET=superringan B4S_FPS_LIMIT=60
+b nr3-mesh      120 B4S_PRESET=superringan B4S_FPS_LIMIT=60 B4S_NDRAW_NATIVE=mesh
+b nr3-mesh-chk  120 B4S_PRESET=superringan B4S_FPS_LIMIT=60 B4S_NDRAW_NATIVE=mesh B4S_SELECT_MEMO=check
+b nr3-base2     120 B4S_PRESET=superringan B4S_FPS_LIMIT=60
+```
+
+Pass: no "left off on this Arm Mali GPU" line on the Adreno; `Native mesh` lines in the mesh arms as before;
+`check ... 0 differed` (native draws included); fps and µs/draw of nr3-base/-base2 as on dev8.
