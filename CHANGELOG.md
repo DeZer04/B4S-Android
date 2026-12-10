@@ -1,12 +1,238 @@
 # Changelog
 
-B4S-Android: Sengoku Basara 4 Sumeragi (PS4, Japan, CUSA01159, update 01.02) on Android arm64.
+**Basara 4 Sumeragi (formerly B4S-Android)**: an unofficial fan port of Sengoku Basara 4 Sumeragi (PS4, Japan,
+CUSA01159, update 01.02) to Android arm64.
+
+The launcher's own "What's new" page has every build in full, test builds included, in Bahasa Indonesia
+([app/src/main/assets/teks/yang-baru.txt](app/src/main/assets/teks/yang-baru.txt)) and English
+([app/src/main/assets/teks-en/yang-baru.txt](app/src/main/assets/teks-en/yang-baru.txt)). This file lists the
+releases. Version names follow x.y.z since 1.1.0 (a hotfix is x.y.z.w, a test build -devN).
 
 Figures come from the Poco X6 (Snapdragon 7s Gen 2, Adreno 710, bundled Turnip) and from testers' logs. Unless
 noted they are for the Osaka free battle. The runs behind them are in
-[docs/research/poco-runs-2026-12-07.md](docs/research/poco-runs-2026-12-07.md) and in the commit messages.
+[docs/research/poco-runs-2026-12-07.md](docs/research/poco-runs-2026-12-07.md), the notes in
+[docs/research/](docs/research/) and the commit messages.
 
-## 0.1.4 (versionCode 62), not released yet
+## 1.1.1 (versionCode 126), not released yet
+
+The current test build is 1.1.1-dev14. A new launcher (also in English), USB/OTG gamepads, more responsive
+controls, an Auto FPS limit and a lighter CPU load; the background music no longer disappears.
+
+### Changed
+
+- **The app is now called Basara 4 Sumeragi** (the Lite edition: Basara 4 Sumeragi Lite). The package, the folders
+  (`/sdcard/B4S`, Lite: `/sdcard/B4S-Lite`), the saves and the settings stay the same, and it installs over 1.1.0.
+- **A third APK, ARMv8.0** (`b4s-<version>-android-armv8.0.apk`), for CPUs without the ARMv8.1/8.2 instructions the
+  normal APK needs: ARMv8.0 CPUs such as the Snapdragon 460/662/665/680/685 and Helio G35/G37, and Samsung's
+  Exynos 9820/9825/990 (Galaxy S10, Note10, S20), which lack LDAPR (see Faster). The launcher tells such phones to
+  install it. Same package and key as the normal APK, so either installs over the other
+  ([armv80-2026-12-10.md](docs/research/armv80-2026-12-10.md)).
+
+### Fixed
+
+- **Code 139 after long play:** the two crash sites in the game's JobThread seen with 1.1.0 (a realme RMX3867 and a
+  Xiaomi 2511FPC34G) now read as "no object", which the game handles (`B4S_JOB_GUARD=0` turns this off;
+  [jobcrash-2026-12-10.md](docs/research/jobcrash-2026-12-10.md)).
+- **Cheap USB/OTG gamepads** with numbered buttons now work, mapped like a PS pad by themselves (1 △, 2 ○, 3 ×, 4 □,
+  5 L1, 6 R1, 7 L2, 8 R2, 9 TouchPad, 10 Options, 11 L3, 12 R3; changeable in Settings › Controls › Gamepad). The
+  touch controls hide when a pad button is pressed, a notice shows when a pad connects or disconnects, and Player 1
+  follows the pad that was pressed (`B4S_PAD_AUTOMAP=0` turns the mapping off;
+  [gamepad-otg-2026-12-10.md](docs/research/gamepad-otg-2026-12-10.md)).
+- **More responsive controls:** Low latency mode is on for every GPU (on a Mali older than the G720 MC6 without its
+  swapchain part), and stick and touch moves reach the game at once
+  ([input-latency-2026-12-10.md](docs/research/input-latency-2026-12-10.md)).
+- **FPS no longer bounces 30 ↔ 20 on a warm phone** ("stuck at 20" on the POCO X3 NFC and others): the heat governor
+  steps down only when the CPU is held back in 2 of 3 ten-second windows, and waits twice as long before stepping
+  up again after a quick step back down.
+- **Adreno 8xx with Turnip** (8 Elite, 8 Gen 5, 8s Gen 4): the GPU no longer stops (code 23) a few minutes in, for
+  example on the POCO F7. Sparse buffers are off by default for Turnip on an Adreno 8xx; the POCO F7 then ran 35
+  minutes without a stop (`B4S_NO_SPARSE=0` brings the old behaviour back;
+  [turnip-gen8-sparse-2026-12-10.md](docs/research/turnip-gen8-sparse-2026-12-10.md)).
+- **Background music (BGM) no longer disappears** after the track changes (a battle ends, back to the menu): a reused
+  sound channel now starts from zero (`B4S_NGS2_SETUP_RESET=off` brings the old behaviour back;
+  [bgm-restart-2026-12-09.md](docs/research/bgm-restart-2026-12-09.md)).
+- **Display resolution "Same as game":** the picture is always centred, with black bars of equal width.
+- **Widescreen:** the menus (title, main menu, character select, preparation, settings, results, gallery) are
+  centred instead of stuck to the left; the battle HUD stays in the corners.
+- The "damaged .pkg" message after the game closes points at Settings › Game data.
+
+### Added
+
+- **A new launcher** ([launcher-ux-2026-12-10.md](docs/research/launcher-ux-2026-12-10.md)):
+  - Home shows art from the player's own game files, taken when the game is prepared, never in the APK, deleted with
+    the game source (Settings › Advanced › Pictures from the game turns it off).
+  - A **Recommended for** card on Home: the driver and preset tested for this phone's GPU, applied with one tap.
+  - Settings in two levels, Basic and Advanced, plus a Diagnostics page; the GPU driver page shows the driver in use,
+    the one recommended for this GPU and the other choices with their notes.
+  - A **first-run guide** for a new install: the language, then 7 steps (Phone check, File access, Game files,
+    Prepare, GPU driver, Settings, Ready). An update over a working older version skips it.
+  - The launcher works with a gamepad (D-pad or stick to move, A select, B back, Y apply the recommendation, L1/R1
+    tabs, Start plays); in landscape, choices open as a panel on the right.
+- **Launcher language:** Automatic, Bahasa Indonesia or English (the ID / EN button on Home). In English the presets
+  have English names (Quality, Balanced, Light, Super Light, Ultra Light, Potato, High); logs and `env.txt` keep the
+  Indonesian ones ([i18n-2026-12-10.md](docs/research/i18n-2026-12-10.md)).
+- **FPS limit Auto (max 30) and Auto (max 60)**, in the launcher and in ≡ MENU › Performance: when a battle cannot
+  hold the limit, the FPS steps down to a rate that stays even on the phone's screen (120 Hz: 30 → 24 → 20, or
+  60 → 40 → 30 → 24 → 20; 90 Hz: 60 → 45 → 30; 60 Hz: 30 → 20), and steps up again only at a loading screen. The
+  game speed stays normal ([fps-rata-2026-12-10.md](docs/research/fps-rata-2026-12-10.md)).
+- **Custom FPS limit** (Settings › Performance): 20, 25, 30, 40, 45, 50, 60 or your own number (15-60), with the
+  screen set to a matching refresh rate. The default stays 30.
+- **Presets 1080p and 2K (experimental)** for flagship phones (1080p: Snapdragon 8 Gen 2 and up, Dimensity 9xxx,
+  Exynos 2400 and up, 8 GB RAM; 2K: Snapdragon 8 Gen 3 / 8 Elite class, Dimensity 9300 and up, Exynos 2500 and up,
+  12 GB RAM; on Mali only with the PanVK G925 driver). Not in Basara 4 Sumeragi Lite
+  ([res-2k-2026-12-10.md](docs/research/res-2k-2026-12-10.md)).
+- **The Potato (Kentang) preset**, below Ultra Light, for the weakest phones (Mali-G52, G57 MC2, G76, Adreno below
+  the 630): 270p, distant effects (beyond 30 m) not drawn, less effect and stage detail, the stage's colour overlay
+  layers off, shadows always off, and the pipeline-selection memo on. Recommended automatically for those GPUs
+  ([lowend-2026-12-10.md](docs/research/lowend-2026-12-10.md)).
+- On those phones, with a 120 Hz screen and a 30 limit, the launcher suggests an FPS limit of 24.
+- **Shadow quality** (Settings › Graphics): Automatic / Low (512²) / Medium (1024²) / High (2048²).
+- **Widescreen resolution:** Match preset (default) or Lighter, one step below the preset.
+- **Screen fill:** Fit (black bars, default) or Stretch to fill a 20:9 screen.
+
+### Faster
+
+- **LDAPR:** the recompiled game code uses the lighter ARMv8.2 load-acquire instruction. POCO X6: 3-5 % less CPU on
+  the game's main thread and 6-9 % less on its job threads, battle FPS up 2-5 %. The ARMv8.0 APK keeps the old code
+  ([rcpc-2026-12-10.md](docs/research/rcpc-2026-12-10.md)).
+- **ThinLTO and PGO:** `libmain.so` is built again with ThinLTO and a profile from five testers' play (Adreno 618 and
+  710, Mali-G57, PowerVR, Xclipse), so the code that runs most in battle is laid out for it
+  ([pgo-thinlto-2026-12-10.md](docs/research/pgo-thinlto-2026-12-10.md)).
+
+### Known problems
+
+- The BGM fix has not been tried yet on the phone that had the problem (Infinix GT 20 Pro, Mali-G610). If the music
+  still disappears, send a log with `B4S_NGS2_LOG=1` in `env.txt`.
+
+## 1.1.0 (versionCode 112), 2026-12-09
+
+GitHub release `v1.1.0` with two APKs: `b4s-1.1.0-android-arm64.apk` and, new, `b4slite-1.1.0-android-arm64.apk`
+for **B4S Lite** (now Basara 4 Sumeragi Lite): a separate, lighter app with its own data folder `/sdcard/B4S-Lite`,
+the minimal HUD on and lighter recommended settings, installed next to the normal one
+([lite-edition-2026-12-09.md](docs/research/lite-edition-2026-12-09.md)). Installs over 1.0 (same key, saves stay).
+
+### Fixed
+
+- **Mali:** no blue/magenta/white flood for a few seconds during special attacks: invalid colour values are made 0 as
+  on PS4 ([effect-flood-2026-12-09.md](docs/research/effect-flood-2026-12-09.md)). Shaders are built again once after
+  the update.
+- **Xclipse with Samsung's driver** (Galaxy A56): dark or black 3D backgrounds; the BC4/BC5/BC7 textures it lacks are
+  converted to EAC/ETC2 as on Mali ([xclipse-bc-2026-12-09.md](docs/research/xclipse-bc-2026-12-09.md)).
+- **Xclipse with radv-xclipse** (Galaxy S26): the BC texture errors, and black 1-2 fps cutscenes (depth textures
+  asked with more levels than they have).
+- **Mali with JimVulkan r10:** the GPU no longer stops (code 23) with Display resolution "Phone screen resolution"
+  (the screen size is capped at 1080 lines on Mali, not with PanVK G925), nor when the notification panel is pulled
+  down (the screen buffers are imported with safe attributes)
+  ([mali-0x88-root-cause-2026-12-09.md](docs/research/mali-0x88-root-cause-2026-12-09.md)).
+- **Black opening movie** (the phone's video decoder gives no picture, e.g. POCO F4): another decoder is tried, then
+  the movie is skipped.
+- Everything from the 1.0.1 to 1.0.3 test builds below.
+
+### Added
+
+- **Add DLC** takes a `.zip` of extracted DLC folders as well as a `.zip` of DLC `.pkg` files, read without
+  unpacking; **Choose DLC Folder** for folders already extracted; DLC also with a game loaded from a folder.
+- **Minimal HUD** (Settings › Graphics; off by default, on in B4S Lite): dialogue boxes, battle reports and notices
+  hidden in battle, voices kept; switchable in ≡ MENU › General.
+- **Cheats:** the BASARA Gauge and Sengoku Drive have Off / Unlimited / Trigger (Trigger refills as you fight).
+- A **Support on Saweria** button on Home and in About; **launcher orientation** (follow phone, landscape,
+  portrait); About › Source Code opens the GitHub page.
+- Frame generation's overlay shows the real and the shown fps (e.g. 30/60 FPS, FG x2).
+
+### Changed
+
+- GPU driver downloads for the Adreno 8xx: Turnip Gen8 V37 first on every 8xx (V39 stopped the GPU on a POCO F7,
+  Adreno 825, and a Xiaomi 15, Adreno 830).
+
+### Known problems
+
+- Audio delay reported on a few phones (Snapdragon 8 Gen 5, Galaxy S26).
+- Snapdragon 778G (Adreno 642L) can still lose the GPU when the phone is very hot.
+
+## 1.0.1 to 1.0.3 (versionCodes 104 to 106), 2026-12-08 to 2026-12-09
+
+Test builds for the testers, not GitHub releases; everything in them is in 1.1.0.
+
+### 1.0.3 (versionCode 106)
+
+- **No more permanent freeze** while a story briefing loads (Helio G99 and others): the wait for the frame on
+  screen is released after 0.2 s ([permanent-freeze-2026-12-08.md](docs/research/permanent-freeze-2026-12-08.md)).
+- **Mali-G925** (Dimensity 9500) no longer freezes on the title screen: the texture compression shaders are built
+  in the background.
+- **Mali with the phone's own driver** no longer closes at the first frame: before playing, the launcher offers a
+  PanVK driver already on the phone or the recommended download.
+- **A Turnip driver chosen on a GPU that is not an Adreno** is pointed out before playing (before, code 23 at once),
+  with a button back to Automatic.
+- **A damaged game `.pkg`** (an unfinished download or copy) behind a black screen is named after the game closes.
+- Driver downloads: PanVK G925 v0.003 first for the Mali-G925; radv-xclipse v1.9.0 for Samsung Xclipse.
+
+### 1.0.2
+
+- **Choose Game Folder** (Settings › Game data): an extracted 01.02 game folder (`CUSA01159` with `eboot.bin`,
+  `sce_sys`, `sce_module`, `nativePS4`) is used where it is, with no `.pkg` and nothing to copy.
+- Send Log opens the share list again (WhatsApp, Telegram, Drive, email...); the developer's Telegram stays as a
+  second option.
+
+### 1.0.1 (versionCode 104)
+
+- **Widescreen:** the three game functions it changes every frame run natively instead of under FEX: far fewer
+  hitches ([widescreen-fex-2026-12-08.md](docs/research/widescreen-fex-2026-12-08.md)).
+- **Frame generation** can no longer be turned on with an Adreno 6xx, a Bifrost Mali (G52, G76) or a Mali-G57
+  (the GPU froze from the first frame on an Adreno 618; battle fps halved on a Mali-G76).
+- The water reflection at ¼ of the screen and the Ultra Ringan preset: the functions run while a stage loads are
+  native too.
+
+## 1.0 (versionCode 103), 2026-12-08
+
+The first release under the `v1.0` tag: every fix of the 0.1.3 test builds up to dev49.1 in one version.
+**Signed with a new release key:** uninstall a 0.1.x test build first (the saves in `/sdcard/B4S` stay; the app's
+settings and the shader cache are made again). Later updates install over 1.0.
+
+### Fixed (since 0.1.3-dev45)
+
+- No more crash after long sessions (30-50 minutes, mostly story mode; "2049 nested native activations").
+- Story-mode character intros and cutscenes no longer squeak or cut out (the movies' 5.1 audio was read as 6
+  channels).
+- No more flashing of old frames after the game sat in the background (Adreno drivers with sparse buffers).
+- No black water on water stages with Seimbang and lighter presets: the reflection is drawn at ¼ of the screen
+  instead of turned off.
+- Adreno 6xx (778G, 870, 732G): a newer Turnip by default, and the FPS limit drops from 30 to 25 when the phone is
+  critically hot.
+- Frame generation works: its library was missing from every earlier APK.
+
+### Added
+
+- Frame generation (Settings › Graphics, experimental, with your own `Lossless.dll`): 30 real fps shown as 60. It
+  needs GPU headroom ([frame-generation.md](docs/research/frame-generation.md)).
+- Mali with PanVK: BC textures transcoded to EAC/ETC2, which Mali GPUs sample directly (much less GPU memory;
+  [mali-bc-transcode-2026-12-08.md](docs/research/mali-bc-transcode-2026-12-08.md)).
+- Widescreen (experimental), in Settings › Graphics ([widescreen-2026-12-08.md](docs/research/widescreen-2026-12-08.md)).
+- The Ultra Ringan preset (270p) for phones below the Helio G99.
+- DLC: Settings › Game data › Add DLC takes `.pkg` files or one `.zip` of many `.pkg` files.
+- Swipe the right side of the screen to turn the camera.
+- Send Log straight to the developer's Telegram.
+- From the 0.1.3-dev43 to dev45 builds: the in-game menu (≡ MENU, or L3+R3 on a gamepad) with the cheats; touch
+  control opacity, size and vibration; the game stays alive in the background with a "Game running" notification;
+  gamepad button mapping and a second player; Reset & Clean; an automatic save backup at every game start; app
+  updates from inside the app (checked against the release's SHA-256 and signature).
+
+### Changed
+
+- Snapdragon 8 Elite / 8 Gen 3 / Dimensity 9400-9500: the game threads are no longer held on two cores (no longer
+  stuck near 28 fps).
+- Driver downloads: TurnipZ v0.5.0 for every Adreno 6xx/7xx (and the 810/829/830/840); Turnip Gen8 V37 first on the
+  Adreno 825 (POCO F7).
+- Mali G720/G925: low latency mode on.
+
+### Known problems
+
+- Snapdragon 778G (Adreno 642L) can still lose the GPU when the phone is very hot.
+- Mali-G76/G52 (Galaxy S10+, Helio G88): battles stay under 10 fps.
+- The game's own 30 fps mode slows the game down whenever the phone drops below 30 fps: use the normal 30 fps limit.
+
+## 0.1.4 (versionCode 62), planned, not released under this number
+
+Its changes reached the testers in the 0.1.3 test builds and are all in 1.0.
 
 Everything since the GitHub pre-release `dev-0.1.3-dev18` (2026-12-06). Testers had most of it in the builds
 0.1.3, 0.1.3a and 0.1.3-dev24 to dev35. New since dev35:
