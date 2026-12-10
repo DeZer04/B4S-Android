@@ -6,7 +6,8 @@
 # Then BB_EARLY_LABEL: runtime/gpu/shim/bbport_frame_memory.cpp on a fake image and sRender
 # (test_frame_memory.cpp), and the model of the early labels against the game's frame protocol
 # (early_label_sim.py). Then B4S_NDRAW_NATIVE=1/m2/mesh on the guest side (test_marker.cpp, test_native.cpp), the
-# descriptor-set cache (test_desc_cache.cpp) and the walk's native runs (test_walk.cpp, B4S_NDRAW_NATIVE=mesh). With
+# descriptor-set cache (test_desc_cache.cpp), the walk's native runs (test_walk.cpp, B4S_NDRAW_NATIVE=mesh) and the
+# pipeline-selection memo's parts (test_select_memo.cpp, B4S_SELECT_MEMO). With
 # GAME_CODE set (a blob of game_code.py), test_viewport.cpp, test_lcue.cpp and test_walk.cpp against the game's own
 # executor 0xdbf170 also run.
 # OUT (default /tmp/b4s-ndraw-test) holds the build and the capture.

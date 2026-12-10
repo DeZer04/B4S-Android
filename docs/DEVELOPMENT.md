@@ -261,6 +261,7 @@ screenshot: one without the side bars that does not read as the menu as it is ge
 | `Present: acquire ... vkQueuePresentKHR ... VK_SUBOPTIMAL_KHR 100% of them (kept ...); swapchain recreated .../frame; waited outside the lock ...` | `BB_FRAME_STATS=1` | presentation: recreations should be 0 with the default; "waited outside the lock" is `BB_PRESENT_UNLOCKED=2`'s wait |
 | `Draw preparation: N prepared pipelines used, M not` | `BB_FRAME_STATS=1` | how many draws the preparation workers had ready (~75-80 % in battle) |
 | `Native mesh (B4S_NDRAW_NATIVE=mesh): ...`, `Native draw paths (B4S_NDRAW_FAST): ...`, `M2 (...)` | `B4S_NDRAW_NATIVE` | the nDraw native path: draws built natively, their µs/draw per path, ring use, fallbacks ([ndraw-native-design.md](research/ndraw-native-design.md) §18.9, §19.10) |
+| `Selection memo (B4S_SELECT_MEMO=1): per frame S pipeline selections; P from a prepared draw; A asked the memo: H hits ...; check: Q compared, D differed` | `B4S_SELECT_MEMO` | the pipeline-selection memo: its hit share (> 95 % expected), the µs of a hit against the regular selection, and with `check` the differences (must be 0) ([native-engine-2026-12-10.md](research/native-engine-2026-12-10.md) §6.6) |
 | `GPU: ...` (start-up) | | which defaults and flags took effect (present mode, nDraw mode, depth bias floor, ...) |
 
 **Comparing runs.** The phone throttles: compare runs at the same board temperature (`COOL=`), alternate the
@@ -364,6 +365,7 @@ Defaults are as in the code for 0.1.4. "Launcher" means the app sets the flag fr
 | `B4S_PATCH_FILE` | unset: the launcher's patch file | a patch file path that replaces the launcher's (preset, shadow and cheat layers); `none`: no patches (e.g. `/sdcard/B4S/boot/patches-270p-shadow512-mobile-max-noshadow.bin`) | [mali-lowend-2026-12-08.md](research/mali-lowend-2026-12-08.md) |
 | `B4S_ASYNC_SMALL` | unset: off | `depth`: a draw of 12 indices or fewer that is an effect in the 3D scene (depth-tested, no stencil, blending or writing depth, more than 4 indices, no rectangle list) goes without its pipeline while it compiles, like other geometry; full-screen passes still wait. Counted in `GPU: draws dropped` ("small depth-tested effects"). **Under test** | [compile-hitch-2026-12-10.md](research/compile-hitch-2026-12-10.md) |
 | `B4S_SHADER_PREPARE` | unset: off | `1` (read by the app): the shader recipe from the player's own cache in `files/shaders` (`BB_SHADER_RECIPE`, `BB_GCN_SHADERS`, `BB_WARMUP_THREADS=4` when it exists; a new cache is filled from it at the start), refreshed in the background once the game has loaded its cache. **Under test** | [compile-hitch-2026-12-10.md](research/compile-hitch-2026-12-10.md) |
+| `B4S_SELECT_MEMO` | unset: off | `1`: a draw without a prepared pipeline (every draw of the presets without draw-preparation workers and of 2-fast-core phones, ~25 % of Kualitas draws) takes its pipeline from a memo keyed on everything the selection reads (registers, programs, sharps, fetch shader, slot request); misses take the regular selection and fill it. `check`: every hit is also selected the regular way, which is drawn with, and differences are counted and logged. Line `Selection memo (B4S_SELECT_MEMO=...)` with `BB_FRAME_STATS=1`. **Under test** | [native-engine-2026-12-10.md](research/native-engine-2026-12-10.md) §6 |
 
 ## 9. The static recompiler
 
@@ -399,6 +401,7 @@ Plan, census and status: [static-recomp-plan.md](research/static-recomp-plan.md)
 | [research/static-recomp-progress.md](research/static-recomp-progress.md) | the current state, measurements and next steps (Indonesian) |
 | [research/ndraw-native-design.md](research/ndraw-native-design.md) | nDraw design, milestones, results (§19: stage 2 and the 2026-12-06 phone runs) |
 | [research/ndraw-native-feasibility.md](research/ndraw-native-feasibility.md) | why a native front end, frame structure, measurements |
+| [research/native-engine-2026-12-10.md](research/native-engine-2026-12-10.md) | the native renderer: the shadPS4 per-frame path audited, the target, milestones N1-N9, milestone 1 (`B4S_SELECT_MEMO`) |
 | [research/pm4-cpu-path.md](research/pm4-cpu-path.md) | the GPU command thread's CPU cost |
 | [research/phase3-renderer.md](research/phase3-renderer.md), [research/adreno-tbr-audit.md](research/adreno-tbr-audit.md) | the renderer on Android; render passes on a tiled GPU |
 | [research/phase5-app.md](research/phase5-app.md), [research/launcher-pkg.md](research/launcher-pkg.md), [research/boot-on-device.md](research/boot-on-device.md) | the app, the .pkg launcher, boot files on the phone |

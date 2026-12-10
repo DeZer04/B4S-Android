@@ -1666,3 +1666,13 @@ The bar is FPS at or above the PM4 path's, and no hitch.
   ready ("worker not there yet" 116-143/frame, up from 62-91 with two lanes on any core). Identity path 13.5-13.9
   µs/draw; GPU thread 14.2-14.7 µs/draw overall against 16.7-16.8 on the PM4 path in the same session.
 - FPS not comparable: the phone ran hot (1,901-2,054 MHz). No crash, screenshots identical.
+
+## 22. Next: the native renderer plan (2026-12-10, agent NATIVE)
+
+The audit of what shadPS4 still does per frame, the target architecture and milestones N1-N9 are in
+`native-engine-2026-12-10.md`. Two findings for `=mesh`:
+- On phones with two fast cores (Helio G99 tester, 2026-12-10) and on the Ringan presets the app runs without
+  draw-preparation workers (`BB_PREP_WORKERS=0`), so every native draw takes the "not prepared" path (identity 0 %).
+- Milestone N1, `B4S_SELECT_MEMO`, gives those draws (and PM4 draws) a worker-free fast path: the pipeline by the
+  identity of what the selection reads. With `=mesh`, memo-selected native draws are reported on their own
+  `Native draw paths: of these draws, ...` line.
