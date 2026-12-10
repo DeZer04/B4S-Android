@@ -1,0 +1,206 @@
+// B4S, 2026-12-10 (agent I18N): "What's new" in English (assets/teks/yang-baru.txt translated, line for line; TextPage reads
+// this file when the launcher is in English). Newest build first. Marks: TextPage's class comment.
+
+# 1.1.1
+> Background music no longer disappears after the track changes. New: Screen fill › Stretch to fill for a screen without black bars.
+
+## Fixed
+* Background music (BGM) no longer disappears after the track changes, for example when a battle ends and you return to the main menu or the start menu; before, the music went silent and only sound effects played until the game was closed. When a track started on a sound channel that had been used before, the emulator still reported the previous track's position, so the game thought the music had finished and stopped feeding it. Now that channel starts from zero like a new one. The line B4S_NGS2_SETUP_RESET=off in env.txt brings back the old behaviour.
+* Display resolution "Same as game": the game image is now always in the middle of the screen, with black bars of equal width left and right. Before, the image area was placed in the middle of the window by itself, and on some phones (for example a POCO X6 with B4S Lite, with the game started from the launcher in portrait) the image could end up in a corner. Now the image area always fills the screen as with the other resolutions, and the black bars are drawn inside the image itself.
+* Widescreen: the menus (title, main menu, character select, preparation, settings, results, gallery) are now in the middle of the screen, no longer stuck to the left. The menu background still fills the screen's width; the battle HUD (gauges, minimap, kills) stays in the corners as before.
+
+## Added
++ Graphics presets 1080p and 2K (experimental) for flagship phones (other phones can show them with Advanced › 1080p and 2K presets on every phone). 1080p = 1920x1080 as on PS4, for the Snapdragon 8 Gen 2 and up, Dimensity 9xxx and Exynos 2400 and up, with 8 GB of RAM. 2K = 2560x1440, only for GPUs of the Snapdragon 8 Gen 3 / 8 Elite class and up (Adreno 750, 825/829/830 and newer), Dimensity 9300 and up (Immortalis-G720 with 12 cores, G925) and Exynos 2500 and up (Xclipse 950/960), with 12 GB of RAM; very heavy on the GPU, the phone heats up quickly, battles can drop below 30 fps. On Mali, 2K only appears with the PanVK G925 driver; with any other driver an already chosen 2K is played as 1080p. Both use every effect and 2048 shadows (Shadow quality Automatic), and Widescreen can be used (on 20:9 for example: 2400x1080 and 3200x1440). The 3D menu background in 2K stays at 1080p (without Widescreen) to keep the GPU load down. 2K is always sent to the screen at the game's size; 1080p follows Display resolution. Not in B4S Lite. The line B4S_PRESET=1080p or B4S_PRESET=2k in env.txt picks it for testing.
++ The Kentang (“Potato”) graphics preset (Settings › Graphics), below Ultra Ringan, for the weakest phones (Mali-G52, G57 MC2, G76, Adreno 610/618): like Ultra Ringan (270p, water reflections kept), plus distant effects (beyond 30 m) are not drawn, effect and stage model detail drops at a shorter distance, the stage's colour overlay layers are off, and shadows are always off. Kentang also turns on the pipeline selection memo (21-34 % less CPU work on the GPU thread on the Mali-G57 and Adreno 618; the line B4S_SELECT_MEMO=0 in env.txt turns it off). A simpler image, the smallest GPU and CPU load. Recommended automatically for the Mali-G52/G76, Mali-G57 MC2 and the Adrenos below the 630 (610, 612, 613, 616, 618, 619, 620), in B4S Lite too. The line B4S_PRESET=kentang in env.txt picks it.
++ FPS limit: on those phones, when the screen can run at 120 Hz and the limit is 30, an FPS limit of 24 is suggested under the choice (even at 120 Hz). A battle stuck at 20 with a limit of 30 can run evenly at 24.
++ Shadow quality (Settings › Graphics): Automatic / Low (512²) / Medium (1024²) / High (2048²). Medium makes shadow edges much smoother (no longer pixelated) on the 540p and lower presets, at a GPU cost of about 1.5–2 ms per frame; High is the same as on PS4 and much heavier, for flagship phones. Automatic follows the preset (Tinggi 2048², the other presets 512²). Not applied when Shadows is Off. The line B4S_SHADOW_SIZE=512, 1024 or 2048 in env.txt overrides this choice.
++ Widescreen resolution (Settings › Graphics, under Widescreen): Match preset (the default, as before) or Lighter, one step below the preset for phones that struggle with Widescreen on. On a 20:9 screen for example: Seimbang at 1060x480 (almost the same pixel count as without Widescreen) instead of 1200x540. The image is slightly softer, the GPU load lighter. The game's size on this phone is shown in the setting. Applied the next time the game starts. The line B4S_WIDE_TIER=same or B4S_WIDE_TIER=lower in env.txt overrides this choice.
++ Screen fill (Settings › Graphics): Stretch to fill makes the game image fill a 20:9 phone screen without black bars (the image is slightly widened). Fit (black bars) stays the default. Widescreen is still there for a full screen without stretching; while Widescreen is on, Screen fill does not apply. The line B4S_FIT=stretch or B4S_FIT=fit in env.txt overrides this choice.
++ Custom FPS limit (Settings › Performance): 20, 25, 30, 40, 45, 50, 60 or a number of your own (15-60); the screen is set to a matching refresh rate so motion stays even (for example 40 FPS at 120 Hz, 45 FPS at 90 Hz). Under the choice you see the phone screen's refresh rates and which limits are even; a limit that does not divide the screen's refresh rate gets a warning. The default stays 30. It can be changed while playing in ≡ MENU › Performance. The game speed stays normal at any limit. Lower FPS when the phone is hot now steps down to limits that stay even (at 120 Hz for example: 60, 40, 30, 24, 20), not to 25.
+
+! Not yet tried on the phone that had the problem (Infinix GT 20 Pro, Mali-G610). If the music still disappears, send a log with the line B4S_NGS2_LOG=1 in env.txt.
+
+# 1.1.0
+> Samsung Xclipse: textures and cutscenes fixed. Mali: the screen no longer floods blue/magenta during special attacks.
+
+## Fixed
+* Mali: the screen no longer floods blue/magenta/white for a few seconds during special attacks (for example Nobunaga's BASARA Art) or flashes a "pink area". That effect produces invalid colour values that become 0 (dark red) on PS4 and Adreno but show up bright on Mali; they are now made 0 as on PS4. Shaders are built again once after the update, so the first few scenes may stutter a little.
+* Xclipse with Samsung's own driver (for example the Galaxy A56): dark/black 3D backgrounds, because the driver lacks the BC4/BC5/BC7 texture formats. Those textures are now converted to EAC/ETC2 as on Mali.
+* Xclipse with radv-xclipse (for example the Galaxy S26): hundreds of BC texture errors are gone, and cutscenes are no longer black at 1-2 fps (depth textures were requested with more levels than they have; that is now capped).
+* Mali with the JimVulkan r10 driver: the GPU no longer stops (code 23) a few minutes after starting with Display resolution set to "Phone screen resolution". On Mali the screen size is now capped at 1080 lines (for example 2400x1080); with the PanVK G925 driver it stays at the full screen size because that has proven safe. The line B4S_MALI_SURFACE=native in env.txt brings back the old behaviour.
+* Mali with the JimVulkan r10 driver: the cause of the GPU stopping (code 23) when the notification panel is pulled down was found (the driver imported the screen buffers with attributes that clash with the system blur). For r10 the screen buffers are now imported with safe attributes (B4S_KBASE_IMPORT=local). Tested on a POCO X7 Pro.
+* Black screen in the opening movie (the phone's video decoder outputs no picture, for example on the POCO F4): another decoder is now tried, then the movie is skipped, so the game carries on. The movie decoder is also released when you quit the game.
+
+## Added
++ Add DLC (Settings › Game data) accepts a .zip holding extracted DLC folders (each folder with sce_sys/param.sfo, for example SengokuBasara4-DLC.zip), as well as a .zip holding DLC .pkg files. The zip is read directly without extracting it first, the DLC is installed one by one, and DLC already installed is skipped. There is also Choose DLC Folder for DLC folders that are already extracted. Add DLC now also shows when the game is loaded from a folder (Choose Game Folder).
++ Minimal HUD (Settings › Graphics; off by default, on in B4S Lite): in battle, the dialogue box with portraits, battle reports, "achieved" messages and notices (level up, new art, item, money, gate opened) are hidden; dialogue voices stay. Names and HP bars over heads, the general's bar, gauges, kills, combo and minimap stay on screen. It can be switched on/off right while playing from ≡ MENU › General.
++ The BASARA Gauge and Ulti / Sengoku Drive cheats now have three modes: Off, Unlimited (always full, as before) and Trigger. Trigger: the gauge is used up as usual, then fills again. BASARA fills each time a player defeats an enemy (soldier, commander or general); Sengoku Drive fills when a player hits an enemy or is hit by one, but not while Sengoku Drive is running. Choose in ≡ MENU › Cheats (applies at once) or in Settings › Advanced › Cheats for the start of the game.
++ A Support on Saweria button on Home (under Play) and in About.
++ Launcher orientation (Settings › Advanced › Launcher display): Follow phone, Landscape, or Portrait. Landscape is handy on tablets or phones with a gamepad.
++ About › Source Code now opens the project's GitHub page.
++ Frame generation: the overlay shows the real fps and the shown fps, like Lossless Scaling (for example 30/60 FPS, FG x2).
+
+## Changed
+* Download drivers for Adreno 8xx (8 Elite, 8 Gen 5, 8s Gen 4): Turnip Gen8 V37 is now at the top on every Adreno 8xx. V39 made the GPU stop on a POCO F7 (Adreno 825) and a Xiaomi 15 (Adreno 830).
+
+! Not yet tried on Xclipse and Mali phones. If it is still dark, black or flooded with colour, send a log; for comparison, the line B4S_XCLIPSE_BC=off (Xclipse) or B4S_NAN_EXPORT=off (Mali) in env.txt brings back the old behaviour.
+
+# 1.0.3
+> Fixes for the game freezing for good (title screen on Mali-G925, briefing on Helio G99), drivers for G925 and Xclipse.
+
+## Fixed
+* The game no longer freezes for good while a story briefing loads (seen on the Helio G99 and other phones): the game skips two frames while loading, and the emulator then waited for the frame on screen. That wait is now released after 0.2 seconds.
+* Mali-G925 (Dimensity 9500): no longer freezes on the title screen. The texture compression shaders are built in the background when the game starts, not in the middle of play; if the driver is slow to build them, the textures use their original format for the time being.
+* Mali with the phone's own driver (for example after reinstalling 1.0) no longer closes right at the first frame: before playing, the app offers a PanVK driver already on the phone, or the recommended download.
+* A Turnip driver (Adreno only) chosen on another GPU (Mali, Xclipse) is now pointed out before playing, with a button to go back to Automatic. Before, the game stopped at once (code 23).
+* A black screen caused by a damaged game .pkg file (an unfinished download/copy) is now explained after the game closes, with the advice to download/copy it again.
+
+## Changed
+* Download drivers: PanVK G925 v0.003 at the top for the Mali-G925 (the most stable on a tester's Dimensity 9500); radv-xclipse v1.9.0 for Samsung Xclipse (Galaxy S26: Tinggi at 60 fps).
+
+! The fix for freezing for good has not been tried on a phone that froze before. If it still freezes during a briefing, send a log.
+
+# 1.0.2
+> The game from an extracted folder (.zip), anywhere; Send Log can share to any app.
+
+## Changed
+* Send Log works as it used to: the Share Log File button opens the list of apps to share with (WhatsApp, Telegram, Drive, email...) with the log file attached. The developer's Telegram is still there as a second option.
+
+## Added
++ Choose Game Folder (Settings › Game data): a 01.02 game already extracted from a .zip (a CUSA01159 folder with eboot.bin, sce_sys, sce_module, nativePS4) can be used straight from where it is, for example Download/CUSA01159. No .pkg needed and nothing to copy. A .zip file has to be extracted first (for example with ZArchiver).
+
+# 1.0.1
+> Lighter Widescreen, frame generation locked on GPUs that are too weak.
+
+## Fixed
+* Widescreen: three game functions that run every frame now run natively, no longer through FEX. Stutter with Widescreen on should be much lower.
+* Frame generation can no longer be turned on on the Adreno 6xx, Mali Bifrost (G52, G76) and Mali-G57. On testers' phones the GPU froze from the first frame (Adreno 618) or battle FPS halved (Mali-G76). If it was on before, the game now starts without frame generation.
+* ¼ screen water reflections and the Ultra Ringan preset: the functions that run while a stage loads are now native too.
+
+! This build uses a new game module not yet tested on phones. If anything is worse than in 1.0, send a log.
+
+# 1.0
+> Release 1.0: every fix up to dev49.1 in one version (no black water, frame generation, Mali texture compression, TurnipZ for Adreno 7xx).
+
+! Version 1.0 is signed with a new release key: uninstall the old test version first, then install 1.0. Saves in /sdcard/B4S stay safe; the app's settings and the shader cache are made again. Later updates install straight over 1.0.
+
+# 0.1.3-dev49.1
+> Frame generation really works, TurnipZ for Adreno 7xx, a driver list for the POCO F7.
+
+## Fixed
+* Frame generation (Settings › Graphics, with your own Lossless.dll) never worked from dev45 to dev49: its library was not in the APK, so the switch did nothing. Now it is. Still experimental: it needs a GPU with headroom left at 30 fps (Snapdragon 8 Gen 2 and up); on a phone whose GPU is already full, the real fps can drop.
+
+## Changed
+* Download drivers: TurnipZ v0.5.0 is now offered for every Adreno 6xx and 7xx (including the 710, 720, 725, 730, 735, 750) and the Adreno 810/829/830/840. On a POCO X6 (Adreno 710) TurnipZ ran 37 minutes without a crash, battles at 26-30 fps.
+* POCO F7 (Adreno 825): Turnip Gen8 V37 at the top of the download list; V39 often makes the GPU freeze on this phone. Safest: GPU driver › Automatic (the phone's own driver).
+
+# 0.1.3-dev49
+> Water no longer black on Seimbang and lighter presets, texture compression for Mali, heat protection for Adreno 6xx.
+
+## Added
++ Mali with the PanVK driver (Helio G99, G100, Exynos, Dimensity): BC textures are converted to a format the Mali GPU reads directly (EAC/ETC2), so GPU memory is much smaller (estimate on a Galaxy S10+: 450-570 MB saved). Automatic; B4S_BC_TRANSCODE=off in env.txt to turn it off.
++ Adreno 6xx (Snapdragon 778G, 870, 732G): when the phone gets very hot, the FPS limit automatically drops from 30 to 25. Adreno 6xx GPUs often freeze (device lost) exactly when the phone's temperature is at a severe level. B4S_THERMAL_GOV=0 to turn it off.
++ The log records the Turnip driver's error messages and the GPU's state every minute on Adreno 6xx, so the cause of a freeze can be traced.
+
+## Fixed
+* Black water on water stages on Seimbang, Ringan, Super Ringan and Ultra Ringan (and Kualitas since dev48). Water reflections are no longer turned off but drawn at ¼ of the screen: the water looks normal again and the GPU still has less work than with full reflections. Kualitas is back to its original water reflections (½ screen).
+
+! Test build: ¼ screen water, Mali texture compression and the heat protection have not all been tried on phones. If anything is worse than in dev48.1, send a log.
+
+# 0.1.3-dev48.1
+> Fix for dev48: Settings and starting the game froze.
+
+## Fixed
+* dev48 froze (stopped responding) when opening Settings or starting the game: the widescreen size calculation called itself without end. It happened even with Widescreen off.
+
+# 0.1.3-dev48
+> Widescreen (experimental), the Ultra Ringan preset for phones below the Helio G99, DLC from a .zip.
+
+## Added
++ Widescreen (experimental), in Settings › Graphics: the image fills the screen without being squashed. The 3D world shows more on the left and right, the battle HUD stays in proportion in the corners, cutscene cameras are not cut off. Off by default. Still experimental: some menus (battle preparation, main menu) stay in the left 16:9 area, the menu movie is stretched too, and the GPU works about 20-25 % harder. Does not apply on tablets / 16:9 screens or with the Kustom preset.
++ The Ultra Ringan (“Ultra Light”) graphics preset (270p, 500x280): Super Ringan at a smaller resolution, for the Mali-G52 / G76 and other phones that still stutter on Super Ringan. Recommended settings picks it automatically on the Mali-G52 and G76. A softer image; turn on Image sharpener (GSR).
+* Kualitas: water uses static reflections, like Seimbang and the presets below it. Dynamic reflections draw the whole stage again (about 4.6 ms of GPU time per frame on water stages). Only Tinggi still uses dynamic reflections.
++ Add DLC accepts a .zip file holding many DLC .pkg files at once. They are unpacked right away one by one (extra space for a single .pkg is enough, not for the whole zip). The "DLC (.zip)" row in Game data removes them.
+
+# 0.1.3-dev47
+> Fixes for crashes after long play and flicker after returning from the background, a new driver for Adreno 6xx.
+
+## Fixed
+* The game no longer closes by itself after long play (30-50 minutes, soonest in story mode; log: "2049 nested native activations"). Every menu or story screen that loaded left one leftover in the game code bridge; not any more.
+* After the game was in the background for a long time (or after the in-game menu), the screen no longer flickers an old image every 3 frames. It happened on Adreno phones whose driver uses sparse buffers (for example the POCO X6).
+* Adreno 6xx (Snapdragon 778G, 870, 732G, and others) with the bundled driver: the app automatically uses a newer Turnip (Mesa with a6xx freeze fixes). The old driver made the GPU freeze (device lost) in different shaders. To go back to the old driver: the line B4S_A6XX_DRIVER=bundled in env.txt.
+
+## Added
++ If the screen freezes (the GPU freezes), the log records the state of the GPU and the game threads at 3, 10 and 30 seconds. Leave the game for 40 seconds after it freezes, then Send Log.
+
+! Test build: the fixes above have not all been tried on phones. If anything is worse than in dev46, send a log and go back to dev46.1.
+
+# 0.1.3-dev46.1
+> Send Log fix.
+
+## Fixed
+* Send Log to Telegram: the log file sometimes did not go along (only the phone info text). Now there are two buttons that stay open: Open Chat, then Send Log File. The log file is sent together with the phone info.
+
+# 0.1.3-dev46
+> Story mode cutscene audio normal again, camera by swiping the screen, choose your own DLC.
+
+## Fixed
+* Character intro voices at the start of story mode stages and story cutscene audio no longer squeak and cut out. The movies' 5.1 audio was read as 6 channels while the data is stereo, so it played 3x too fast and then went silent. On a POCO X6 the intro voice is now complete, 5.6 of 5.7 seconds (before, 1.9 seconds in short pieces).
+
+## Added
++ You can choose DLC yourself: Settings › Game data › Add DLC (.pkg), after the base game and the update are chosen (only DLC files are accepted). Tap a DLC row to remove it; what was unpacked from it is deleted too, then the game is prepared again.
++ Swipe screen for camera: swipe a finger over the empty area on the right side of the screen to turn the camera (like the right stick; the finger stops, the camera stops). It can be turned off in Settings › Controls or ≡ MENU › Controls.
++ Send Log straight to the developer's Telegram (t.me/deoexp), two buttons: Open Chat (the phone info is already filled in, write what happened, then Send), then go back to B4S and press Send Log File (pick deoexp at the top). Without Telegram, the log is shared through another app as before.
+
+## Changed
+* Adreno 8xx (POCO F7 / Snapdragon 8s Gen 4, Snapdragon 8 Elite): Settings › GPU driver › Download shows Turnip Gen8 V39 (the newest) and V37 (tested on the 8 Elite) at the top.
+* Adreno 6xx and 740: TurnipZ v0.5.0 can be downloaded straight from Settings › GPU driver › Download (at the top). On a POCO F4 (Adreno 650) this driver is much more stable than the bundled Turnip.
+* After the GPU freezes (device lost) with the bundled Turnip on Adreno 6xx/7xx/8xx, the crash notice offers the recommended driver download right away (TurnipZ, or Turnip Gen8 on Adreno 8xx). The bundled Turnip froze in the same shader on a POCO F4 and a realme GT Master (during an Ultimate).
+* Phones whose cores are all fast (Snapdragon 8 Elite, 8 Gen 3, Dimensity 9400/9500): the game threads are no longer held on 2 cores. On the 8 Elite those two cores were often limited to 1 GHz, so fps stayed around 28.
+* Mali G720/G925 and up (6+ cores): Low latency mode is now on. On a POCO X7 Pro the delay from game to screen dropped from 73-246 ms to about 50 ms, fps still 30.
+
+# 0.1.3-dev45
+> App updates from inside the app.
+
+## Added
++ App updates: the app checks GitHub for a new release when it opens (at most once every 12 hours). If there is one, an "App updates" row appears on Home: read its notes, then Download & Install. The file is checked (SHA-256 and signature) before it is installed. A manual check is in About › Check for Updates, and the automatic check can be turned off in Settings › Advanced › App updates. Works once the GitHub repository is public.
+
+## Changed
+* Recommended settings for new-generation Malis with 6 cores or more (Mali-G720, G925): Seimbang with shadows, before Ringan without shadows. On a POCO X7 Pro (Mali-G720 MC7) battles stay at 30 fps with shadows, up to the Kualitas preset.
+
+## Fixed
+* POCO F4 / Snapdragon 870 (Tinggi preset): the game no longer stops because of "barrier for mip" after long play.
+* Shaders the driver fails to build (seen on Mali with PanVK) no longer wipe the whole shader cache at the next start, and are not retried every frame.
+* Draws that have to wait for a shader no longer queue behind every other shader.
+* Mali phones: after a game crash, the launcher no longer suggests "Phone's own driver". The Mali's own driver has no BC textures and is sure to crash (tried on a POCO X7 Pro). In Settings › GPU driver that choice now carries a note.
+* Send Log records the skipped draws and the shaders compiled while playing, to look into character parts that do not show.
+
+# 0.1.3-dev44
+> Comfort features like in Utage. All of it is in the app (Java); the game code is the same as dev43.
+
+## Added
++ Touch controls: Opacity 0-100 % (0 % = invisible but still working, for screen recording), Size of all buttons, and a Vibrate on touch switch. In Settings › Controls, in Edit button layout, and in ≡ MENU › Controls (applies at once while playing).
++ The game stays alive when you switch apps: while the game runs there is a "Game running" notification. Tap it to go back to the game. Swiping the game away from the Recents list still closes it.
++ Gamepad buttons (Settings › Controls › Gamepad): tap a PS4 button, then press the gamepad button for it. A button already in use is swapped, and there is Reset to default. Applied the next time the game starts.
++ Player 2 hint: connect a second gamepad, press Back/Select on the character select screen.
++ This page, and the Game guide (About): Japanese menu terms, how to get past the title screen, Player 2, the BASARA gauge and Sengoku Drive.
++ Reset & Clean (Settings › Game data): delete the shader cache, reset the settings, delete env.txt, delete the logs, all at once.
++ Automatic save backup every time the game starts (only when the save changed). The last 10 are kept in /sdcard/B4S/backup. Restore through Import Save › Automatic backup.
+
+# 0.1.3-dev43
+> An in-game menu and smoother battles.
+
+## Added
++ An in-game menu like in Utage: the ≡ MENU button on screen (or L3+R3 on a gamepad). The game is paused while the menu is open.
++ Cheats are always in the in-game menu (Cheats tab), and can be turned on at any time.
++ Send Log also includes the audio log.
+
+## Fixed and faster
+* 1 Hit Kill fixed: enemies go down in one hit, the player characters do not.
+* Ringan and Super Ringan are lighter on the CPU (fps up a little, fewer stuttering frames).
+* Smoother frame pacing on Adreno.
+* No more 40-87 ms hitches in the middle of a battle while the pipeline cache is saved.
+
+## Known problems
+! The battle preparation screen is the heaviest. Shadows Off helps.
+! Phones with 8 GB of RAM: when memory is full, Android can still close the game in the background. The "Game running" notification makes this less likely, but does not prevent it.

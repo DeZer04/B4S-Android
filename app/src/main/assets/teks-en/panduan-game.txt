@@ -1,0 +1,39 @@
+// B4S, 2026-12-10 (agent I18N): "Game guide" in English (assets/teks/panduan-game.txt translated, line for line). Written by the
+// team in its own words: only short menu terms, never text copied from the game, its manual or a wiki. Marks: TextPage's
+// class comment.
+
+# Getting started
+> The game is in Japanese only. This page explains the terms you will see most often.
+
+## Title screen
+- In the opening video and on the title screen, the game waits for TOUCHPAD, not ○. Press TOUCHPAD (the wide button at the top middle of the screen; on a gamepad: Back/Select), then once more to get to the main menu.
+- Japanese version of the game: ○ to select, × to go back. Settings › Controls › Swap ○ and × swaps the on-screen buttons.
+- The ≡ MENU button (or L3+R3 on a gamepad) opens this app's menu (cheats, overlay, controls), not the game's menu.
+
+## Main menu
+= 戦国創世・極 | sengoku sōsei kiwami | Story mode.
+= 自由合戦 | jiyū kassen | Free Battle: choose your own character and battlefield.
+= ネットバサラ屋 | netto basara-ya | Online shop. This port is offline, so just skip it.
+= 解説書 | kaisetsusho | The in-game manual.
+= 各種設定 | kakushu settei | Game settings.
+= ギャラリー | gyararī | Gallery.
+
+## Free Battle
+> The order: 自由合戦 › choose a character › difficulty › choose a battlefield › preparation screen › 進軍 › 出陣.
+= 普通 | futsū | Normal (difficulty).
+= 難易度 | nan'ido | Difficulty.
+= 合戦準備 | kassen junbi | Battle preparation, before setting out.
+= 戦友選択 | sen'yū sentaku | Choose an ally.
+= バサラ屋 | basara-ya | Shop.
+= 進軍 | shingun | March to the chosen battlefield.
+= 出陣 | shutsujin | Set out: the battle starts.
+= 決定 / 戻る | kettei / modoru | Select (○) / back (×).
+
+## Player 2
+- Connect a second gamepad. On the character select screen (or the battle preparation screen), Player 2 presses Back/Select on their gamepad: that is the same as the PS4's TOUCHPAD.
+= 2P参戦 | 2P sansen | Player 2 joins in.
+- The screen is split top and bottom. This is heavy for the phone: lower the preset and turn Shadows off.
+
+## Gauges in battle
+= BASARA | basara | The BASARA gauge fills while you fight. When it is full, it can be used for a BASARA Art (a super attack). Its button is shown in 解説書.
+= 戦極ドライブ | sengoku doraibu | Sengoku Drive: a gauge that also fills while you fight. When it is full, it can be activated for a temporary powered-up mode; its time keeps running down while it is active.

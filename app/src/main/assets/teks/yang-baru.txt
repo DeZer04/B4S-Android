@@ -32,7 +32,7 @@
 * Layar hitam di film pembuka (decoder video HP tidak mengeluarkan gambar, misalnya POCO F4): sekarang dicoba ulang dengan decoder lain, lalu film dilewati, jadi game tetap lanjut. Decoder film juga dilepas saat keluar game.
 
 ## Ditambah
-+ Tambah DLC (Pengaturan › Data game) menerima .zip berisi folder DLC hasil ekstrak (tiap folder berisi sce_sys/param.sfo, misalnya SBS4-PS4-DLC.zip), selain .zip berisi file .pkg DLC. Zip dibaca langsung tanpa diekstrak dulu, DLC dipasang satu per satu, dan DLC yang sudah terpasang dilewati. Ada juga Pilih Folder DLC untuk folder DLC yang sudah diekstrak. Tambah DLC sekarang juga muncul saat game dimuat dari folder (Pilih Folder Game).
++ Tambah DLC (Pengaturan › Data game) menerima .zip berisi folder DLC hasil ekstrak (tiap folder berisi sce_sys/param.sfo, misalnya SengokuBasara4-DLC.zip), selain .zip berisi file .pkg DLC. Zip dibaca langsung tanpa diekstrak dulu, DLC dipasang satu per satu, dan DLC yang sudah terpasang dilewati. Ada juga Pilih Folder DLC untuk folder DLC yang sudah diekstrak. Tambah DLC sekarang juga muncul saat game dimuat dari folder (Pilih Folder Game).
 + HUD minimal (Pengaturan › Grafis; bawaan mati, di B4S Lite nyala): saat battle, kotak dialog berpotret, laporan battle, pesan "tercapai" dan notifikasi (naik level, jurus baru, item, uang, gerbang terbuka) disembunyikan; suara dialog tetap ada. Nama dan bar HP di atas kepala, bar jenderal, gauge, kill, combo dan minimap tetap tampil. Bisa dinyalakan/dimatikan langsung saat main dari ≡ MENU › Umum.
 + Cheat Gauge BASARA dan Ulti / Sengoku Drive sekarang punya tiga mode: Mati, Unlimited (selalu penuh, seperti sebelumnya) dan Trigger. Trigger: gauge terpakai seperti biasa, lalu penuh lagi. BASARA penuh setiap pemain mengalahkan satu musuh (prajurit, komandan atau jenderal); Sengoku Drive penuh saat pemain memukul musuh atau terkena serangan musuh, tapi tidak selama Sengoku Drive berjalan. Pilih di ≡ MENU › Cheat (langsung berlaku) atau di Pengaturan › Lanjutan › Cheat saat game dimulai.
 + Tombol Dukung di Saweria di Beranda (di bawah Main) dan di Tentang.
@@ -67,7 +67,7 @@
 * Kirim Log kembali seperti dulu: tombol Bagikan File Log membuka daftar aplikasi berbagi (WhatsApp, Telegram, Drive, email...) dengan file log langsung terlampir. Telegram pengembang tetap ada sebagai pilihan kedua.
 
 ## Ditambah
-+ Pilih Folder Game (Pengaturan › Data game): game 01.02 yang sudah diekstrak dari .zip (folder CUSA01159 berisi eboot.bin, sce_sys, sce_module, nativePS4) bisa dipakai langsung dari tempatnya, misalnya Download/1DM/Compressed/CUSA01159. Tidak perlu .pkg dan tidak perlu disalin. File .zip harus diekstrak dulu (misalnya dengan ZArchiver).
++ Pilih Folder Game (Pengaturan › Data game): game 01.02 yang sudah diekstrak dari .zip (folder CUSA01159 berisi eboot.bin, sce_sys, sce_module, nativePS4) bisa dipakai langsung dari tempatnya, misalnya Download/CUSA01159. Tidak perlu .pkg dan tidak perlu disalin. File .zip harus diekstrak dulu (misalnya dengan ZArchiver).
 
 # 1.0.1
 > Layar lebar lebih ringan, frame generation dikunci di GPU yang terlalu lemah.
