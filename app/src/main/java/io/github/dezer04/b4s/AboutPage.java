@@ -31,12 +31,22 @@ final class AboutPage {
         card = Ui.card(a);
         final File recomp = new File(a.getApplicationInfo().nativeLibraryDir, "librecomp.so");
         // B4S, 2026-12-06 (docs/research/launcher-relayout.md): the version as the page's header, as the sibling port's.
-        final TextView app = Ui.text(a, BuildConfig.LITE ? "B4S Lite" : "B4S-Android", 20, Ui.TEXT); // B4S, 2026-12-09: the edition
-        app.setTypeface(Ui.BOLD);
-        card.addView(app);
+        // B4S, 2026-12-10 (dev14, direction B): our crest and the name in the display face; the native code's line (from
+        // Beranda's old status block) under the version.
+        final LinearLayout head = new LinearLayout(a);
+        head.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        final LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(a.dp(44), a.dp(44));
+        cp.rightMargin = a.dp(12);
+        head.addView(Ui.crest(a, Ui.GOLD, 44), cp);
+        final TextView app = Ui.display(a, BuildConfig.LITE ? "B4S Lite" : "B4S-Android", 22, Ui.TEXT); // B4S, 2026-12-09: the edition
+        head.addView(app);
+        card.addView(head);
         card.addView(Ui.text(a, Lang.t(R.string.about_game_for_android) + "  ·  v" + BuildConfig.VERSION_NAME + " (build "
                 + BuildConfig.VERSION_CODE + ", " + BuildConfig.BUILD_TYPE + (BuildConfig.CPU_V80 ? ", ARMv8.0" : "") + ")", 12.5f,
-                Ui.SECONDARY));
+                Ui.SECONDARY), Ui.matchWidth(a.dp(8)));
+        card.addView(Ui.text(a, (recomp.isFile() ? Lang.t(R.string.home_version_native, Math.round(recomp.length() / 1e6))
+                : Lang.t(R.string.home_version_fex)) + (AppFiles.safeMode(a) ? " · " + Lang.t(R.string.home_version_safe_mode) : ""),
+                12, Ui.MUTED));
         // B4S, 2026-12-08 (Updater, docs/release/UPDATER.md): Cek Update, and what the last check found under it.
         card.addView(button(R.drawable.ic_download, Lang.t(R.string.about_check_update), () -> a.updates().checkNow()));
         updateLine = Ui.text(a, "", 12, Ui.MUTED);

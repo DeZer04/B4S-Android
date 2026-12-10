@@ -100,7 +100,7 @@ final class TextPage {
         activity = a;
         final LinearLayout window = new LinearLayout(a);
         window.setOrientation(LinearLayout.VERTICAL);
-        window.setBackground(Ui.box(a, Ui.WINDOW, Ui.BORDER, Ui.RADIUS_WINDOW));
+        window.setBackground(Ui.box(a, Ui.WINDOW, 0, Ui.RADIUS_WINDOW)); // B4S, 2026-12-10 (dev14): fill only (§10.8)
         window.setClipToOutline(true);
         window.addView(Ui.titleBar(a, title, right), Ui.matchWidth(0));
         rows = new LinearLayout(a);
