@@ -25,7 +25,12 @@ import android.view.ViewConfiguration;
  */
 final class TouchControlsView extends View {
     interface Listener {
-        void onTouchState(int buttons, int lx, int ly, int rx, int ry);
+        /**
+         * B4S, 2026-12-10 (docs/research/input-latency-2026-12-10.md): `eventNs` is when the touch that made this state
+         * happened (MotionEvent event time, SystemClock.uptimeNanos' clock = CLOCK_MONOTONIC), 0 when no touch did
+         * (released by the view itself, the camera's idle tick): the runtime's "Input latency:" line counts from it.
+         */
+        void onTouchState(int buttons, int lx, int ly, int rx, int ry, long eventNs);
 
         /**
          * B4S, 2026-12-07: the "MENU" button: the in-game menu (PauseMenu; L3+R3 on a gamepad). It is a window of its own
@@ -130,6 +135,10 @@ final class TouchControlsView extends View {
     private float opacity = TouchLayout.OPACITY_DEFAULT / 100f;
     private boolean haptics = true;
     private float scale = 1f;
+    // B4S, 2026-12-10 (docs/research/input-latency-2026-12-10.md): the touch being handled (its event time for send()),
+    // and whether each finger's moves come at once instead of once a display frame (requestUnbufferedDispatch).
+    private long eventNs;
+    private boolean unbuffered = true;
 
     // B4S, 2026-12-08 ("Geser layar untuk kamera", TouchLayout.CAMERA_KEY): a finger that lands on empty screen in the right
     // 60 % turns the camera as the right stick does, by how fast it slides (a resting finger stops the camera). The
@@ -186,6 +195,15 @@ final class TouchControlsView extends View {
     void setOpacity(float opacity) {
         this.opacity = Math.max(0f, Math.min(1f, opacity));
         invalidate();
+    }
+
+    /**
+     * B4S, 2026-12-10: a finger's moves at once (View.requestUnbufferedDispatch at its ACTION_DOWN) instead of batched to
+     * the next display frame: up to a refresh (8-17 ms) sooner for the sticks, the d-pad and a thumb sliding onto another
+     * button. Redraws stay once a frame (invalidate). env.txt B4S_TOUCH_UNBUFFERED=0 turns it off.
+     */
+    void setUnbufferedDispatch(boolean on) {
+        unbuffered = on;
     }
 
     /** B4S, 2026-12-08: the buzz at a press ("Getar saat sentuh"). */
@@ -313,7 +331,7 @@ final class TouchControlsView extends View {
         sentRy = ry;
         // The game first, the buzz after: the haptic call goes to the system (a binder call) and used to delay
         // every press (docs/research/input-path.md).
-        listener.onTouchState(bits, lx, ly, rx, ry);
+        listener.onTouchState(bits, lx, ly, rx, ry, eventNs);
         if (pressed && haptics) performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
     }
 
@@ -478,6 +496,8 @@ final class TouchControlsView extends View {
     public boolean onTouchEvent(MotionEvent e) {
         if (editor != null) return editTouch(e);
         final int action = e.getActionMasked();
+        eventNs = android.os.Build.VERSION.SDK_INT >= 34 ? e.getEventTimeNanos() : e.getEventTime() * 1_000_000L;
+        if (action == MotionEvent.ACTION_DOWN && unbuffered) requestUnbufferedDispatch(e);
         switch (action) {
             case MotionEvent.ACTION_DOWN:
             case MotionEvent.ACTION_POINTER_DOWN: {
@@ -505,6 +525,7 @@ final class TouchControlsView extends View {
                 break;
         }
         send();
+        eventNs = 0;
         if (visualState() != drawnState) invalidate();
         return true; // the game takes no screen touches: everything stays here
     }

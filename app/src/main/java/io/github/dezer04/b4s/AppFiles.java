@@ -1406,6 +1406,16 @@ final class AppFiles {
         return prefs(c).getBoolean("low_latency", true);
     }
 
+    /**
+     * B4S, 2026-12-10 (agent INPUTLAT, docs/research/input-latency-2026-12-10.md): the parts of "Mode latensi rendah" this GPU
+     * leaves out (B4S_LOW_LATENCY_OFF): "swapchain" (minimum images, MAILBOX) on a Mali older than the G720 MC6, whatever the
+     * driver: the hangs entering battles came with that part on PanVK, and on the vendor drivers (malisx2, the phone's own) it
+     * is untried; the other parts (flip hold, BB_FRAMES_AHEAD 1, no display-time hold) apply on every GPU.
+     */
+    static String lowLatencyPartsOff(String gpu) {
+        return DeviceInfo.isMali(gpu) && !DeviceInfo.bigNewMali(gpu) ? "swapchain" : "";
+    }
+
     /** B4S, 2026-12-07: "Overlay performa" (B4S_HUD=1): FPS, game speed, CPU, GPU, RAM and battery temperature in a corner. */
     static boolean hud(Context c) {
         return prefs(c).getBoolean("hud", false);

@@ -421,7 +421,6 @@
     <string name="lite_suggestion_sub">Untuk %1$s di B4S Lite: satu tingkat lebih ringan dari saran B4S biasa, supaya lancar tanpa stutter dan HP tidak cepat panas.</string>
     <string name="lite_suggestion_item_hud">• HUD minimal aktif</string>
     <string name="lite_suggestion_item_tex_safe">• Kualitas tekstur Otomatis, Mode aman mati</string>
-    <string name="lite_suggestion_item_image">• Gambar seukuran game</string>
     <string name="lite_suggestion_item_image_latency">• Gambar seukuran game, mode latensi rendah aktif</string>
     <string name="lite_display_title">Resolusi layar</string>
 
@@ -590,7 +589,7 @@
     <string name="set_perf_fps30_title">Mode 30 fps bawaan game</string>
     <string name="set_perf_fps30_about">Lebih halus kalau HP selalu kuat 30 fps, tapi game jadi lambat (slow-mo) kalau fps turun di bawah 30 (juga saat HP panas). Otomatis mengunci tampilan ke 30 FPS: Batas FPS lain (termasuk di bawah 30) tidak dipakai selama mode ini menyala. Biarkan mati kalau ragu.</string>
     <string name="set_perf_low_latency_title">Mode latensi rendah</string>
-    <string name="set_perf_low_latency_about">Aktif secara bawaan. Tombol terasa lebih cepat: paling banyak satu frame antre antara game dan layar (Poco X6: delay 112 -> ~50 ms). Matikan hanya kalau fps turun di HP Anda. Mali: hanya G720/G925 ke atas (6+ core); Mali lain tetap tanpa mode ini karena GPU-nya pernah macet.</string>
+    <string name="set_perf_low_latency_about">Aktif secara bawaan. Tombol terasa lebih cepat: paling banyak satu frame antre antara game dan layar (Poco X6: delay 112 -> ~50 ms). Matikan hanya kalau fps turun di HP Anda. Mali di bawah G720 (6+ core): aktif tanpa bagian swapchain (jumlah gambar minimum) yang dulu membuat GPU-nya macet.</string>
     <string name="set_perf_overlay_title">Overlay performa</string>
     <string name="set_perf_overlay_about">Bar di tengah atas layar saat main: FPS, kecepatan game, CPU, GPU (kalau HP mengizinkan), RAM dan suhu baterai. Dengan frame generation: fps asli/fps tampil (contoh 30/60, FG x2). Diperbarui sekali per detik, sangat ringan.</string>
     <string name="set_perf_group_heat">Panas dan memori</string>

@@ -404,7 +404,6 @@
     <string name="lite_suggestion_sub">For %1$s on B4S Lite: one step lighter than the normal B4S suggestion, so the game runs smoothly without stutter and the phone does not heat up quickly.</string>
     <string name="lite_suggestion_item_hud">• Minimal HUD on</string>
     <string name="lite_suggestion_item_tex_safe">• Texture quality Automatic, Safe mode off</string>
-    <string name="lite_suggestion_item_image">• Image at the game\'s size</string>
     <string name="lite_suggestion_item_image_latency">• Image at the game\'s size, low latency mode on</string>
     <string name="lite_display_title">Display resolution</string>
 
@@ -573,7 +572,7 @@
     <string name="set_perf_fps30_title">Game\'s built-in 30 fps mode</string>
     <string name="set_perf_fps30_about">Smoother if the phone always holds 30 fps, but the game slows down (slow-mo) when fps drops below 30 (also when the phone is hot). Locks the display to 30 FPS automatically: other FPS limits (including those below 30) are not used while this mode is on. Leave it off if unsure.</string>
     <string name="set_perf_low_latency_title">Low latency mode</string>
-    <string name="set_perf_low_latency_about">On by default. Buttons feel more responsive: at most one frame waits between the game and the screen (Poco X6: delay 112 -> ~50 ms). Turn it off only if fps drops on your phone. Mali: only G720/G925 and up (6+ cores); other Malis stay without this mode because their GPU has hung with it.</string>
+    <string name="set_perf_low_latency_about">On by default. Buttons feel more responsive: at most one frame waits between the game and the screen (Poco X6: delay 112 -> ~50 ms). Turn it off only if fps drops on your phone. Malis below the G720 (6+ cores): on without its swapchain part (the minimum image count), which once made their GPU hang.</string>
     <string name="set_perf_overlay_title">Performance overlay</string>
     <string name="set_perf_overlay_about">A bar at the top centre of the screen while playing: FPS, game speed, CPU, GPU (if the phone allows it), RAM and battery temperature. With frame generation: real fps/shown fps (e.g. 30/60, FG x2). Updated once a second, very light.</string>
     <string name="set_perf_group_heat">Heat and memory</string>

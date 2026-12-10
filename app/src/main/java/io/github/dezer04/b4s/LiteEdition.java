@@ -303,14 +303,14 @@ final class LiteEdition {
             final String gpu = gpu(a);
             final int preset = AppFiles.recommendedPreset(gpu);
             if (preset < 0) return;
-            // Low latency as the normal app has it: on, and GameActivity keeps it off on a Mali older than the G720 MC6.
-            final boolean lowLatency = !DeviceInfo.isMali(gpu) || DeviceInfo.bigNewMali(gpu);
+            // Low latency as the normal app has it: on (B4S, 2026-12-10: on every GPU, a Mali older than the G720 MC6 without
+            // its swapchain part, AppFiles.lowLatencyPartsOff; before, off on those Malis and the line without it).
             new Sheet(a, Lang.t(R.string.home_recommended_title), Lang.t(R.string.lite_suggestion_sub, gpu))
                     .paragraph(Lang.t(R.string.home_recommended_item_preset_noshadows, AppFiles.presetName(preset))
                             + "\n" + Lang.t(R.string.home_recommended_item_fps)
                             + "\n" + Lang.t(R.string.lite_suggestion_item_hud)
                             + "\n" + Lang.t(R.string.lite_suggestion_item_tex_safe)
-                            + "\n" + Lang.t(lowLatency ? R.string.lite_suggestion_item_image_latency : R.string.lite_suggestion_item_image))
+                            + "\n" + Lang.t(R.string.lite_suggestion_item_image_latency))
                     .paragraph(Lang.t(R.string.home_recommended_before_play))
                     .action(Lang.t(R.string.common_apply), null, true, false, () -> {
                         AppFiles.applyRecommended(a, gpu);

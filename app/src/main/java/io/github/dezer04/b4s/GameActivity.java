@@ -40,6 +40,13 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
 
     /** The on-screen controls (b4s/app_android.c -> pcport/runtime_pad.c): PS4 bits, sticks 0..255 or -1. */
     static native void nativeSetTouchState(int buttons, int lx, int ly, int rx, int ry);
+    /**
+     * B4S, 2026-12-10 (b4s/input_latency.h; docs/research/input-latency-2026-12-10.md): when the input event the native
+     * side hears of next on this thread happened (MotionEvent/KeyEvent event time in ns, CLOCK_MONOTONIC): the touch state,
+     * or the gamepad key or axis SDL passes on. The "Input latency:" line counts a press from there.
+     */
+    static native void nativeNoteInputTime(long eventNs);
+    private boolean inputTimeReady = true;
     // B4S, 2026-12-07: the in-game menu (PauseMenu, b4s/app_android.c): whether L3+R3 or Insert asked for it, the game held
     // at its flip while it is open, the cheats' flag bytes (two bits each, onehit, basara, drive: 0 off, 1 on / Unlimited,
     // 2 Trigger; bit 8 when the file has Trigger; -1 without the cheat file; B4S, 2026-12-09: modes), the performance
@@ -323,6 +330,12 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         // (Mali-G720 MC7, JimVulkan r10), Seimbang + shadows in battle: flips queued 0.55 -> 0.00, flip to screen 73 -> 48 ms
         // (246 ms in menus), 30 fps either way, no hang entering two battles (20261208-x7-lat-*).
         setenv("B4S_LOW_LATENCY", lowLatencyInForce() ? "1" : "0");
+        // B4S, 2026-12-10 (agent INPUTLAT, docs/research/input-latency-2026-12-10.md): the mode in parts. A Mali older than the
+        // G720 MC6 now gets it too, without the swapchain part (minimum images, MAILBOX): the hangs entering battles were with
+        // that part on PanVK (a G52 with faux123, a G615 with JimVulkan r10); the flip hold, BB_FRAMES_AHEAD 1 and no
+        // display-time hold never touch the swapchain or the driver. The Infinix G57 testers ran without the mode: flip to
+        // screen 129-226 ms. env.txt wins (B4S_LOW_LATENCY_OFF= empty: every part).
+        if (!lowLatencyPartsOff().isEmpty()) setenv("B4S_LOW_LATENCY_OFF", lowLatencyPartsOff());
         // B4S, 2026-12-07: Malis with PanVK hung entering battles with MAILBOX and the low-latency image count (a G52 with
         // faux123, a G615 with JimVulkan r10). FIFO without it, pixel shaders without subgroup operations and the driver's
         // own present thread played: the G615 23 minutes, 22-29 fps. env.txt wins.
@@ -435,9 +448,17 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         return DeviceInfo.isMali(AppFiles.prefs(this).getString("gpu_name", null));
     }
 
-    /** "Mode latensi rendah" as the game gets it: off on Malis that hung with it, on for the newer ones (bigNewMali). */
+    /**
+     * "Mode latensi rendah" as the game gets it: the player's switch. B4S, 2026-12-10: on every GPU (before, off on every Mali
+     * older than the G720 MC6); such a Mali leaves out the swapchain part (lowLatencyPartsOff).
+     */
     private boolean lowLatencyInForce() {
-        return AppFiles.lowLatency(this) && (!mali() || DeviceInfo.bigNewMali(AppFiles.prefs(this).getString("gpu_name", "")));
+        return AppFiles.lowLatency(this);
+    }
+
+    /** B4S, 2026-12-10: B4S_LOW_LATENCY_OFF's parts for this GPU: "swapchain" on a Mali older than the G720 MC6, else none. */
+    private String lowLatencyPartsOff() {
+        return AppFiles.lowLatencyPartsOff(AppFiles.prefs(this).getString("gpu_name", ""));
     }
 
     private String deviceInfo() {
@@ -458,6 +479,7 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
                         + ", B4S_SELECT_MEMO=1, BB_PREP_WORKERS=0" : "")
                 .append("; image sharpener (Snapdragon GSR): ").append(AppFiles.imageSharpener(this) ? "on" : "off")
                 .append("; low latency mode: ").append(lowLatencyInForce() ? "on" : "off")
+                .append(lowLatencyInForce() && !lowLatencyPartsOff().isEmpty() ? " (without its " + lowLatencyPartsOff() + " part)" : "")
                 .append(mali() ? " (Mali: FIFO, pixel shaders without subgroups, PanVK present thread)" : "")
                 .append("; frame generation: ").append(FrameGenSetting.description(this))
                 .append("; surface: ").append(Lang.indonesian(AppFiles.DISPLAY_NAMES[AppFiles.display(this)])).append(surfaceNote());
@@ -526,6 +548,8 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
             touch.setSwapConfirm(AppFiles.swapConfirm(this));
             // B4S, 2026-12-07: the player's layout (Pengaturan › Kontrol › Edit layout tombol); none: every control as before.
             touch.setLayout(TouchLayout.load(this));
+            // B4S, 2026-12-10: moves at once, not once a display frame (env.txt B4S_TOUCH_UNBUFFERED=0: as before).
+            touch.setUnbufferedDispatch(!"0".equals(AppFiles.readEnvFile().get("B4S_TOUCH_UNBUFFERED")));
             applyTouchComfort();
             mLayout.addView(touch, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT));
@@ -760,8 +784,9 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
     }
 
     @Override
-    public void onTouchState(int buttons, int lx, int ly, int rx, int ry) {
+    public void onTouchState(int buttons, int lx, int ly, int rx, int ry, long eventNs) {
         if (!nativeReady) return;
+        if (eventNs != 0) noteInputTime(eventNs);
         try {
             nativeSetTouchState(buttons, lx, ly, rx, ry);
         } catch (UnsatisfiedLinkError e) {
@@ -1062,9 +1087,22 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         }
     }
 
+    /** B4S, 2026-12-10: the event time for the native side (nativeNoteInputTime); a libmain without it is left alone. */
+    private void noteInputTime(long eventNs) {
+        if (!nativeReady || !inputTimeReady) return;
+        try {
+            nativeNoteInputTime(eventNs);
+        } catch (UnsatisfiedLinkError e) {
+            inputTimeReady = false;
+            Log.w(TAG, "nativeNoteInputTime missing from libmain.so: input latency counted from the runtime");
+        }
+    }
+
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         if (fromGamepad(event.getSource()) && event.getKeyCode() != KeyEvent.KEYCODE_BACK) gamepadUsed();
+        // B4S, 2026-12-10: the key's time, for the press SDL passes on next on this thread (b4s/input_latency.h).
+        if (event.getRepeatCount() == 0) noteInputTime(event.getEventTime() * 1_000_000L); // KeyEvent: ms only
         if (event.getKeyCode() == KeyEvent.KEYCODE_BACK && !fromGamepad(event.getSource())) {
             if (event.getAction() == KeyEvent.ACTION_UP) confirmLeave(false);
             return true;
@@ -1074,7 +1112,11 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
 
     @Override
     public boolean dispatchGenericMotionEvent(MotionEvent event) {
-        if (fromGamepad(event.getSource())) gamepadUsed();
+        if (fromGamepad(event.getSource())) {
+            gamepadUsed();
+            // B4S, 2026-12-10: a trigger or hat moving is a press too (b4s/input_latency.h).
+            noteInputTime(android.os.Build.VERSION.SDK_INT >= 34 ? event.getEventTimeNanos() : event.getEventTime() * 1_000_000L);
+        }
         return super.dispatchGenericMotionEvent(event);
     }
 
