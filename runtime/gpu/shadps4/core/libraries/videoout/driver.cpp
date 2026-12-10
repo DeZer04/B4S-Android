@@ -80,6 +80,7 @@ extern "C" unsigned long long bbgpu_draws_total(void) {
 // `requests`, under the driver's mutex) and taken by the cap. One driver; not members, to leave driver.h alone.
 #include <condition_variable>
 #include <deque>
+#include "../../../../../b4s/input_latency.h" // B4S, 2026-12-10: input -> screen latency, B4S_INPUT_JIT
 namespace {
 bool TrackFlips() {
     // B4S, 2026-12-10: also for the "Input latency:" line and B4S_INPUT_JIT (b4s/input_latency.c).
@@ -101,7 +102,6 @@ std::atomic<int64_t> g_cap_period_ns{0};
 Libraries::VideoOut::VideoOutDriver* g_b4s_driver = nullptr; ///< B4S, 2026-12-08: for the stall snapshot
 } // namespace
 #include "../../../../../b4s/gpu_stall.h" // B4S, 2026-12-08: the stall snapshot (runtime/b4s)
-#include "../../../../../b4s/input_latency.h" // B4S, 2026-12-10: input -> screen latency, B4S_INPUT_JIT
 
 // B4S, 2026-12-08 (docs/research/gpu-stall-transition-2026-12-08.md): the stall snapshot's GPU side, called by
 // b4s/gpu_stall.c on its own thread: the GPU command thread, the flips, then the Vulkan timelines (last: a driver
