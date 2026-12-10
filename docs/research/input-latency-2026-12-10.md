@@ -375,13 +375,15 @@ All runs: `BB_FRAME_STATS=1`, the same preset, `B4S_FRAME_CAP=30`; read `Input l
   (46 checks), `pad_latch_test.sh` (27 + 27 checks) [V].
 - Java: `tools/app/check_res_presets.py` compiles both editions (OK), `tools/app/check_strings.py` OK [V].
 - libmain, built on rn4qsla (`~/ag/inputlat`, under the build lock, `tools/app/build_native_linux.sh` with FEX, SDL,
-  adrenotools and pcport from `~/ag/b4s-ps4` as every build) from `e6de50c` = this branch rebased on `b28b69b`
-  (FPSRATA's Otomatis included: `nativeSetFpsAuto`, `b4s_perf_set_fps_auto` are in both); copies with `SHA256SUMS` and
-  the build script in `build/out-inputlat/` of this worktree (not in git):
+  adrenotools and pcport from `~/ag/b4s-ps4` as every build) from `c1834cb` = this branch rebased on `1d48f17`
+  (FPSRATA's Otomatis and the steady governor included: `nativeSetFpsAuto`, `b4s_perf_set_fps_auto` and the
+  `governor: %s` / `steady (B4S_GOV_STEADY=1): ...` start line are in both, next to `Input latency (` and the
+  `B4S_LOW_LATENCY ... parts` line); copies with `SHA256SUMS` and the build script in `build/out-inputlat2/` of this
+  worktree (not in git):
 
   | File | Size | sha256 |
   |---|---:|---|
-  | `arm64/libmain.so` (ARMv8.2) | 21,252,416 | `c6f52edeeaefd2b808487f90ea3c90e856abb5525ecc2e6a40917d4fb220586e` |
-  | `armv80/libmain.so` (ARMv8.0) | 21,282,176 | `d19ccf2a37714188de8debabd218313f44af6391e2941ba3432a889f247755ba` |
+  | `arm64/libmain.so` (ARMv8.2) | 21,253,440 | `bb778cd9268759faa611c43dfe90e80592c8842bd75f51a82967c9dfea130395` |
+  | `armv80/libmain.so` (ARMv8.0) | 21,283,520 | `a1530b697a011970de00343389a75fdb14ecd4007c9296f3342e72bc1a8d6e05` |
 
   The hook libraries were rebuilt with unchanged sources. librecomp is untouched.
