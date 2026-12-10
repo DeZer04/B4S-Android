@@ -44,13 +44,16 @@ generator (launcher/basara4_patches.py in the read-only PC port clone, GPL-2.0-o
   - B4S (2026-12-09, agent SHADOWRES; docs/research/shadow-quality-2026-12-09.md): --shadow-layer, only the app's "Kualitas
     bayangan" layer (AppFiles.shadowPatch, byte for byte; tools/app/check_shadow_layer.py compares the two): the shadow map
     size (512, 1024, or 2048 as the game's own bytes) and with --shadow-bias-scale both the casters' bias, over any preset
+  - B4S (2026-12-10, agent RES2K; docs/research/res-2k-2026-12-10.md): --resolution 1080p (the game's own size: the fixes
+    without the 8 render size writes, for the "1080p" preset); above 1080p krixsan's uGUIIcon integer-scale bypass only
+    from 3840/2160 on (a factor of 1 below) and his 3.5 GiB Garlic heap only with --garlic-heap (no module variant)
 The eboot image comes from game/eboot.bin through prepare.parse_self (fake-signed SELF or ELF).
 
     python tools/bbprobe/make_patches.py <game dir> <out patches.bin> [--resolution 540p|1060x480]
         [--hor-plus-motion-camera] [--gui-uniform [--gui-center]] [--wide-layer] [--lite-hud [--against ...] [--list]]
         [--shadow-layer --shadow-size 512|1024|2048 [--shadow-bias-scale both]]
         [--scene-views] [--shadow-size 1024] [--shadow-bias-scale depth|both] [--no-shadow-cache]
-        [--no-shadows] [--menu-res] [--no-canary] [--no-e2d] [--unlimited-fps]
+        [--no-shadows] [--menu-res] [--no-canary] [--no-e2d] [--unlimited-fps] [--garlic-heap]
         [--no-water-reflection | --water-reflection-quarter] [--motion-blur full|simple|off] [--skip-filters dof,bokeh,...]
         [--effect-volume high|medium|low] [--effect-cull-max 6000] [--effect-lod-scale 0.5]
         [--no-stage-fog] [--no-stage-image-filter] [--model-lod-scale 0.7] [--actor-lod-scale 0.7]
@@ -817,6 +820,41 @@ def wide_layer(bp, image, game, name):
     return size + gw + hw + cw
 
 
+# B4S (2026-12-10, agent RES2K; docs/research/res-2k-2026-12-10.md): krixsan's resolution writes, as the presets take them.
+#   - A write that carries the game's own bytes is left out (1080p: the 8 render size writes are 1920/1080 already;
+#     check_bundled.py refuses a write equal to the game's bytes, and it would change nothing).
+#   - Above 1080p krixsan adds three more (his group 9). Two of them, in uGUIIcon's two screen-to-icon functions (0x4a3170,
+#     0x4a85d0), jump over "if (W > 1920) x *= W / 1920; if (H > 1080) y *= H / 1080" in integer division: the factor is 1
+#     for every width below 3840 and height below 2160, so they are kept only from 3840 / 2160 on. Both functions have no
+#     module variant and the module calls their lifts directly (46 and 1 B/BL), so the writes would not apply natively anyway.
+#   - The third raises the Garlic heap (MT's "Garlic" heap, the last of the boot heaps 0x54d0 makes: 0x80000000 at 0x56c0)
+#     to 3.5 GiB. 0x54d0 has no module variant and one direct BL to its lift, so natively the heap stays 2 GiB whatever the
+#     file says; with Mode aman (FEX only) it would grow. Left out unless --garlic-heap, so both paths run the same heap.
+ICON_INTEGER_SCALE_FROM = (3840, 2160)  # floor(W / 1920) or floor(H / 1080) is 2 from here on
+
+
+def resolution_writes(bp, image, name, garlic_heap):
+    """(writes, notes): bp.resolution_patches for `name`, minus the writes above (see the comment)."""
+    w, h = bp.RESOLUTION_SIZES[name]
+    writes = bp.resolution_patches(image, name)
+    notes = []
+    same = [(o, d) for o, d in writes if image[o:o + len(d)] == d]
+    if same:
+        notes.append(f'{len(same)} writes of the game\'s own bytes left out')
+    writes = [(o, d) for o, d in writes if image[o:o + len(d)] != d]
+    if w > 1920 or h > 1080:
+        icon = {o + 6 for o in bp.find(image, bp.ICON_SCALE_W_PAT)} | {o + 5 for o in bp.find(image, bp.ICON_SCALE_H_PAT)}
+        garlic = {o + 6 for o in bp.find(image, bp.GARLIC_PAT)}
+        if w < ICON_INTEGER_SCALE_FROM[0] and h < ICON_INTEGER_SCALE_FROM[1] and icon:
+            writes = [(o, d) for o, d in writes if o not in icon]
+            notes.append(f'uGUIIcon integer scale left as the game\'s (x{w // 1920}, x{h // 1080}: '
+                         f'{", ".join(hex(o) for o in sorted(icon))})')
+        if not garlic_heap and garlic:
+            writes = [(o, d) for o, d in writes if o not in garlic]
+            notes.append(f'Garlic heap 2 GiB as the game\'s ({", ".join(hex(o) for o in sorted(garlic))}; --garlic-heap: 3.5 GiB)')
+    return writes, notes
+
+
 def one_site(bp, image, pattern, what):
     """The single image offset of pattern; SystemExit unless there is exactly one."""
     sites = bp.find(image, pattern)
@@ -1278,6 +1316,10 @@ def main():
     ap.add_argument('--against', nargs='*', default=None,
                     help='with --lite-hud: patch files its writes must not overlap (default: the bundled ones)')
     ap.add_argument('--list', action='store_true', help='with --lite-hud: print the cave (capstone, when installed)')
+    ap.add_argument('--garlic-heap', action='store_true',
+                    help='above 1080p: krixsan\'s 3.5 GiB Garlic heap (0x56c0) as well; its function 0x54d0 has no module '
+                         'variant and the module calls its lift directly, so natively the game keeps 2 GiB '
+                         '(docs/research/res-2k-2026-12-10.md)')
     ap.add_argument('--pc-repo', default='F:/basara_work/Basara-4-Sumeragi-Native-PC')
     a = ap.parse_args()
 
@@ -1289,6 +1331,11 @@ def main():
     # 16:9 within 0.5 %). Not in krixsan's table; its three sRender setup functions (0xdbc2e0, 0xdbcad0, 0xdbd080, run
     # once at start) then match no module variant and run under FEX, the rest stays native (check_patches.py).
     bp.RESOLUTION_SIZES.setdefault('270p', render_size(500, 270))
+    # B4S, 2026-12-10 (agent RES2K, docs/research/res-2k-2026-12-10.md): 1080p, the game's own 1920x1080, for the "1080p"
+    # preset: its file carries the fixes every preset has (GUI scale unclamp, HUD projection, 2D effects, --menu-res; no change
+    # at 16:9 1080p, but the "Layar lebar" layer needs them under it) and none of the 8 render size writes, which would only
+    # write the game's own bytes (resolution_writes).
+    bp.RESOLUTION_SIZES.setdefault('1080p', (1920, 1080))
     # B4S, 2026-12-08 (agent WIDESCREEN, docs/research/widescreen-2026-12-08.md): --resolution WxH, any render size at
     # whole tiles (a phone's own aspect: 1060x480 on a 2712x1220 screen). Like 270p, the sRender setup functions then
     # match no module variant and run under FEX once at start; the HUD projection and GUI fixes are the same bytes.
@@ -1338,12 +1385,12 @@ def main():
     if a.resolution != 'native':
         if a.resolution not in bp.RESOLUTION_SIZES:
             raise SystemExit(f'unknown resolution {a.resolution}: {", ".join(bp.RESOLUTION_SIZES)}')
-        res = bp.resolution_patches(image, a.resolution)
+        res, res_notes = resolution_writes(bp, image, a.resolution, a.garlic_heap)
         if not res:
             raise SystemExit('resolution patch sites not found')
         writes += res
         notes.append(f'resolution {a.resolution} {"x".join(map(str, bp.RESOLUTION_SIZES[a.resolution]))} '
-                     f'({len(res)} writes)')
+                     f'({len(res)} writes{"; " + "; ".join(res_notes) if res_notes else ""})')
         if not a.no_e2d:
             try:
                 e2d = e2d_node_pos_patch(bp, image)
@@ -1373,8 +1420,8 @@ def main():
             cw, cn = gui_center_patch(bp, image, a.game)
             writes += cw
             notes.append(cn)
-    elif a.gui_uniform or a.gui_center:
-        raise SystemExit('--gui-uniform and --gui-center need --resolution')
+    elif a.gui_uniform or a.gui_center or a.garlic_heap:
+        raise SystemExit('--gui-uniform, --gui-center and --garlic-heap need --resolution')
     elif a.menu_res:
         raise SystemExit('--menu-res needs --resolution (the scene texture follows the render size it sets)')
     if a.shadow_size != 2048:
