@@ -27,6 +27,8 @@
 #include "b4s_framegen.h" // B4S FRAMEGEN: the device extensions it needs, when on
 // B4S, 2026-12-09: B4S_KBASE_IMPORT (b4s/kbase_import_hook.c).
 extern "C" void b4s_kbase_import_hook_install(unsigned vendor_id);
+// B4S, 2026-12-08: KGSL's chip id, 0 without KGSL (b4s/vk_driver.c).
+extern "C" unsigned b4s_kgsl_chip(void);
 #endif
 
 namespace Vulkan {
@@ -37,6 +39,60 @@ bool g_b4s_display_timing = false;
 #endif
 
 namespace {
+
+/// B4S, 2026-12-10: the Adreno model in a device name ("Adreno (TM) 825", "Turnip Adreno (TM) 830",
+/// "Adreno (TM) 829 (v32)"), 0 without one ("Adreno 7c+ Gen 3", other GPUs).
+u32 AdrenoModel(std::string_view name) {
+    const auto at = name.find("Adreno");
+    if (at == std::string_view::npos) {
+        return 0;
+    }
+    std::size_t i = at + 6;
+    if (name.substr(i, 5) == " (TM)") {
+        i += 5;
+    }
+    while (i < name.size() && name[i] == ' ') {
+        ++i;
+    }
+    u32 model = 0, digits = 0;
+    for (; i < name.size() && name[i] >= '0' && name[i] <= '9' && digits < 4; ++i, ++digits) {
+        model = model * 10 + u32(name[i] - '0');
+    }
+    const bool alnum_after = i < name.size() && ((name[i] >= '0' && name[i] <= '9') ||
+                                                 ((name[i] | 0x20) >= 'a' && (name[i] | 0x20) <= 'z'));
+    return digits == 3 && !alnum_after ? model : 0;
+}
+
+/// B4S, 2026-12-10 (docs/research/turnip-gen8-sparse-2026-12-10.md): whether the buffer cache leaves sparse buffers
+/// unused although the driver offers them (dense arenas, the Mali's path), with one line in the log.
+/// B4S_NO_SPARSE=1: off on any GPU (a test); =0: on wherever offered. Unset: off with Turnip on an Adreno 8xx (KGSL
+/// chip id 0x44xxxxxx, or the name), whose gen8 backend lost the device with sparse binds in every build the
+/// testers ran (V37, V39, v27, Mainline v32, Stable v2 on an a825/a829/a830), while the dense arenas ran 35.7 min
+/// clean on the a825 with V37. Turnip on an Adreno 7xx (754 tester minutes, no loss) and Qualcomm's driver keep them.
+bool SparseOff(bool offered, vk::DriverId driver, std::string_view name) {
+    const char* env = std::getenv("B4S_NO_SPARSE");
+    const bool forced = env && (env[0] == '0' || env[0] == '1');
+    unsigned chip = 0;
+#ifdef B4S_ANDROID
+    chip = b4s_kgsl_chip();
+#endif
+    const u32 model = AdrenoModel(name);
+    const bool gen8 = driver == vk::DriverId::eMesaTurnip && ((chip >> 24) == 0x44 || model / 100 == 8);
+    const std::string gpu = model ? fmt::format("Adreno {}", model) : fmt::format("KGSL chip 0x{:08x}", chip);
+    const bool off = forced ? env[0] == '1' : gen8;
+    if (!offered) {
+        std::printf("GPU: sparse binding: off (the driver offers no sparse buffers)\n");
+    } else if (forced) {
+        std::printf("GPU: sparse binding: %s (B4S_NO_SPARSE=%c%s%s)\n", off ? "off" : "on", env[0],
+                    gen8 ? "; the default with Turnip Gen8 on " : "", gen8 ? (gpu + " is off").c_str() : "");
+    } else if (gen8) {
+        std::printf("GPU: sparse binding: off (Turnip Gen8 on %s: GPU hangs with sparse binds; dense arenas; "
+                    "B4S_NO_SPARSE=0 turns it on)\n", gpu.c_str());
+    } else {
+        std::printf("GPU: sparse binding: on\n");
+    }
+    return off;
+}
 
 /// B4S, 2026-12-07: every feature the device chain asks for that the driver does not report is left out, one line per
 /// struct with the field numbers (counted from the first VkBool32 after pNext). A Mali-G52 tester's PanVK refused the
@@ -329,6 +385,7 @@ bool Instance::CreateDevice(bool presentation) {
         vk::PhysicalDeviceCooperativeMatrixFeaturesKHR, vk::PhysicalDeviceShaderFloat8FeaturesEXT,
         vk::PhysicalDevicePresentIdFeaturesKHR, vk::PhysicalDeviceAntiLagFeaturesAMD>();
     features = feature_chain.get().features;
+    sparse_off = SparseOff(features.sparseBinding && features.sparseResidencyBuffer, driver_id, GetModelName());
 
     const vk::StructureChain properties_chain = physical_device.getProperties2<
         vk::PhysicalDeviceProperties2, vk::PhysicalDeviceVulkan11Properties,

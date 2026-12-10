@@ -125,12 +125,10 @@ public:
     /// B4S, 2026-12-07: B4S_NO_SPARSE=1 treats the device as without them (dense arenas, no readback
     /// queue), the path an Adreno 6xx under Turnip takes: a test on a GPU that has them
     /// (docs/research/adreno6xx-menu-hang.md).
+    /// B4S, 2026-12-10: also off by default with Turnip on an Adreno 8xx; B4S_NO_SPARSE=0 keeps them
+    /// there (sparse_off, docs/research/turnip-gen8-sparse-2026-12-10.md).
     bool IsSparseBufferSupported() const {
-        static const bool off = [] {
-            const char* env = std::getenv("B4S_NO_SPARSE");
-            return env && env[0] == '1';
-        }();
-        return features.sparseBinding && features.sparseResidencyBuffer && !off;
+        return features.sparseBinding && features.sparseResidencyBuffer && !sparse_off;
     }
 
     TracyVkCtx GetProfilerContext() const {
@@ -633,6 +631,7 @@ private:
     vk::Queue readback_queue;
     bool guest_memory_export{};
     bool robustness2{};
+    bool sparse_off{}; ///< B4S: sparse buffers left unused although offered (CreateDevice: SparseOff)
     u32 readback_family_index = NoFamily;
     std::vector<vk::PhysicalDevice> physical_devices;
     std::vector<std::string> available_extensions;
