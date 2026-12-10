@@ -278,6 +278,24 @@ final class GamepadButtons {
             case KeyEvent.KEYCODE_DPAD_DOWN: return "dpdown";
             case KeyEvent.KEYCODE_DPAD_LEFT: return "dpleft";
             case KeyEvent.KEYCODE_DPAD_RIGHT: return "dpright";
+            // B4S, 2026-12-10 (agent GAMEPAD, docs/research/gamepad-otg-2026-12-10.md): a generic USB pad's numbered buttons,
+            // by the names the runtime's mapping gives them (runtime/pcport/pad_automap.h: the PS-style generic layout).
+            case KeyEvent.KEYCODE_BUTTON_1: return "y";
+            case KeyEvent.KEYCODE_BUTTON_2: return "b";
+            case KeyEvent.KEYCODE_BUTTON_3: return "a";
+            case KeyEvent.KEYCODE_BUTTON_4: return "x";
+            case KeyEvent.KEYCODE_BUTTON_5: return "leftshoulder";
+            case KeyEvent.KEYCODE_BUTTON_6: return "rightshoulder";
+            case KeyEvent.KEYCODE_BUTTON_7: return "lefttrigger";
+            case KeyEvent.KEYCODE_BUTTON_8: return "righttrigger";
+            case KeyEvent.KEYCODE_BUTTON_9: return "back";
+            case KeyEvent.KEYCODE_BUTTON_10: return "start";
+            case KeyEvent.KEYCODE_BUTTON_11: return "leftstick";
+            case KeyEvent.KEYCODE_BUTTON_12: return "rightstick";
+            case KeyEvent.KEYCODE_BUTTON_13: return "guide";
+            case KeyEvent.KEYCODE_BUTTON_14: return "paddle1";
+            case KeyEvent.KEYCODE_BUTTON_15: return "paddle2";
+            case KeyEvent.KEYCODE_BUTTON_16: return "paddle3";
             default: return null;
         }
     }

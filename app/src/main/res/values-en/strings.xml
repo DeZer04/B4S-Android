@@ -1247,6 +1247,9 @@
     <string name="game_leave_about">Progress since the last save will be lost.</string>
     <string name="game_leave_quit">Quit</string>
     <string name="game_leave_keep_playing">Keep Playing</string>
+    <!-- B4S, 2026-12-10 (agent GAMEPAD): a gamepad plugged in or taken away while playing (GameActivity.watchPads) -->
+    <string name="game_pad_connected">Gamepad connected: %1$s</string>
+    <string name="game_pad_disconnected">Gamepad disconnected: %1$s</string>
     <string name="game_cap_lowered_auto">the automatic limit (B4S_FPS_AUTO) or a hot phone</string>
     <string name="game_cap_lowered_heat">a hot phone</string>
     <string name="game_driver_system">Phone\'s own driver</string>
@@ -1338,7 +1341,7 @@
     <string name="pad_summary_default">Default: × on the bottom button (A), ○ right (B), □ left (X), △ top (Y); Back/Select = TOUCHPAD.</string>
     <string name="pad_summary_changed">Buttons changed: %1$d (basara.ini).</string>
     <string name="pad_needs_access">Allow file access first: gamepad buttons are saved in %1$s.</string>
-    <string name="pad_sheet_about">Tap a PS4 button, then press the gamepad button for it. Applies to every gamepad the next time the game starts.</string>
+    <string name="pad_sheet_about">Tap a PS4 button, then press the gamepad button for it. Applies to every gamepad the next time the game starts. A USB gamepad whose buttons are only numbered is mapped like a cheap PS-style pad (1 △, 2 ○, 3 ×, 4 □, 5 L1, 6 R1, 7 L2, 8 R2, 9 TOUCHPAD, 10 OPTIONS); change them here if yours differs.</string>
     <string name="pad_changed">changed</string>
     <string name="pad_saved_in">Saved in %1$s (pad.* lines).</string>
     <string name="pad_reset_default">Reset to default</string>

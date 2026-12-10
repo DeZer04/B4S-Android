@@ -1264,6 +1264,9 @@
     <string name="game_leave_about">Progres sejak save terakhir akan hilang.</string>
     <string name="game_leave_quit">Keluar</string>
     <string name="game_leave_keep_playing">Lanjut main</string>
+    <!-- B4S, 2026-12-10 (agent GAMEPAD): a gamepad plugged in or taken away while playing (GameActivity.watchPads) -->
+    <string name="game_pad_connected">Gamepad tersambung: %1$s</string>
+    <string name="game_pad_disconnected">Gamepad terputus: %1$s</string>
     <string name="game_cap_lowered_auto">batas otomatis (B4S_FPS_AUTO) atau HP panas</string>
     <string name="game_cap_lowered_heat">HP panas</string>
     <string name="game_driver_system">Driver bawaan HP</string>
@@ -1355,7 +1358,7 @@
     <string name="pad_summary_default">Bawaan: × di tombol bawah (A), ○ kanan (B), □ kiri (X), △ atas (Y); Back/Select = TOUCHPAD.</string>
     <string name="pad_summary_changed">%1$d tombol diubah (basara.ini).</string>
     <string name="pad_needs_access">Izinkan akses file dulu: tombol gamepad disimpan di %1$s.</string>
-    <string name="pad_sheet_about">Ketuk tombol PS4, lalu tekan tombol gamepad untuknya. Berlaku untuk semua gamepad saat game dimulai berikutnya.</string>
+    <string name="pad_sheet_about">Ketuk tombol PS4, lalu tekan tombol gamepad untuknya. Berlaku untuk semua gamepad saat game dimulai berikutnya. Gamepad USB yang tombolnya hanya bernomor dipetakan seperti pad PS murah (1 △, 2 ○, 3 ×, 4 □, 5 L1, 6 R1, 7 L2, 8 R2, 9 TOUCHPAD, 10 OPTIONS); ubah di sini bila berbeda.</string>
     <string name="pad_changed">diubah</string>
     <string name="pad_saved_in">Disimpan di %1$s (baris pad.*).</string>
     <string name="pad_reset_default">Reset ke bawaan</string>

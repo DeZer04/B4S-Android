@@ -554,6 +554,115 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
             mLayout.addView(touch, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT));
         }
+        watchPads();
+    }
+
+    // --- B4S, 2026-12-10 (agent GAMEPAD, docs/research/gamepad-otg-2026-12-10.md): gamepads connecting -----------------
+
+    private android.hardware.input.InputManager.InputDeviceListener padWatch;
+    /** The gamepads and joysticks seen, by device id: name, vendor and product, for the line and the notice when one goes. */
+    private final java.util.HashMap<Integer, Object[]> pads = new java.util.HashMap<>();
+
+    /**
+     * Every gamepad or joystick Android knows, in the game's log as it connects and goes (with what SDL and the runtime's
+     * mapping need: vendor and product, sources, standard or numbered keys, axes), and a short notice for a pad plugged in or
+     * taken away while playing. The runtime's own line ("Runtime: controller connected") says how SDL mapped it.
+     */
+    private void watchPads() {
+        final android.hardware.input.InputManager im = getSystemService(android.hardware.input.InputManager.class);
+        if (im == null) return;
+        for (int id : im.getInputDeviceIds()) padAdded(im.getInputDevice(id), false);
+        padWatch = new android.hardware.input.InputManager.InputDeviceListener() {
+            @Override
+            public void onInputDeviceAdded(int deviceId) {
+                padAdded(im.getInputDevice(deviceId), true);
+            }
+
+            @Override
+            public void onInputDeviceRemoved(int deviceId) {
+                final Object[] pad = pads.remove(deviceId);
+                if (pad == null) return;
+                // A USB pad SDL's HIDAPI driver opens (Xbox, PlayStation, Switch pads, once the player allowed the USB
+                // access) leaves Android's input devices while it stays plugged in: no "disconnected" notice for it. Checked
+                // a little later, when an unplugged device has left the USB list too.
+                menuPoll.postDelayed(() -> {
+                    final boolean stillPlugged = usbAttached((Integer) pad[1], (Integer) pad[2]);
+                    org.libsdl.app.SDLSurface.b4sLog("gamepad disconnected: \"" + pad[0] + "\" (device " + deviceId + ")"
+                            + (stillPlugged ? "; the USB device is still attached (SDL's HIDAPI driver took it over)" : ""));
+                    if (!stillPlugged && !leaving && !isFinishing()) {
+                        Toast.makeText(GameActivity.this, Lang.t(R.string.game_pad_disconnected, (String) pad[0]),
+                                Toast.LENGTH_SHORT).show();
+                    }
+                }, 700);
+            }
+
+            @Override
+            public void onInputDeviceChanged(int deviceId) {
+                if (!pads.containsKey(deviceId)) padAdded(im.getInputDevice(deviceId), true);
+            }
+        };
+        im.registerInputDeviceListener(padWatch, menuPoll);
+    }
+
+    private void padAdded(InputDevice d, boolean whilePlaying) {
+        if (d == null || d.isVirtual() || !fromGamepad(d.getSources()) || pads.containsKey(d.getId())) return;
+        pads.put(d.getId(), new Object[] {d.getName(), d.getVendorId(), d.getProductId()});
+        org.libsdl.app.SDLSurface.b4sLog("gamepad " + (whilePlaying ? "connected: " : "present at the start: ") + describePad(d));
+        if (whilePlaying && d.isExternal() && !leaving && !isFinishing()) {
+            Toast.makeText(this, Lang.t(R.string.game_pad_connected, d.getName()), Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    /** A USB device with this vendor and product is attached (UsbManager's list needs no permission). */
+    private boolean usbAttached(int vendor, int product) {
+        if (vendor == 0 && product == 0) return false;
+        try {
+            final android.hardware.usb.UsbManager usb = getSystemService(android.hardware.usb.UsbManager.class);
+            if (usb == null) return false;
+            for (android.hardware.usb.UsbDevice u : usb.getDeviceList().values()) {
+                if (u.getVendorId() == vendor && u.getProductId() == product) return true;
+            }
+        } catch (RuntimeException e) {
+            Log.w(TAG, "USB device list", e);
+        }
+        return false;
+    }
+
+    /**
+     * One pad for the log: "name" (vendor, product, external or built in, its sources; keys: A/B/X/Y or numbered
+     * BUTTON_n, L2/R2 keys; its joystick axes; controller number). A pad without A/B/X/Y but with numbered keys is the
+     * generic USB kind SDL has no mapping for (runtime/pcport/pad_automap.h).
+     */
+    private static String describePad(InputDevice d) {
+        final StringBuilder s = new StringBuilder();
+        final int src = d.getSources();
+        s.append('"').append(d.getName()).append('"').append(String.format(java.util.Locale.ROOT, " (vendor 0x%04x, product 0x%04x",
+                d.getVendorId(), d.getProductId())).append(d.isExternal() ? ", external" : ", built in").append("; sources");
+        if ((src & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD) s.append(" gamepad");
+        if ((src & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK) s.append(" joystick");
+        if ((src & InputDevice.SOURCE_DPAD) == InputDevice.SOURCE_DPAD) s.append(" dpad");
+        if ((src & InputDevice.SOURCE_KEYBOARD) == InputDevice.SOURCE_KEYBOARD) s.append(" keyboard");
+        final int[] keys = {KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BUTTON_X,
+                KeyEvent.KEYCODE_BUTTON_Y, KeyEvent.KEYCODE_BUTTON_L2, KeyEvent.KEYCODE_BUTTON_R2, KeyEvent.KEYCODE_BUTTON_1,
+                KeyEvent.KEYCODE_BUTTON_2, KeyEvent.KEYCODE_BUTTON_3, KeyEvent.KEYCODE_BUTTON_4, KeyEvent.KEYCODE_BUTTON_5,
+                KeyEvent.KEYCODE_BUTTON_6, KeyEvent.KEYCODE_BUTTON_7, KeyEvent.KEYCODE_BUTTON_8, KeyEvent.KEYCODE_BUTTON_9,
+                KeyEvent.KEYCODE_BUTTON_10, KeyEvent.KEYCODE_BUTTON_11, KeyEvent.KEYCODE_BUTTON_12, KeyEvent.KEYCODE_BUTTON_13,
+                KeyEvent.KEYCODE_BUTTON_14, KeyEvent.KEYCODE_BUTTON_15, KeyEvent.KEYCODE_BUTTON_16};
+        final boolean[] has = d.hasKeys(keys);
+        int numbered = 0;
+        for (int i = 6; i < keys.length; i++) if (has[i]) numbered++;
+        s.append("; keys: ").append(has[0] || has[1] || has[2] || has[3] ? "A/B/X/Y" : "no A/B/X/Y");
+        if (numbered > 0) s.append(", numbered BUTTON_n x").append(numbered);
+        if (has[4] || has[5]) s.append(", L2/R2 keys");
+        s.append("; axes");
+        final java.util.ArrayList<Integer> seen = new java.util.ArrayList<>();
+        for (InputDevice.MotionRange r : d.getMotionRanges()) {
+            if ((r.getSource() & InputDevice.SOURCE_CLASS_JOYSTICK) == 0 || seen.contains(r.getAxis())) continue;
+            seen.add(r.getAxis());
+            s.append(' ').append(MotionEvent.axisToString(r.getAxis()).replace("AXIS_", ""));
+        }
+        if (seen.isEmpty()) s.append(" none");
+        return s.append("; controller ").append(d.getControllerNumber()).append("; device ").append(d.getId()).append(')').toString();
     }
 
     // --- B4S, 2026-12-08 (quick win 1): the touch controls' opacity, size and buzz ---------------------------------------
@@ -1079,6 +1188,31 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
                 || (source & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK;
     }
 
+    /**
+     * B4S, 2026-12-10 (agent GAMEPAD, docs/research/gamepad-otg-2026-12-10.md): an event from a gamepad: by its source, or by
+     * its device's (cheap USB pads send their keys with the keyboard source, as SDLActivity.handleKeyEvent notes; their
+     * presses did not hide the on-screen controls, and their Back asked to leave the game instead of reaching it).
+     */
+    private static boolean fromGamepad(android.view.InputEvent e) {
+        if (fromGamepad(e.getSource())) return true;
+        final InputDevice d = e.getDevice();
+        return d != null && !d.isVirtual() && fromGamepad(d.getSources());
+    }
+
+    /**
+     * B4S, 2026-12-10 (agent GAMEPAD): the left stick, the D-pad's hat or a trigger moved for real, not a resting stick's
+     * noise (a pad on the table hid the on-screen controls with its first jitter). Not Z/RZ/RX/RY: on a generic pad they can
+     * be triggers resting at -1 (Android centres those axes), always "pushed".
+     */
+    private static boolean padMoved(MotionEvent e) {
+        final int[] axes = {MotionEvent.AXIS_X, MotionEvent.AXIS_Y, MotionEvent.AXIS_HAT_X, MotionEvent.AXIS_HAT_Y,
+                MotionEvent.AXIS_LTRIGGER, MotionEvent.AXIS_RTRIGGER, MotionEvent.AXIS_BRAKE, MotionEvent.AXIS_GAS};
+        for (int axis : axes) {
+            if (Math.abs(e.getAxisValue(axis)) > 0.5f) return true;
+        }
+        return false;
+    }
+
     /** A gamepad in use hides the on-screen controls; touching the screen brings them back. */
     private void gamepadUsed() {
         if (touch != null && touch.getVisibility() == View.VISIBLE) {
@@ -1100,10 +1234,13 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        if (fromGamepad(event.getSource()) && event.getKeyCode() != KeyEvent.KEYCODE_BACK) gamepadUsed();
+        // B4S, 2026-12-10 (agent GAMEPAD): the device's sources count too (fromGamepad(InputEvent)); a press hides the
+        // on-screen controls, not the release of a key held over the menu.
+        final boolean pad = fromGamepad(event);
+        if (pad && event.getAction() == KeyEvent.ACTION_DOWN && event.getKeyCode() != KeyEvent.KEYCODE_BACK) gamepadUsed();
         // B4S, 2026-12-10: the key's time, for the press SDL passes on next on this thread (b4s/input_latency.h).
         if (event.getRepeatCount() == 0) noteInputTime(event.getEventTime() * 1_000_000L); // KeyEvent: ms only
-        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK && !fromGamepad(event.getSource())) {
+        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK && !pad) {
             if (event.getAction() == KeyEvent.ACTION_UP) confirmLeave(false);
             return true;
         }
@@ -1113,7 +1250,7 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
     @Override
     public boolean dispatchGenericMotionEvent(MotionEvent event) {
         if (fromGamepad(event.getSource())) {
-            gamepadUsed();
+            if (padMoved(event)) gamepadUsed(); // B4S, 2026-12-10 (agent GAMEPAD): not on a resting stick's noise
             // B4S, 2026-12-10: a trigger or hat moving is a press too (b4s/input_latency.h).
             noteInputTime(android.os.Build.VERSION.SDK_INT >= 34 ? event.getEventTimeNanos() : event.getEventTime() * 1_000_000L);
         }
@@ -1160,6 +1297,11 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         // quit ends it), so say why for the launcher's notice (CrashReport) instead of vanishing.
         if (!finishing) CrashReport.destroyedByAndroid(this, Process.myPid(), isChangingConfigurations());
         watchdogStop = true;
+        if (padWatch != null) { // B4S, 2026-12-10 (agent GAMEPAD)
+            final android.hardware.input.InputManager im = getSystemService(android.hardware.input.InputManager.class);
+            if (im != null) im.unregisterInputDeviceListener(padWatch);
+            padWatch = null;
+        }
         GameSessionService.stop(this); // B4S, 2026-12-08: the game ends, and its notification with it
         super.onDestroy();
         // The runtime starts once per process; the next game start gets a fresh one. Noted first, so the
