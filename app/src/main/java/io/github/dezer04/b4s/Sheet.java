@@ -23,6 +23,8 @@ final class Sheet {
     private final LinearLayout body;
     private final LinearLayout actions;
     private LinearLayout bar;
+    /** B4S, 2026-12-10 (dev14): the chosen option, focused when the sheet opens (a gamepad starts there). */
+    private View selectedOption;
 
     Sheet(Activity activity, String title, String subtitle) {
         this.activity = activity;
@@ -41,7 +43,10 @@ final class Sheet {
         scroll.addView(inner);
         final LinearLayout window = new LinearLayout(activity);
         window.setOrientation(LinearLayout.VERTICAL);
-        window.setBackground(Ui.box(activity, Ui.WINDOW, Ui.BORDER, Ui.RADIUS_WINDOW));
+        // B4S, 2026-12-10 (dev14, direction B): a lacquer window, fill only (§10.8), the page's glow at its top.
+        window.setBackground(new android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[] {Ui.PANEL_TOP, Ui.BG2}));
+        ((android.graphics.drawable.GradientDrawable) window.getBackground()).setCornerRadius(Ui.dp(activity, Ui.RADIUS_WINDOW));
         window.setClipToOutline(true);
         window.addView(Ui.titleBar(activity, title), Ui.matchWidth(0));
         window.addView(scroll, Ui.matchWidth(0));
@@ -62,9 +67,10 @@ final class Sheet {
     Sheet step(String mark, String title, String about) {
         final LinearLayout row = new LinearLayout(activity);
         row.setPadding(dp(12), dp(10), dp(12), dp(10));
-        row.setBackground(Ui.box(activity, Ui.CARD, 0, Ui.RADIUS_CARD));
+        row.setBackground(Ui.panel(activity, Ui.RADIUS_CARD));
         final TextView badge = Ui.text(activity, mark, 12, Ui.ACCENT_PRESSED);
         badge.setGravity(Gravity.CENTER);
+        badge.setTypeface(Ui.BOLD);
         badge.setBackground(Ui.box(activity, Ui.ACCENT_SUBTLE, 0, Ui.RADIUS_PILL));
         final LinearLayout.LayoutParams badgeParams = new LinearLayout.LayoutParams(dp(22), dp(22));
         badgeParams.rightMargin = dp(10);
@@ -83,7 +89,7 @@ final class Sheet {
         final LinearLayout box = new LinearLayout(activity);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(dp(12), dp(10), dp(12), dp(10));
-        box.setBackground(Ui.box(activity, 0x1FFF6B6B, 0x66FF6B6B, Ui.RADIUS_CARD));
+        box.setBackground(Ui.box(activity, Ui.DANGER_BG, 0, Ui.RADIUS_CARD)); // B4S, 2026-12-10: tinted fill, no outline
         box.addView(Ui.text(activity, "! " + title, 13.5f, Ui.DANGER_TEXT));
         if (about != null) box.addView(Ui.text(activity, about, 12, Ui.SECONDARY));
         body.addView(box, Ui.matchWidth(dp(8)));
@@ -135,10 +141,13 @@ final class Sheet {
         final LinearLayout button = new LinearLayout(activity);
         button.setOrientation(LinearLayout.VERTICAL);
         button.setPadding(dp(12), dp(8), dp(12), dp(8));
-        button.setBackground(Ui.touchBox(activity, primary ? Ui.ACCENT : Ui.HOVER, 0, Ui.RADIUS_CONTROL));
+        button.setBackground(Ui.plate(activity, primary ? Ui.PRIMARY : Ui.PLAIN, false));
         button.setClickable(true);
+        button.setFocusable(true);
         button.setOnClickListener(click);
-        button.addView(Ui.text(activity, label, 14, danger ? Ui.DANGER_TEXT : primary ? Ui.ON_ACCENT : Ui.TEXT));
+        final TextView name = Ui.text(activity, label, 14, danger ? Ui.DANGER_TEXT : primary ? Ui.ON_ACCENT : Ui.TEXT);
+        name.setTypeface(Ui.BOLD);
+        button.addView(name);
         button.addView(Ui.text(activity, about, 11.5f, primary ? Ui.ON_ACCENT_SOFT : Ui.SECONDARY));
         actions.addView(button, bar == null ? actions.getChildCount() : actions.indexOfChild(bar), Ui.matchWidth(dp(6)));
         return this;
@@ -153,15 +162,21 @@ final class Sheet {
     Sheet option(String label, String about, boolean selected, Runnable run) {
         final LinearLayout row = new LinearLayout(activity);
         row.setOrientation(LinearLayout.VERTICAL);
-        row.addView(Ui.text(activity, (selected ? "●  " : "○  ") + label, 14, selected ? Color.WHITE : Ui.TEXT));
+        // B4S, 2026-12-10 (dev14, direction B): the chosen one in gold on the accent's tint, the rest on lacquer; fill only.
+        final TextView name = Ui.text(activity, (selected ? "●  " : "○  ") + label, 14, selected ? Ui.ACCENT_PRESSED : Ui.TEXT);
+        name.setTypeface(selected ? Ui.BOLD : Ui.MEDIUM);
+        row.addView(name);
         if (about != null) {
-            final TextView line = Ui.text(activity, about, 12, selected ? Color.argb(210, 255, 255, 255) : Ui.SECONDARY);
+            final TextView line = Ui.text(activity, about, 12, selected ? Ui.SECONDARY : Ui.MUTED);
             line.setPadding(dp(20), dp(2), 0, 0); // under the name, past the mark
             row.addView(line);
         }
         row.setPadding(dp(12), dp(10), dp(12), dp(10));
-        row.setBackground(Ui.touchBox(activity, selected ? Ui.ACCENT_SUBTLE : Ui.CARD, selected ? Ui.ACCENT : 0, Ui.RADIUS_CONTROL));
+        row.setMinimumHeight(dp(48));
+        row.setBackground(selected ? Ui.focusBox(activity, Ui.ACCENT_SUBTLE, 0, Ui.RADIUS_CONTROL) : Ui.panelTouch(activity, Ui.RADIUS_CONTROL));
         row.setClickable(true);
+        row.setFocusable(true);
+        if (selected) selectedOption = row;
         row.setOnClickListener(v -> {
             dialog.dismiss();
             if (run != null) run.run();
@@ -245,7 +260,10 @@ final class Sheet {
     }
 
     void show() {
-        if (!activity.isFinishing()) dialog.show();
+        if (activity.isFinishing()) return;
+        dialog.show();
+        // B4S, 2026-12-10 (dev14): a gamepad starts on the chosen option (docs/research/launcher-ux-2026-12-10.md §5).
+        if (selectedOption != null) selectedOption.post(selectedOption::requestFocus);
     }
 
     void dismiss() {
@@ -263,21 +281,22 @@ final class Sheet {
             bar.setGravity(Gravity.END);
             actions.addView(bar, Ui.matchWidth(0));
         }
-        final LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(36));
+        final LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(40));
         p.leftMargin = dp(6);
         bar.addView(button, 0, p);
     }
 
     private TextView button(String label, boolean primary, boolean danger) {
         final TextView b = Ui.text(activity, label, 13.5f, danger ? Ui.DANGER_TEXT : primary ? Ui.ON_ACCENT : Ui.TEXT);
-        b.setTypeface(Ui.MEDIUM);
+        b.setTypeface(Ui.BOLD);
         b.setGravity(Gravity.CENTER);
         b.setSingleLine(true);
         b.setMinWidth(dp(80));
-        b.setPadding(dp(12), 0, dp(12), 0);
-        // B4S, 2026-12-07: a ring while it has a gamepad's focus (Ui.focusBox; inGame).
-        b.setBackground(Ui.focusBox(activity, primary ? Ui.ACCENT : Ui.HOVER, 0, Ui.RADIUS_CONTROL));
+        b.setPadding(dp(14), 0, dp(14), 0);
+        // B4S, 2026-12-07: a ring while it has a gamepad's focus (inGame). B4S, 2026-12-10 (dev14): a cut-corner plate (Ui.plate).
+        b.setBackground(Ui.plate(activity, primary ? Ui.PRIMARY : Ui.PLAIN, false));
         b.setClickable(true);
+        b.setFocusable(true);
         return b;
     }
 

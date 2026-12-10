@@ -125,11 +125,11 @@ final class SettingsMenu {
             final LinearLayout item = new LinearLayout(a);
             item.setOrientation(landscape ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
             item.setGravity(landscape ? Gravity.CENTER_VERTICAL : Gravity.CENTER);
-            item.setBackground(open ? Ui.box(a, Ui.ACCENT_SUBTLE, Ui.ACCENT, Ui.RADIUS_CONTROL)
-                    : Ui.touchBox(a, landscape ? 0 : Ui.CARD, landscape ? 0 : Ui.BORDER, Ui.RADIUS_CONTROL));
+            item.setBackground(open ? Ui.focusBox(a, Ui.ACCENT_SUBTLE, 0, Ui.RADIUS_CONTROL)
+                    : landscape ? Ui.touchBox(a, 0, 0, Ui.RADIUS_CONTROL) : Ui.panelTouch(a, Ui.RADIUS_CONTROL));
             item.addView(Ui.icon(a, ICONS[i], open ? Ui.ACCENT_PRESSED : Ui.SECONDARY, landscape ? 18 : 20));
             final TextView name = Ui.text(a, Lang.t(NAMES[i]), landscape ? 13.5f : 12.5f, open ? Ui.TEXT : Ui.SECONDARY);
-            name.setTypeface(open ? Typeface.DEFAULT_BOLD : Ui.MEDIUM);
+            name.setTypeface(open ? Ui.BOLD : Ui.MEDIUM);
             name.setSingleLine(true);
             name.setEllipsize(TextUtils.TruncateAt.END);
             if (landscape) {

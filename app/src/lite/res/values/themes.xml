@@ -4,14 +4,14 @@
      the same names; everything else is main/res/values/themes.xml's. -->
 <resources>
     <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
-        <item name="android:colorAccent">#FFFBBF24</item>
-        <item name="android:windowBackground">#FF0A0B0D</item>
-        <item name="android:statusBarColor">#FF0A0B0D</item>
-        <item name="android:navigationBarColor">#FF0A0B0D</item>
+        <item name="android:colorAccent">#FFD9A62C</item>
+        <item name="android:windowBackground">#FF0C0A0B</item>
+        <item name="android:statusBarColor">#FF0C0A0B</item>
+        <item name="android:navigationBarColor">#FF0C0A0B</item>
     </style>
 
     <style name="GameTheme" parent="@android:style/Theme.Material.NoActionBar.Fullscreen">
-        <item name="android:colorAccent">#FFFBBF24</item>
+        <item name="android:colorAccent">#FFD9A62C</item>
         <item name="android:windowBackground">@android:color/black</item>
         <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
     </style>

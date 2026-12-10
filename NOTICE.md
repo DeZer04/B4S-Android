@@ -65,6 +65,8 @@ GoldHEN cheat data (GPL-3.0, with its own attribution terms).
 | DejaVu Sans font | Bitstream Vera / DejaVu license | `runtime/gpu/third_party/fonts` |
 | LLVM libc++ (static, from the Android NDK) | Apache-2.0 with LLVM exceptions | the NDK |
 | Feather icons (Cole Bemis), the launcher's line icons (see below) | MIT | `app/src/main/res/drawable/ic_*.xml` |
+| **Shippori Mincho B1** ExtraBold (The Shippori Mincho Project Authors, github.com/fontdasu/ShipporiMincho, from google/fonts), the launcher's display face, subset to the characters it shows | SIL OFL 1.1 (`app/src/main/assets/OFL-ShipporiMinchoB1.txt`) | `app/src/main/res/font/b4s_display.ttf` (`tools/app/make_fonts.py`) |
+| **M PLUS 2** (The M+ FONTS Project Authors, github.com/coz-m/MPLUS_FONTS, from google/fonts), the launcher's text face at 400/500/700, instanced from the variable font and subset | SIL OFL 1.1 (`app/src/main/assets/OFL-MPLUS2.txt`) | `app/src/main/res/font/b4s_body*.ttf` (`tools/app/make_fonts.py`) |
 | **Bloodframe** (ducvd89/bloodframe @ `c290275`): `libbloodframe.so` in the APK, the optional frame generation, loaded only when it is on; Lossless Scaling Frame Generation 3.1 on Vulkan, based on **lsfg-vk 1.0** by PancakeTAS via **GameNative's Android fork** (lsfg-vk-android) by Ragnarok93 | MIT (below) | `third_party/ext/bloodframe` (`tools/deps/fetch_deps.sh framegen`, built by `tools/framegen/build_bloodframe.sh`); the host side is B4S-Android's own `runtime/gpu/shim/b4s_framegen.cpp` |
 | dxbc (in libbloodframe.so; from GameNative/dxbc @ `78ab59a`, PancakeTAS's repository being gone) | zlib (below) | `third_party/ext/bloodframe/thirdparty/dxbc` |
 | pe-parse (in libbloodframe.so) | MIT (below) | `third_party/ext/bloodframe/thirdparty/pe-parse` |
@@ -174,6 +176,22 @@ freely, subject to the following restrictions:
 
 - This notice may not be removed or altered from any source distribution.
 ```
+
+### The launcher's look and the game's art
+
+The launcher's theme (direction B "Zirah Emas", 2026-12-10) is drawn for this project: the B4S crest
+(`app/src/main/res/drawable/b4s_crest.xml`), the armour-scale (kozane) band, the lace and the cut-corner plates
+(`Shapes.java`) and the globe icon. **No Capcom artwork, logo or character art is in the APK or in this repository.**
+Pictures of the game (its key art, logo, warlords' faces, menu movie frames) are decoded at run time **from the
+player's own game files** into the app's private storage and shown only on that phone; `tools/app/check_no_raster.py`
+keeps raster images and game containers out of `app/src/*/res` and `assets`. Sengoku Basara and its art are Capcom's;
+B4S-Android is not affiliated with Capcom.
+
+The two typefaces are under the SIL Open Font License 1.1, with no Reserved Font Name; the files in the APK are
+subsets (the characters the launcher shows) of the families as published in google/fonts. Copyright 2021 The
+Shippori Mincho Project Authors (https://github.com/fontdasu/ShipporiMincho); Copyright 2021 The M+ FONTS Project
+Authors (https://github.com/coz-m/MPLUS_FONTS). The licence text is in `assets/OFL-ShipporiMinchoB1.txt` and
+`assets/OFL-MPLUS2.txt` in the APK.
 
 ### Feather icons
 

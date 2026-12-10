@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- B4S, 2026-12-10 (dev14): direction B "Zirah Emas": lacquer black, blood red (Ui.java). -->
     <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
-        <item name="android:colorAccent">#FFDC2626</item>
-        <item name="android:windowBackground">#FF0A0B0D</item>
-        <item name="android:statusBarColor">#FF0A0B0D</item>
-        <item name="android:navigationBarColor">#FF0A0B0D</item>
+        <item name="android:colorAccent">#FF9E1B22</item>
+        <item name="android:windowBackground">#FF0C0A0B</item>
+        <item name="android:statusBarColor">#FF0C0A0B</item>
+        <item name="android:navigationBarColor">#FF0C0A0B</item>
     </style>
 
     <style name="GameTheme" parent="@android:style/Theme.Material.NoActionBar.Fullscreen">

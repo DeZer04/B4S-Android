@@ -382,7 +382,7 @@ public final class LauncherActivity extends Activity {
         nav = new LinearLayout(this);
         body = new FrameLayout(this);
         root = new FrameLayout(this);
-        root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[] {Ui.BG_TOP, Ui.BG, Ui.BG}));
+        root.setBackground(Ui.backdrop(this)); // B4S, 2026-12-10 (dev14): direction B's lacquer black with a glow at the top
         root.setOnApplyWindowInsetsListener((v, insets) -> {
             final android.graphics.Insets bars = insets.getInsets(android.view.WindowInsets.Type.systemBars()
                     | android.view.WindowInsets.Type.displayCutout());
@@ -410,7 +410,7 @@ public final class LauncherActivity extends Activity {
         final LinearLayout frame = new LinearLayout(this);
         nav.setOrientation(landscape ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
         nav.setPadding(dp(landscape ? 6 : 3), dp(landscape ? 6 : 3), dp(landscape ? 6 : 3), dp(landscape ? 6 : 3));
-        nav.setBackground(landscape ? Ui.box(this, Ui.CARD, Ui.BORDER, Ui.RADIUS_WINDOW) : Ui.box(this, Ui.RAISED, Ui.BORDER, Ui.RADIUS_PILL));
+        nav.setBackground(landscape ? Ui.panel(this, Ui.RADIUS_CARD) : Ui.panel(this, Ui.RADIUS_CARD));
         if (landscape) {
             frame.addView(nav, new LinearLayout.LayoutParams(dp(80), ViewGroup.LayoutParams.WRAP_CONTENT));
             final LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
@@ -488,7 +488,7 @@ public final class LauncherActivity extends Activity {
             final int color = open ? Ui.ON_ACCENT : Ui.SECONDARY;
             item.addView(Ui.icon(this, TAB_ICONS[i], color, 18));
             final TextView name = Ui.text(this, Lang.t(TAB_NAMES[i]), landscapeLayout ? 11 : 13, color);
-            name.setTypeface(open ? Typeface.DEFAULT_BOLD : Ui.MEDIUM);
+            name.setTypeface(open ? Ui.BOLD : Ui.MEDIUM);
             name.setSingleLine(true);
             final LinearLayout.LayoutParams np = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT);

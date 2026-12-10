@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- B4S, 2026-12-10 (dev14, agent LAUNCHER2; docs/research/launcher-ux-2026-12-10.md §6): the B4S crest, drawn for this
+     project (a kamon-like ring with three blades), the stand-in for every game-art slot. White: tinted where it is used. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="96dp" android:height="96dp" android:viewportWidth="100" android:viewportHeight="100">
+    <path android:pathData="M50,5a45,45 0 1,1 0,90a45,45 0 1,1 0,-90z" android:strokeColor="#FFFFFFFF" android:strokeWidth="5"
+        android:fillColor="#00000000" />
+    <path android:pathData="M50,13a37,37 0 1,1 0,74a37,37 0 1,1 0,-74z" android:strokeColor="#FFFFFFFF" android:strokeWidth="1.6"
+        android:fillColor="#00000000" />
+    <path android:pathData="M50,50C43,40 43,24 55,13C58,11 62,10 66,11C56,19 52,33 50,50Z" android:fillColor="#FFFFFFFF" />
+    <group android:rotation="120" android:pivotX="50" android:pivotY="50">
+        <path android:pathData="M50,50C43,40 43,24 55,13C58,11 62,10 66,11C56,19 52,33 50,50Z" android:fillColor="#FFFFFFFF" />
+    </group>
+    <group android:rotation="240" android:pivotX="50" android:pivotY="50">
+        <path android:pathData="M50,50C43,40 43,24 55,13C58,11 62,10 66,11C56,19 52,33 50,50Z" android:fillColor="#FFFFFFFF" />
+    </group>
+    <path android:pathData="M50,44a6,6 0 1,1 0,12a6,6 0 1,1 0,-12z M77,39.8a3.2,3.2 0 1,1 0,6.4a3.2,3.2 0 1,1 0,-6.4z M43,73.8a3.2,3.2 0 1,1 0,6.4a3.2,3.2 0 1,1 0,-6.4z M30.2,27a3.2,3.2 0 1,1 0,6.4a3.2,3.2 0 1,1 0,-6.4z"
+        android:fillColor="#FFFFFFFF" />
+</vector>

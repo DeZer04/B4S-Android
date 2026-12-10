@@ -195,7 +195,7 @@ final class SettingsPage {
         t.setTypeface(Ui.MEDIUM);
         box.addView(t);
         final TextView v = Ui.text(a, value + " %", 12.5f, Ui.ACCENT_PRESSED);
-        v.setTypeface(Typeface.DEFAULT_BOLD);
+        v.setTypeface(Ui.BOLD);
         box.addView(v, Ui.matchWidth(a.dp(1)));
         box.addView(Ui.text(a, about, 12, Ui.SECONDARY), Ui.matchWidth(a.dp(2)));
         box.addView(Ui.slider(a, min, max, TouchLayout.PERCENT_STEP, value, now -> v.setText(now + " %"),
@@ -759,7 +759,7 @@ final class SettingsPage {
         final LinearLayout box = new LinearLayout(a);
         box.setOrientation(LinearLayout.VERTICAL);
         final TextView shown = Ui.text(a, saved + " FPS", 15, Ui.ACCENT_PRESSED);
-        shown.setTypeface(Typeface.DEFAULT_BOLD);
+        shown.setTypeface(Ui.BOLD);
         box.addView(shown);
         final TextView line = Ui.text(a, FpsLock.lockLine(rates, saved), 12, Ui.SECONDARY);
         box.addView(Ui.slider(a, FpsLock.MIN, FpsLock.MAX, 1, saved, now -> {
@@ -1187,7 +1187,7 @@ final class SettingsPage {
         t.setTypeface(Ui.MEDIUM);
         words.addView(t);
         final TextView v = Ui.text(a, value, 12.5f, Ui.ACCENT_PRESSED);
-        v.setTypeface(Typeface.DEFAULT_BOLD);
+        v.setTypeface(Ui.BOLD);
         words.addView(v, Ui.matchWidth(a.dp(1)));
         if (about != null) words.addView(Ui.text(a, about, 12, Ui.SECONDARY), Ui.matchWidth(a.dp(2)));
         row.addView(words, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
@@ -1204,7 +1204,7 @@ final class SettingsPage {
         final LinearLayout words = new LinearLayout(a);
         words.setOrientation(LinearLayout.VERTICAL);
         final TextView t = Ui.text(a, label, 14, style == Ui.PRIMARY ? Ui.ACCENT_PRESSED : style == Ui.DANGER ? Ui.DANGER_TEXT : Ui.TEXT);
-        t.setTypeface(style == Ui.PRIMARY ? Typeface.DEFAULT_BOLD : Ui.MEDIUM);
+        t.setTypeface(style == Ui.PRIMARY ? Ui.BOLD : Ui.MEDIUM);
         words.addView(t);
         if (about != null) words.addView(Ui.text(a, about, 12, Ui.SECONDARY), Ui.matchWidth(a.dp(2)));
         row.addView(words, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));

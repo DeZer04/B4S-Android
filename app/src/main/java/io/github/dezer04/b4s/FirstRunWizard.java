@@ -89,7 +89,7 @@ final class FirstRunWizard {
         mp.gravity = Gravity.CENTER_HORIZONTAL;
         column.addView(mark, mp);
         final TextView title = Ui.text(a, Lang.t(R.string.set_adv_language_title), 22, Ui.TEXT);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTypeface(Ui.BOLD);
         title.setGravity(Gravity.CENTER);
         column.addView(title, Ui.matchWidth(a.dp(12)));
         final TextView lead = Ui.text(a, Lang.t(R.string.wizard_lang_lead), 13.5f, Ui.SECONDARY);
@@ -127,7 +127,7 @@ final class FirstRunWizard {
         row.setFocusable(true);
         row.setClickable(true);
         final TextView t = Ui.text(a, (selected ? "●  " : "○  ") + name, 15, Ui.TEXT);
-        t.setTypeface(selected ? Typeface.DEFAULT_BOLD : Ui.MEDIUM);
+        t.setTypeface(selected ? Ui.BOLD : Ui.MEDIUM);
         row.addView(t);
         if (about != null) {
             final TextView line = Ui.text(a, about, 12.5f, Ui.SECONDARY);

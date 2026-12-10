@@ -202,7 +202,7 @@ final class TextPage {
                 rows.addView(caption);
             } else if (line.startsWith("# ")) {
                 final TextView heading = Ui.text(activity, line.substring(2), 18, Ui.TEXT);
-                heading.setTypeface(Typeface.DEFAULT_BOLD);
+                heading.setTypeface(Ui.BOLD);
                 rows.addView(heading, Ui.matchWidth(rows.getChildCount() > 0 ? dp(18) : dp(6)));
             } else if (line.startsWith("> ")) {
                 rows.addView(Ui.text(activity, line.substring(2), 12, Ui.MUTED), Ui.matchWidth(dp(2)));
@@ -230,7 +230,7 @@ final class TextPage {
         card.setPadding(dp(12), dp(10), dp(12), dp(10));
         card.setBackground(Ui.box(activity, Ui.CARD, 0, Ui.RADIUS_CARD));
         final TextView m = Ui.text(activity, mark, 14, markColor);
-        m.setTypeface(Typeface.DEFAULT_BOLD);
+        m.setTypeface(Ui.BOLD);
         m.setGravity(Gravity.CENTER_HORIZONTAL);
         card.addView(m, new LinearLayout.LayoutParams(dp(18), ViewGroup.LayoutParams.WRAP_CONTENT));
         final TextView words = Ui.text(activity, text, 13.5f, Ui.TEXT);
@@ -253,7 +253,7 @@ final class TextPage {
         final LinearLayout top = new LinearLayout(activity);
         top.setGravity(Gravity.BOTTOM);
         final TextView w = Ui.text(activity, word, 17, Ui.TEXT);
-        w.setTypeface(Typeface.DEFAULT_BOLD);
+        w.setTypeface(Ui.BOLD);
         top.addView(w);
         if (!reading.isEmpty()) {
             final TextView r = Ui.text(activity, reading, 12, Ui.MUTED);

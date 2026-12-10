@@ -59,7 +59,7 @@ final class HomePage {
                 super.onMeasure(widthSpec, MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY));
             }
         };
-        art.setBackground(Ui.box(a, Ui.CARD, Ui.BORDER, Ui.RADIUS_WINDOW));
+        art.setBackground(Ui.box(a, Ui.CARD, 0, Ui.RADIUS_CARD)); // B4S, 2026-12-10 (dev14): no frame (§10.8)
         art.setClipToOutline(true);
         art.setElevation(a.dp(6));
         backdrop = new ImageView(a);
@@ -76,13 +76,13 @@ final class HomePage {
         icon = new ImageView(a);
         icon.setScaleType(ImageView.ScaleType.CENTER_CROP);
         icon.setClipToOutline(true);
-        icon.setBackground(Ui.box(a, Ui.RAISED, Ui.BORDER_STRONG, Ui.RADIUS_CARD));
+        icon.setBackground(Ui.box(a, Ui.RAISED, 0, Ui.RADIUS_CARD));
         showMark();
         title.addView(icon, new LinearLayout.LayoutParams(a.dp(60), a.dp(60)));
         final LinearLayout names = new LinearLayout(a);
         names.setOrientation(LinearLayout.VERTICAL);
         final TextView name = Ui.text(a, "Sengoku Basara 4 Sumeragi", 19, Ui.TEXT);
-        name.setTypeface(Typeface.DEFAULT_BOLD);
+        name.setTypeface(Ui.BOLD);
         name.setShadowLayer(a.dp(4), 0, 0, 0xCC000000);
         if (BuildConfig.LITE) names.addView(LiteEdition.badge(a)); // B4S, 2026-12-09: B4S Lite's gold LITE pill over the name
         names.addView(name);
@@ -103,14 +103,14 @@ final class HomePage {
         art.addView(languageChip(a), lp);
 
         author = Ui.text(a, Lang.t(R.string.home_author), 13, Ui.ACCENT);
-        author.setTypeface(Typeface.DEFAULT_BOLD);
+        author.setTypeface(Ui.BOLD);
         author.setGravity(Gravity.CENTER);
         author.setOnClickListener(v -> a.showTab(LauncherActivity.TAB_ABOUT));
         // Main: the big button (its label and what it does follow the state: LauncherActivity.refresh, onPrimary).
         primary = Ui.button(a, R.drawable.ic_play, Lang.t(R.string.home_play), Ui.PRIMARY, v -> a.onPrimary());
         primary.setMinimumHeight(a.dp(54));
         Ui.label(primary).setTextSize(17);
-        Ui.label(primary).setTypeface(Typeface.DEFAULT_BOLD);
+        Ui.label(primary).setTypeface(Ui.BOLD);
         restart = Ui.button(a, Lang.t(R.string.home_restart), Ui.PLAIN, v -> a.confirmRestart());
         restart.setVisibility(View.GONE);
         support = LauncherActivity.saweriaButton(a);
@@ -431,7 +431,7 @@ final class HomePage {
         for (int i = 0; i < codes.length; i++) {
             final boolean on = i == 1 ? false : (i == 2) == english;
             final TextView t = Ui.text(a, codes[i], 12.5f, on ? Ui.TEXT : Ui.MUTED);
-            t.setTypeface(on ? Typeface.DEFAULT_BOLD : Ui.MEDIUM);
+            t.setTypeface(on ? Ui.BOLD : Ui.MEDIUM);
             final LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT);
             p.leftMargin = a.dp(i == 0 ? 7 : 4);

@@ -32,7 +32,7 @@ final class AboutPage {
         final File recomp = new File(a.getApplicationInfo().nativeLibraryDir, "librecomp.so");
         // B4S, 2026-12-06 (docs/research/launcher-relayout.md): the version as the page's header, as the sibling port's.
         final TextView app = Ui.text(a, BuildConfig.LITE ? "B4S Lite" : "B4S-Android", 20, Ui.TEXT); // B4S, 2026-12-09: the edition
-        app.setTypeface(Typeface.DEFAULT_BOLD);
+        app.setTypeface(Ui.BOLD);
         card.addView(app);
         card.addView(Ui.text(a, Lang.t(R.string.about_game_for_android) + "  ·  v" + BuildConfig.VERSION_NAME + " (build "
                 + BuildConfig.VERSION_CODE + ", " + BuildConfig.BUILD_TYPE + (BuildConfig.CPU_V80 ? ", ARMv8.0" : "") + ")", 12.5f,
@@ -120,7 +120,7 @@ final class AboutPage {
         row.setPadding(0, a.dp(5), 0, a.dp(5));
         row.addView(Ui.text(a, what, 11.5f, Ui.MUTED));
         final TextView name = Ui.text(a, who, 14, Ui.TEXT);
-        name.setTypeface(Typeface.DEFAULT_BOLD);
+        name.setTypeface(Ui.BOLD);
         row.addView(name);
         return row;
     }

@@ -71,7 +71,7 @@ final class ResetClean {
                 final LinearLayout words = new LinearLayout(a);
                 words.setOrientation(LinearLayout.VERTICAL);
                 final TextView title = Ui.text(a, Lang.t(NAMES[i]), 14, Ui.TEXT);
-                title.setTypeface(Typeface.DEFAULT_BOLD);
+                title.setTypeface(Ui.BOLD);
                 words.addView(title);
                 words.addView(Ui.text(a, Lang.t(ABOUT[i]), 12, Ui.SECONDARY), Ui.matchWidth(a.dp(2)));
                 final LinearLayout.LayoutParams wp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);

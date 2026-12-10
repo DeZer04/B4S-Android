@@ -80,7 +80,7 @@ final class LiteEdition {
         final LinearLayout words = new LinearLayout(a);
         words.setOrientation(LinearLayout.VERTICAL);
         updateTitle = Ui.text(a, "", 14, Ui.ACCENT_PRESSED);
-        updateTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        updateTitle.setTypeface(Ui.BOLD);
         words.addView(updateTitle);
         words.addView(Ui.text(a, Lang.t(R.string.home_update_sub), 12, Ui.SECONDARY));
         update.addView(words, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -284,7 +284,7 @@ final class LiteEdition {
     /** The gold LITE pill over the game's name (HomePage), as the badge on the app's icon. */
     static TextView badge(LauncherActivity a) {
         final TextView pill = Ui.text(a, "LITE", 10.5f, Ui.ON_ACCENT);
-        pill.setTypeface(Typeface.DEFAULT_BOLD);
+        pill.setTypeface(Ui.BOLD);
         pill.setLetterSpacing(0.12f);
         pill.setPadding(a.dp(8), a.dp(1), a.dp(8), a.dp(1));
         pill.setBackground(Ui.box(a, Ui.ACCENT, 0, Ui.RADIUS_PILL));
