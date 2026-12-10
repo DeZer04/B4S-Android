@@ -61,7 +61,7 @@ public final class DlcImport {
 
     /** Progress for the player. */
     public interface Listener {
-        /** @param text e.g. "DLC 3 dari 56: DLCXBGMXXXXXX001" (Indonesian); @param percent 0..100 over the whole source */
+        /** @param text e.g. "DLC 3 dari 56: DLCXBGMXXXXXX001" (the launcher's language, PkgText); @param percent 0..100 */
         void progress(String text, int percent);
     }
 
@@ -69,9 +69,9 @@ public final class DlcImport {
     public static final class Report {
         /** {name in the source, content id}. */
         public final List<String[]> installed = new ArrayList<>();
-        /** {name, why} (Indonesian): already there. */
+        /** {name, why} (the launcher's language, PkgText): already there. */
         public final List<String[]> skipped = new ArrayList<>();
-        /** {name, why} (Indonesian): not an add-on of this game, unreadable, no space. */
+        /** {name, why} (the launcher's language, PkgText): not an add-on of this game, unreadable, no space. */
         public final List<String[]> refused = new ArrayList<>();
         public boolean cancelled;
         /** Bytes written. */
@@ -84,7 +84,7 @@ public final class DlcImport {
         private static final long serialVersionUID = 1L;
 
         Cancelled() {
-            super("Dibatalkan.");
+            super(PkgText.t("pkg_cancelled", "Dibatalkan."));
         }
     }
 
@@ -100,7 +100,7 @@ public final class DlcImport {
         try {
             z = new ZipSource(ch, zipName);
         } catch (IOException e) {
-            r.refused.add(new String[] {zipName, "Bukan file .zip yang bisa dibaca: " + e.getMessage()});
+            r.refused.add(new String[] {zipName, PkgText.t("pkg_dlc_not_zip", "Bukan file .zip yang bisa dibaca: %1$s", e.getMessage())});
             return;
         }
         run(z, dlcDir, scratch, l, cancel, r);
@@ -155,12 +155,12 @@ public final class DlcImport {
                 }
             }
             if (src.unsafe.size() > 0) {
-                r.refused.add(new String[] {src.name, src.unsafe.size() + " file dilewati karena namanya keluar dari foldernya "
-                        + "(misalnya ../ atau path absolut), contohnya " + src.unsafe.get(0) + "."});
+                r.refused.add(new String[] {src.name, PkgText.t("pkg_dlc_unsafe_names", "%1$d file dilewati karena namanya keluar dari "
+                        + "foldernya (misalnya ../ atau path absolut), contohnya %2$s.", src.unsafe.size(), src.unsafe.get(0))});
             }
             if (roots.isEmpty() && pkgs.isEmpty()) {
-                r.refused.add(new String[] {src.name, "Tidak ada DLC di sini: tidak ada file .pkg, dan tidak ada folder berisi "
-                        + "sce_sys/param.sfo."});
+                r.refused.add(new String[] {src.name, PkgText.t("pkg_dlc_none", "Tidak ada DLC di sini: tidak ada file .pkg, dan tidak "
+                        + "ada folder berisi sce_sys/param.sfo.")});
                 return;
             }
             long total = 0;
@@ -190,7 +190,7 @@ public final class DlcImport {
         } catch (Cancelled e) {
             r.cancelled = true;
         } catch (IOException e) {
-            r.refused.add(new String[] {src.name, "Gagal: " + e.getMessage()});
+            r.refused.add(new String[] {src.name, PkgText.t("pkg_dlc_failed", "Gagal: %1$s", e.getMessage())});
         } finally {
             try {
                 src.close();
@@ -207,14 +207,17 @@ public final class DlcImport {
                                         Progress p, AtomicBoolean cancel, Report r) throws Cancelled {
         final Sfo sfo;
         try {
-            if (sfoItem.size > (1 << 20)) throw new PkgException(PkgException.Kind.CORRUPT, "param.sfo terlalu besar");
+            if (sfoItem.size > (1 << 20)) {
+                throw new PkgException(PkgException.Kind.CORRUPT, PkgText.t("pkg_dlc_sfo_too_large", "param.sfo terlalu besar"));
+            }
             final byte[] data;
             try (InputStream in = src.open(sfoItem)) {
                 data = readAll(in, (int) sfoItem.size);
             }
             sfo = Sfo.parse(data);
         } catch (IOException e) {
-            r.refused.add(new String[] {name, "sce_sys/param.sfo tidak bisa dibaca: " + e.getMessage()});
+            r.refused.add(new String[] {name, PkgText.t("pkg_dlc_sfo_unreadable", "sce_sys/param.sfo tidak bisa dibaca: %1$s",
+                    e.getMessage())});
             return;
         }
         final GamePreparer.Checked c = GamePreparer.checkUnpacked(sfo, name);
@@ -223,13 +226,17 @@ public final class DlcImport {
             return;
         }
         if (!GamePreparer.ROLE_DLC.equals(c.role)) {
-            r.refused.add(new String[] {name, "Bukan DLC: ini folder " + (GamePreparer.ROLE_BASE.equals(c.role) ? "game dasar" : "update")
-                    + ". Game dipilih lewat \"Pilih Folder Game\" atau \"Pilih File .pkg\"."});
+            r.refused.add(new String[] {name, GamePreparer.ROLE_BASE.equals(c.role)
+                    ? PkgText.t("pkg_dlc_folder_is_base", "Bukan DLC: ini folder game dasar. Game dipilih lewat \"Pilih Folder Game\" "
+                            + "atau \"Pilih File .pkg\".")
+                    : PkgText.t("pkg_dlc_folder_is_update", "Bukan DLC: ini folder update. Game dipilih lewat \"Pilih Folder Game\" "
+                            + "atau \"Pilih File .pkg\".")});
             return;
         }
         final String id = c.info.contentId;
         if (!r.seen.add(id)) {
-            r.skipped.add(new String[] {name, "DLC yang sama (" + label(id) + ") sudah dipasang dari bagian lain."});
+            r.skipped.add(new String[] {name, PkgText.t("pkg_dlc_same_twice", "DLC yang sama (%1$s) sudah dipasang dari bagian lain.",
+                    label(id))});
             return;
         }
         final File out = new File(dlcDir, id);
@@ -245,13 +252,13 @@ public final class DlcImport {
             need += it.size;
         }
         if (existed && todo.isEmpty() && sfoTodo == null) {
-            r.skipped.add(new String[] {name, "Sudah terpasang (" + label(id) + ", file sama)."});
+            r.skipped.add(new String[] {name, PkgText.t("pkg_dlc_installed_same", "Sudah terpasang (%1$s, file sama).", label(id))});
             return;
         }
         final long free = dlcDir.getUsableSpace();
         if (need + RESERVE > free) {
-            r.refused.add(new String[] {name, String.format(Locale.ROOT, "Ruang penyimpanan tidak cukup: butuh %.1f MB, tersedia "
-                    + "%.1f MB.", need / 1e6, free / 1e6)});
+            r.refused.add(new String[] {name, PkgText.t("pkg_dlc_no_space", "Ruang penyimpanan tidak cukup: butuh %1$.1f MB, tersedia "
+                    + "%2$.1f MB.", need / 1e6, free / 1e6)});
             return;
         }
         // param.sfo last: the game takes the folder once it is there.
@@ -262,7 +269,9 @@ public final class DlcImport {
             for (Item it : todo) {
                 if (cancel.get()) throw new Cancelled();
                 final File f = new File(out, it.path.substring(root.length()));
-                if (!f.getCanonicalPath().startsWith(base)) throw new IOException("nama file tidak aman: " + it.path);
+                if (!f.getCanonicalPath().startsWith(base)) {
+                    throw new IOException(PkgText.t("pkg_dlc_unsafe_name", "nama file tidak aman: %1$s", it.path));
+                }
                 try (InputStream in = src.open(it)) {
                     r.bytes += write(in, it.size, f, p, cancel);
                 }
@@ -273,7 +282,7 @@ public final class DlcImport {
             throw e;
         } catch (IOException e) {
             if (!existed) GamePreparer.deleteTree(out);
-            r.refused.add(new String[] {name, "Gagal disalin: " + e.getMessage()});
+            r.refused.add(new String[] {name, PkgText.t("pkg_dlc_copy_failed", "Gagal disalin: %1$s", e.getMessage())});
         }
     }
 
@@ -281,7 +290,7 @@ public final class DlcImport {
     private static long write(InputStream in, long size, File to, Progress p, AtomicBoolean cancel) throws IOException {
         final File dir = to.getParentFile();
         mkdirs(dir);
-        if (to.isDirectory()) throw new IOException(to + " adalah folder, bukan file");
+        if (to.isDirectory()) throw new IOException(PkgText.t("pkg_dlc_is_folder", "%1$s adalah folder, bukan file", to));
         final File part = new File(dir, to.getName() + PART);
         long n = 0;
         try {
@@ -294,7 +303,7 @@ public final class DlcImport {
                     p.add(k);
                 }
             }
-            if (n != size) throw new IOException(to.getName() + ": " + n + " dari " + size + " byte");
+            if (n != size) throw new IOException(PkgText.t("pkg_dlc_short_write", "%1$s: %2$d dari %3$d byte", to.getName(), n, size));
             Files.move(part.toPath(), to.toPath(), StandardCopyOption.REPLACE_EXISTING);
             return n;
         } finally {
@@ -314,8 +323,8 @@ public final class DlcImport {
                 mkdirs(scratch.getAbsoluteFile().getParentFile());
                 final long free = scratch.getAbsoluteFile().getParentFile().getUsableSpace();
                 if (it.size + RESERVE > free) {
-                    r.refused.add(new String[] {name, String.format(Locale.ROOT, "Ruang penyimpanan tidak cukup untuk membongkar "
-                            + "file ini: butuh %.1f MB, tersedia %.1f MB.", it.size / 1e6, free / 1e6)});
+                    r.refused.add(new String[] {name, PkgText.t("pkg_dlc_no_space_unpack", "Ruang penyimpanan tidak cukup untuk "
+                            + "membongkar file ini: butuh %1$.1f MB, tersedia %2$.1f MB.", it.size / 1e6, free / 1e6)});
                     return;
                 }
                 try (InputStream in = src.open(it)) {
@@ -331,7 +340,7 @@ public final class DlcImport {
         } catch (Cancelled e) {
             throw e;
         } catch (IOException e) {
-            r.refused.add(new String[] {name, "Gagal dibaca: " + e.getMessage()});
+            r.refused.add(new String[] {name, PkgText.t("pkg_dlc_read_failed", "Gagal dibaca: %1$s", e.getMessage())});
         } finally {
             //noinspection ResultOfMethodCallIgnored
             if (copied) scratch.delete();
@@ -346,17 +355,19 @@ public final class DlcImport {
             return;
         }
         if (!GamePreparer.ROLE_DLC.equals(c.role)) {
-            r.refused.add(new String[] {name, "Bukan DLC (" + (GamePreparer.ROLE_BASE.equals(c.role) ? "game dasar" : "update")
-                    + "). Game dasar dan update dipilih lewat \"Pilih File .pkg\"."});
+            r.refused.add(new String[] {name, GamePreparer.ROLE_BASE.equals(c.role)
+                    ? PkgText.t("pkg_dlc_pkg_is_base", "Bukan DLC (game dasar). Game dasar dan update dipilih lewat \"Pilih File .pkg\".")
+                    : PkgText.t("pkg_dlc_pkg_is_update", "Bukan DLC (update). Game dasar dan update dipilih lewat \"Pilih File .pkg\".")});
             return;
         }
         final String id = c.info.contentId;
         if (id == null || !id.matches(GamePreparer.CONTENT_ID_PATTERN)) {
-            r.refused.add(new String[] {name, "Content ID paket ini tidak dikenal (" + id + ")."});
+            r.refused.add(new String[] {name, PkgText.t("pkg_dlc_unknown_content_id", "Content ID paket ini tidak dikenal (%1$s).", id)});
             return;
         }
         if (!r.seen.add(id)) {
-            r.skipped.add(new String[] {name, "DLC yang sama (" + label(id) + ") sudah dipasang dari bagian lain."});
+            r.skipped.add(new String[] {name, PkgText.t("pkg_dlc_same_twice", "DLC yang sama (%1$s) sudah dipasang dari bagian lain.",
+                    label(id))});
             return;
         }
         final File out = new File(dlcDir, id);
@@ -366,7 +377,9 @@ public final class DlcImport {
         try (PkgFileSystem fs = PkgFileSystem.open(ch, name, 64)) {
             final long bytes = PkgExtractor.extract(fs, out, (done, total, file) -> p.within(done, total), cancel, o);
             r.bytes += bytes;
-            if (existed && bytes == 0) r.skipped.add(new String[] {name, "Sudah terpasang (" + label(id) + ")."});
+            if (existed && bytes == 0) {
+                r.skipped.add(new String[] {name, PkgText.t("pkg_dlc_installed", "Sudah terpasang (%1$s).", label(id))});
+            }
             else r.installed.add(new String[] {name, id});
         } catch (IOException e) {
             if (!existed) GamePreparer.deleteTree(out);
@@ -510,7 +523,7 @@ public final class DlcImport {
             super(name);
             this.ch = ch;
             size = ch.size();
-            if (size < 22) throw new PkgException(PkgException.Kind.CORRUPT, "terlalu kecil");
+            if (size < 22) throw new PkgException(PkgException.Kind.CORRUPT, PkgText.t("pkg_zip_too_small", "terlalu kecil"));
             final int tail = (int) Math.min(size, 22 + 0xFFFF + 20);
             final ByteBuffer t = read(size - tail, tail);
             int at = -1;
@@ -520,7 +533,10 @@ public final class DlcImport {
                     break;
                 }
             }
-            if (at < 0) throw new PkgException(PkgException.Kind.CORRUPT, "akhir zip tidak ditemukan (belum selesai diunduh/disalin?)");
+            if (at < 0) {
+                throw new PkgException(PkgException.Kind.CORRUPT, PkgText.t("pkg_zip_no_end", "akhir zip tidak ditemukan (belum selesai "
+                        + "diunduh/disalin?)"));
+            }
             long count = t.getShort(at + 10) & 0xFFFF;
             long cdSize = t.getInt(at + 12) & 0xFFFFFFFFL;
             long cdOffset = t.getInt(at + 16) & 0xFFFFFFFFL;
@@ -534,12 +550,12 @@ public final class DlcImport {
                 cdOffset = e.getLong(48);
             }
             if (cdOffset < 0 || cdSize < 0 || cdOffset + cdSize > size || cdSize > (256 << 20) || count < 0) {
-                throw corrupt("daftar isi");
+                throw corrupt(PkgText.t("pkg_zip_part_toc", "daftar isi"));
             }
             final ByteBuffer cd = read(cdOffset, (int) cdSize);
             int p = 0;
             for (long i = 0; i < count; i++) {
-                if (p + 46 > cd.limit() || cd.getInt(p) != CENTRAL) throw corrupt("daftar isi, entri " + i);
+                if (p + 46 > cd.limit() || cd.getInt(p) != CENTRAL) throw corrupt(PkgText.t("pkg_zip_part_toc_entry", "daftar isi, entri %1$d", i));
                 final int flags = cd.getShort(p + 8) & 0xFFFF;
                 final int method = cd.getShort(p + 10) & 0xFFFF;
                 final long crc = cd.getInt(p + 16) & 0xFFFFFFFFL;
@@ -548,7 +564,7 @@ public final class DlcImport {
                 final int nameLen = cd.getShort(p + 28) & 0xFFFF, extraLen = cd.getShort(p + 30) & 0xFFFF,
                         commentLen = cd.getShort(p + 32) & 0xFFFF;
                 long local = cd.getInt(p + 42) & 0xFFFFFFFFL;
-                if (p + 46 + nameLen + extraLen + commentLen > cd.limit()) throw corrupt("daftar isi, entri " + i);
+                if (p + 46 + nameLen + extraLen + commentLen > cd.limit()) throw corrupt(PkgText.t("pkg_zip_part_toc_entry", "daftar isi, entri %1$d", i));
                 final byte[] raw = new byte[nameLen];
                 cd.position(p + 46);
                 cd.get(raw);
@@ -585,19 +601,22 @@ public final class DlcImport {
         private ByteBuffer read(long at, int n) throws IOException {
             final ByteBuffer b = ByteBuffer.allocate(n).order(ByteOrder.LITTLE_ENDIAN);
             while (b.hasRemaining()) {
-                if (ch.read(b, at + b.position()) < 0) throw new EOFException("zip terpotong");
+                if (ch.read(b, at + b.position()) < 0) throw new EOFException(PkgText.t("pkg_zip_truncated", "zip terpotong"));
             }
             b.flip();
             return b;
         }
 
         private static PkgException corrupt(String what) {
-            return new PkgException(PkgException.Kind.CORRUPT, "zip rusak (" + what + ")");
+            return new PkgException(PkgException.Kind.CORRUPT, PkgText.t("pkg_zip_corrupt", "zip rusak (%1$s)", what));
         }
 
         @Override
         InputStream open(Item it) throws IOException {
-            if ((it.flags & 1) != 0) throw new PkgException(PkgException.Kind.UNSUPPORTED, it.path + " terenkripsi (zip bersandi)");
+            if ((it.flags & 1) != 0) {
+                throw new PkgException(PkgException.Kind.UNSUPPORTED, PkgText.t("pkg_zip_encrypted", "%1$s terenkripsi (zip bersandi)",
+                        it.path));
+            }
             final ByteBuffer h = read(it.local, 30);
             if (h.getInt(0) != LOCAL) throw corrupt(it.path);
             final long data = it.local + 30 + (h.getShort(26) & 0xFFFF) + (h.getShort(28) & 0xFFFF);
@@ -616,8 +635,8 @@ public final class DlcImport {
                     }
                 };
             } else {
-                throw new PkgException(PkgException.Kind.UNSUPPORTED, "metode kompresi " + it.method + " tidak didukung (buat "
-                        + "ulang .zip-nya dengan Deflate atau tanpa kompresi)");
+                throw new PkgException(PkgException.Kind.UNSUPPORTED, PkgText.t("pkg_zip_method", "metode kompresi %1$d tidak "
+                        + "didukung (buat ulang .zip-nya dengan Deflate atau tanpa kompresi)", it.method));
             }
             return new Verified(in, it);
         }
@@ -653,7 +672,7 @@ public final class DlcImport {
                 return 1;
             }
             final int k = ch.read(ByteBuffer.wrap(b, off, (int) Math.min(len, end - at)), at);
-            if (k <= 0) throw new EOFException("zip terpotong");
+            if (k <= 0) throw new EOFException(PkgText.t("pkg_zip_truncated", "zip terpotong"));
             at += k;
             return k;
         }
@@ -682,17 +701,22 @@ public final class DlcImport {
             try {
                 k = in.read(b, off, (int) Math.min(len, Math.max(1, it.size - n + 1)));
             } catch (java.util.zip.ZipException e) {
-                throw new PkgException(PkgException.Kind.CORRUPT, it.path + ": isi zip rusak (" + e.getMessage() + ")", e);
+                throw new PkgException(PkgException.Kind.CORRUPT, PkgText.t("pkg_zip_entry_corrupt", "%1$s: isi zip rusak (%2$s)",
+                        it.path, e.getMessage()), e);
             }
             if (k < 0) {
                 if (n != it.size || crc.getValue() != it.crc) {
-                    throw new PkgException(PkgException.Kind.CORRUPT, it.path + ": isi zip rusak (CRC atau ukuran tidak cocok)");
+                    throw new PkgException(PkgException.Kind.CORRUPT, PkgText.t("pkg_zip_entry_crc", "%1$s: isi zip rusak (CRC atau "
+                            + "ukuran tidak cocok)", it.path));
                 }
                 return -1;
             }
             crc.update(b, off, k);
             n += k;
-            if (n > it.size) throw new PkgException(PkgException.Kind.CORRUPT, it.path + ": isi zip lebih besar dari yang tertulis");
+            if (n > it.size) {
+                throw new PkgException(PkgException.Kind.CORRUPT, PkgText.t("pkg_zip_entry_too_large", "%1$s: isi zip lebih besar dari "
+                        + "yang tertulis", it.path));
+            }
             return k;
         }
     }
@@ -738,7 +762,8 @@ public final class DlcImport {
             if (last != 0 && now - last < 200) return;
             last = now;
             final int percent = total > 0 ? (int) Math.min(100, 100 * done / total) : of > 0 ? (int) Math.min(100, 100 * part / of) : 0;
-            l.progress((units > 1 ? "DLC " + unit + " dari " + units + ": " : "DLC: ") + name, percent);
+            l.progress(units > 1 ? PkgText.t("pkg_dlc_progress", "DLC %1$d dari %2$d: %3$s", unit, units, name) : "DLC: " + name,
+                    percent);
         }
     }
 
@@ -751,11 +776,15 @@ public final class DlcImport {
         final byte[] out = new byte[expect];
         int n = 0;
         for (int k; n < expect && (k = in.read(out, n, expect - n)) > 0; ) n += k;
-        if (n != expect || in.read() >= 0) throw new PkgException(PkgException.Kind.CORRUPT, "ukuran tidak cocok");
+        if (n != expect || in.read() >= 0) {
+            throw new PkgException(PkgException.Kind.CORRUPT, PkgText.t("pkg_size_mismatch", "ukuran tidak cocok"));
+        }
         return out;
     }
 
     private static void mkdirs(File d) throws IOException {
-        if (d != null && !d.isDirectory() && !d.mkdirs() && !d.isDirectory()) throw new IOException("Tidak bisa membuat folder " + d);
+        if (d != null && !d.isDirectory() && !d.mkdirs() && !d.isDirectory()) {
+            throw new IOException(PkgText.t("pkg_dlc_mkdir", "Tidak bisa membuat folder %1$s", d));
+        }
     }
 }

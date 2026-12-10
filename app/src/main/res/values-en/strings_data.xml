@@ -1,0 +1,250 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    B4S, 2026-12-10 (agent I18N, docs/research/i18n-2026-12-10.md): English, the game's files and data: pkg_ (pkg/GamePreparer,
+    pkg/DlcImport through PkgText), save_ (SaveManager, SaveData, SaveImport), reset_ (ResetClean). The same names as
+    values/strings_data.xml.
+-->
+<resources>
+    <!-- pkg: checking a package or an unpacked add-on folder (GamePreparer.check, checkUnpacked) -->
+    <string name="pkg_check_bad_content_id">Its param.sfo has no valid CONTENT_ID.</string>
+    <string name="pkg_check_bad_content_id_named">Its param.sfo has no valid CONTENT_ID (%1$s).</string>
+    <string name="pkg_check_id_mismatch">TITLE_ID (%1$s) and CONTENT_ID (%2$s) in its param.sfo do not match.</string>
+    <string name="pkg_check_no_category">Its param.sfo has no CATEGORY.</string>
+    <string name="pkg_check_other_game">This is another game: %1$s. The Japanese Sengoku Basara 4 Sumeragi is needed, %2$s.</string>
+    <string name="pkg_check_other_game_titled">This is another game: %1$s (%2$s). The Japanese Sengoku Basara 4 Sumeragi is needed, %3$s.</string>
+    <string name="pkg_check_wrong_update">This is update version %1$s. Update %2$s is needed: the native code and the game patches are made for version %2$s.</string>
+    <string name="pkg_check_unknown_type">Unknown package type (category %1$s).</string>
+
+    <!-- pkg: preparing the game (GamePreparer.prepare): its steps and problems -->
+    <string name="pkg_prepare_no_base">The base game file (%1$s) has not been chosen yet.</string>
+    <string name="pkg_prepare_no_update">The update %1$s file has not been chosen yet. This update is required: the native code and the game patches are made for version %1$s.</string>
+    <string name="pkg_step_checking">Checking the .pkg files</string>
+    <string name="pkg_step_extracting">Extracting the game: %1$.1f of %2$.1f GB</string>
+    <string name="pkg_step_boot">Making boot-linked.bin</string>
+    <string name="pkg_step_index">Making the game file index</string>
+    <string name="pkg_step_dlc">Preparing DLC %1$d of %2$d</string>
+    <string name="pkg_step_done">Done</string>
+    <string name="pkg_problem_boot_mismatch">The boot-linked.bin made from this game is not the same as the tested version %1$s file (SHA-256 %2$s…). Usually the update\'s eboot.bin has been modified (a mod) or is damaged. Use the original update %1$s (fPKG).</string>
+    <string name="pkg_expect_not_base">%1$s is not the base game.</string>
+    <string name="pkg_expect_not_update">%1$s is not update %2$s.</string>
+    <string name="pkg_expect_not_dlc">%1$s is not a DLC.</string>
+    <string name="pkg_expect_other_game">this is another game (%1$s).</string>
+    <string name="pkg_expect_wrong_update">update version %1$s, %2$s is needed.</string>
+    <string name="pkg_problem_missing_in_game">%1$s is missing from the game. The .pkg file is incomplete.</string>
+    <string name="pkg_problem_delete_failed">Cannot delete %1$s</string>
+    <string name="pkg_problem_nodlc_invalid">content-nodlc.bin is not valid.</string>
+    <string name="pkg_problem_disk_full_extract">Not enough storage space: %1$.1f GB needed, %2$.1f GB free. Free up space, or use the Read directly from the .pkg mode (no extra space needed).</string>
+    <string name="pkg_problem_mkdir">Cannot create the folder %1$s.</string>
+    <string name="pkg_cancelled">Cancelled.</string>
+
+    <!-- pkg: a package that cannot be read (GamePreparer.problem; "<name>: " goes before it) -->
+    <string name="pkg_problem_ps3">this is a PS3/PS Vita .pkg, not PS4.</string>
+    <string name="pkg_problem_not_pkg">not a PS4 .pkg file.</string>
+    <string name="pkg_problem_retail">This PKG is encrypted (a retail PSN PKG), so it cannot be read. Use a fake-signed PKG (fPKG) of your own game.</string>
+    <string name="pkg_problem_corrupt">the file is damaged or was not fully downloaded/copied. Copy the .pkg file again.</string>
+    <string name="pkg_problem_disk_full">storage is full.</string>
+    <string name="pkg_problem_unknown_contents">the contents of this .pkg are not recognized (%1$s).</string>
+    <string name="pkg_problem_io">could not read or write a file: %1$s</string>
+
+    <!-- pkg: boot-linked.bin from the player's eboot.bin (GamePreparer.bootProblem) -->
+    <string name="pkg_boot_out_of_memory">Not enough memory to make boot-linked.bin (about 80 MB needed). Close other apps and try again.</string>
+    <string name="pkg_boot_encrypted">The eboot.bin inside the .pkg is still encrypted. Use an fPKG made from a decrypted dump.</string>
+    <string name="pkg_boot_wrong_version">The game version is not %1$s. Choose update %1$s.</string>
+    <string name="pkg_boot_wrong_game">This is not %1$s.</string>
+    <string name="pkg_boot_missing_file">The game files are incomplete: %1$s</string>
+    <string name="pkg_boot_io">Could not write boot-linked.bin: %1$s</string>
+    <string name="pkg_boot_malformed">The game files are not what was expected: %1$s</string>
+
+    <!-- pkg: Add DLC (DlcImport): why an add-on is refused or skipped, its progress -->
+    <string name="pkg_dlc_not_zip">Not a readable .zip file: %1$s</string>
+    <string name="pkg_dlc_unsafe_names">%1$d file(s) skipped because their names point outside their folder (e.g. ../ or an absolute path), for example %2$s.</string>
+    <string name="pkg_dlc_none">No DLC here: no .pkg files, and no folder with sce_sys/param.sfo.</string>
+    <string name="pkg_dlc_failed">Failed: %1$s</string>
+    <string name="pkg_dlc_sfo_too_large">param.sfo is too large</string>
+    <string name="pkg_dlc_sfo_unreadable">sce_sys/param.sfo cannot be read: %1$s</string>
+    <string name="pkg_dlc_folder_is_base">Not a DLC: this is a base game folder. Choose the game with \"Choose Game Folder\" or \"Choose .pkg Files\".</string>
+    <string name="pkg_dlc_folder_is_update">Not a DLC: this is an update folder. Choose the game with \"Choose Game Folder\" or \"Choose .pkg Files\".</string>
+    <string name="pkg_dlc_same_twice">The same DLC (%1$s) was already installed from another part.</string>
+    <string name="pkg_dlc_installed_same">Already installed (%1$s, same files).</string>
+    <string name="pkg_dlc_installed">Already installed (%1$s).</string>
+    <string name="pkg_dlc_no_space">Not enough storage space: %1$.1f MB needed, %2$.1f MB free.</string>
+    <string name="pkg_dlc_no_space_unpack">Not enough storage space to unpack this file: %1$.1f MB needed, %2$.1f MB free.</string>
+    <string name="pkg_dlc_unsafe_name">unsafe file name: %1$s</string>
+    <string name="pkg_dlc_copy_failed">Copy failed: %1$s</string>
+    <string name="pkg_dlc_is_folder">%1$s is a folder, not a file</string>
+    <string name="pkg_dlc_short_write">%1$s: %2$d of %3$d bytes</string>
+    <string name="pkg_dlc_read_failed">Could not be read: %1$s</string>
+    <string name="pkg_dlc_pkg_is_base">Not a DLC (base game). Choose the base game and the update with \"Choose .pkg Files\".</string>
+    <string name="pkg_dlc_pkg_is_update">Not a DLC (update). Choose the base game and the update with \"Choose .pkg Files\".</string>
+    <string name="pkg_dlc_unknown_content_id">This package\'s Content ID is not known (%1$s).</string>
+    <string name="pkg_dlc_progress">DLC %1$d of %2$d: %3$s</string>
+    <string name="pkg_dlc_mkdir">Cannot create the folder %1$s</string>
+    <string name="pkg_size_mismatch">the size does not match</string>
+    <string name="pkg_zip_too_small">too small</string>
+    <string name="pkg_zip_no_end">end of the zip not found (not fully downloaded/copied?)</string>
+    <string name="pkg_zip_corrupt">damaged zip (%1$s)</string>
+    <string name="pkg_zip_part_toc">central directory</string>
+    <string name="pkg_zip_part_toc_entry">central directory, entry %1$d</string>
+    <string name="pkg_zip_truncated">the zip is cut short</string>
+    <string name="pkg_zip_encrypted">%1$s is encrypted (password-protected zip)</string>
+    <string name="pkg_zip_method">compression method %1$d is not supported (make the .zip again with Deflate or without compression)</string>
+    <string name="pkg_zip_entry_corrupt">%1$s: damaged zip contents (%2$s)</string>
+    <string name="pkg_zip_entry_crc">%1$s: damaged zip contents (CRC or size does not match)</string>
+    <string name="pkg_zip_entry_too_large">%1$s: the zip contents are larger than recorded</string>
+
+    <!-- save: Settings › Game data › Save data (SaveManager) -->
+    <string name="save_need_access">Allow file access first: the saves are in %1$s.</string>
+    <string name="save_game_running_title">The game is still running</string>
+    <string name="save_game_running_about">Saves are not touched while the game runs (it may be writing one). Close the game first, then try again. Progress since the game\'s last save is lost if the game is closed now.</string>
+    <string name="save_close_game">Close Game</string>
+    <string name="save_none_title">No save yet</string>
+    <string name="save_none_yet">There is no save on this phone yet. The game makes one the first time it saves.</string>
+    <string name="save_error_game_running">The game is still running. Close the game first.</string>
+    <string name="save_send_log">Send Log</string>
+
+    <string name="save_backup_title">Back up save</string>
+    <string name="save_backup_making_zip">Making the zip…</string>
+    <string name="save_backup_failed">Backup failed</string>
+    <string name="save_unchanged">The save was not changed.</string>
+    <string name="save_backup_done_title">Backup done</string>
+    <string name="save_backup_done_about">%1$d files, %2$s.</string>
+    <string name="save_backup_done_keep">Keep this zip somewhere safe (Drive, a PC). Import Save here puts it back.</string>
+    <string name="save_share">Share</string>
+    <string name="save_share_subject">B4S save %1$s</string>
+    <string name="save_share_text">Sengoku Basara 4 Sumeragi save backup (B4S-Android %1$s).</string>
+    <string name="save_share_chooser">Share save backup</string>
+
+    <string name="save_import_title">Import save</string>
+    <string name="save_import_about">Choose a save zip or folder. What can be imported: a zip from Back Up Save, a decrypted PS4 save (Apollo Save Tool / Save Wizard: a folder or zip with sce_sys/param.sfo), a PC port save folder (user/savedata), or %1$s. Before it is replaced, the current save is backed up automatically.</string>
+    <string name="save_import_pick_file">Choose file (.zip)</string>
+    <string name="save_import_pick_file_about">A zip from Back Up Save, Apollo, Save Wizard or the PC port; also %1$s.</string>
+    <string name="save_import_pick_folder">Choose folder</string>
+    <string name="save_import_pick_folder_about">A PS4 save folder (e.g. PS4/APOLLO/…_CUSA01159_CUSA011590000) or the PC port\'s user/savedata folder.</string>
+    <string name="save_import_auto">Automatic backups…</string>
+    <string name="save_import_auto_about">The last %1$d backups in %2$s (made each time the game starts, and before an import or a reset).</string>
+    <string name="save_auto_title">Automatic backups</string>
+    <string name="save_auto_about">Choose a backup to put back. The current save is backed up first.</string>
+    <string name="save_auto_reason_reset">before reset</string>
+    <string name="save_auto_reason_import">before import</string>
+    <string name="save_auto_reason_start">when the game started</string>
+    <string name="save_import_checking">Checking %1$s…</string>
+    <string name="save_encrypted_title">Encrypted PS4 save</string>
+    <string name="save_import_refused_title">Cannot be imported</string>
+    <string name="save_current_unchanged">The current save was not changed.</string>
+    <string name="save_confirm_title">Import save?</string>
+    <string name="save_confirm_from">From: %1$s\n%2$s</string>
+    <string name="save_confirm_incoming">Saves put in:\n%1$s</string>
+    <string name="save_confirm_replaced">replaced</string>
+    <string name="save_confirm_removed">deleted</string>
+    <string name="save_confirm_replaced_title">Current saves that are replaced</string>
+    <string name="save_confirm_backup_first">%1$s\nAll of them are backed up automatically first to %2$s.</string>
+    <string name="save_confirm_none_now">There is no save on this phone yet: nothing is replaced.</string>
+    <string name="save_confirm_others_stay">The other saves on this phone stay.</string>
+    <string name="save_confirm_import">Import</string>
+    <string name="save_import_working">Backing up the current save, then putting in the new one…</string>
+    <string name="save_import_failed">Import failed</string>
+    <string name="save_import_failed_note">The old save was not changed (the import is written to a temporary folder first).</string>
+    <string name="save_imported_title">Save imported</string>
+    <string name="save_imported_about">%1$s installed. Start the game to use it.</string>
+    <string name="save_imported_backup">Backup of the old save: %1$s\n(Import Save › Automatic backups)</string>
+
+    <string name="save_reset_none">There is no save to delete.</string>
+    <string name="save_reset_title">Delete save?</string>
+    <string name="save_reset_about">The game starts from the beginning (a new save) the next time you play.</string>
+    <string name="save_reset_deleted_from">Deleted from %1$s</string>
+    <string name="save_reset_backup_first">Before it is deleted, the save is backed up automatically to %1$s (it can be put back with Import Save › Automatic backups).</string>
+    <string name="save_reset_delete">Delete Save</string>
+    <string name="save_reset_progress_title">Reset save</string>
+    <string name="save_reset_working">Backing up, then deleting the save…</string>
+    <string name="save_reset_failed">Reset failed</string>
+    <string name="save_reset_not_deleted">The save was not deleted.</string>
+    <string name="save_reset_done_title">Save deleted</string>
+    <string name="save_reset_done_about">The game makes a new save the next time you play.</string>
+    <string name="save_reset_done_backup">Backup of the deleted save: %1$s\n(Import Save › Automatic backups)</string>
+
+    <!-- save: what is there (SaveData) -->
+    <string name="save_dir_line">%1$s — %2$s, %3$s (%4$d files)</string>
+    <string name="save_no_date">no date</string>
+    <string name="save_summary_memory_only">Only memory.dat (%1$s).</string>
+    <string name="save_summary_none">There is no save on this phone yet.</string>
+    <string name="save_summary_one">Current save: %1$s.</string>
+    <string name="save_summary_many">Current save: %1$d folders, last %2$s, %3$s.</string>
+    <string name="save_error_mkdir">cannot create %1$s</string>
+    <string name="save_error_replace">cannot replace %1$s</string>
+    <string name="save_error_save">cannot save %1$s</string>
+    <string name="save_error_move">cannot move %1$s</string>
+    <string name="save_error_install">cannot put %1$s in place</string>
+    <string name="save_error_write">cannot write %1$s</string>
+    <string name="save_error_manifest_mismatch">the contents of %1$s do not match the manifest (damaged file?)</string>
+
+    <!-- save: reading a source to import (SaveImport) -->
+    <string name="save_import_cannot_open">the file cannot be opened</string>
+    <string name="save_import_too_large">the file is too large for a save (over 512 MB)</string>
+    <string name="save_import_too_many_files">this zip holds too many files for a save</string>
+    <string name="save_import_zip_unreadable">the zip cannot be read: %1$s</string>
+    <string name="save_source_internal_storage">internal storage</string>
+    <string name="save_import_folder_unreadable">the folder cannot be read: %1$s</string>
+    <string name="save_import_cannot_open_path">cannot open %1$s</string>
+    <string name="save_import_folder_too_large">this folder is too large. Choose just the save folder (e.g. user/savedata, or a PS4 save folder with sce_sys).</string>
+    <string name="save_incoming_line_game">%1$s — %2$s, %3$s (%4$d files, %5$s)</string>
+    <string name="save_import_encrypted">This is a PS4 save that is still encrypted (sdimg_… and .bin files from PS4/SAVEDATA). A phone cannot open it. Decrypt it on the PS4 first, e.g. with Apollo Save Tool (Copy save to USB: folder PS4/APOLLO/…), then import the folder or zip it gives.</string>
+    <string name="save_note_game_file_alone">%1$s without a save folder: put in %2$s/.</string>
+    <string name="save_kind_game_file">Only the %1$s file (Save Wizard / PC port)</string>
+    <string name="save_import_nothing">There is no Sengoku Basara 4 Sumeragi save in \"%1$s\". What can be imported: a zip from Back Up Save, a decrypted PS4 save (a folder or zip with sce_sys/param.sfo), a PC port save folder (user/savedata), or %2$s.</string>
+    <string name="save_note_encrypted_skipped">Encrypted PS4 save files (sdimg_…) in this source were skipped.</string>
+    <string name="save_note_newest_wins">There is more than one save for %1$s: the newest is used (%2$s).</string>
+    <string name="save_backup_manifest_bad">Damaged backup manifest: %1$s</string>
+    <string name="save_backup_not_ours">This zip is not a B4S save backup (a different manifest format).</string>
+    <string name="save_backup_other_title">This backup is for %1$s, not %2$s.</string>
+    <string name="save_kind_backup">B4S-Android save backup %1$s, made %2$s</string>
+    <string name="save_kind_backup_device">B4S-Android save backup %1$s, made %2$s on %3$s</string>
+    <string name="save_backup_no_file_list">The backup manifest has no file list.</string>
+    <string name="save_note_backup_user">This backup is from user id %1$s; it is put in as user id %2$s.</string>
+    <string name="save_backup_bad_path">The backup manifest holds an invalid path.</string>
+    <string name="save_backup_incomplete">Incomplete backup: %1$s is not in the zip.</string>
+    <string name="save_backup_bad_dir">The backup holds an invalid save folder name: %1$s</string>
+    <string name="save_backup_size_mismatch">Damaged backup: the size of %1$s does not match.</string>
+    <string name="save_note_other_users">Saves of other user ids in this backup are not put in (the game on this phone uses user id %1$s).</string>
+    <string name="save_backup_empty">This backup holds no save.</string>
+    <string name="save_ps4_not_save">%1$s is not a save\'s param.sfo (CATEGORY %2$s): this is a game or DLC file, not a save.</string>
+    <string name="save_ps4_other_game">The save in %1$s belongs to another game (TITLE_ID %2$s), not Sengoku Basara 4 Sumeragi (%3$s).</string>
+    <string name="save_title_empty">empty</string>
+    <string name="save_note_other_release">param.sfo from another release (TITLE_ID %1$s), but it holds %2$s: put in as %3$s.</string>
+    <string name="save_note_dir_renamed">Save folder %1$s is put in as %2$s (the name this game opens).</string>
+    <string name="save_bad_dir">Invalid save folder name: %1$s</string>
+    <string name="save_no_data_files">The save in %1$s has no data files (only sce_sys).</string>
+    <string name="save_kind_ps4">Decrypted PS4 save (param.sfo: %1$s, %2$s)</string>
+    <string name="save_host_not_param">%1$s is not a save\'s param.bin (its size is %2$d bytes).</string>
+    <string name="save_host_other_game">The save %1$s belongs to another game (%2$s), not %3$s.</string>
+    <string name="save_note_bak_skipped">%1$d backup copies (.bak_…) in %2$s are not imported.</string>
+    <string name="save_note_from_folder">Save from the folder %1$s: put in as %2$s.</string>
+    <string name="save_kind_port_savedata">Port save folder (user/savedata: this app or krixsan\'s PC port)</string>
+    <string name="save_kind_port_layout">Port save folder (runtime_savedata.c layout)</string>
+    <string name="save_sfo_not_sfo">not a param.sfo file</string>
+    <string name="save_sfo_damaged">damaged param.sfo</string>
+    <string name="save_file_too_large">file too large</string>
+    <string name="save_too_large">the save is too large (%1$s)</string>
+    <string name="save_bad_path">invalid path: %1$s</string>
+    <string name="save_file_too_large_named">%1$s is too large for a save</string>
+
+    <!-- reset: Settings › Game data › Reset & Clean (ResetClean) -->
+    <string name="reset_title">Reset &amp; Clean</string>
+    <string name="reset_shaders_name">Delete shader cache</string>
+    <string name="reset_settings_name">Reset settings</string>
+    <string name="reset_env_name">Delete env.txt</string>
+    <string name="reset_logs_name">Delete logs</string>
+    <string name="reset_shaders_about">The GPU shader and pipeline caches are deleted. The next start builds the shaders again: loading takes longer and the first battle may stutter a little. Try this if the game crashes at start or the image looks broken after an update.</string>
+    <string name="reset_settings_about">Every setting goes back to its default: graphics, performance, controls (layout, opacity, size, vibration), GPU driver, cheats. The game files, saves, imported drivers, gamepad buttons and the language stay.</string>
+    <string name="reset_env_about">The testing options are cleared (env.txt is written as \"# default settings\").</string>
+    <string name="reset_logs_about">game.log, the previous log, savedata.log and the last crash reports are deleted.</string>
+    <string name="reset_about_running">Choose what to reset or delete. The game that is still running is closed first (progress since the last save is lost). This cannot be undone.</string>
+    <string name="reset_about">Choose what to reset or delete. This cannot be undone.</string>
+    <string name="reset_pick_one">Choose at least one.</string>
+    <string name="reset_need_access">Allow file access first: env.txt and the logs are in %1$s.</string>
+    <string name="reset_working">Cleaning up…</string>
+    <string name="reset_done_shaders">shader cache</string>
+    <string name="reset_done_settings">settings</string>
+    <string name="reset_done_logs">logs</string>
+    <string name="reset_done">Done: %1$s.</string>
+    <string name="reset_done_shaders_note">The next start takes longer (the shaders are built again).</string>
+</resources>

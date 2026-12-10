@@ -28,18 +28,16 @@ import java.util.Set;
  * - the logs (/sdcard/B4S/logs, the sound log, the last crash reports, the hang shaders, old share zips).
  * The files, saves, imported drivers and the gamepad buttons (basara.ini) stay. Never while the game runs: it holds these
  * files open, so the sheet offers to close it first (LauncherActivity.closeGameThen).
+ * B4S, 2026-12-10 (agent I18N): the texts are string resources (reset_*, Lang); "Reset setelan" keeps the language (Lang.KEY)
+ * as it keeps the game files: a player who reset to fix the game is not left with a language they cannot read.
  */
 final class ResetClean {
     private static final String TAG = "B4S/app";
     private static final int SHADERS = 0, SETTINGS = 1, ENV = 2, LOGS = 3;
-    private static final String[] NAMES = {"Hapus cache shader", "Reset setelan", "Hapus env.txt", "Hapus log"};
-    private static final String[] ABOUT = {
-            "Cache shader dan pipeline GPU dihapus. Start berikutnya menyusun shader lagi: loading lebih lama dan battle "
-                    + "pertama bisa sedikit patah-patah. Coba ini kalau game crash saat mulai atau gambar rusak setelah update.",
-            "Semua setelan kembali ke bawaan: grafis, performa, kontrol (layout, opasitas, ukuran, getar), driver GPU, cheat. "
-                    + "File game, save, driver yang diimpor dan tombol gamepad tetap.",
-            "Opsi pengujian dikosongkan (env.txt ditulis \"# default settings\").",
-            "game.log, log sebelumnya, savedata.log dan laporan crash terakhir dihapus."};
+    private static final int[] NAMES = {R.string.reset_shaders_name, R.string.reset_settings_name, R.string.reset_env_name,
+            R.string.reset_logs_name};
+    private static final int[] ABOUT = {R.string.reset_shaders_about, R.string.reset_settings_about, R.string.reset_env_about,
+            R.string.reset_logs_about};
     /**
      * Kept through Reset setelan: the chosen game files and their preparation (GameSource, LauncherActivity), what was
      * learnt of the phone (the GPU's name, the bundled files' stamp, the crash already reported, the Lossless.dll's check)
@@ -47,7 +45,7 @@ final class ResetClean {
      */
     private static final Set<String> KEEP = new HashSet<>(Arrays.asList("source_pkgs", "source_mode", "prepared_sig", "gpu_name",
             "bundled_stamp", "crash_seen_ms", "framegen_dll_sha256", "framegen_dll_sets", "soulexit_warned", "gpu_warned",
-            TextPage.NOTES_SEEN_KEY, LauncherActivity.NOTIFICATIONS_ASKED_KEY));
+            TextPage.NOTES_SEEN_KEY, LauncherActivity.NOTIFICATIONS_ASKED_KEY, Lang.KEY));
 
     private ResetClean() {
     }
@@ -68,10 +66,10 @@ final class ResetClean {
                 row.setBackground(Ui.touchBox(a, picked[i] ? Ui.ACCENT_SUBTLE : Ui.CARD, picked[i] ? Ui.ACCENT : 0, Ui.RADIUS_CONTROL));
                 final LinearLayout words = new LinearLayout(a);
                 words.setOrientation(LinearLayout.VERTICAL);
-                final TextView title = Ui.text(a, NAMES[i], 14, Ui.TEXT);
+                final TextView title = Ui.text(a, Lang.t(NAMES[i]), 14, Ui.TEXT);
                 title.setTypeface(Typeface.DEFAULT_BOLD);
                 words.addView(title);
-                words.addView(Ui.text(a, ABOUT[i], 12, Ui.SECONDARY), Ui.matchWidth(a.dp(2)));
+                words.addView(Ui.text(a, Lang.t(ABOUT[i]), 12, Ui.SECONDARY), Ui.matchWidth(a.dp(2)));
                 final LinearLayout.LayoutParams wp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
                 wp.rightMargin = a.dp(10);
                 row.addView(words, wp);
@@ -86,34 +84,30 @@ final class ResetClean {
         };
         draw[0].run();
         final boolean running = GameCacheSetting.gameRunning(a);
-        new Sheet(a, "Reset & Bersihkan", running
-                ? "Pilih yang mau direset atau dihapus. Game yang masih berjalan ditutup dulu (progres sejak save terakhir hilang). "
-                        + "Tidak bisa dibatalkan."
-                : "Pilih yang mau direset atau dihapus. Tidak bisa dibatalkan.")
+        new Sheet(a, Lang.t(R.string.reset_title), Lang.t(running ? R.string.reset_about_running : R.string.reset_about))
                 .view(list)
-                .action("Reset & Bersihkan", null, true, false, () -> {
+                .action(Lang.t(R.string.reset_title), null, true, false, () -> {
                     boolean any = false;
                     for (boolean p : picked) any |= p;
                     if (!any) {
-                        Toast.makeText(a, "Pilih minimal satu.", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(a, Lang.t(R.string.reset_pick_one), Toast.LENGTH_SHORT).show();
                         return;
                     }
                     if (!AppFiles.hasFileAccess() && (picked[ENV] || picked[LOGS])) {
-                        Toast.makeText(a, "Izinkan akses file dulu: env.txt dan log ada di " + AppFiles.dataDir() + ".",
-                                Toast.LENGTH_LONG).show();
+                        Toast.makeText(a, Lang.t(R.string.reset_need_access, AppFiles.dataDir()), Toast.LENGTH_LONG).show();
                         return;
                     }
                     // The game holds the caches and logs open: it ends first (its progress since the last save is lost).
                     a.closeGameThen(() -> run(a, picked.clone(), after));
                 })
-                .action("Batal", null, false, false, null)
+                .action(Lang.t(R.string.common_cancel), null, false, false, null)
                 .show();
     }
 
     private static void run(LauncherActivity a, boolean[] picked, Runnable after) {
         final Context app = a.getApplicationContext();
         if (picked[SETTINGS]) resetSettings(app);
-        Toast.makeText(a, "Sedang membersihkan…", Toast.LENGTH_SHORT).show();
+        Toast.makeText(a, Lang.t(R.string.reset_working), Toast.LENGTH_SHORT).show();
         new Thread(() -> {
             final StringBuilder done = new StringBuilder();
             if (picked[SHADERS]) {
@@ -121,9 +115,9 @@ final class ResetClean {
                         new File(app.getCacheDir(), "mesa_shader_cache"), ShaderPrepare.dir(app)}) {
                     SaveData.deleteTree(f);
                 }
-                done.append("cache shader");
+                done.append(Lang.t(R.string.reset_done_shaders));
             }
-            if (picked[SETTINGS]) done.append(done.length() > 0 ? ", " : "").append("setelan");
+            if (picked[SETTINGS]) done.append(done.length() > 0 ? ", " : "").append(Lang.t(R.string.reset_done_settings));
             if (picked[ENV]) {
                 try {
                     if (AppFiles.envFile().exists()) AppFiles.writeText(AppFiles.envFile(), "# default settings\n");
@@ -134,11 +128,11 @@ final class ResetClean {
             }
             if (picked[LOGS]) {
                 deleteLogs(app);
-                done.append(done.length() > 0 ? ", " : "").append("log");
+                done.append(done.length() > 0 ? ", " : "").append(Lang.t(R.string.reset_done_logs));
             }
             Log.i(TAG, "Reset & Bersihkan: " + done);
             a.runOnUiThread(() -> {
-                Toast.makeText(a, "Selesai: " + done + "." + (picked[SHADERS] ? " Start berikutnya lebih lama (shader disusun lagi)." : ""),
+                Toast.makeText(a, Lang.t(R.string.reset_done, done) + (picked[SHADERS] ? " " + Lang.t(R.string.reset_done_shaders_note) : ""),
                         Toast.LENGTH_LONG).show();
                 if (after != null) after.run();
             });

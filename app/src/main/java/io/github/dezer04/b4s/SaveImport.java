@@ -118,7 +118,7 @@ final class SaveImport {
 
     private static File cacheDir(Context c) throws IOException {
         final File d = new File(c.getCacheDir(), "save-import");
-        if (!d.isDirectory() && !d.mkdirs()) throw new IOException("tidak bisa membuat " + d);
+        if (!d.isDirectory() && !d.mkdirs()) throw new IOException(Lang.t(R.string.save_error_mkdir, d));
         return d;
     }
 
@@ -132,12 +132,12 @@ final class SaveImport {
         }
         final File copy = new File(cacheDir(c), "picked-" + SaveData.stamp());
         try (InputStream in = c.getContentResolver().openInputStream(uri); OutputStream out = new FileOutputStream(copy)) {
-            if (in == null) throw new IOException("file tidak bisa dibuka");
+            if (in == null) throw new IOException(Lang.t(R.string.save_import_cannot_open));
             final byte[] buf = new byte[1 << 16];
             long total = 0;
             for (int k; (k = in.read(buf)) > 0; ) {
                 out.write(buf, 0, k);
-                if ((total += k) > MAX_ZIP) throw new IOException("file terlalu besar untuk sebuah save (lebih dari 512 MB)");
+                if ((total += k) > MAX_ZIP) throw new IOException(Lang.t(R.string.save_import_too_large));
             }
         } catch (IOException | RuntimeException e) {
             //noinspection ResultOfMethodCallIgnored
@@ -150,7 +150,7 @@ final class SaveImport {
     /** A file or folder on the phone (an automatic backup, a save folder elsewhere under savedata/). */
     static Source fromFile(Context c, File f) throws IOException {
         if (f.isDirectory()) return fromDirectory(f, f.getName());
-        if (f.length() > MAX_ZIP) throw new IOException("file terlalu besar untuk sebuah save (lebih dari 512 MB)");
+        if (f.length() > MAX_ZIP) throw new IOException(Lang.t(R.string.save_import_too_large));
         final File copy = new File(cacheDir(c), "picked-" + SaveData.stamp());
         try (InputStream in = new FileInputStream(f)) {
             SaveData.writeFile(in, copy, f.length(), null, 0);
@@ -174,7 +174,7 @@ final class SaveImport {
                     final ZipEntry z = e.nextElement();
                     final String p = clean(z.getName());
                     if (z.isDirectory() || p == null) continue;
-                    if (s.nodes.size() >= MAX_NODES) throw new IOException("zip ini berisi terlalu banyak file untuk sebuah save");
+                    if (s.nodes.size() >= MAX_NODES) throw new IOException(Lang.t(R.string.save_import_too_many_files));
                     final ZipFile zf = s.zip;
                     s.nodes.add(new Node(p, z.getSize(), z.getTime()) {
                         @Override
@@ -185,7 +185,7 @@ final class SaveImport {
                 }
             } catch (IOException e) {
                 s.close();
-                throw new IOException("zip tidak bisa dibaca: " + e.getMessage());
+                throw new IOException(Lang.t(R.string.save_import_zip_unreadable, e.getMessage()));
             }
             return s;
         }
@@ -215,7 +215,7 @@ final class SaveImport {
         final String id = DocumentsContract.getTreeDocumentId(tree);
         if ("com.android.externalstorage.documents".equals(tree.getAuthority()) && id.startsWith("primary:") && AppFiles.hasFileAccess()) {
             final File f = new File(Environment.getExternalStorageDirectory(), id.substring("primary:".length()));
-            if (f.isDirectory()) return fromDirectory(f, f.getName().isEmpty() ? "penyimpanan internal" : f.getName());
+            if (f.isDirectory()) return fromDirectory(f, f.getName().isEmpty() ? Lang.t(R.string.save_source_internal_storage) : f.getName());
         }
         final String name = id.contains(":") ? id.substring(id.lastIndexOf(':') + 1) : id;
         final Source s = new Source(name.contains("/") ? name.substring(name.lastIndexOf('/') + 1) : name);
@@ -303,7 +303,7 @@ final class SaveImport {
                             cur.isNull(4) ? 0 : cur.getLong(4)));
                 }
             } catch (RuntimeException e) {
-                throw new IOException("folder tidak bisa dibaca: " + e.getMessage());
+                throw new IOException(Lang.t(R.string.save_import_folder_unreadable, e.getMessage()));
             }
             return out;
         }
@@ -314,7 +314,7 @@ final class SaveImport {
                 @Override
                 InputStream open() throws IOException {
                     final InputStream in = c.getContentResolver().openInputStream(DocumentsContract.buildDocumentUriUsingTree(tree, f.id));
-                    if (in == null) throw new IOException("tidak bisa membuka " + f.path);
+                    if (in == null) throw new IOException(Lang.t(R.string.save_import_cannot_open_path, f.path));
                     return in;
                 }
             };
@@ -339,8 +339,7 @@ final class SaveImport {
             if (narrowed != null) kids = java.util.Collections.singletonList(narrowed);
             for (Item k : kids) {
                 if (++seen > MAX_NODES) {
-                    throw new IOException("folder ini terlalu besar. Pilih folder save-nya saja (mis. user/savedata, atau folder "
-                            + "save PS4 yang berisi sce_sys).");
+                    throw new IOException(Lang.t(R.string.save_import_folder_too_large));
                 }
                 if (k.dir) {
                     if (d + 1 < MAX_DEPTH) {
@@ -444,10 +443,10 @@ final class SaveImport {
 
         String line() {
             final long t = time();
-            final StringBuilder s = new StringBuilder(dir + " — " + (t > 0 ? SaveData.date(t) : "tanpa tanggal") + ", "
-                    + SaveData.size(bytes()) + " (" + files.size() + " file");
-            if (has(SaveData.GAME_FILE)) s.append(", ").append(SaveData.GAME_FILE);
-            return s.append(')').toString();
+            final String date = t > 0 ? SaveData.date(t) : Lang.t(R.string.save_no_date);
+            return has(SaveData.GAME_FILE)
+                    ? Lang.t(R.string.save_incoming_line_game, dir, date, SaveData.size(bytes()), files.size(), SaveData.GAME_FILE)
+                    : Lang.t(R.string.save_dir_line, dir, date, SaveData.size(bytes()), files.size());
         }
     }
 
@@ -473,9 +472,10 @@ final class SaveImport {
         }
     }
 
-    static final String ENCRYPTED = "Ini save PS4 yang masih terenkripsi (file sdimg_… dan .bin dari PS4/SAVEDATA). HP tidak "
-            + "bisa membukanya. Dekripsi dulu di PS4, misalnya dengan Apollo Save Tool (Copy save ke USB: folder "
-            + "PS4/APOLLO/…), lalu impor folder atau zip hasilnya.";
+    /** Why an encrypted PS4 save is refused (SaveManager shows it under its own title). B4S, 2026-12-10: a string resource. */
+    static String encrypted() {
+        return Lang.t(R.string.save_import_encrypted);
+    }
 
     static Plan analyze(Source s) throws IOException {
         final Plan plan = new Plan(s);
@@ -522,18 +522,16 @@ final class SaveImport {
             if (!n.name().equalsIgnoreCase(SaveData.GAME_FILE) || used.contains(n.path)) continue;
             final Incoming in = new Incoming(SaveData.MAIN_DIR, n.path);
             in.files.add(new Put(SaveData.GAME_FILE, n, null, 0));
-            plan.notes.add(SaveData.GAME_FILE + " tanpa folder save: dipasang di " + SaveData.MAIN_DIR + "/.");
-            if (plan.kind == null) plan.kind = "File " + SaveData.GAME_FILE + " saja (Save Wizard / port PC)";
+            plan.notes.add(Lang.t(R.string.save_note_game_file_alone, SaveData.GAME_FILE, SaveData.MAIN_DIR));
+            if (plan.kind == null) plan.kind = Lang.t(R.string.save_kind_game_file, SaveData.GAME_FILE);
             add(plan, in, used);
         }
         if (plan.dirs.isEmpty()) {
-            if (encrypted) throw new Refused(ENCRYPTED);
+            if (encrypted) throw new Refused(encrypted());
             if (!refused.isEmpty()) throw new Refused(String.join("\n", refused));
-            throw new Refused("Tidak ada save Sengoku Basara 4 Sumeragi di \"" + s.name + "\". Yang bisa diimpor: zip dari Backup "
-                    + "Save, save PS4 yang sudah didekripsi (folder atau zip berisi sce_sys/param.sfo), folder save port PC "
-                    + "(user/savedata), atau " + SaveData.GAME_FILE + ".");
+            throw new Refused(Lang.t(R.string.save_import_nothing, s.name, SaveData.GAME_FILE));
         }
-        if (encrypted) plan.notes.add("File save PS4 terenkripsi (sdimg_…) di sumber ini dilewati.");
+        if (encrypted) plan.notes.add(Lang.t(R.string.save_note_encrypted_skipped));
         plan.notes.addAll(refused);
         // Two saves for one dir: the newest wins.
         final Map<String, Incoming> one = new LinkedHashMap<>();
@@ -541,7 +539,7 @@ final class SaveImport {
             final Incoming had = one.get(in.dir);
             if (had == null || in.time() > had.time()) one.put(in.dir, in);
             if (had != null) {
-                plan.notes.add("Ada lebih dari satu save untuk " + in.dir + ": yang terbaru dipakai (" + one.get(in.dir).from + ").");
+                plan.notes.add(Lang.t(R.string.save_note_newest_wins, in.dir, one.get(in.dir).from));
             }
         }
         plan.dirs.clear();
@@ -589,17 +587,19 @@ final class SaveImport {
         try (InputStream in = manifest.open()) {
             m = new JSONObject(new String(readAll(in, 4L << 20), StandardCharsets.UTF_8));
         } catch (JSONException e) {
-            throw new Refused("Manifest backup rusak: " + e.getMessage());
+            throw new Refused(Lang.t(R.string.save_backup_manifest_bad, e.getMessage()));
         }
-        if (!SaveData.FORMAT.equals(m.optString("format"))) throw new Refused("Zip ini bukan backup save B4S (format manifest lain).");
+        if (!SaveData.FORMAT.equals(m.optString("format"))) throw new Refused(Lang.t(R.string.save_backup_not_ours));
         if (!SaveData.TITLE.equals(m.optString("titleId"))) {
-            throw new Refused("Backup ini untuk " + m.optString("titleId") + ", bukan " + SaveData.TITLE + ".");
+            throw new Refused(Lang.t(R.string.save_backup_other_title, m.optString("titleId"), SaveData.TITLE));
         }
         plan.fullReplace = true;
-        plan.kind = "Backup Save B4S-Android " + m.optString("appVersion", "?") + ", dibuat " + m.optString("created", "?")
-                + (m.optString("device").isEmpty() ? "" : " di " + m.optString("device"));
+        plan.kind = m.optString("device").isEmpty()
+                ? Lang.t(R.string.save_kind_backup, m.optString("appVersion", "?"), m.optString("created", "?"))
+                : Lang.t(R.string.save_kind_backup_device, m.optString("appVersion", "?"), m.optString("created", "?"),
+                        m.optString("device"));
         final JSONArray files = m.optJSONArray("files");
-        if (files == null) throw new Refused("Manifest backup tidak berisi daftar file.");
+        if (files == null) throw new Refused(Lang.t(R.string.save_backup_no_file_list));
         // The save of user 1 (the runtime's); a backup without one gives its lowest user id.
         int lowest = Integer.MAX_VALUE;
         boolean hasOurs = false;
@@ -612,7 +612,7 @@ final class SaveImport {
             lowest = Math.min(lowest, u);
         }
         final String uid = Integer.toString(hasOurs || lowest == Integer.MAX_VALUE ? SaveData.USER : lowest);
-        if (!hasOurs && lowest != Integer.MAX_VALUE) plan.notes.add("Backup ini dari user id " + uid + "; dipasang sebagai user id " + SaveData.USER + ".");
+        if (!hasOurs && lowest != Integer.MAX_VALUE) plan.notes.add(Lang.t(R.string.save_note_backup_user, uid, SaveData.USER));
         final Map<String, Incoming> dirs = new LinkedHashMap<>();
         final String title = "savedata/" + uid + "/" + SaveData.TITLE + "/";
         final String memory = "savedata/" + uid + "/" + SaveData.TITLE + ".memory/memory.dat";
@@ -620,9 +620,9 @@ final class SaveImport {
         for (int i = 0; i < files.length(); i++) {
             final JSONObject f = files.optJSONObject(i);
             final String path = f == null ? null : clean(f.optString("path"));
-            if (path == null) throw new Refused("Manifest backup berisi path yang tidak sah.");
+            if (path == null) throw new Refused(Lang.t(R.string.save_backup_bad_path));
             final Node n = byPath.get(prefix + path);
-            if (n == null) throw new Refused("Backup tidak lengkap: " + path + " tidak ada di zip.");
+            if (n == null) throw new Refused(Lang.t(R.string.save_backup_incomplete, path));
             final long size = f.optLong("size", -1);
             final String sha = f.optString("sha256", null);
             final long time = f.optLong("modified", 0);
@@ -640,11 +640,11 @@ final class SaveImport {
             final String top = rest.substring(0, slash);
             final boolean meta = top.endsWith(".sce_sys");
             final String dir = meta ? top.substring(0, top.length() - ".sce_sys".length()) : top;
-            if (!validDir(dir)) throw new Refused("Backup berisi nama folder save yang tidak sah: " + dir);
+            if (!validDir(dir)) throw new Refused(Lang.t(R.string.save_backup_bad_dir, dir));
             final Incoming in = dirs.computeIfAbsent(dir, d -> new Incoming(d, title + d));
             in.keepCurrentMeta = false;
             final Put put = new Put(rest.substring(slash + 1), n, sha, time);
-            if (size >= 0 && n.size >= 0 && size != n.size) throw new Refused("Backup rusak: ukuran " + path + " tidak cocok.");
+            if (size >= 0 && n.size >= 0 && size != n.size) throw new Refused(Lang.t(R.string.save_backup_size_mismatch, path));
             (meta ? in.sys : in.files).add(put);
         }
         // Dirs with no file (an empty save dir) are listed in "saves".
@@ -661,8 +661,8 @@ final class SaveImport {
                 }
             }
         }
-        if (otherUsers) plan.notes.add("Save user id lain di backup ini tidak dipasang (game di HP ini memakai user id " + SaveData.USER + ").");
-        if (dirs.isEmpty() && plan.memory == null) throw new Refused("Backup ini tidak berisi save.");
+        if (otherUsers) plan.notes.add(Lang.t(R.string.save_note_other_users, SaveData.USER));
+        if (dirs.isEmpty() && plan.memory == null) throw new Refused(Lang.t(R.string.save_backup_empty));
         plan.dirs.addAll(dirs.values());
     }
 
@@ -676,7 +676,7 @@ final class SaveImport {
         }
         final String category = str(sfo.get("CATEGORY"));
         if (!category.isEmpty() && !category.startsWith("sd")) {
-            throw new Refused(sfoNode.path + " bukan param.sfo save (CATEGORY " + category + "): ini file game atau DLC, bukan save.");
+            throw new Refused(Lang.t(R.string.save_ps4_not_save, sfoNode.path, category));
         }
         final String titleId = str(sfo.get("TITLE_ID"));
         final String folder = root.isEmpty() ? s.name : root.substring(0, root.length() - 1).substring(root.lastIndexOf('/', root.length() - 2) + 1);
@@ -701,19 +701,18 @@ final class SaveImport {
         final boolean game = in.has(SaveData.GAME_FILE);
         if (!SaveData.TITLE.equals(titleId)) {
             if (!game) {
-                throw new Refused("Save di " + in.from + " milik game lain (TITLE_ID " + (titleId.isEmpty() ? "kosong" : titleId)
-                        + "), bukan Sengoku Basara 4 Sumeragi (" + SaveData.TITLE + ").");
+                throw new Refused(Lang.t(R.string.save_ps4_other_game, in.from, titleId.isEmpty() ? Lang.t(R.string.save_title_empty)
+                        : titleId, SaveData.TITLE));
             }
-            plan.notes.add("param.sfo dari rilis lain (TITLE_ID " + titleId + "), tapi berisi " + SaveData.GAME_FILE
-                    + ": dipasang sebagai " + SaveData.TITLE + ".");
+            plan.notes.add(Lang.t(R.string.save_note_other_release, titleId, SaveData.GAME_FILE, SaveData.TITLE));
         }
         if (game && !dir.equals(SaveData.MAIN_DIR) && MAIN_DIR_OF_A_TITLE.matcher(dir).matches()) {
-            plan.notes.add("Folder save " + dir + " dipasang sebagai " + SaveData.MAIN_DIR + " (nama yang dibuka game ini).");
+            plan.notes.add(Lang.t(R.string.save_note_dir_renamed, dir, SaveData.MAIN_DIR));
             dir = SaveData.MAIN_DIR;
             in.dir = dir;
         }
-        if (!validDir(in.dir)) throw new Refused("Nama folder save tidak sah: " + in.dir);
-        if (in.files.isEmpty()) throw new Refused("Save di " + in.from + " tidak berisi file data (hanya sce_sys).");
+        if (!validDir(in.dir)) throw new Refused(Lang.t(R.string.save_bad_dir, in.dir));
+        if (in.files.isEmpty()) throw new Refused(Lang.t(R.string.save_no_data_files, in.from));
         // param.sfo becomes param.bin; the original stays beside it (with icon0.png, keystone) for a way back to a PS4.
         final long time = Math.max(in.time(), sfoNode.time);
         in.sys.add(new Put("param.sfo", sfoNode, null, 0));
@@ -721,8 +720,7 @@ final class SaveImport {
                 str(sfo.get("DETAIL")), sfo.get("SAVEDATA_LIST_PARAM") instanceof Integer ? (Integer) sfo.get("SAVEDATA_LIST_PARAM") : 0,
                 time / 1000), time));
         in.keepCurrentMeta = false;
-        if (plan.kind == null) plan.kind = "Save PS4 yang sudah didekripsi (param.sfo: " + (titleId.isEmpty() ? "?" : titleId) + ", "
-                + str(sfo.get("SAVEDATA_DIRECTORY")) + ")";
+        if (plan.kind == null) plan.kind = Lang.t(R.string.save_kind_ps4, titleId.isEmpty() ? "?" : titleId, str(sfo.get("SAVEDATA_DIRECTORY")));
         return in;
     }
 
@@ -757,18 +755,18 @@ final class SaveImport {
                 if (!rest.contains("/") && !rest.endsWith(".bbtmp") && !rest.endsWith(".tmp")) in.sys.add(new Put(rest, n, null, 0));
             }
         }
-        if (paramBin.size != SaveData.PARAM_SIZE) throw new Refused(paramBin.path + " bukan param.bin save (ukurannya " + paramBin.size + " byte).");
+        if (paramBin.size != SaveData.PARAM_SIZE) throw new Refused(Lang.t(R.string.save_host_not_param, paramBin.path, paramBin.size));
         final boolean ours = title.equals(SaveData.TITLE) || title.equals("UNKNOWN") || title.equals("savedata") || !TITLE_ID.matcher(title).matches();
         if (!ours && !in.has(SaveData.GAME_FILE)) {
-            throw new Refused("Save " + parent + dir + " milik game lain (" + title + "), bukan " + SaveData.TITLE + ".");
+            throw new Refused(Lang.t(R.string.save_host_other_game, parent + dir, title, SaveData.TITLE));
         }
-        if (!validDir(dir)) throw new Refused("Nama folder save tidak sah: " + dir);
-        if (skipped > 0) plan.notes.add(skipped + " file cadangan (.bak_…) di " + parent + dir + " tidak ikut diimpor.");
+        if (!validDir(dir)) throw new Refused(Lang.t(R.string.save_bad_dir, dir));
+        if (skipped > 0) plan.notes.add(Lang.t(R.string.save_note_bak_skipped, skipped, parent + dir));
         if ((!title.equals(SaveData.TITLE) && TITLE_ID.matcher(title).matches()) || title.equals("UNKNOWN")) {
-            plan.notes.add("Save dari folder " + title + ": dipasang sebagai " + SaveData.TITLE + ".");
+            plan.notes.add(Lang.t(R.string.save_note_from_folder, title, SaveData.TITLE));
         }
         if (in.has(SaveData.GAME_FILE) && !dir.equals(SaveData.MAIN_DIR) && MAIN_DIR_OF_A_TITLE.matcher(dir).matches()) {
-            plan.notes.add("Folder save " + dir + " dipasang sebagai " + SaveData.MAIN_DIR + " (nama yang dibuka game ini).");
+            plan.notes.add(Lang.t(R.string.save_note_dir_renamed, dir, SaveData.MAIN_DIR));
             in.dir = SaveData.MAIN_DIR;
         }
         in.keepCurrentMeta = false;
@@ -779,7 +777,7 @@ final class SaveImport {
         }
         if (plan.kind == null) {
             plan.kind = parent.toLowerCase(Locale.ROOT).contains("savedata/") || s.name.equalsIgnoreCase("savedata")
-                    ? "Folder save port (user/savedata: aplikasi ini atau port PC krixsan)" : "Folder save port (layout runtime_savedata.c)";
+                    ? Lang.t(R.string.save_kind_port_savedata) : Lang.t(R.string.save_kind_port_layout);
         }
         return in;
     }
@@ -803,18 +801,18 @@ final class SaveImport {
      * MAINTITLE, PARAMS, SAVEDATA_BLOCKS, SAVEDATA_DIRECTORY, SAVEDATA_LIST_PARAM, SUBTITLE, TITLE_ID.
      */
     static Map<String, Object> parseSfo(byte[] d) throws Refused {
-        if (d.length < 20 || d[0] != 0 || d[1] != 'P' || d[2] != 'S' || d[3] != 'F') throw new Refused("bukan file param.sfo");
+        if (d.length < 20 || d[0] != 0 || d[1] != 'P' || d[2] != 'S' || d[3] != 'F') throw new Refused(Lang.t(R.string.save_sfo_not_sfo));
         final ByteBuffer b = ByteBuffer.wrap(d).order(ByteOrder.LITTLE_ENDIAN);
         final int keys = b.getInt(8), data = b.getInt(12), count = b.getInt(16);
         if (count < 0 || count > 256 || keys < 20 || data < 0 || keys > d.length || data > d.length || 20 + count * 16 > d.length) {
-            throw new Refused("param.sfo rusak");
+            throw new Refused(Lang.t(R.string.save_sfo_damaged));
         }
         final Map<String, Object> out = new LinkedHashMap<>();
         for (int i = 0; i < count; i++) {
             final int at = 20 + i * 16;
             final int keyOff = b.getShort(at) & 0xffff, fmt = b.getShort(at + 2) & 0xffff, len = b.getInt(at + 4), off = b.getInt(at + 12);
             final int k = keys + keyOff, v = data + off;
-            if (k >= d.length || v < 0 || len < 0 || v + len > d.length) throw new Refused("param.sfo rusak");
+            if (k >= d.length || v < 0 || len < 0 || v + len > d.length) throw new Refused(Lang.t(R.string.save_sfo_damaged));
             final String key = SaveData.cString(d, k, d.length - k);
             if (fmt == 0x0404 && len >= 4) out.put(key, b.getInt(v));
             else if (fmt == 0x0204) out.put(key, SaveData.cString(d, v, len));
@@ -832,7 +830,7 @@ final class SaveImport {
         final byte[] buf = new byte[1 << 16];
         long n = 0;
         for (int k; (k = in.read(buf)) > 0; ) {
-            if ((n += k) > max) throw new Refused("file terlalu besar");
+            if ((n += k) > max) throw new Refused(Lang.t(R.string.save_file_too_large));
             out.write(buf, 0, k);
         }
         return out.toByteArray();
@@ -855,16 +853,16 @@ final class SaveImport {
      * A failure before the swap leaves the current saves as they were; the swap undoes itself (SaveData.swapIn).
      */
     static Result apply(Context c, Plan p) throws IOException {
-        if (SaveData.gameRunning(c)) throw new IOException("Game masih berjalan. Tutup game dulu.");
+        if (SaveData.gameRunning(c)) throw new IOException(Lang.t(R.string.save_error_game_running));
         SaveData.recover();
         long total = 0;
         for (Incoming in : p.dirs) total += in.bytes();
-        if (total > MAX_ZIP) throw new IOException("save terlalu besar (" + SaveData.size(total) + ")");
+        if (total > MAX_ZIP) throw new IOException(Lang.t(R.string.save_too_large, SaveData.size(total)));
         final Result r = new Result(SaveData.autoBackup("sebelum-impor"));
         final File staging = SaveData.newStaging();
         try {
             final File title = new File(staging, SaveData.TITLE);
-            if (!title.mkdirs()) throw new IOException("tidak bisa membuat " + title);
+            if (!title.mkdirs()) throw new IOException(Lang.t(R.string.save_error_mkdir, title));
             final File cur = SaveData.titleDir();
             if (!p.fullReplace) {
                 final List<String> replaced = new ArrayList<>();
@@ -881,7 +879,7 @@ final class SaveImport {
             }
             for (Incoming in : p.dirs) {
                 final File dir = new File(title, in.dir), meta = new File(title, in.dir + ".sce_sys");
-                if (!dir.mkdirs() || !meta.mkdirs()) throw new IOException("tidak bisa membuat " + dir);
+                if (!dir.mkdirs() || !meta.mkdirs()) throw new IOException(Lang.t(R.string.save_error_mkdir, dir));
                 for (Put f : in.files) put(f, new File(dir, f.path));
                 for (Put f : in.sys) put(f, new File(meta, f.path));
                 final File param = new File(meta, "param.bin");
@@ -907,12 +905,12 @@ final class SaveImport {
 
     private static void put(Put f, File to) throws IOException {
         final String path = clean(f.path);
-        if (path == null) throw new IOException("path tidak sah: " + f.path);
+        if (path == null) throw new IOException(Lang.t(R.string.save_bad_path, f.path));
         if (f.data != null) {
             SaveData.writeBytes(to, f.data, f.time);
             return;
         }
-        if (f.size > MAX_FILE) throw new IOException(f.path + " terlalu besar untuk sebuah save");
+        if (f.size > MAX_FILE) throw new IOException(Lang.t(R.string.save_file_too_large_named, f.path));
         try (InputStream in = f.node.open()) {
             SaveData.writeFile(in, to, f.node.size >= 0 ? f.node.size : -1, f.sha, f.time);
         }

@@ -121,7 +121,7 @@ final class SaveData {
         }
 
         String line() {
-            return name + " — " + (time > 0 ? date(time) : "tanpa tanggal") + ", " + size(bytes) + " (" + files + " file)";
+            return Lang.t(R.string.save_dir_line, name, time > 0 ? date(time) : Lang.t(R.string.save_no_date), size(bytes), files);
         }
     }
 
@@ -160,15 +160,16 @@ final class SaveData {
     static String summary() {
         final List<Dir> dirs = current();
         if (dirs.isEmpty()) {
-            return memoryFile().isFile() ? "Hanya memory.dat (" + size(memoryFile().length()) + ")." : "Belum ada save di HP ini.";
+            return memoryFile().isFile() ? Lang.t(R.string.save_summary_memory_only, size(memoryFile().length()))
+                    : Lang.t(R.string.save_summary_none);
         }
         long bytes = 0, time = 0;
         for (Dir d : dirs) {
             bytes += d.bytes;
             time = Math.max(time, d.time);
         }
-        if (dirs.size() == 1) return "Save sekarang: " + dirs.get(0).line() + ".";
-        return "Save sekarang: " + dirs.size() + " folder, terakhir " + date(time) + ", " + size(bytes) + ".";
+        if (dirs.size() == 1) return Lang.t(R.string.save_summary_one, dirs.get(0).line());
+        return Lang.t(R.string.save_summary_many, dirs.size(), date(time), size(bytes));
     }
 
     /** {bytes, files, newest ms} of a tree, added to t. */
@@ -260,7 +261,7 @@ final class SaveData {
     /** "Belum ada save": nothing to back up. */
     static final class NoSave extends IOException {
         NoSave() {
-            super("Belum ada save di HP ini. Game membuat save saat pertama kali menyimpan.");
+            super(Lang.t(R.string.save_none_yet));
         }
     }
 
@@ -272,7 +273,7 @@ final class SaveData {
         final List<Entry> entries = files();
         if (entries.isEmpty()) throw new NoSave();
         final File parent = out.getParentFile();
-        if (parent != null && !parent.isDirectory() && !parent.mkdirs()) throw new IOException("tidak bisa membuat " + parent);
+        if (parent != null && !parent.isDirectory() && !parent.mkdirs()) throw new IOException(Lang.t(R.string.save_error_mkdir, parent));
         final File tmp = new File(out.getPath() + ".tmp");
         long bytes = 0;
         final JSONArray list = new JSONArray();
@@ -332,11 +333,11 @@ final class SaveData {
             tmp.delete();
             throw e;
         }
-        if (out.exists() && !out.delete()) throw new IOException("tidak bisa mengganti " + out);
+        if (out.exists() && !out.delete()) throw new IOException(Lang.t(R.string.save_error_replace, out));
         if (!tmp.renameTo(out)) {
             //noinspection ResultOfMethodCallIgnored
             tmp.delete();
-            throw new IOException("tidak bisa menyimpan " + out);
+            throw new IOException(Lang.t(R.string.save_error_save, out));
         }
         return new Backup(out, entries.size(), bytes);
     }
@@ -456,7 +457,7 @@ final class SaveData {
      */
     static void swapIn(File staging, boolean replaceAll) throws IOException {
         final File old = new File(userSaveDir(), OLD + stamp());
-        if (!old.mkdirs()) throw new IOException("tidak bisa membuat " + old);
+        if (!old.mkdirs()) throw new IOException(Lang.t(R.string.save_error_mkdir, old));
         final List<File[]> moved = new ArrayList<>(); // {from, to}, to undo
         try {
             for (File target : new File[] {titleDir(), memoryDir()}) {
@@ -464,11 +465,11 @@ final class SaveData {
                 if (!fresh.exists() && !replaceAll) continue;
                 if (target.exists()) {
                     final File aside = new File(old, target.getName());
-                    if (!target.renameTo(aside)) throw new IOException("tidak bisa memindahkan " + target);
+                    if (!target.renameTo(aside)) throw new IOException(Lang.t(R.string.save_error_move, target));
                     moved.add(new File[] {target, aside});
                 }
                 if (fresh.exists()) {
-                    if (!fresh.renameTo(target)) throw new IOException("tidak bisa memasang " + target);
+                    if (!fresh.renameTo(target)) throw new IOException(Lang.t(R.string.save_error_install, target));
                     moved.add(new File[] {fresh, target});
                 }
             }
@@ -486,7 +487,7 @@ final class SaveData {
     /** A fresh staging folder beside the saves (the same volume, so swapIn's renames are cheap and whole). */
     static File newStaging() throws IOException {
         final File s = new File(userSaveDir(), STAGING + stamp());
-        if (!s.mkdirs()) throw new IOException("tidak bisa membuat " + s);
+        if (!s.mkdirs()) throw new IOException(Lang.t(R.string.save_error_mkdir, s));
         return s;
     }
 
@@ -502,7 +503,7 @@ final class SaveData {
 
     /** Reset Save: an automatic backup, then the title's trees of user 1 renamed aside and deleted. */
     static Reset reset(Context c) throws IOException {
-        if (gameRunning(c)) throw new IOException("Game masih berjalan. Tutup game dulu.");
+        if (gameRunning(c)) throw new IOException(Lang.t(R.string.save_error_game_running));
         recover();
         final List<Dir> before = current();
         if (before.isEmpty() && !memoryFile().isFile()) throw new NoSave();
@@ -590,7 +591,7 @@ final class SaveData {
     /** Copies `in` to `out` through out.tmp and a rename; checks the size and SHA-256 when given (-1 / null: not). */
     static void writeFile(InputStream in, File out, long size, String sha, long time) throws IOException {
         final File dir = out.getParentFile();
-        if (dir != null && !dir.isDirectory() && !dir.mkdirs()) throw new IOException("tidak bisa membuat " + dir);
+        if (dir != null && !dir.isDirectory() && !dir.mkdirs()) throw new IOException(Lang.t(R.string.save_error_mkdir, dir));
         final File tmp = new File(out.getPath() + ".tmp");
         final MessageDigest md = sha256();
         long n = 0;
@@ -610,12 +611,12 @@ final class SaveData {
         if ((size >= 0 && n != size) || (sha != null && !sha.equalsIgnoreCase(hex(md.digest())))) {
             //noinspection ResultOfMethodCallIgnored
             tmp.delete();
-            throw new IOException("isi " + out.getName() + " tidak cocok dengan manifest (file rusak?)");
+            throw new IOException(Lang.t(R.string.save_error_manifest_mismatch, out.getName()));
         }
         if (!tmp.renameTo(out)) {
             //noinspection ResultOfMethodCallIgnored
             tmp.delete();
-            throw new IOException("tidak bisa menulis " + out);
+            throw new IOException(Lang.t(R.string.save_error_write, out));
         }
         if (time > 0) //noinspection ResultOfMethodCallIgnored
             out.setLastModified(time);
@@ -632,7 +633,7 @@ final class SaveData {
             }
             return;
         }
-        if (!to.isDirectory() && !to.mkdirs()) throw new IOException("tidak bisa membuat " + to);
+        if (!to.isDirectory() && !to.mkdirs()) throw new IOException(Lang.t(R.string.save_error_mkdir, to));
         final File[] kids = from.listFiles();
         if (kids != null) for (File k : kids) copyTree(k, new File(to, k.getName()));
     }

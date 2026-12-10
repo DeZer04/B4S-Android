@@ -141,17 +141,19 @@ public final class GamePreparer {
     public static Checked checkUnpacked(Sfo sfo, String name) {
         final String id = sfo.getString("CONTENT_ID");
         if (id == null || !id.matches(CONTENT_ID_PATTERN)) {
-            return new Checked(name, null, null, "param.sfo-nya tidak berisi CONTENT_ID yang sah" + (id != null && !id.isEmpty()
-                    ? " (" + id + ")" : "") + ".", Problem.Kind.CORRUPT);
+            return new Checked(name, null, null, id != null && !id.isEmpty()
+                    ? PkgText.t("pkg_check_bad_content_id_named", "param.sfo-nya tidak berisi CONTENT_ID yang sah (%1$s).", id)
+                    : PkgText.t("pkg_check_bad_content_id", "param.sfo-nya tidak berisi CONTENT_ID yang sah."), Problem.Kind.CORRUPT);
         }
         final PkgInfo info = new PkgInfo(name, 0, id, 0, 0, sfo, 0, -1, -1);
         final String titleId = sfo.getString("TITLE_ID");
         if (titleId != null && !titleId.isEmpty() && !titleId.equals(info.titleId)) {
-            return new Checked(name, info, null, "TITLE_ID (" + titleId + ") dan CONTENT_ID (" + id + ") di param.sfo-nya tidak "
-                    + "cocok.", Problem.Kind.CORRUPT);
+            return new Checked(name, info, null, PkgText.t("pkg_check_id_mismatch",
+                    "TITLE_ID (%1$s) dan CONTENT_ID (%2$s) di param.sfo-nya tidak cocok.", titleId, id), Problem.Kind.CORRUPT);
         }
         if (info.category == null || info.category.isEmpty()) {
-            return new Checked(name, info, null, "param.sfo-nya tidak berisi CATEGORY.", Problem.Kind.WRONG_TYPE);
+            return new Checked(name, info, null, PkgText.t("pkg_check_no_category", "param.sfo-nya tidak berisi CATEGORY."),
+                    Problem.Kind.WRONG_TYPE);
         }
         return classify(info, name);
     }
@@ -160,19 +162,24 @@ public final class GamePreparer {
     private static Checked classify(PkgInfo info, String name) {
         final String title = info.title != null ? info.title : "";
         if (!TITLE_ID.equals(info.titleId)) {
-            return new Checked(name, info, null, "Ini game lain: " + info.titleId + (title.isEmpty() ? "" : " (" + title + ")")
-                    + ". Yang dibutuhkan Sengoku Basara 4 Sumeragi versi Jepang, " + TITLE_ID + ".", Problem.Kind.WRONG_GAME);
+            return new Checked(name, info, null, title.isEmpty()
+                    ? PkgText.t("pkg_check_other_game", "Ini game lain: %1$s. Yang dibutuhkan Sengoku Basara 4 Sumeragi versi Jepang, "
+                            + "%2$s.", info.titleId, TITLE_ID)
+                    : PkgText.t("pkg_check_other_game_titled", "Ini game lain: %1$s (%2$s). Yang dibutuhkan Sengoku Basara 4 Sumeragi "
+                            + "versi Jepang, %3$s.", info.titleId, title, TITLE_ID), Problem.Kind.WRONG_GAME);
         }
         if (info.isAddon()) return new Checked(name, info, ROLE_DLC, null, null);
         if (info.isPatch()) {
             if (!APP_VER.equals(info.appVersion)) {
-                return new Checked(name, info, null, "Ini update versi " + info.appVersion + ". Yang dibutuhkan update "
-                        + APP_VER + ": kode native dan patch game dibuat untuk versi " + APP_VER + ".", Problem.Kind.WRONG_VERSION);
+                return new Checked(name, info, null, PkgText.t("pkg_check_wrong_update", "Ini update versi %1$s. Yang dibutuhkan "
+                        + "update %2$s: kode native dan patch game dibuat untuk versi %2$s.", info.appVersion, APP_VER),
+                        Problem.Kind.WRONG_VERSION);
             }
             return new Checked(name, info, ROLE_UPDATE, null, null);
         }
         if (info.category != null && !info.category.startsWith("gd")) {
-            return new Checked(name, info, null, "Jenis paket tidak dikenal (kategori " + info.category + ").", Problem.Kind.WRONG_TYPE);
+            return new Checked(name, info, null, PkgText.t("pkg_check_unknown_type", "Jenis paket tidak dikenal (kategori %1$s).",
+                    info.category), Problem.Kind.WRONG_TYPE);
         }
         return new Checked(name, info, ROLE_BASE, null, null);
     }
@@ -207,12 +214,15 @@ public final class GamePreparer {
         final long t0 = System.nanoTime();
         final Result r = new Result();
         final AtomicBoolean stop = cancel != null ? cancel : new AtomicBoolean();
-        if (base == null) throw new Problem(Problem.Kind.MISSING, "File game dasar (base game, " + TITLE_ID + ") belum dipilih.", null);
-        if (update == null) {
-            throw new Problem(Problem.Kind.MISSING, "File update " + APP_VER + " belum dipilih. Update ini wajib: kode native "
-                    + "dan patch game dibuat untuk versi " + APP_VER + ".", null);
+        if (base == null) {
+            throw new Problem(Problem.Kind.MISSING, PkgText.t("pkg_prepare_no_base", "File game dasar (base game, %1$s) belum dipilih.",
+                    TITLE_ID), null);
         }
-        l.step("Memeriksa file .pkg", 0);
+        if (update == null) {
+            throw new Problem(Problem.Kind.MISSING, PkgText.t("pkg_prepare_no_update", "File update %1$s belum dipilih. Update ini "
+                    + "wajib: kode native dan patch game dibuat untuk versi %1$s.", APP_VER), null);
+        }
+        l.step(PkgText.t("pkg_step_checking", "Memeriksa file .pkg"), 0);
         PkgFileSystem b = null, u = null;
         try {
             b = open(base);
@@ -241,9 +251,9 @@ public final class GamePreparer {
                 final PkgExtractor.Options o = new PkgExtractor.Options();
                 o.resume = true;
                 r.extractedBytes = PkgExtractor.extract(game, p.gameDir, (done, total, file) ->
-                        l.step(String.format(Locale.ROOT, "Mengekstrak game: %.1f dari %.1f GB", done / 1e9, total / 1e9),
+                        l.step(PkgText.t("pkg_step_extracting", "Mengekstrak game: %1$.1f dari %2$.1f GB", done / 1e9, total / 1e9),
                                 5 + (int) (80 * done / Math.max(1, total))), stop, o);
-                l.step("Membuat boot-linked.bin", 86);
+                l.step(PkgText.t("pkg_step_boot", "Membuat boot-linked.bin"), 86);
                 boot = BootLinker.build(p.gameDir, linked, bootProgress(l, 86, 8));
             } else {
                 final File src = new File(p.tempDir, "boot-input");
@@ -251,7 +261,7 @@ public final class GamePreparer {
                 for (String f : new String[] {"eboot.bin", "sce_module/libc.prx", "sce_module/libSceFios2.prx", "sce_sys/param.sfo"}) {
                     copyOut(game, f, new File(src, f), true);
                 }
-                l.step("Membuat boot-linked.bin", 10);
+                l.step(PkgText.t("pkg_step_boot", "Membuat boot-linked.bin"), 10);
                 try {
                     boot = BootLinker.build(src, linked, bootProgress(l, 10, 40));
                 } finally {
@@ -263,15 +273,15 @@ public final class GamePreparer {
                     + ", " + boot.timings);
             if (!boot.verified) {
                 for (String n : boot.notes) l.log("boot: " + n);
-                throw new Problem(Problem.Kind.BOOT_MISMATCH, "boot-linked.bin yang dibuat dari game ini tidak sama dengan file "
-                        + "versi " + APP_VER + " yang sudah diuji (SHA-256 " + boot.sha256.substring(0, 16) + "…). Biasanya eboot.bin "
-                        + "di update-nya sudah diubah (mod) atau rusak. Pakai update " + APP_VER + " yang asli (fPKG).",
-                        String.join("; ", boot.notes));
+                throw new Problem(Problem.Kind.BOOT_MISMATCH, PkgText.t("pkg_problem_boot_mismatch", "boot-linked.bin yang dibuat "
+                        + "dari game ini tidak sama dengan file versi %1$s yang sudah diuji (SHA-256 %2$s…). Biasanya eboot.bin di "
+                        + "update-nya sudah diubah (mod) atau rusak. Pakai update %1$s yang asli (fPKG).", APP_VER,
+                        boot.sha256.substring(0, 16)), String.join("; ", boot.notes));
             }
             cancelled(stop);
 
             if (mode == MODE_READ) {
-                l.step("Membuat indeks file game", 55);
+                l.step(PkgText.t("pkg_step_index", "Membuat indeks file game"), 55);
                 final List<PkgFileSystem> layers = Arrays.asList(b, u);
                 r.index = PkgIndex.write(game, layers, p.indexFile);
                 l.log("index: " + r.index);
@@ -284,7 +294,7 @@ public final class GamePreparer {
             mkdirs(p.dlcDir);
             for (int i = 0; dlc != null && i < dlc.size(); i++) {
                 final Input d = dlc.get(i);
-                l.step("Menyiapkan DLC " + (i + 1) + " dari " + dlc.size(), 70 + 20 * i / dlc.size());
+                l.step(PkgText.t("pkg_step_dlc", "Menyiapkan DLC %1$d dari %2$d", i + 1, dlc.size()), 70 + 20 * i / dlc.size());
                 try (PkgFileSystem fs = open(d)) {
                     expect(fs.info(), ROLE_DLC, d.name);
                     final String id = fs.info().contentId;
@@ -302,7 +312,7 @@ public final class GamePreparer {
 
             // Hook: a shader prewarm step goes here (docs/research/launcher-pkg.md, "Later: shader prewarm").
             // TODO: build the pipeline cache from a seed list before the first start; nothing is done yet.
-            l.step("Selesai", 100);
+            l.step(PkgText.t("pkg_step_done", "Selesai"), 100);
             r.millis = (System.nanoTime() - t0) / 1000000;
             l.log("prepared in " + r.millis + " ms");
             return r;
@@ -326,33 +336,39 @@ public final class GamePreparer {
         final Checked c = checkInfo(info, name);
         if (c.problem != null) throw new Problem(c.kind, name + ": " + c.problem, null);
         if (!role.equals(c.role)) {
-            final String what = ROLE_BASE.equals(role) ? "game dasar (base game)" : ROLE_UPDATE.equals(role) ? "update " + APP_VER : "DLC";
-            throw new Problem(Problem.Kind.WRONG_TYPE, name + " bukan " + what + ".", null);
+            throw new Problem(Problem.Kind.WRONG_TYPE, ROLE_BASE.equals(role)
+                    ? PkgText.t("pkg_expect_not_base", "%1$s bukan game dasar (base game).", name)
+                    : ROLE_UPDATE.equals(role) ? PkgText.t("pkg_expect_not_update", "%1$s bukan update %2$s.", name, APP_VER)
+                    : PkgText.t("pkg_expect_not_dlc", "%1$s bukan DLC.", name), null);
         }
     }
 
     private static Checked checkInfo(PkgInfo info, String name) {
         if (!TITLE_ID.equals(info.titleId)) {
-            return new Checked(name, info, null, "ini game lain (" + info.titleId + ").", Problem.Kind.WRONG_GAME);
+            return new Checked(name, info, null, PkgText.t("pkg_expect_other_game", "ini game lain (%1$s).", info.titleId),
+                    Problem.Kind.WRONG_GAME);
         }
         if (info.isAddon()) return new Checked(name, info, ROLE_DLC, null, null);
         if (info.isPatch()) {
             return APP_VER.equals(info.appVersion) ? new Checked(name, info, ROLE_UPDATE, null, null)
-                    : new Checked(name, info, null, "update versi " + info.appVersion + ", yang dibutuhkan " + APP_VER + ".",
-                    Problem.Kind.WRONG_VERSION);
+                    : new Checked(name, info, null, PkgText.t("pkg_expect_wrong_update", "update versi %1$s, yang dibutuhkan %2$s.",
+                    info.appVersion, APP_VER), Problem.Kind.WRONG_VERSION);
         }
         return new Checked(name, info, ROLE_BASE, null, null);
     }
 
     private static BootLinker.Progress bootProgress(Listener l, int from, int span) {
-        return (step, percent) -> l.step("Membuat boot-linked.bin", from + span * percent / 100);
+        return (step, percent) -> l.step(PkgText.t("pkg_step_boot", "Membuat boot-linked.bin"), from + span * percent / 100);
     }
 
     /** A file of the merged game to disk (folders made); optional ones may be missing. */
     private static void copyOut(PkgFs game, String path, File out, boolean required) throws IOException {
         final PkgNode n = game.stat(path);
         if (n == null || n.isDirectory()) {
-            if (required) throw new Problem(Problem.Kind.CORRUPT, path + " tidak ada di dalam game. File .pkg-nya tidak lengkap.", null);
+            if (required) {
+                throw new Problem(Problem.Kind.CORRUPT, PkgText.t("pkg_problem_missing_in_game", "%1$s tidak ada di dalam game. File "
+                        + ".pkg-nya tidak lengkap.", path), null);
+            }
             return;
         }
         mkdirs(out.getParentFile());
@@ -401,12 +417,14 @@ public final class GamePreparer {
      */
     static void writeDlcProfile(Paths p, List<String> labels, Listener l) throws IOException {
         if (labels.isEmpty()) {
-            if (p.dlcProfile.exists() && !p.dlcProfile.delete()) throw new Problem(Problem.Kind.IO, "Tidak bisa menghapus " + p.dlcProfile, null);
+            if (p.dlcProfile.exists() && !p.dlcProfile.delete()) {
+                throw new Problem(Problem.Kind.IO, PkgText.t("pkg_problem_delete_failed", "Tidak bisa menghapus %1$s", p.dlcProfile), null);
+            }
             return;
         }
         final byte[] head = Files.readAllBytes(p.noDlcProfile.toPath());
         if (head.length < 32 || !new String(head, 0, 8, StandardCharsets.US_ASCII).equals("BBCONT02")) {
-            throw new Problem(Problem.Kind.IO, "content-nodlc.bin tidak valid.", null);
+            throw new Problem(Problem.Kind.IO, PkgText.t("pkg_problem_nodlc_invalid", "content-nodlc.bin tidak valid."), null);
         }
         final byte[] out = Arrays.copyOf(head, 32 + 20 * labels.size());
         final int n = labels.size();
@@ -425,12 +443,15 @@ public final class GamePreparer {
     }
 
     private static Problem diskFull(long need, long free) {
-        return new Problem(Problem.Kind.DISK_FULL, String.format(Locale.ROOT, "Ruang penyimpanan tidak cukup: butuh %.1f GB, "
-                + "tersedia %.1f GB. Kosongkan ruang, atau pakai mode Baca langsung dari .pkg (tidak perlu ruang tambahan).",
-                need / 1e9, free / 1e9), null);
+        return new Problem(Problem.Kind.DISK_FULL, PkgText.t("pkg_problem_disk_full_extract", "Ruang penyimpanan tidak cukup: butuh "
+                + "%1$.1f GB, tersedia %2$.1f GB. Kosongkan ruang, atau pakai mode Baca langsung dari .pkg (tidak perlu ruang "
+                + "tambahan).", need / 1e9, free / 1e9), null);
     }
 
-    /** A package error as a message for the player. */
+    /**
+     * A package error as a message for the player (B4S, 2026-12-10, agent I18N: in the launcher's language, PkgText); `name`
+     * goes before it as "<name>: ".
+     */
     public static Problem problem(IOException e, String name) {
         if (e instanceof Problem) return (Problem) e;
         final String who = name != null ? name + ": " : "";
@@ -439,55 +460,63 @@ public final class GamePreparer {
             switch (pe.kind) {
                 case NOT_PKG:
                     return new Problem(Problem.Kind.NOT_PKG, who + (String.valueOf(e.getMessage()).contains("PS3")
-                            ? "ini .pkg PS3/PS Vita, bukan PS4." : "bukan file .pkg PS4."), e.getMessage());
+                            ? PkgText.t("pkg_problem_ps3", "ini .pkg PS3/PS Vita, bukan PS4.")
+                            : PkgText.t("pkg_problem_not_pkg", "bukan file .pkg PS4.")), e.getMessage());
                 case NOT_FAKE:
-                    return new Problem(Problem.Kind.RETAIL, who + "PKG ini terenkripsi (PKG retail/asli PSN), jadi tidak bisa "
-                            + "dibaca. Pakai PKG fake-signed (fPKG) dari game milikmu sendiri.", e.getMessage());
+                    return new Problem(Problem.Kind.RETAIL, who + PkgText.t("pkg_problem_retail", "PKG ini terenkripsi (PKG "
+                            + "retail/asli PSN), jadi tidak bisa dibaca. Pakai PKG fake-signed (fPKG) dari game milikmu sendiri."),
+                            e.getMessage());
                 case CORRUPT:
-                    return new Problem(Problem.Kind.CORRUPT, who + "file rusak atau belum selesai diunduh/disalin. Salin ulang "
-                            + "file .pkg-nya.", e.getMessage());
+                    return new Problem(Problem.Kind.CORRUPT, who + PkgText.t("pkg_problem_corrupt", "file rusak atau belum selesai "
+                            + "diunduh/disalin. Salin ulang file .pkg-nya."), e.getMessage());
                 case DISK_FULL:
-                    return new Problem(Problem.Kind.DISK_FULL, who + "ruang penyimpanan penuh.", e.getMessage());
+                    return new Problem(Problem.Kind.DISK_FULL, who + PkgText.t("pkg_problem_disk_full", "ruang penyimpanan penuh."),
+                            e.getMessage());
                 case CANCELLED:
-                    return new Problem(Problem.Kind.CANCELLED, "Dibatalkan.", null);
+                    return new Problem(Problem.Kind.CANCELLED, PkgText.t("pkg_cancelled", "Dibatalkan."), null);
                 case UNSUPPORTED:
-                    return new Problem(Problem.Kind.CORRUPT, who + "isi .pkg ini tidak dikenali (" + e.getMessage() + ").", e.getMessage());
+                    return new Problem(Problem.Kind.CORRUPT, who + PkgText.t("pkg_problem_unknown_contents", "isi .pkg ini tidak "
+                            + "dikenali (%1$s).", e.getMessage()), e.getMessage());
                 default:
                     break;
             }
         }
-        return new Problem(Problem.Kind.IO, who + "gagal membaca atau menulis file: " + e.getMessage(), String.valueOf(e));
+        return new Problem(Problem.Kind.IO, who + PkgText.t("pkg_problem_io", "gagal membaca atau menulis file: %1$s", e.getMessage()),
+                String.valueOf(e));
     }
 
     private static Problem bootProblem(BootException e) {
         switch (e.kind) {
             case OUT_OF_MEMORY:
-                return new Problem(Problem.Kind.IO, "Memori tidak cukup untuk membuat boot-linked.bin (butuh ~80 MB). Tutup "
-                        + "aplikasi lain lalu coba lagi.", e.getMessage());
+                return new Problem(Problem.Kind.IO, PkgText.t("pkg_boot_out_of_memory", "Memori tidak cukup untuk membuat "
+                        + "boot-linked.bin (butuh ~80 MB). Tutup aplikasi lain lalu coba lagi."), e.getMessage());
             case ENCRYPTED:
-                return new Problem(Problem.Kind.RETAIL, "eboot.bin di dalam .pkg masih terenkripsi. Pakai fPKG dari dump yang "
-                        + "sudah didekripsi.", e.getMessage());
+                return new Problem(Problem.Kind.RETAIL, PkgText.t("pkg_boot_encrypted", "eboot.bin di dalam .pkg masih terenkripsi. "
+                        + "Pakai fPKG dari dump yang sudah didekripsi."), e.getMessage());
             case WRONG_VERSION:
-                return new Problem(Problem.Kind.WRONG_VERSION, "Versi game bukan " + APP_VER + ". Pilih update " + APP_VER + ".",
-                        e.getMessage());
+                return new Problem(Problem.Kind.WRONG_VERSION, PkgText.t("pkg_boot_wrong_version", "Versi game bukan %1$s. Pilih "
+                        + "update %1$s.", APP_VER), e.getMessage());
             case WRONG_GAME:
-                return new Problem(Problem.Kind.WRONG_GAME, "Ini bukan " + TITLE_ID + ".", e.getMessage());
+                return new Problem(Problem.Kind.WRONG_GAME, PkgText.t("pkg_boot_wrong_game", "Ini bukan %1$s.", TITLE_ID), e.getMessage());
             case MISSING_FILE:
-                return new Problem(Problem.Kind.CORRUPT, "File game tidak lengkap: " + e.getMessage(), e.getMessage());
+                return new Problem(Problem.Kind.CORRUPT, PkgText.t("pkg_boot_missing_file", "File game tidak lengkap: %1$s",
+                        e.getMessage()), e.getMessage());
             case IO:
-                return new Problem(Problem.Kind.IO, "Gagal menulis boot-linked.bin: " + e.getMessage(), e.getMessage());
+                return new Problem(Problem.Kind.IO, PkgText.t("pkg_boot_io", "Gagal menulis boot-linked.bin: %1$s", e.getMessage()),
+                        e.getMessage());
             default:
-                return new Problem(Problem.Kind.CORRUPT, "File game tidak seperti yang diharapkan: " + e.getMessage(), e.getMessage());
+                return new Problem(Problem.Kind.CORRUPT, PkgText.t("pkg_boot_malformed", "File game tidak seperti yang diharapkan: %1$s",
+                        e.getMessage()), e.getMessage());
         }
     }
 
     private static void cancelled(AtomicBoolean stop) throws Problem {
-        if (stop.get()) throw new Problem(Problem.Kind.CANCELLED, "Dibatalkan.", null);
+        if (stop.get()) throw new Problem(Problem.Kind.CANCELLED, PkgText.t("pkg_cancelled", "Dibatalkan."), null);
     }
 
     private static void mkdirs(File d) throws Problem {
         if (d != null && !d.isDirectory() && !d.mkdirs() && !d.isDirectory()) {
-            throw new Problem(Problem.Kind.IO, "Tidak bisa membuat folder " + d + ".", null);
+            throw new Problem(Problem.Kind.IO, PkgText.t("pkg_problem_mkdir", "Tidak bisa membuat folder %1$s.", d), null);
         }
     }
 
