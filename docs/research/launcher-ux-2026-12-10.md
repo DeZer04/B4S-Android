@@ -405,3 +405,97 @@ PC timing (Python/numpy, throwaway script, owner's PC): inflate 1-8 ms per entry
 - The renderer's own BC decode/transcode and detiler (`runtime/gpu`, Vulkan compute) work on GPU images inside the
   game process; the launcher should not load them. A small Java decoder (~250 lines) is simpler and testable on the
   JVM. `PkgFileSystem.read(node, pos, …)` already gives positional reads inside the .pkg.
+
+### 10.4 Pipeline: extract at prepare time, store, show, fall back
+
+**When**
+- **As soon as the base .pkg is picked** (wizard step 3): `sce_sys/pic0.png`, `pic1.png`, `icon0.png` from the .pkg's
+  entry table, outside the PFS (cheap; `checkPicked` already reads `icon0.png` there).
+- **At the end of "Siapkan"** (step 4), a last stage "Menyiapkan gambar", budget ≤ 3 s on a mid phone: the logo (#4 +
+  #5 composed), the 40 faces (#9), one featured full-body art (#8), the menu movie frames (#13). It never fails the
+  preparation: an error writes one line to `prepare.log` and the slot keeps its fallback.
+- **Lazily**, one per launcher start on a background thread: the other full-body arts, so the featured warlord can
+  change.
+- **B4S Lite**: #1-#5 and #9 only (no 2048² art, no movie frames): a short preparation on weak phones.
+
+**Where**: `files/art/` (app-private), WebP: lossy q85 for opaque art, with alpha for the logo; key art 1280×720, logo
+≤ 900 px wide, faces 256×128, full-body ≤ 720 px, frames 1280×720. About 2 MB (Lite about 0.8 MB); with all 40
+full-body arts about 5 MB. `files/art/manifest.json` holds the source signature (`GameSource.signature()`, or the
+folder path and sizes), the extractor version, the files made and each slot's scrim value (below). A mismatch means
+extract again; a missing file means the fallback.
+
+**How**
+- Input: read mode → `PkgFileSystem.read(node, pos, …)` on `nativePS4/rom/ui/*.arc`: the TOC (8 + 80×n bytes), then
+  only the entries needed (1-6 MB per archive, not the 9-69 MB archives); extract or folder mode → `RandomAccessFile`.
+- One texture at a time. A 2048² texture is halved while decoding (2×2 average per block row), so the peak is ~4 MB of
+  pixels instead of 16 MB.
+- The logo is composed with fixed rectangles (title_000 crop 4,0-1984,784; from title_005 SUMERAGI 56,9-966,119 and
+  皇 14,134-531,652, placed as on the cover). Exact title-screen placement could come later from the rGUI file
+  `ui\gui\title\title_ps4` in the same archive.
+- Each entry's name, header (format, size) and raw size are checked against v1.02's; anything else → fallback.
+- Movie frames: `MediaMetadataRetriever` on the file (folder or extract mode), or on a `MediaDataSource` over
+  `PkgFileSystem` (read mode).
+- Data made from our own dedup Lite folder (`lite2`): the big UI archives live in `b4s-dedup` packs and the Java side
+  has no dedup reader (only the runtime's C code); the `sce_sys` pictures work, the rest falls back unless a small
+  Java dedup reader is added. The third-party "Lite" .pkg (dedup inside, read mode) has the same gap; the game itself
+  does not run from it either.
+
+**Fallback**: every slot has a drawn fallback (crest, kozane band, lacquer gradient) and no layout depends on art being
+present. Text is never placed straight on art.
+
+### 10.5 Art slots in direction B
+
+| Slot | Screens | Art | Readability | Fallback |
+|---|---|---|---|---|
+| Hero | Beranda portrait (268 dp tall), landscape left panel | #1 key art, cover-cropped at 50 % 28 % | gradient scrim: 45 % at the top edge, clear at 20-42 %, 78 % at 76 %, solid at the bottom; Main and chips sit below the hero (portrait) or on ≥ 90 % scrim (landscape); gold frame with corner brackets, red kozane lace as the edge | crest medallion + kozane band (phase 1 B hero) |
+| Logo | on the hero | #4 + #5 composed, drop shadow | the logo is the only thing on the bright part | "B4S" + "Sengoku Basara 4 Sumeragi" in Shippori Mincho |
+| Roster strip | Beranda (portrait under the chips; landscape right column) | 6-7 faces (#9) in cut-corner gold frames; Yoshiteru, Kyogoku Maria and Sen no Rikyu tagged BARU; "40 ›" for a later roster page | labels outside the tiles | crest tiles + "muncul setelah disiapkan" |
+| Wizard background | steps 4-7 | step 5: #2 pic0; step 6: #8 featured warlord, right-aligned | left-to-right scrim 94 % → 35 %, bottom fade to the page | kozane + crest watermark; step 3 always uses it (no data yet) |
+| Header band | Pengaturan (Dasar, Lanjutan), Driver GPU, the gamepad focus rail | #13 frames: cs-bg (Pengaturan), fr-bg (Driver, rail) | 92 % → 35 % left to right + bottom fade; serif title with a text shadow; rows always on solid lacquer panels | red lacquer gradient |
+| Ornament (optional) | Tentang, loading | #6 zodiac wheel tinted gold | decorative only | none |
+
+**Contrast rule in code**: after extraction, sample the art's luminance under each text box of the slot and raise the
+scrim alpha until the text reaches 4.5:1; store the value per slot in the manifest. The gamepad focus ring (gold,
+2 dp + glow) is drawn on solid panels only, never on art.
+
+### 10.6 Phase 2 plan for B with art
+
+On top of §7 (B's tokens, fonts, IA, wizard, gamepad):
+
+| File | Change |
+|---|---|
+| **new** `art/ArtExtractor.java` | ARC TOC + TEX header, Morton detile, BC3 (4-colour) and BC4 decode, YCbCr → ARGB, block-level downscale, logo composition, WebP out, manifest |
+| **new** `art/ArtStore.java` | slot → `Bitmap` or null (= fallback), manifest and signature check, scrim values, delete |
+| `GamePreparer`, `LauncherActivity.run` | the "Menyiapkan gambar" stage after a successful preparation; `pic0.png` added to `SMALL_FILES` |
+| `LauncherActivity.checkPicked` | `pic0.png`/`pic1.png` copied next to `icon0.png` when the base .pkg is picked |
+| `GameArt` | folded into `ArtStore` (the `files/pkg` copies stay readable for compatibility) |
+| `HomePage`, `LiteEdition`, `SettingsMenu`, wizard | the slots of §10.5 |
+| `ResetClean`, `clearPackages`, `forgetGameFolder` | delete `files/art` |
+| JVM tests | synthetic BC3/BC4 blocks (both endpoint orders), detile order, YCbCr; an optional test against a local dump (`B4S_TEST_DUMP`, skipped when unset) |
+
+**Effort**: extractor + store + tests about 2 days; the slots in B's screens about 2 days on top of §7's restyle.
+
+**Order**: §7 tokens and fonts → `ArtExtractor` + tests → `ArtStore` + prepare stage → Beranda hero, logo and roster →
+wizard backgrounds → header bands → Lite subset → check on X6 (Adreno) and X7 Pro (Mali): extraction time, memory
+peak, portrait and landscape.
+
+**Risks**
+- Memory on 3-4 GB phones: one texture at a time, halved while decoding, off the UI thread, stop on `onTrimMemory`.
+- Preparation time on G52/G57-class phones (A55 cores): 3 s budget, the rest lazy, Lite subset.
+- Other dumps (another region or version, fan "Indo/English" updates replacing UI textures): names, headers and raw
+  sizes are checked; anything unexpected → fallback. The only text-bearing texture used is the logo.
+- Readability on very bright key art: the measured scrim (§10.5) and the solid panels.
+- The legal line breaking by accident: decoded files only under `files/art`; a CI check that no raster image enters
+  `app/src/main/res` or `assets` outside an allowlist (launcher icon, vectors).
+
+### 10.7 Questions for the owner (phase 1b)
+
+1. Roster strip: a tap opens a roster page (40 warlords, full-body art, brush names) in phase 2, or decoration only?
+2. Featured warlord (wizard step 6, later Tentang): random per start, a fixed one (Ashikaga Yoshiteru), or the
+   player's last character (needs reading the save, not done today)?
+3. Header bands from the menu movies (cs-bg, fr-bg), or stills only (pic0/pic1, character art)?
+4. Lite: skip full-body art and movie frames (proposed), or the same set as the normal edition?
+5. Our own dedup Lite folder: accept the fallback for the archive art, or add a Java reader for `b4s-dedup` packs?
+6. Logo: our composition of title_000 + title_005 (as in the mockups), or the exact title-screen layout read from the
+   rGUI file (more work)?
+7. A switch "Gambar dari game" (on by default) for players who want the plain theme or a shorter preparation?
