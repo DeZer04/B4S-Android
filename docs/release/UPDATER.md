@@ -70,6 +70,10 @@ used two-number names (`1.0`, `1.0.3`, `1.1`).
      It takes only that asset, and the normal build never does, so each install stays on its own build. A release
      without it has no update for ARMv8.0 installs. Builds older than this rule take any single `b4s-*.apk`: never
      publish a release whose only `b4s-*.apk` is the ARMv8.0 one.
+   - **A normal build whose module is built with `+rcpc`** (LDAPR, docs/research/rcpc-2026-12-10.md; `device.txt`
+     says `librecomp.so … needs lrcpc`) must come with the ARMv8.0 asset in the same release: phones with LSE but
+     without LRCPC (Exynos 9820/9825/990, the Galaxy S10/Note10/S20) update to it through the normal asset, and its
+     launcher then sends them to the ARMv8.0 APK.
 3. **Add the SHA-256.** Upload `<apk name>.sha256`, made with `sha256sum b4s-0.1.3-dev45.apk >
    b4s-0.1.3-dev45.apk.sha256`, and/or write a line `SHA-256: <hex>` in the release text.
    - GitHub's own asset digest is used too.

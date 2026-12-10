@@ -388,7 +388,7 @@ the newer module all6c-sr (71 variants, with the menu-size and 360p variants), w
 |---|---|
 | `tools/recomp/census.py [eboot.bin]` | counts what a lifter must handle (instruction mix, branches, jump tables); prints numbers only |
 | `tools/recomp/lifter/lift.py --eboot eboot.bin [--image boot-linked.bin] --funcs all --out build/recomp/all` | x86-64 → C following `runtime/recomp/include/b4s_recomp.h` ([lifter README](../tools/recomp/lifter/README.md)) |
-| `tools/recomp/build_module.sh <dir> [out.so]` | compiles the lifter's C output with the NDK into the module the runtime loads (`B4S_RECOMP=<module>`) |
+| `tools/recomp/build_module.sh <dir> [out.so]` | compiles the lifter's C output with the NDK into the module the runtime loads (`B4S_RECOMP=<module>`). `MARCH=armv8.2-a+rcpc`: the TSO loads as LDAPR instead of LDAR; such a module exports `b4s_recomp_needs_lrcpc`, and the launcher and the bridge refuse it on a CPU without LRCPC (Exynos 9820/9825/990; [rcpc-2026-12-10.md](research/rcpc-2026-12-10.md)). `MARCH=armv8-a`: the ARMv8.0 build |
 | `tools/recomp/difftest/` | runs each original function natively on an x86-64 Linux host and its C translation on the same inputs, and compares registers, flags, vector state and memory ([difftest README](../tools/recomp/difftest/README.md)) |
 | `tools/recomp/bridge_test/` | the runtime bridge's unit tests (x86-64 and arm64) |
 
