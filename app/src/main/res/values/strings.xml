@@ -1191,7 +1191,7 @@
     <string name="crash_hint_surface_lost">Layar game hilang saat pindah aplikasi dan renderer (Vulkan swapchain) berhenti. Versi ini mestinya sudah tahan; kalau masih terjadi, kirim log.</string>
     <string name="crash_hint_device_lost">GPU berhenti merespons (Vulkan device lost). Coba driver GPU yang lain.</string>
     <string name="crash_hint_out_of_memory">Driver GPU menolak permintaan memori (Vulkan out of memory). Coba driver GPU yang lain.</string>
-    <string name="crash_hint_pkg_unreadable">File .pkg tidak bisa dibaca saat game mulai. Siapkan ulang game di tab Game.</string>
+    <string name="crash_hint_pkg_unreadable">File .pkg tidak bisa dibaca saat game mulai. Siapkan ulang game (Pengaturan › Data game).</string>
     <string name="crash_hint_gpu_assert">Renderer (Vulkan) berhenti karena error.</string>
     <string name="crash_hint_debug_exception">Game memicu error internal.</string>
     <string name="crash_native">Game crash (native, sinyal %1$d).</string>

@@ -1174,7 +1174,7 @@
     <string name="crash_hint_surface_lost">The game screen was lost while switching apps and the renderer (Vulkan swapchain) stopped. This version should cope with that; if it still happens, send the log.</string>
     <string name="crash_hint_device_lost">The GPU stopped responding (Vulkan device lost). Try another GPU driver.</string>
     <string name="crash_hint_out_of_memory">The GPU driver refused a memory request (Vulkan out of memory). Try another GPU driver.</string>
-    <string name="crash_hint_pkg_unreadable">The .pkg file could not be read when the game started. Prepare the game again (Settings &gt; Game data).</string>
+    <string name="crash_hint_pkg_unreadable">The .pkg file could not be read when the game started. Prepare the game again (Settings › Game data).</string>
     <string name="crash_hint_gpu_assert">The renderer (Vulkan) stopped because of an error.</string>
     <string name="crash_hint_debug_exception">The game hit an internal error.</string>
     <string name="crash_native">The game crashed (native, signal %1$d).</string>
