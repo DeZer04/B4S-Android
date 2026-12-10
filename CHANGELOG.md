@@ -108,8 +108,8 @@ controls, an Auto FPS limit and a lighter CPU load; the background music no long
 
 GitHub release `v1.1.0` with two APKs: `b4s-1.1.0-android-arm64.apk` and, new, `b4slite-1.1.0-android-arm64.apk`
 for **B4S Lite** (now Basara 4 Sumeragi Lite): a separate, lighter app with its own data folder `/sdcard/B4S-Lite`,
-the minimal HUD on and lighter recommended settings, installed next to the normal one
-([lite-edition-2026-12-09.md](docs/research/lite-edition-2026-12-09.md)). Installs over 1.0 (same key, saves stay).
+the minimal HUD on and lighter recommended settings, installed next to the normal one. Installs over 1.0 (same key,
+saves stay).
 
 ### Fixed
 
@@ -169,7 +169,7 @@ Test builds for the testers, not GitHub releases; everything in them is in 1.1.0
 ### 1.0.2
 
 - **Choose Game Folder** (Settings › Game data): an extracted 01.02 game folder (`CUSA01159` with `eboot.bin`,
-  `sce_sys`, `sce_module`, `nativePS4`) is used where it is, with no `.pkg` and nothing to copy.
+  `sce_sys` and `sce_module`) is used where it is, with no `.pkg` and nothing to copy.
 - Send Log opens the share list again (WhatsApp, Telegram, Drive, email...); the developer's Telegram stays as a
   second option.
 
