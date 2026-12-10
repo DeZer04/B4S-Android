@@ -1,8 +1,18 @@
-# B4S-Android: credits and notices
+# Basara 4 Sumeragi (formerly B4S-Android): credits and notices
 
-B4S-Android runs Sengoku Basara 4 Sumeragi (PS4, CUSA01159, update 01.02) on Android: the game's
-x86-64 code under FEXCore, the PS4 system libraries re-implemented per function, the GPU commands
-translated to Vulkan. No game files are included; the player uses a dump of their own copy.
+Basara 4 Sumeragi is an unofficial fan port of Sengoku Basara 4 Sumeragi (PS4, Japan, CUSA01159, update
+01.02) to Android: the game's x86-64 code recompiled ahead of time to arm64 (FEXCore runs what the module
+leaves out), the PS4 system libraries re-implemented per function, the GPU commands translated to Vulkan.
+No game files are included; the player uses the game files of their own copy. It is not affiliated with or
+endorsed by Capcom or Sony Interactive Entertainment. "Sengoku BASARA" is a trademark of Capcom.
+
+## License
+
+The project as a whole is licensed under the GNU General Public License, version 2 or (at your option) any
+later version (**GPL-2.0-or-later**). The full text is in [LICENSE](LICENSE).
+
+Files that carry their own license header, or sit in a folder with its own license file, keep that license:
+tools under another license (MIT, for example) and the third-party code, fonts and icons listed below.
 
 It is built on other people's work. Files taken from them keep their original headers; where
 B4S-Android changed them, the change is marked `B4S:` in the file, with the date and, for code
@@ -229,5 +239,7 @@ SOFTWARE.
 
 ## License of the combination
 
-The PS4 runtime and renderer are GPL-2.0-or-later. PLAN.md records the plan to ship the combination as
-GPL-3.0 (with the sibling ports' GPLv3 code) with its source published.
+The PS4 runtime and renderer it is built on are GPL-2.0-or-later, and so is the project as a whole
+([LICENSE](LICENSE); see "License" at the top). The port plan ([docs/PLAN.md](docs/PLAN.md)) first meant to ship
+the combination as GPL-3.0; the owner chose GPL-2.0-or-later on 2026-12-11. The source is published in this
+repository.

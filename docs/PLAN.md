@@ -12,6 +12,8 @@ Draft, updated 2026-11-30; status line updated 2026-12-07.
   on 2026-12-02).
 - **Where the current state is.** The phase checklists below are kept as first written. The current state is in
   [README.md](../README.md) and [CHANGELOG.md](../CHANGELOG.md).
+- **License (2026-12-11).** The project as a whole is GPL-2.0-or-later ([LICENSE](../LICENSE)); the GPLv3 item
+  under Phase 0 below was the plan before that.
 
 - **Project:** `F:\basara_work\B4S-Android`
 - **Base:** `krixsan/Basara-4-Sumeragi-Native-PC` @ `9fa72fd` (v2.1.2), cloned read-only at `F:\basara_work\Basara-4-Sumeragi-Native-PC`
