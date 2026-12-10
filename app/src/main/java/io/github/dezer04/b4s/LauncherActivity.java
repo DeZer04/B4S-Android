@@ -153,6 +153,7 @@ public final class LauncherActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         updates = new UpdateFlow(this);
+        SettingsMenu.level(this); // B4S, 2026-12-10 (dev14): Dasar or Lanjutan decided at the first start of this version
         Updater.clearCache(this); // what a download stopped by the process ending left
         applyOrientation();
         // B4S, 2026-12-10 (agent I18N): the page and settings section open before Android made this screen again (a

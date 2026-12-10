@@ -207,7 +207,7 @@ final class Recommendation {
             if (DeviceInfo.bifrostMali(g)) {
                 // M: S10+ (G76) 3-5 fps, realme 6 (G52) 3 fps, G52 MC2 7-13; soulexit drew spikes on G52; malisx2 is Vulkan 1.1 here.
                 d.add(importOnly("PanVK faux123 v1.1.9", "faux123", TESTED, Lang.t(R.string.rec_note_faux_bifrost)));
-                d.add(remote(JIM, jim(Lang.t(R.string.driver_rec_jim_bifrost, g)), "27.0.0-devel", TRY, null));
+                d.add(remote(JIM, jim(Lang.t(R.string.driver_rec_jim_bifrost, g)), "devel-r10", TRY, null));
                 d.add(new Driver(Driver.IMPORT, "malisx2", null, "malisx2", CANNOT, Lang.t(R.string.rec_note_malisx2_v7)));
                 d.add(system(CANNOT, noSystem));
                 return new Recommendation(g, "mali-bifrost", d, Lang.t(R.string.rec_warn_bifrost), "M: S10+ 3-5 fps, realme 6 3 fps, G52 MC2 7-13");
@@ -224,7 +224,7 @@ final class Recommendation {
             if (model == 925) {
                 // M: Dimensity 9500 PanVK G925 v0.003 63 min 30 fps; JimVulkan r10 lost the device in 12 s.
                 d.add(remote("PanVK G925 v0.003", g925(g), "g925", TESTED, Lang.t(R.string.rec_note_g925)));
-                d.add(remote(JIM, jim(Lang.t(R.string.driver_rec_jim, g)), "27.0.0-devel", NOT_ADVISED, Lang.t(R.string.rec_note_jim_g925)));
+                d.add(remote(JIM, jim(Lang.t(R.string.driver_rec_jim, g)), "devel-r10", NOT_ADVISED, Lang.t(R.string.rec_note_jim_g925)));
                 d.add(system(CANNOT, noSystem));
                 return new Recommendation(g, "mali-g925", d, null, "M: 63 min 30 fps; r10 device lost in 12 s");
             }
@@ -237,7 +237,7 @@ final class Recommendation {
                     d.add(importOnly("PanVK faux123 v1.1.9", "faux123", TESTED, Lang.t(R.string.rec_note_faux_g610)));
                 }
                 // M: G615 (Dimensity 7300) r10 28-30 fps; X7 Pro (G720) r10 and malisx2 30 fps; X6891 30.
-                d.add(remote(JIM, jim(Lang.t(R.string.driver_rec_jim, g)), "27.0.0-devel", model == 615 || model == 720 ? TESTED : TRY,
+                d.add(remote(JIM, jim(Lang.t(R.string.driver_rec_jim, g)), "devel-r10", model == 615 || model == 720 ? TESTED : TRY,
                         Lang.t(R.string.rec_note_jim_surface)));
                 if (v10 || v11 || v12) {
                     d.add(remote(MALISX2, malisx2(Lang.t(R.string.driver_rec_try, g)), "malisx2", model == 720 ? TESTED : TRY,
