@@ -15,6 +15,8 @@
 #include "bridge_test_backend.h"
 #include "recomp_bridge.h"
 
+#include <fcntl.h>
+#include <link.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,11 +25,17 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <thread>
+#include <vector>
 
 #ifndef MAP_FIXED_NOREPLACE
 #define MAP_FIXED_NOREPLACE 0x100000
 #endif
+
+// recomp_bridge.cpp's test hooks (B4S_RECOMP_BRIDGE_TEST)
+extern "C" void b4s_recomp_test_veneer_pages(uintptr_t lo, uintptr_t hi);
+extern "C" size_t b4s_recomp_test_module_span(const char* path, size_t* align);
 
 namespace {
 int failures, checks;
@@ -93,6 +101,112 @@ uint64_t Stub(int i) {
 uint8_t Code(uint64_t offset) {
   return *reinterpret_cast<const uint8_t*>(kBase + offset);
 }
+
+// ---- B4S, 2026-12-11 (JOBGUARD): veneer pages of a wrap (test 17) and the module's span (test 18) ----
+#if defined(__aarch64__)
+// The module's code as the bridge takes it (FindText): the executable PT_LOADs of the object holding pc.
+struct TextRange {
+  uintptr_t pc, lo, hi;
+};
+int TextOf(struct dl_phdr_info* info, size_t, void* data) {
+  auto* t = static_cast<TextRange*>(data);
+  uintptr_t lo = UINTPTR_MAX, hi = 0;
+  bool hit = false;
+  for (int i = 0; i < info->dlpi_phnum; ++i) {
+    const auto& ph = info->dlpi_phdr[i];
+    if (ph.p_type == PT_LOAD && (ph.p_flags & PF_X)) {
+      const uintptr_t a = info->dlpi_addr + ph.p_vaddr;
+      lo = std::min(lo, a);
+      hi = std::max(hi, uintptr_t(a + ph.p_memsz));
+      hit = hit || (t->pc >= a && t->pc < a + ph.p_memsz);
+    }
+  }
+  if (hit) {
+    t->lo = lo;
+    t->hi = hi;
+  }
+  return hit;
+}
+
+// Takes every page the bridge's search for a veneer page (MapNear: 1 MB steps after and before the code, up to
+// 256 MB) would try, with PROT_NONE pages of its own: the address space of the Poco X6 sessions in which 0x179f90
+// went unwrapped ("no page within branch reach of the module"). Returns the pages it mapped.
+std::vector<uintptr_t> Crowd(uintptr_t lo, uintptr_t hi, size_t page) {
+  std::vector<uintptr_t> taken;
+  for (uintptr_t step = 0; step < (uintptr_t(256) << 20); step += uintptr_t(1) << 20) {
+    const uintptr_t after = ((hi + page - 1) & ~uintptr_t(page - 1)) + step;
+    const uintptr_t before = (lo & ~uintptr_t(page - 1)) - page - step;
+    for (const uintptr_t want : {after, step + page < lo ? before : uintptr_t(0)}) {
+      if (!want) {
+        continue;
+      }
+      void* p = mmap(reinterpret_cast<void*>(want), page, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE,
+                     -1, 0);
+      if (p == MAP_FAILED) {
+        continue; // taken already
+      }
+      if (reinterpret_cast<uintptr_t>(p) != want) { // a kernel that took the address as a hint
+        munmap(p, page);
+        continue;
+      }
+      taken.push_back(want);
+    }
+  }
+  return taken;
+}
+
+// PROT_NONE pages right after the code, as LoadModule reserves them with the module before anything else can map
+// there (android_dlopen_ext into its own reservation); 0 when none are free within 64 MB.
+uintptr_t ReserveAfter(uintptr_t hi, size_t bytes, size_t page) {
+  for (uintptr_t at = (hi + page - 1) & ~uintptr_t(page - 1); at < hi + (uintptr_t(64) << 20); at += page) {
+    void* p = mmap(reinterpret_cast<void*>(at), bytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    if (p == MAP_FAILED) {
+      continue;
+    }
+    if (reinterpret_cast<uintptr_t>(p) == at) {
+      return at;
+    }
+    munmap(p, bytes);
+  }
+  return 0;
+}
+
+// The first bl/b in the 64 words from fn whose target lies in [lo, hi), or 0.
+uintptr_t BranchInto(const void* fn, uintptr_t lo, uintptr_t hi) {
+  const uintptr_t start = reinterpret_cast<uintptr_t>(fn);
+  for (uintptr_t pc = start; pc < start + 64 * 4; pc += 4) {
+    uint32_t insn;
+    memcpy(&insn, reinterpret_cast<const void*>(pc), 4);
+    const uintptr_t to = pc + uintptr_t(int64_t(int32_t(insn << 6) >> 6) * 4);
+    if ((insn & 0x7C000000u) == 0x14000000u && to >= lo && to < hi) {
+      return pc;
+    }
+  }
+  return 0;
+}
+#else
+// The address range the dynamic linker mapped the object named path into (its PT_LOADs, by page).
+struct Mapped {
+  const char* path;
+  uintptr_t lo, hi;
+  size_t align;
+};
+int MappedOf(struct dl_phdr_info* info, size_t, void* data) {
+  auto* m = static_cast<Mapped*>(data);
+  if (!info->dlpi_name || strcmp(info->dlpi_name, m->path)) {
+    return 0;
+  }
+  for (int i = 0; i < info->dlpi_phnum; ++i) {
+    const auto& ph = info->dlpi_phdr[i];
+    if (ph.p_type == PT_LOAD) {
+      m->lo = std::min(m->lo, uintptr_t(info->dlpi_addr + ph.p_vaddr));
+      m->hi = std::max(m->hi, uintptr_t(info->dlpi_addr + ph.p_vaddr + ph.p_memsz));
+      m->align = std::max(m->align, size_t(ph.p_align));
+    }
+  }
+  return 1;
+}
+#endif
 
 // ---- HLE functions (index 0 sum10, 1 fadd, 2 pair, 3 ret42; 4 registered by the bridge: host strcasecmp) ----
 void NoteHle() {
@@ -443,6 +557,30 @@ int main(int argc, char** argv) {
   }
   setenv("B4S_RECOMP", argv[1], 1);
   b4s_recomp_bridge_init();
+
+  // 18. B4S, 2026-12-11 (JOBGUARD): ModuleSpan, the room LoadModule reserves for the module on Android (with the
+  //     veneer pages after it), covers what the dynamic linker mapped for it (glibc's here, the same page rule) and
+  //     is a whole number of its largest p_align; no ELF, no span.
+  {
+    const size_t page = size_t(sysconf(_SC_PAGESIZE));
+    Mapped m {argv[1], UINTPTR_MAX, 0, page};
+    CHECK(dl_iterate_phdr(MappedOf, &m) == 1, "the module is mapped");
+    size_t align = 0;
+    const size_t span = b4s_recomp_test_module_span(argv[1], &align);
+    const size_t mapped = ((m.hi + page - 1) & ~uintptr_t(page - 1)) - (m.lo & ~uintptr_t(page - 1));
+    CHECK_EQ(align, m.align);
+    CHECK(span >= mapped && span < mapped + align && span % align == 0, "the module's span");
+    CHECK_EQ(b4s_recomp_test_module_span("/nonexistent/recomp.so", &align), 0);
+    char text[64];
+    snprintf(text, sizeof text, "/tmp/b4s-bridge-test-%d.txt", int(getpid()));
+    if (FILE* f = fopen(text, "w")) {
+      fputs("not an ELF file\n", f);
+      fclose(f);
+    }
+    CHECK_EQ(b4s_recomp_test_module_span(text, &align), 0);
+    CHECK_EQ(align, page);
+    unlink(text);
+  }
 #endif
   unlink(boot);
   B4STestThread* T = NewThread();
@@ -472,11 +610,41 @@ int main(int argc, char** argv) {
     return failures ? 1 : 0;
   }
 
+#if defined(__aarch64__)
+  // 17 (before any guest code runs). B4S, 2026-12-11 (JOBGUARD): the veneer page of a wrap. On the Poco X6 the job
+  //    guard's 0x179f90 went unwrapped in 13 of 16 sessions ("no page within branch reach of the module"): every page
+  //    near the module that the search tried was taken. Here the test takes every one of them: the wrap is refused
+  //    and changes nothing. With pages reserved right after the code before that (as LoadModule reserves them with
+  //    the module), the same wrap goes through the first of them, whatever else is mapped around.
+  const size_t page = size_t(sysconf(_SC_PAGESIZE));
+  TextRange text {reinterpret_cast<uintptr_t>(b4s_recomp_table[0].fn), 0, 0};
+  dl_iterate_phdr(TextOf, &text);
+  CHECK(text.hi > text.lo, "the module's code");
+  const uintptr_t veneers = ReserveAfter(text.hi, 4 * page, page);
+  CHECK(veneers, "pages right after the module's code");
+  const std::vector<uintptr_t> crowd = Crowd(text.lo, text.hi, page);
+  CHECK(!crowd.empty(), "pages near the module taken");
+  CHECK_EQ(b4s_recomp_bridge_wrap(0x2500, Wrapper, &g_wrapped), -1); // the phone's "0x179f90: -1"
+  CHECK(!g_wrapped, "a refused wrap changes nothing");
+  b4s_recomp_test_veneer_pages(veneers, veneers + 4 * page);
+#endif
+
   // 16 (before any guest code runs). A host wrapper for 0x2500 (checked below): arm64 also redirects the
   //    module's direct call to it in 0x2580
   const int wrapped_sites = b4s_recomp_bridge_wrap(0x2500, Wrapper, &g_wrapped);
 #if defined(__aarch64__)
   CHECK_EQ(wrapped_sites, 1);
+  // 17. through the first reserved page, the crowd notwithstanding
+  const void* g2580 = nullptr;
+  for (const B4SRecompEntry* t = b4s_recomp_table; t->fn; ++t) {
+    if (t->image_offset == 0x2580) {
+      g2580 = reinterpret_cast<const void*>(t->fn);
+    }
+  }
+  CHECK(g2580 && BranchInto(g2580, veneers, veneers + page), "0x2580's call goes through the first reserved page");
+  for (const uintptr_t p : crowd) {
+    munmap(reinterpret_cast<void*>(p), page);
+  }
 #else
   CHECK_EQ(wrapped_sites, 0);
 #endif

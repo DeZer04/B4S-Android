@@ -83,10 +83,12 @@ int b4s_recomp_bridge_load_table(const struct B4SRecompEntry *table, unsigned ab
  * Replaces the recompiled function at image_offset by `wrapper` everywhere native code or FEX reaches it:
  * its entry from FEX (the trampoline), b4s_recomp_call, and direct calls between generated functions (the
  * lifter calls a known target as a plain C call, g_<offset>(c), which no table sees: on arm64 the module's
- * `bl`/`b` to it are redirected through a veneer page next to the module). *original gets the function
- * the wrapper calls (the chosen original or variant); the wrapper must pass c on unchanged unless it means
- * to change the guest's state. Call it after the module is loaded and before any guest code runs (cpu_fex.cpp
- * runs b4s_recomp_bridge_init, and then b4s_ndraw_init, from the first guest call). Returns the number of
+ * `bl`/`b` to it are redirected through a veneer page next to the module; B4S, 2026-12-11: one of the pages
+ * reserved right after the module when the bridge loaded it on Android, else one searched for near it).
+ * *original gets the function the wrapper calls (the chosen original or variant); the wrapper must pass c on
+ * unchanged unless it means to change the guest's state. Call it after the module is loaded and before any
+ * guest code runs (cpu_fex.cpp runs b4s_recomp_bridge_init, and then b4s_ndraw_init, from the first guest
+ * call). Returns the number of
  * direct call sites redirected (0 on hosts other than arm64), or -1 with a log line and nothing changed:
  * no module, not a recompiled function of it, guest code ran already, or the call sites could not be
  * patched. Without wraps nothing changes (the dispatch cost is the same). */

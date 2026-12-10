@@ -150,7 +150,10 @@ extern "C" void b4s_job_guard_init(void) {
   if (a < 0 && b < 0) {
     return; // no module (FEX only) or neither function in it: the bridge logged why
   }
+  // B4S, 2026-12-11 (JOBGUARD): -1 is any refused wrap, not only a function missing from the module: the Poco X6
+  // logs' "0x179f90: -1" (2026-12-10/11) was the bridge finding no veneer page in reach (recomp_bridge.cpp
+  // VeneerPage), which its own line just above says.
   Log("job guard: on (0x71bd0: %d direct call sites, 0x179f90: %d; %s); a read outside the guest window returns "
       "\"no object\" instead of a SIGSEGV, B4S_JOB_GUARD=0 turns it off",
-      a, b, a < 0 || b < 0 ? "one of them is not in the module" : "both wrapped");
+      a, b, a < 0 || b < 0 ? "one of them is not wrapped, the recomp line above says why" : "both wrapped");
 }

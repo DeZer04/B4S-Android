@@ -82,6 +82,7 @@
 #include <FEXCore/Core/Context.h>
 #include <FEXCore/Core/CoreState.h>
 #include <FEXCore/Debug/InternalThreadState.h>
+#include <android/dlext.h>
 #include <android/log.h>
 #endif
 
@@ -446,6 +447,9 @@ struct Module {
   uint64_t tramp_lo = 0, tramp_hi = 0;
   uint64_t helper = 0; // guest-code helper page (the escape start)
   uintptr_t text_lo = 0, text_hi = 0;
+  // B4S, 2026-12-11 (JOBGUARD): the veneer pages LoadModule reserved right after the module (b4s_recomp_bridge_wrap
+  // takes one per wrapped function from veneer_next on); both 0 when the module was loaded without them.
+  uintptr_t veneer_next = 0, veneer_hi = 0;
   size_t page = 4096;
   unsigned abi = 0;
   bool x87 = false;    // ABI 2: contexts carry the x87 state
@@ -1760,6 +1764,35 @@ uint8_t* MapNear(uintptr_t lo, uintptr_t hi) {
   return nullptr;
 }
 
+// B4S, 2026-12-11 (JOBGUARD): MapNear alone left 0x179f90 unguarded in 13 of 16 Poco X6 sessions ("no page within
+// branch reach of the module"; 3 said "both wrapped", same libraries). Its 109 call sites span 99.7 of the module's
+// 101.2 MB of text, so a veneer must lie within about 27 MB of either end of the module, and what is mapped there
+// (the module's own segments, the linker's placement, everything mmapped by any thread between the dlopen and the
+// wrap) differs from run to run; 0x71bd0's sites span 49 MB and always found a page. The veneer page now comes from
+// the pages LoadModule reserved right after the module before loading it, which nothing else can map; the search
+// remains for a module loaded without them (the bridge tests' linked-in module, a non-Android host). *reserved
+// says which one it was.
+uint8_t* VeneerPage(uintptr_t lo, uintptr_t hi, bool* reserved) {
+  const uintptr_t reach = (uintptr_t(1) << 27) - g.page;
+  const uintptr_t want = g.veneer_next;
+  *reserved = want && want + g.page <= g.veneer_hi && want <= lo + reach && hi <= want + reach &&
+              mprotect(reinterpret_cast<void*>(want), g.page, PROT_READ | PROT_WRITE) == 0;
+  if (*reserved) {
+    g.veneer_next += g.page;
+    return reinterpret_cast<uint8_t*>(want);
+  }
+  return MapNear(lo, hi);
+}
+
+// A veneer page that is not used after all: a reserved one goes back to PROT_NONE (it stays reserved), a found one is unmapped.
+void FreeVeneer(uint8_t* veneer, bool reserved) {
+  if (reserved) {
+    mprotect(veneer, g.page, PROT_NONE);
+  } else {
+    munmap(veneer, g.page);
+  }
+}
+
 // Rewrites words in one page of the module's text. The text is a file mapping: writing it in place and
 // making it executable again needs SELinux execmod, which apps do not have. An anonymous copy of the page,
 // patched and made executable (anonymous executable memory, as FEX's JIT uses), replaces it atomically.
@@ -1782,15 +1815,19 @@ bool PatchTextPage(uintptr_t page, const std::vector<std::pair<uintptr_t, uint32
 }
 
 // Sends the module's direct branches to target through a veneer to wrapper; the number of sites, or -1
-// (nothing changed) when no veneer page is in reach or a page cannot be replaced.
-int RedirectDirectCalls(uintptr_t target, uintptr_t wrapper, std::string& why) {
+// (nothing changed) when no veneer page is in reach or a page cannot be replaced. *reserved: the veneer is one
+// of the pages reserved with the module (VeneerPage).
+int RedirectDirectCalls(uintptr_t target, uintptr_t wrapper, std::string& why, bool* reserved) {
   const std::vector<uintptr_t> sites = DirectBranches(target);
+  *reserved = false;
   if (sites.empty()) {
     return 0;
   }
-  uint8_t* veneer = MapNear(sites.front(), sites.back());
+  uint8_t* veneer = VeneerPage(sites.front(), sites.back(), reserved);
   if (!veneer) {
-    why = "no page within branch reach of the module";
+    why = g.veneer_hi ? "no page within branch reach of the module (the reserved veneer pages are used up or out of "
+                        "reach)"
+                      : "no page within branch reach of the module (the module was loaded without reserved veneer pages)";
     return -1;
   }
   const uint32_t code[4] = {0x58000050u, // ldr x16, #8
@@ -1799,7 +1836,7 @@ int RedirectDirectCalls(uintptr_t target, uintptr_t wrapper, std::string& why) {
   memset(veneer, 0, g.page);
   memcpy(veneer, code, sizeof code);
   if (mprotect(veneer, g.page, PROT_READ | PROT_EXEC) != 0) {
-    munmap(veneer, g.page);
+    FreeVeneer(veneer, *reserved);
     why = "the veneer page cannot be made executable";
     return -1;
   }
@@ -1843,14 +1880,16 @@ extern "C" int b4s_recomp_bridge_wrap(uint64_t image_offset, B4SRecompFn wrapper
   const char* direct = "direct calls are not redirected on this host (not arm64)";
 #if defined(__aarch64__)
   std::string why;
+  bool reserved = false;
   const auto start = std::chrono::steady_clock::now();
-  sites = RedirectDirectCalls(reinterpret_cast<uintptr_t>(fn), reinterpret_cast<uintptr_t>(wrapper), why);
+  sites = RedirectDirectCalls(reinterpret_cast<uintptr_t>(fn), reinterpret_cast<uintptr_t>(wrapper), why, &reserved);
   if (sites < 0) {
     Warn("recomp: no wrapper for image offset 0x%llx: %s", (unsigned long long)image_offset, why.c_str());
     return -1;
   }
-  char scanned[96];
-  snprintf(scanned, sizeof scanned, "%d direct calls in the module redirected (text scanned in %lld ms)", sites,
+  char scanned[160];
+  snprintf(scanned, sizeof scanned, "%d direct calls in the module redirected%s (text scanned in %lld ms)", sites,
+           !sites ? "" : reserved ? " through a veneer page reserved with the module" : " through a veneer page found near it",
            (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
   direct = scanned;
 #endif
@@ -2160,6 +2199,100 @@ bool ModuleCpuOk(void* handle, const char* what) {
   return true;
 }
 
+// B4S, 2026-12-11 (JOBGUARD): veneer pages reserved with the module, one per wrapped function (VeneerPage); the
+// wrappers today: B4S_NDRAW_STATS 1, B4S_DIAG_22690 2, B4S_JOB_GUARD 2.
+constexpr size_t kVeneerPages = 16;
+
+// The address space the dynamic linker maps the module at path into: from the page of its lowest PT_LOAD to the end
+// of its highest, as bionic's phdr_table_get_load_size, rounded up to *align = the larger of the page size and the
+// largest p_align (so it never comes out smaller than the linker's). 0 when path is no ELF of this host's class.
+size_t ModuleSpan(const char* path, size_t* align) {
+  const size_t page = size_t(sysconf(_SC_PAGESIZE));
+  *align = page;
+  const int fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) {
+    return 0;
+  }
+  ElfW(Ehdr) eh;
+  std::vector<ElfW(Phdr)> ph;
+  bool ok = pread(fd, &eh, sizeof eh, 0) == ssize_t(sizeof eh) && !memcmp(eh.e_ident, ELFMAG, SELFMAG) &&
+            eh.e_ident[EI_CLASS] == (sizeof(void*) == 8 ? ELFCLASS64 : ELFCLASS32) &&
+            eh.e_phentsize == sizeof(ElfW(Phdr)) && eh.e_phnum && eh.e_phnum < 256;
+  if (ok) {
+    ph.resize(eh.e_phnum);
+    const ssize_t bytes = ssize_t(ph.size() * sizeof ph[0]);
+    ok = pread(fd, ph.data(), size_t(bytes), off_t(eh.e_phoff)) == bytes;
+  }
+  close(fd);
+  uint64_t lo = UINT64_MAX, hi = 0;
+  for (size_t i = 0; ok && i < ph.size(); ++i) {
+    if (ph[i].p_type != PT_LOAD) {
+      continue;
+    }
+    lo = std::min<uint64_t>(lo, ph[i].p_vaddr);
+    hi = std::max<uint64_t>(hi, ph[i].p_vaddr + ph[i].p_memsz);
+    const uint64_t a = ph[i].p_align;
+    if (a > *align && a <= (uint64_t(1) << 30) && !(a & (a - 1))) {
+      *align = size_t(a);
+    }
+  }
+  if (!ok || hi <= lo) {
+    *align = page;
+    return 0;
+  }
+  lo &= ~uint64_t(page - 1);
+  return size_t((hi - lo + *align - 1) & ~uint64_t(*align - 1));
+}
+
+// B4S, 2026-12-11 (JOBGUARD): the module's address space and the veneer pages right after it (LoadModule).
+struct Reservation {
+  uintptr_t base = 0;
+  size_t span = 0, size = 0; // the module's part (ModuleSpan) and all of it, veneer pages included
+};
+
+// dlopen of the module. On Android it goes into address space reserved first (android_dlopen_ext with
+// ANDROID_DLEXT_RESERVED_ADDRESS: the linker puts the module at the start of the given range and fails rather than
+// load it elsewhere), with kVeneerPages pages after it that the linker is not given: nobody else can map there, so
+// b4s_recomp_bridge_wrap always finds its veneer pages next to the module, whatever the address space looks like.
+// Where the module lands is then the kernel's mmap randomization alone (the linker adds its own random offset to a
+// library it places itself). If that load fails, the reservation goes and a plain dlopen loads the module as before
+// (the wrapper then searches for veneer pages near it).
+void* OpenModule(const std::string& local, Reservation& r) {
+  r = {};
+#if defined(__ANDROID__) && !defined(B4S_RECOMP_BRIDGE_TEST)
+  const size_t page = size_t(sysconf(_SC_PAGESIZE));
+  size_t align = page;
+  const size_t span = ModuleSpan(local.c_str(), &align);
+  const size_t size = span + kVeneerPages * page, padded = size + align - page;
+  void* p = span ? mmap(nullptr, padded, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0) : MAP_FAILED;
+  if (p != MAP_FAILED) {
+    const uintptr_t at = reinterpret_cast<uintptr_t>(p), base = (at + align - 1) & ~uintptr_t(align - 1);
+    if (base > at) {
+      munmap(p, base - at);
+    }
+    if (at + padded > base + size) {
+      munmap(reinterpret_cast<void*>(base + size), at + padded - (base + size));
+    }
+    android_dlextinfo info;
+    memset(&info, 0, sizeof info);
+    info.flags = ANDROID_DLEXT_RESERVED_ADDRESS;
+    info.reserved_addr = reinterpret_cast<void*>(base);
+    info.reserved_size = span;
+    if (void* handle = android_dlopen_ext(local.c_str(), RTLD_NOW | RTLD_LOCAL, &info)) {
+      r = {base, span, size};
+      return handle;
+    }
+    Warn("recomp: %s does not load into the address space reserved for it (%s): loaded without reserved veneer pages",
+         local.c_str(), dlerror());
+    munmap(reinterpret_cast<void*>(base), size);
+  } else {
+    Warn("recomp: no address space reserved for %s (%s): loaded without reserved veneer pages", local.c_str(),
+         span ? strerror(errno) : "its program headers are unreadable");
+  }
+#endif
+  return dlopen(local.c_str(), RTLD_NOW | RTLD_LOCAL);
+}
+
 void LoadModule() {
   const char* path = getenv("B4S_RECOMP");
   if (!path || !*path) {
@@ -2174,7 +2307,9 @@ void LoadModule() {
     Warn("recomp: B4S_RECOMP=%s not loaded: the game runs under FEX only", path);
     return;
   }
-  void* handle = dlopen(local.c_str(), RTLD_NOW | RTLD_LOCAL);
+  // A module that is not used after all is closed; its reservation stays (PROT_NONE, nothing maps there).
+  Reservation reserved;
+  void* handle = OpenModule(local, reserved);
   if (!handle) {
     Warn("recomp: cannot load %s: %s; the game runs under FEX only", local.c_str(), dlerror());
     return;
@@ -2200,9 +2335,36 @@ void LoadModule() {
   }
   if (b4s_recomp_bridge_load_table(table, *abi, src, variants, bind, local.c_str()) != 0) {
     dlclose(handle);
+    return;
+  }
+  if (!reserved.base) {
+    return;
+  }
+  if (g.text_lo >= reserved.base && g.text_hi <= reserved.base + reserved.span) {
+    g.veneer_next = reserved.base + reserved.span;
+    g.veneer_hi = reserved.base + reserved.size;
+    Log("recomp: %s loaded at %p into reserved address space, %zu veneer pages for host wrappers after it at %p..%p",
+        local.c_str(), reinterpret_cast<void*>(reserved.base), kVeneerPages, reinterpret_cast<void*>(g.veneer_next),
+        reinterpret_cast<void*>(g.veneer_hi));
+  } else { // loaded before, so dlopen returned it where it was: the reservation is unused
+    Warn("recomp: %s's code is not in the address space reserved for it (loaded before?): no reserved veneer pages",
+         local.c_str());
+    munmap(reinterpret_cast<void*>(reserved.base), reserved.size);
   }
 }
 } // namespace
+
+#ifdef B4S_RECOMP_BRIDGE_TEST
+// tools/recomp/bridge_test: the veneer pages LoadModule reserves on Android (the linked-in module has none), and
+// ModuleSpan.
+extern "C" void b4s_recomp_test_veneer_pages(uintptr_t lo, uintptr_t hi) {
+  g.veneer_next = lo;
+  g.veneer_hi = hi;
+}
+extern "C" size_t b4s_recomp_test_module_span(const char* path, size_t* align) {
+  return ModuleSpan(path, align);
+}
+#endif
 
 extern "C" void b4s_recomp_bridge_init(void) {
   LoadModule();
