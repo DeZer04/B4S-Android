@@ -31,6 +31,7 @@ void b4s_thread_placement_tick(void) {}
 void b4s_mem_tick(unsigned tick) { (void)tick; }
 
 static unsigned sim_t; /* the simulated second */
+static unsigned gov_steps, auto_steps; /* "frame cap A -> B" lines of each */
 void log_write(LogLevel level, const char *sub, const char *fmt, ...) {
     (void)level;
     if (strcmp(sub, "perf") != 0) return;
@@ -40,6 +41,7 @@ void log_write(LogLevel level, const char *sub, const char *fmt, ...) {
     vsnprintf(text, sizeof text, fmt, ap);
     va_end(ap);
     if (strncmp(text, "fps auto:", 9) != 0 && strncmp(text, "governor:", 9) != 0) return;
+    if (strstr(text, "frame cap ") && strstr(text, " -> ")) ++*(text[0] == 'g' ? &gov_steps : &auto_steps);
     printf("  %5u s  %s\n", sim_t, text);
 }
 
@@ -129,7 +131,8 @@ int main(int argc, char **argv) {
     static char line[1 << 16];
     static double works[512];
     unsigned ceiling = getenv("SIM_CEILING") ? (unsigned)atoi(getenv("SIM_CEILING")) : 30;
-    int started = 0, next = 0;
+    int started = 0, next = 0, sim_gov = 0, sim_a6xx = 0;
+    double gov_hot = 0.85, gov_cool = 0.70;
     unsigned tick = 0, battle_s = 0, frames = 0, late = 0, even_s = 0, at_cap[121] = {0};
     unsigned cap_seconds_first = 0;
     double fps_sum = 0.0;
@@ -147,6 +150,10 @@ int main(int argc, char **argv) {
             for (int i = 0; i < sim_mode_count; ++i)
                 used += (size_t)snprintf(env + used, sizeof env - used, "%s%.0f", i ? "," : "", sim_modes[i]);
             setenv("B4S_PANEL_MODES", env, 1);
+            continue;
+        }
+        if (line[0] == 'G') { /* the log's thermal governor: on, its marks, an Adreno 6xx */
+            sscanf(line, "G %d %lf %lf %d", &sim_gov, &gov_hot, &gov_cool, &sim_a6xx);
             continue;
         }
         if (line[0] != 'S') continue;
@@ -167,16 +174,23 @@ int main(int argc, char **argv) {
             } else {
                 sim_cap = fixed_cap;
             }
-            printf("  start: cap %u, display %.0f Hz (%s)\n", sim_cap, sim_hz,
+            /* B4S, 2026-12-11: the real governor (gov_tick) on the log's clock limits, forecasts and status, with
+             * B4S_GOV_STEADY from the environment (0: the 1.1.1 rules), when the log's governor was on. */
+            gov_init(sim_a6xx, gov_hot, gov_cool, 30, 20, 1600000, 2000000);
+            printf("  start: cap %u, display %.0f Hz (%s); thermal governor %s\n", sim_cap, sim_hz,
                    automatic ? (sim_follow ? "the panel follows the surface" : "the panel stays at 60 Hz")
-                             : "fixed lock and refresh");
+                             : "fixed lock and refresh",
+                   sim_gov ? (gov.steady ? "on, steady rules" : "on, the 1.1.1 rules (B4S_GOV_STEADY=0)") : "off");
         }
         unsigned log_cap, n, mode60, draws;
         double log_hz, cpu;
-        char gov;
-        int off = 0;
-        if (sscanf(line, "S %u %lf %u %u %u %c %lf%n", &log_cap, &log_hz, &n, &mode60, &draws, &gov, &cpu, &off) < 7)
+        char log_gov, headroom_text[16];
+        long limit_mhz;
+        int status, off = 0;
+        if (sscanf(line, "S %u %lf %u %u %u %c %lf %ld %15s %d%n", &log_cap, &log_hz, &n, &mode60, &draws, &log_gov, &cpu,
+                   &limit_mhz, headroom_text, &status, &off) < 10)
             continue;
+        const double headroom = strtod(headroom_text, NULL); /* "nan" too */
         int count = 0;
         for (char *p = line + off; count < 512;) {
             char *end;
@@ -187,15 +201,9 @@ int main(int argc, char **argv) {
         }
         ++tick;
         sim_t = tick;
-        /* The log's governor steps, on the simulated ladder (gov_down / gov_up), never above the controller's rung. */
-        if (gov == 'd' || gov == 'u') {
+        if (sim_gov) {
             const unsigned top = automatic && fps_auto.on ? fps_auto.rung[fps_auto.at].fps : (automatic ? ceiling : fixed_cap);
-            const unsigned to = gov == 'd' ? gov_down(sim_hz, sim_cap, 20) : sim_cap == top ? top : gov_up(sim_hz, sim_cap, top);
-            if (to != sim_cap) {
-                printf("  %5u s  governor (replayed from the log): frame cap %u -> %u fps at %.0f Hz\n", tick, sim_cap, to,
-                       sim_hz);
-                sim_cap = to;
-            }
+            gov_tick(tick, top, headroom, tick % 5 == 0, status, limit_mhz > 0 ? limit_mhz * 1000 : -1);
         }
         uint32_t bins[AUTO_BINS] = {0};
         unsigned sec_late = 0;
@@ -230,6 +238,6 @@ int main(int argc, char **argv) {
            100.0 * late / (frames ? frames : 1), 100.0 * even_s / battle_s);
     for (int c = 120; c >= 1; --c)
         if (at_cap[c]) printf(" %d: %.0f %%", c, 100.0 * at_cap[c] / battle_s);
-    printf("; display %.0f Hz at the end\n", sim_hz);
+    printf("; display %.0f Hz at the end; steps: governor %u, fps auto %u\n", sim_hz, gov_steps, auto_steps);
     return 0;
 }
