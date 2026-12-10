@@ -128,7 +128,7 @@ final class FpsLock {
             if (p < fps) below = p;
             if (p > fps && above == 0) above = p;
         }
-        if (below > 0 && above > 0) return below + " atau " + above;
+        if (below > 0 && above > 0) return Lang.t(R.string.fps_neighbours, below, above);
         if (below > 0) return String.valueOf(below);
         if (above > 0) return String.valueOf(above);
         return "";
@@ -182,15 +182,16 @@ final class FpsLock {
         return out;
     }
 
-    // --- the launcher's words (Indonesian) ----------------------------------------------------------------------
+    // --- the launcher's words (string resources, Lang; B4S, 2026-12-10, agent I18N) ---------------------------------
+    // Only the launcher's sheets and the in-game menu call these: none of them is in ResPresetTest's pure path.
 
     /** The line under "Batas FPS": the panel's rates, what is even on it, and whether the lock is. */
     static String note(float[] rates, int fps) {
         final String hz = hzList(rates);
-        if (hz.isEmpty()) return "Refresh rate layar tidak terbaca: batas tetap dipakai, kerataannya tidak bisa dicek.";
-        final StringBuilder s = new StringBuilder("Layar HP ini: ").append(hz).append('.');
+        if (hz.isEmpty()) return Lang.t(R.string.fps_note_unknown);
+        final StringBuilder s = new StringBuilder(Lang.t(R.string.fps_note_screen, hz));
         final List<Integer> even = evenPresets(rates);
-        if (!even.isEmpty()) s.append(" Paling rata: ").append(join(even)).append(" FPS.");
+        if (!even.isEmpty()) s.append(' ').append(Lang.t(R.string.fps_note_even, join(even)));
         s.append('\n').append(lockLine(rates, fps));
         return s.toString();
     }
@@ -199,51 +200,50 @@ final class FpsLock {
     static String lockLine(float[] rates, int fps) {
         final float mode = evenMode(rates, fps);
         if (mode > 0f) {
-            return fps + " FPS rata di " + Math.round(mode) + " Hz: tiap frame tampil " + periods(mode, fps)
-                    + " refresh. Layar diminta pindah ke " + Math.round(mode) + " Hz saat main.";
+            final int n = periods(mode, fps);
+            return Lang.t(n == 1 ? R.string.fps_lock_even_one : R.string.fps_lock_even, fps, Math.round(mode), n);
         }
         if (distinct(rates).length == 0) return fps + " FPS.";
         final String near = evenNeighbours(rates, fps);
-        return "! " + fps + " FPS tidak membagi " + hzList(rates) + ": frame tampil bergantian lebih lama dan lebih "
-                + "singkat, gerak kurang rata." + (near.isEmpty() ? "" : " Yang rata di HP ini: " + near + " FPS.");
+        return "! " + Lang.t(R.string.fps_lock_uneven, fps, hzList(rates))
+                + (near.isEmpty() ? "" : " " + Lang.t(R.string.fps_lock_uneven_near, near));
     }
 
     /** A preset's line in the sheet: what it is for, and whether it is even here. */
     static String presetAbout(float[] rates, int fps) {
-        final String use;
+        final int use;
         switch (fps) {
             case 20:
-                use = "Untuk HP yang tidak kuat 30 (Mali-G57 dan sejenisnya): 20 yang rata lebih enak dari 30 yang patah.";
+                use = R.string.fps_preset_20;
                 break;
             case 24: // B4S, 2026-12-10: offered in the sheet with hint24 only
-                use = "Untuk HP yang battle-nya tertahan di 20 dengan batas 30.";
+                use = R.string.fps_preset_24;
                 break;
             case 25:
-                use = "Di antara 20 dan 30.";
+                use = R.string.fps_preset_25;
                 break;
             case 30:
-                use = "Disarankan. Stabil dan HP lebih dingin.";
+                use = R.string.fps_preset_30;
                 break;
             case 40:
-                use = "Untuk HP yang kuat di atas 30 tapi tidak sampai 60 (panel 120 Hz).";
+                use = R.string.fps_preset_40;
                 break;
             case 45:
-                use = "Untuk HP yang kuat di atas 30 tapi tidak sampai 60 (panel 90 Hz).";
+                use = R.string.fps_preset_45;
                 break;
             case 50:
-                use = "Rata hanya di panel 100 atau 150 Hz.";
+                use = R.string.fps_preset_50;
                 break;
             case 60:
-                use = "Untuk HP flagship (Snapdragon 8 Gen 2 ke atas). Layar persiapan battle tetap 30 (pilihan game). "
-                        + "HP lebih cepat panas.";
+                use = R.string.fps_preset_60;
                 break;
             default:
-                use = "";
+                use = 0;
         }
         final float mode = evenMode(rates, fps);
         final String here = distinct(rates).length == 0 ? ""
-                : mode > 0f ? "Rata di " + Math.round(mode) + " Hz." : "Tidak rata di layar ini.";
-        return (use + " " + here).trim();
+                : mode > 0f ? Lang.t(R.string.fps_preset_even_at, Math.round(mode)) : Lang.t(R.string.fps_preset_uneven);
+        return ((use != 0 ? Lang.t(use) : "") + " " + here).trim();
     }
 
     /** For the logs (game.log's device line, device.txt): the panel and what the lock asks of it. */
@@ -269,10 +269,12 @@ final class FpsLock {
     private static String join(List<Integer> values) {
         final StringBuilder s = new StringBuilder();
         for (int i = 0; i < values.size(); i++) {
-            if (i > 0) s.append(i == values.size() - 1 ? " dan " : ", ");
-            s.append(values.get(i));
+            if (i > 0 && i < values.size() - 1) s.append(", ");
+            if (i < values.size() - 1) s.append(values.get(i));
         }
-        return s.toString();
+        // "20, 30 dan 60": the last one joined in the launcher's language (fps_list_and)
+        if (values.size() < 2) return values.isEmpty() ? "" : String.valueOf(values.get(0));
+        return Lang.t(R.string.fps_list_and, s, values.get(values.size() - 1));
     }
 
     /** B4S, 2026-12-10: B4S_PANEL_MODES, "60,90,120" (every rate once, ascending), or "" when unknown. */

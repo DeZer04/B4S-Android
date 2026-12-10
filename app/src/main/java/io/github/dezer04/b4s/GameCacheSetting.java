@@ -17,7 +17,6 @@ import java.util.Locale;
  */
 final class GameCacheSetting {
     static final String KEY = "pkg_cache";
-    static final String[] NAMES = {"Mati", "2 GB", "4 GB", "8 GB"};
     private static final int[] MEGABYTES = {0, 2048, 4096, 8192};
 
     private GameCacheSetting() {
@@ -25,7 +24,14 @@ final class GameCacheSetting {
 
     static int choice(Context c) {
         final int v = AppFiles.prefs(c).getInt(KEY, 0);
-        return v < 0 || v >= NAMES.length ? 0 : v;
+        return v < 0 || v >= MEGABYTES.length ? 0 : v;
+    }
+
+    /** The choices' names (the saved index): Mati, 2 GB, 4 GB, 8 GB. B4S, 2026-12-10 (agent I18N): Mati a string resource. */
+    static String[] names() {
+        final String[] out = new String[MEGABYTES.length];
+        for (int i = 0; i < out.length; i++) out[i] = MEGABYTES[i] == 0 ? Lang.t(R.string.cache_off) : MEGABYTES[i] / 1024 + " GB";
+        return out;
     }
 
     static int megabytes(Context c) {
@@ -83,12 +89,10 @@ final class GameCacheSetting {
 
     /** What the row shows under the setting's name. */
     static String about(Context c, boolean readMode) {
-        final StringBuilder s = new StringBuilder("Loading lebih cepat saat game dibaca langsung dari .pkg: data game yang sudah "
-                + "pernah dimuat disimpan (sudah didekripsi) di memori internal aplikasi, jadi scene yang sama dimuat lebih cepat "
-                + "berikutnya. Data lama dihapus otomatis kalau penuh atau kalau file .pkg diganti.");
+        final StringBuilder s = new StringBuilder(Lang.t(R.string.cache_about));
         final long used = used(c);
-        s.append("\nTerpakai: ").append(size(used)).append(" · ruang kosong: ").append(size(c.getFilesDir().getUsableSpace()));
-        if (!readMode) s.append("\nGame ini tidak dibaca langsung dari .pkg, jadi cache ini tidak dipakai.");
+        s.append('\n').append(Lang.t(R.string.cache_about_used, size(used), size(c.getFilesDir().getUsableSpace())));
+        if (!readMode) s.append('\n').append(Lang.t(R.string.cache_about_not_read_mode));
         return s.toString();
     }
 

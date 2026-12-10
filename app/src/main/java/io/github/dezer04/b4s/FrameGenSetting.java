@@ -80,27 +80,22 @@ final class FrameGenSetting {
     }
 
     static String gpuHint(String gpu) {
-        if (blockedGpu(gpu)) {
-            return "Tidak tersedia di HP ini (" + gpu + "): di HP tester dengan GPU sekelas ini GPU macet sejak awal "
-                    + "(Adreno 618) atau FPS battle turun separuh (Mali-G76).";
-        }
+        if (blockedGpu(gpu)) return Lang.t(R.string.framegen_hint_blocked, gpu);
         final int model = DeviceInfo.adrenoModel(gpu);
-        if (model >= 740) return "HP ini (" + gpu + ") termasuk kuat: cocok dicoba.";
-        if (model > 0) return "HP ini (" + gpu + ") tidak disarankan: GPU-nya sudah penuh untuk game, FPS asli akan turun.";
-        return gpu == null || gpu.isEmpty() ? "" : "GPU HP ini (" + gpu + ") belum diuji.";
+        if (model >= 740) return Lang.t(R.string.framegen_hint_strong, gpu);
+        if (model > 0) return Lang.t(R.string.framegen_hint_weak, gpu);
+        return gpu == null || gpu.isEmpty() ? "" : Lang.t(R.string.framegen_hint_untested, gpu);
     }
 
     /** The installed dll, in a line: missing, or its size, shader sets and hash. */
     static String status(Context c) {
         final File f = dll(c);
         if (!f.isFile()) {
-            return "Belum ada. Kamu harus punya Lossless Scaling (Steam) sendiri: salin Lossless.dll dari folder "
-                    + "instalasinya di PC (steamapps\\common\\Lossless Scaling) ke HP, lalu impor di sini. File ini tidak "
-                    + "ikut di aplikasi dan tidak diunduh; tidak perlu login Steam.";
+            return Lang.t(R.string.framegen_status_missing);
         }
         final String sets = AppFiles.prefs(c).getString("framegen_dll_sets", "");
         final String sum = AppFiles.prefs(c).getString("framegen_dll_sha256", "");
-        return String.format(Locale.ROOT, "Terpasang: %.1f MB%s%s.", f.length() / 1e6, sets.isEmpty() ? "" : ", " + sets,
+        return Lang.t(R.string.framegen_status_installed, f.length() / 1e6, sets.isEmpty() ? "" : ", " + sets,
                 sum.length() >= 12 ? ", SHA-256 " + sum.substring(0, 12) + "…" : "");
     }
 
@@ -122,17 +117,17 @@ final class FrameGenSetting {
         final File dir = dest.getParentFile();
         final File tmp = new File(dir, "Lossless.dll.part");
         try {
-            if (dir != null && !dir.isDirectory() && !dir.mkdirs()) throw new IOException("folder " + dir + " tidak bisa dibuat");
+            if (dir != null && !dir.isDirectory() && !dir.mkdirs()) throw new IOException(Lang.t(R.string.framegen_err_folder, dir));
             final MessageDigest sha = MessageDigest.getInstance("SHA-256");
             try (InputStream in = c.getContentResolver().openInputStream(uri);
                  OutputStream out = new FileOutputStream(tmp)) {
-                if (in == null) throw new IOException("tidak bisa dibuka");
+                if (in == null) throw new IOException(Lang.t(R.string.set_err_cannot_open));
                 final byte[] buf = new byte[1 << 16];
                 for (int n; (n = in.read(buf)) > 0; ) {
                     out.write(buf, 0, n);
                     sha.update(buf, 0, n);
                     if ((r.size += n) > MAX_SIZE) {
-                        r.problem = "File terlalu besar untuk Lossless.dll.";
+                        r.problem = Lang.t(R.string.framegen_err_too_big);
                         break;
                     }
                 }
@@ -142,14 +137,14 @@ final class FrameGenSetting {
                 r.problem = checkFile(tmp, r);
             }
             if (r.problem == null) {
-                if (dest.isFile() && !dest.delete()) throw new IOException("Lossless.dll lama tidak bisa diganti");
-                if (!tmp.renameTo(dest)) throw new IOException("tidak bisa disimpan");
+                if (dest.isFile() && !dest.delete()) throw new IOException(Lang.t(R.string.framegen_err_replace));
+                if (!tmp.renameTo(dest)) throw new IOException(Lang.t(R.string.framegen_err_save));
                 AppFiles.prefs(c).edit().putString("framegen_dll_sha256", r.sha256).putString("framegen_dll_sets", r.sets)
                         .apply();
                 Log.i(TAG, "Lossless.dll imported: " + r.size + " bytes, sha256 " + r.sha256 + ", " + r.sets);
             }
         } catch (IOException | RuntimeException | NoSuchAlgorithmException e) {
-            r.problem = "File tidak bisa dibaca: " + e.getMessage();
+            r.problem = Lang.t(R.string.set_file_unreadable, e.getMessage());
         } finally {
             //noinspection ResultOfMethodCallIgnored
             tmp.delete();
@@ -172,14 +167,14 @@ final class FrameGenSetting {
     static String checkFile(File f, Check r) {
         final long size = f.length();
         if (size < MIN_SIZE || size > MAX_SIZE) {
-            return String.format(Locale.ROOT, "Ukurannya (%.1f MB) tidak wajar untuk Lossless.dll.", size / 1e6);
+            return Lang.t(R.string.framegen_check_size, size / 1e6);
         }
         try (RandomAccessFile file = new RandomAccessFile(f, "r")) {
             final Pe pe = new Pe(file);
-            if (!pe.read()) return "Bukan file DLL Windows (header MZ/PE tidak ada).";
-            if (!pe.dll) return "File Windows ini bukan DLL.";
+            if (!pe.read()) return Lang.t(R.string.framegen_check_not_pe);
+            if (!pe.dll) return Lang.t(R.string.framegen_check_not_dll);
             final Set<Integer> ids = pe.rcdataIds();
-            if (ids == null) return "DLL ini tidak berisi resource shader: bukan Lossless.dll dari Lossless Scaling.";
+            if (ids == null) return Lang.t(R.string.framegen_check_no_shaders);
             int dxbc = 0, half = 0, full = 0;
             for (int id = FIRST_SHADER; id <= LAST_SHADER; id++) {
                 if (ids.contains(id)) dxbc++;
@@ -188,13 +183,12 @@ final class FrameGenSetting {
             }
             final int all = LAST_SHADER - FIRST_SHADER + 1;
             if (dxbc < all) {
-                return "Ini DLL, tapi shader frame generation-nya tidak lengkap (" + dxbc + " dari " + all
-                        + "): bukan Lossless.dll, atau versi Lossless Scaling terlalu lama. Pakai Lossless Scaling versi terbaru.";
+                return Lang.t(R.string.framegen_check_incomplete, dxbc, all);
             }
             r.sets = "shader " + all + " DXBC" + (half == all ? " + SPIR-V FP16" : "") + (full == all ? " + SPIR-V FP32" : "");
             return null;
         } catch (IOException e) {
-            return "File tidak bisa dibaca: " + e.getMessage();
+            return Lang.t(R.string.set_file_unreadable, e.getMessage());
         }
     }
 

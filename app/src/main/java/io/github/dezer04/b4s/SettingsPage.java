@@ -79,12 +79,12 @@ final class SettingsPage {
     }
 
     private void graphicsRows() {
-        group("Preset");
+        group(Lang.t(R.string.set_gfx_group_preset));
         card.addView(presetChoice());
         // B4S, 2026-12-09: B4S Lite's suggested settings for this GPU (LiteEdition; Beranda has them in its tips card).
         if (BuildConfig.LITE) liteSuggestionRow();
         if (AppFiles.presetChoice(a) == AppFiles.PRESET_CUSTOM) {
-            card.addView(choice("Resolusi game", "Patch resolusi game untuk preset Kustom; makin kecil makin ringan.",
+            card.addView(choice(Lang.t(R.string.set_gfx_resolution_title), Lang.t(R.string.set_gfx_resolution_about),
                     Lang.texts(AppFiles.PATCH_NAMES), "patch", AppFiles.patchChoice(a)));
         }
         // B4S, 2026-12-07 (agent SHADOW, docs/research/shadows-60fps-720p.md): AppFiles.NO_SHADOW_PATCH over any preset.
@@ -94,97 +94,92 @@ final class SettingsPage {
         // B4S, 2026-12-10 (owner, plan 1.2 Q4): the wide frame's height, only while Layar lebar is switched on.
         if (AppFiles.wideOn(a)) card.addView(wideTierChoice());
         // B4S, 2026-12-09 (docs/research/lite-edition-2026-12-09.md): AppFiles.LITE_HUD_PATCH's flag at the start.
-        card.addView(toggle("HUD minimal", Lang.t(AppFiles.LITE_HUD_ABOUT)
-                + "\nBisa diubah langsung saat main: tombol ≡ MENU (atau L3+R3) › Umum.", AppFiles.LITE_HUD_KEY, AppFiles.liteHud(a)));
-        group("Gambar");
+        card.addView(toggle(Lang.t(R.string.set_gfx_hud_title), Lang.t(AppFiles.LITE_HUD_ABOUT)
+                + "\n" + Lang.t(R.string.set_gfx_hud_ingame), AppFiles.LITE_HUD_KEY, AppFiles.liteHud(a)));
+        group(Lang.t(R.string.set_gfx_group_image));
         if (BuildConfig.LITE) { // B4S, 2026-12-09: B4S Lite lists no 1080p and no screen-sized surface (LiteEdition.displaySheet)
-            final String about = "Ukuran gambar yang dikirim ke layar."
+            final String about = Lang.t(R.string.set_gfx_display_about)
                     + envLine("B4S_DISPLAY", Lang.t(AppFiles.DISPLAY_NAMES[AppFiles.display(a)]));
-            final LinearLayout display = row("Resolusi layar", Lang.t(AppFiles.DISPLAY_NAMES[AppFiles.displayChoice(a)]), about);
+            final LinearLayout display = row(Lang.t(R.string.set_gfx_display_title),
+                    Lang.t(AppFiles.DISPLAY_NAMES[AppFiles.displayChoice(a)]), about);
             display.setOnClickListener(LiteEdition.displaySheet(a, about));
             card.addView(display);
         } else {
-            card.addView(choice("Resolusi layar", "Ukuran gambar yang dikirim ke layar." + envLine("B4S_DISPLAY",
-                    Lang.t(AppFiles.DISPLAY_NAMES[AppFiles.display(a)]))
+            card.addView(choice(Lang.t(R.string.set_gfx_display_title), Lang.t(R.string.set_gfx_display_about)
+                    + envLine("B4S_DISPLAY", Lang.t(AppFiles.DISPLAY_NAMES[AppFiles.display(a)]))
                     // B4S, 2026-12-10 (agent RES2K): 2K presents at the game's size (AppFiles.surfaceFollowsGame)
-                    + (AppFiles.surfaceFollowsGame(a) ? "\nPreset 2K selalu memakai ukuran game; pilihan ini dipakai lagi di "
-                            + "preset lain." : ""), Lang.texts(AppFiles.DISPLAY_NAMES), "display", AppFiles.displayChoice(a)));
+                    + (AppFiles.surfaceFollowsGame(a) ? "\n" + Lang.t(R.string.set_gfx_display_2k) : ""),
+                    Lang.texts(AppFiles.DISPLAY_NAMES), "display", AppFiles.displayChoice(a)));
         }
         // B4S, 2026-12-09 (docs/research/fit-stretch-2026-12-09.md): Pas or Regang penuh, both editions.
         card.addView(fitChoice());
         // B4S, 2026-12-06: Snapdragon GSR 1 as the last step (B4S_UPSCALE=gsr; docs/research/present-gsr2-pacing.md).
         if (!BuildConfig.LITE) { // B4S, 2026-12-09: not in B4S Lite (AppFiles.imageSharpener)
-            card.addView(toggle("Penajam gambar (Snapdragon GSR)", "Tepi gambar game lebih tajam. Dengan Resolusi layar \"Sama dengan "
-                    + "game\" hanya menajamkan (paling ringan); dengan 1080p atau Resolusi layar HP gambar juga diperbesar lebih tajam, "
-                    + "makin besar makin berat untuk GPU. Paling terasa di preset Ringan.", "gsr", AppFiles.imageSharpener(a)));
+            card.addView(toggle(Lang.t(R.string.set_gfx_gsr_title), Lang.t(R.string.set_gfx_gsr_about), "gsr",
+                    AppFiles.imageSharpener(a)));
         }
-        card.addView(toggle("Film latar menu di resolusi game", "Menu lebih ringan.", "menu_target", AppFiles.menuTarget(a)));
+        card.addView(toggle(Lang.t(R.string.set_gfx_menu_movie_title), Lang.t(R.string.set_gfx_menu_movie_about), "menu_target",
+                AppFiles.menuTarget(a)));
         card.addView(texMemChoice());
         if (!BuildConfig.LITE) { // B4S, 2026-12-09: B4S Lite is for weak phones: no frame generation (FrameGenSetting.on)
-            group("Frame generation");
+            group(Lang.t(R.string.set_gfx_group_framegen));
             card.addView(frameGenToggle());
-            card.addView(button("Impor Lossless.dll", FrameGenSetting.status(a), Ui.PLAIN, this::frameGenDll));
+            card.addView(button(Lang.t(R.string.set_gfx_framegen_import), FrameGenSetting.status(a), Ui.PLAIN, this::frameGenDll));
         }
     }
 
     private void performanceRows() {
-        group("Frame rate");
+        group(Lang.t(R.string.set_perf_group_frame_rate));
         // B4S, 2026-12-07 (agent SHADOW): "Batas FPS" 30 / 60. B4S, 2026-12-09: the custom lock (FpsLock, AppFiles.FPS_LOCK_KEY).
         card.addView(fpsLockChoice());
         // B4S, 2026-12-02 (0.1.2): the game's own 30 fps mode, apart from the cap (AppFiles.FPS_NAMES).
-        card.addView(toggle("Mode 30 fps bawaan game", "Lebih halus kalau HP selalu kuat 30 fps, tapi game jadi lambat (slow-mo) "
-                + "kalau fps turun di bawah 30 (juga saat HP panas). Otomatis mengunci tampilan ke 30 FPS: Batas FPS lain "
-                + "(termasuk di bawah 30) tidak dipakai selama mode ini menyala. Biarkan mati kalau ragu.",
-                "game_fps30", AppFiles.gameFps30(a)));
+        card.addView(toggle(Lang.t(R.string.set_perf_fps30_title), Lang.t(R.string.set_perf_fps30_about), "game_fps30",
+                AppFiles.gameFps30(a)));
         // B4S, 2026-12-06: B4S_LOW_LATENCY=1 (shim/b4s_pacing.h; docs/research/present-gsr2-pacing.md).
-        card.addView(toggle("Mode latensi rendah", "Aktif secara bawaan. Tombol terasa lebih cepat: paling banyak satu frame "
-                + "antre antara game dan layar (Poco X6: delay 112 -> ~50 ms). Matikan hanya kalau fps turun di HP Anda. "
-                + "Mali: hanya G720/G925 ke atas (6+ core); Mali lain tetap tanpa mode ini karena GPU-nya pernah macet.",
-                "low_latency", AppFiles.lowLatency(a)));
+        card.addView(toggle(Lang.t(R.string.set_perf_low_latency_title), Lang.t(R.string.set_perf_low_latency_about), "low_latency",
+                AppFiles.lowLatency(a)));
         // B4S, 2026-12-07: B4S_HUD=1 (b4s/perf_android.c, gpu/shim/bbport_overlay.cpp).
-        card.addView(toggle("Overlay performa", "Bar di tengah atas layar saat main: FPS, kecepatan game, CPU, GPU (kalau HP mengizinkan), "
-                + "RAM dan suhu baterai. Dengan frame generation: fps asli/fps tampil (contoh 30/60, FG x2). "
-                + "Diperbarui sekali per detik, sangat ringan.", "hud", AppFiles.hud(a)));
-        group("Panas dan memori");
+        card.addView(toggle(Lang.t(R.string.set_perf_overlay_title), Lang.t(R.string.set_perf_overlay_about), "hud", AppFiles.hud(a)));
+        group(Lang.t(R.string.set_perf_group_heat));
         // B4S, 2026-12-09 (custom FPS lock): the steps are whole refresh periods (b4s/perf_android.c gov_down, FpsLock mirror).
-        card.addView(toggle("Turunkan FPS saat HP panas", "Thermal governor: membatasi frame rate sebelum HP mulai throttle, "
-                + "bertahap dan tetap rata di layar ini" + governorStepsLine() + ". Naik lagi saat HP dingin, tidak pernah "
-                + "di atas Batas FPS.", "thermal_gov", AppFiles.thermalGovernor(a)));
-        card.addView(toggle("Peringatan memori sebelum main", "Ingatkan kalau RAM tersedia kurang dari 3 GB: aplikasi lain "
-                + "yang terbuka bikin battle patah-patah.", "memory_warn", AppFiles.memoryWarning(a)));
+        card.addView(toggle(Lang.t(R.string.set_perf_thermal_title), governorAbout(), "thermal_gov", AppFiles.thermalGovernor(a)));
+        card.addView(toggle(Lang.t(R.string.set_perf_memory_warn_title), Lang.t(R.string.set_perf_memory_warn_about), "memory_warn",
+                AppFiles.memoryWarning(a)));
         // The system's sustained performance mode is an env.txt test only (B4S_SUSTAINED=1, GameActivity.onCreate).
         if ("1".equals(AppFiles.readEnvFile().get("B4S_SUSTAINED"))) {
-            envNote("env.txt (B4S_SUSTAINED=1): mode performa berkelanjutan sistem diminta saat game mulai.");
+            envNote(Lang.t(R.string.set_perf_env_sustained));
         }
     }
 
     private void controlRows() {
-        group("Tombol sentuh");
-        card.addView(toggle("Tombol sentuh di layar", "Disembunyikan otomatis saat gamepad dipakai.", "touch", AppFiles.touchControls(a)));
-        card.addView(toggle("Tukar ○ dan ×", "Tombol × di layar jadi konfirmasi (game Jepang memakai ○).", "swap_confirm",
+        group(Lang.t(R.string.set_ctrl_group_touch));
+        card.addView(toggle(Lang.t(R.string.set_ctrl_touch_title), Lang.t(R.string.set_ctrl_touch_about), "touch",
+                AppFiles.touchControls(a)));
+        card.addView(toggle(Lang.t(R.string.set_ctrl_swap_title), Lang.t(R.string.set_ctrl_swap_about), "swap_confirm",
                 AppFiles.swapConfirm(a)));
         // B4S, 2026-12-08 (quick win 1, TouchLayout.OPACITY_KEY, SCALE_KEY, HAPTICS_KEY): every control's look; the in-game
         // menu's Kontrol changes them while playing, and a game in the background takes them when it comes back.
-        card.addView(percentSlider("Opasitas tombol", "0 % = tak terlihat tapi tetap berfungsi (untuk rekam layar). Bawaan "
-                + TouchLayout.OPACITY_DEFAULT + " %.", 0, 100, TouchLayout.opacity(a), TouchLayout.OPACITY_KEY));
-        card.addView(percentSlider("Ukuran semua tombol", "Semua tombol sekaligus, di atas ukuran tiap tombol dari Edit layout. "
-                + "Bawaan 100 %.", TouchLayout.SCALE_MIN, TouchLayout.SCALE_MAX, TouchLayout.scale(a), TouchLayout.SCALE_KEY));
-        card.addView(toggle("Getar saat sentuh", "Getaran kecil setiap tombol di layar ditekan.", TouchLayout.HAPTICS_KEY,
+        card.addView(percentSlider(Lang.t(R.string.set_ctrl_opacity_title), Lang.t(R.string.set_ctrl_opacity_about,
+                TouchLayout.OPACITY_DEFAULT), 0, 100, TouchLayout.opacity(a), TouchLayout.OPACITY_KEY));
+        card.addView(percentSlider(Lang.t(R.string.set_ctrl_scale_title), Lang.t(R.string.set_ctrl_scale_about),
+                TouchLayout.SCALE_MIN, TouchLayout.SCALE_MAX, TouchLayout.scale(a), TouchLayout.SCALE_KEY));
+        card.addView(toggle(Lang.t(R.string.set_ctrl_haptics_title), Lang.t(R.string.set_ctrl_haptics_about), TouchLayout.HAPTICS_KEY,
                 TouchLayout.haptics(a)));
-        card.addView(toggle("Geser layar untuk kamera", "Geser jari di area kosong sisi kanan layar untuk memutar kamera, "
-                + "seperti stik kanan. Jari berhenti, kamera berhenti.", TouchLayout.CAMERA_KEY, TouchLayout.cameraSwipe(a)));
+        card.addView(toggle(Lang.t(R.string.set_ctrl_camera_title), Lang.t(R.string.set_ctrl_camera_about), TouchLayout.CAMERA_KEY,
+                TouchLayout.cameraSwipe(a)));
         // B4S, 2026-12-07: LayoutEditorActivity, the saved layout in TouchLayout.KEY.
         final int changed = TouchLayout.load(a).changed();
-        card.addView(button("Edit layout tombol", "Pindahkan, ubah ukuran atau sembunyikan tombol sentuh. " + (changed > 0
-                ? changed + " tombol sudah diubah." : "Sekarang: layout bawaan."), Ui.PLAIN, a::editTouchLayout));
-        note("Opasitas, ukuran dan getar juga bisa diubah saat main: ≡ MENU › Kontrol.");
+        card.addView(button(Lang.t(R.string.set_ctrl_layout_title), Lang.t(R.string.set_ctrl_layout_about) + " " + (changed > 0
+                ? Lang.t(R.string.set_ctrl_layout_changed, changed) : Lang.t(R.string.set_ctrl_layout_default)), Ui.PLAIN,
+                a::editTouchLayout));
+        note(Lang.t(R.string.set_ctrl_ingame_note));
         // B4S, 2026-12-08 (quick win 3): the gamepad's buttons (GamepadButtons: pad.* lines in basara.ini, read at the start)
         // and how a second player joins (runtime_pad.c: ports 2-4 join by pressing; Back/Select is the touchpad).
-        group("Gamepad");
-        card.addView(button("Tombol gamepad", (AppFiles.hasFileAccess() ? GamepadButtons.summary() : "Butuh akses file.")
-                + "\nBerlaku saat game dimulai berikutnya.", Ui.PLAIN, () -> new GamepadButtons(a, this::refresh).show()));
-        info("Pemain 2", "Pemain 2: sambungkan gamepad kedua, tekan Back/Select di layar pilih karakter (Back/Select = TOUCHPAD "
-                + "PS4). Layar dibagi atas-bawah; berat untuk HP, jadi turunkan preset.");
+        group(Lang.t(R.string.set_ctrl_group_gamepad));
+        card.addView(button(Lang.t(R.string.set_ctrl_pad_title), (AppFiles.hasFileAccess() ? GamepadButtons.summary()
+                : Lang.t(R.string.set_ctrl_pad_no_access)) + "\n" + Lang.t(R.string.set_next_start), Ui.PLAIN,
+                () -> new GamepadButtons(a, this::refresh).show()));
+        info(Lang.t(R.string.set_ctrl_player2_title), Lang.t(R.string.set_ctrl_player2_about));
     }
 
     /**
@@ -226,20 +221,18 @@ final class SettingsPage {
     private void driverRows() {
         card.addView(driverChoice());
         final List<DriverManager.Installed> installed = AppFiles.hasFileAccess() ? DriverManager.list() : new ArrayList<>();
-        card.addView(button("Unduh driver…", "Daftar build Turnip dari GitHub (" + DriverManager.REPO_URL.replace("https://github.com/", "")
-                + "), termasuk build untuk Adreno 8xx.", Ui.PLAIN, () -> showDownloads(false)));
-        card.addView(button("Impor driver (.zip)", "Paket driver AdrenoTools (zip berisi meta.json dan file .so).", Ui.PLAIN,
-                a::pickDriverZip));
+        card.addView(button(Lang.t(R.string.set_drv_download), Lang.t(R.string.set_drv_download_about,
+                DriverManager.REPO_URL.replace("https://github.com/", "")), Ui.PLAIN, () -> showDownloads(false)));
+        card.addView(button(Lang.t(R.string.set_drv_import), Lang.t(R.string.set_drv_import_about), Ui.PLAIN, a::pickDriverZip));
         if (!installed.isEmpty()) {
-            card.addView(button("Hapus driver…", installed.size() + " driver tambahan di " + AppFiles.customDriverDir() + ".",
-                    Ui.DANGER, () -> deleteDrivers(installed)));
+            card.addView(button(Lang.t(R.string.set_drv_delete), Lang.t(R.string.set_drv_delete_about, installed.size(),
+                    AppFiles.customDriverDir()), Ui.DANGER, () -> deleteDrivers(installed)));
         }
         final String gpu = AppFiles.prefs(a).getString("gpu_name", "");
         final int[] vk = DeviceInfo.systemVulkan(a);
         final String bundled = AppFiles.bundledDriverName(a);
-        note("GPU: " + (gpu.isEmpty() ? "belum diketahui" : gpu) + " · driver bawaan HP: Vulkan " + vk[0] + "." + vk[1]
-                + " · Turnip bawaan: " + (bundled != null ? bundled : "tidak ada di APK ini") + "\nDriver tambahan disimpan di "
-                + AppFiles.customDriverDir());
+        note(Lang.t(R.string.set_drv_note, gpu.isEmpty() ? Lang.t(R.string.set_drv_gpu_unknown) : gpu, vk[0], vk[1],
+                bundled != null ? bundled : Lang.t(R.string.set_drv_bundled_missing), AppFiles.customDriverDir()));
     }
 
     /** The chosen .pkg files and how they are loaded (GamePage, the former Game tab), then preparing again. */
@@ -249,9 +242,10 @@ final class SettingsPage {
         // Settings about the game's data (how it is read, its cache) go here, before Pemeliharaan.
         gameCacheRows();
         saveDataRows();
-        group("Pemeliharaan");
-        card.addView(button("Siapkan Ulang Game", "Membuat ulang boot-linked.bin dan indeks file game.", Ui.PLAIN, () -> a.prepare(true)));
-        note("Folder data: " + AppFiles.dataDir() + " (log di logs/, save di user/)");
+        group(Lang.t(R.string.set_data_group_maintenance));
+        card.addView(button(Lang.t(R.string.set_data_prepare_again), Lang.t(R.string.set_data_prepare_again_about), Ui.PLAIN,
+                () -> a.prepare(true)));
+        note(Lang.t(R.string.set_data_folder_note, AppFiles.dataDir()));
     }
 
     /**
@@ -259,47 +253,47 @@ final class SettingsPage {
      * (Mati / 2 / 4 / 8 GB, off by default), and a row to empty it while it holds something.
      */
     private void gameCacheRows() {
-        group("Cache data game");
+        group(Lang.t(R.string.cache_title));
         final GameSource source = GameSource.load(a);
         final boolean readMode = source.kind() == GameSource.Kind.PACKAGES
                 && source.mode == io.github.dezer04.b4s.pkg.GamePreparer.MODE_READ;
         final int selected = GameCacheSetting.choice(a);
         final String about = GameCacheSetting.about(a, readMode);
-        final LinearLayout row = row("Cache data game", GameCacheSetting.NAMES[selected], about);
+        final String[] names = GameCacheSetting.names();
+        final LinearLayout row = row(Lang.t(R.string.cache_title), names[selected], about);
         row.setOnClickListener(v -> {
-            final Sheet s = new Sheet(a, "Cache data game", "Ukuran paling besar cache di memori internal aplikasi. Berlaku saat "
-                    + "game dimulai berikutnya. Ruang kosong sekarang: " + GameCacheSetting.size(a.getFilesDir().getUsableSpace())
-                    + " (1 GB selalu dibiarkan kosong).");
-            for (int i = 0; i < GameCacheSetting.NAMES.length; i++) {
+            final Sheet s = new Sheet(a, Lang.t(R.string.cache_title), Lang.t(R.string.set_data_cache_sheet,
+                    GameCacheSetting.size(a.getFilesDir().getUsableSpace())));
+            for (int i = 0; i < names.length; i++) {
                 final int pick = i;
-                s.option(GameCacheSetting.NAMES[i], i == selected, () -> {
+                s.option(names[i], i == selected, () -> {
                     AppFiles.prefs(a).edit().putInt(GameCacheSetting.KEY, pick).apply();
                     if (pick == 0 && !GameCacheSetting.gameRunning(a)) GameCacheSetting.delete(a); // else at the next start
                     refresh();
-                    if (pick != selected) a.settingChangedNeedsRestart("Cache data game");
+                    if (pick != selected) a.settingChangedNeedsRestart(Lang.t(R.string.cache_title));
                 });
             }
-            s.action("Tutup", null, false, false, null).show();
+            s.action(Lang.t(R.string.common_close), null, false, false, null).show();
         });
         card.addView(row);
         final long used = GameCacheSetting.used(a);
         if (used > 0) {
-            card.addView(button("Hapus Cache Data Game", GameCacheSetting.size(used) + " di " + GameCacheSetting.dir(a)
-                    + ". Loading berikutnya kembali seperti tanpa cache.", Ui.DANGER, () ->
-                    new Sheet(a, "Hapus cache data game?", "Cache terisi lagi saat game dimainkan (kalau masih dinyalakan).")
-                            .action("Hapus", null, false, true, () -> {
+            card.addView(button(Lang.t(R.string.set_data_cache_delete), Lang.t(R.string.set_data_cache_delete_about,
+                    GameCacheSetting.size(used), GameCacheSetting.dir(a)), Ui.DANGER, () ->
+                    new Sheet(a, Lang.t(R.string.set_data_cache_delete_title), Lang.t(R.string.set_data_cache_delete_sheet))
+                            .action(Lang.t(R.string.common_delete), null, false, true, () -> {
                                 if (GameCacheSetting.gameRunning(a)) {
-                                    Toast.makeText(a, "Tutup game dulu, lalu hapus cache.", Toast.LENGTH_LONG).show();
+                                    Toast.makeText(a, Lang.t(R.string.set_data_cache_close_game), Toast.LENGTH_LONG).show();
                                     return;
                                 }
                                 GameCacheSetting.delete(a);
                                 refresh();
                             })
-                            .action("Batal", null, false, false, null).show()));
+                            .action(Lang.t(R.string.common_cancel), null, false, false, null).show()));
         }
         // B4S, 2026-12-08 (quick win 5, ResetClean): the shader caches, the settings, env.txt and the logs, ticked in one sheet.
-        card.addView(button("Reset & Bersihkan…", "Hapus cache shader, reset setelan, hapus env.txt, hapus log. Untuk game yang "
-                + "crash saat mulai atau gambar rusak setelah update.", Ui.DANGER, () -> ResetClean.show(a, () -> {
+        card.addView(button(Lang.t(R.string.set_data_reset_clean), Lang.t(R.string.set_data_reset_clean_about), Ui.DANGER,
+                () -> ResetClean.show(a, () -> {
                     a.refresh();
                     refresh();
                 })));
@@ -311,93 +305,92 @@ final class SettingsPage {
      * Reset Save; both of the last make an automatic backup in /sdcard/B4S/backup first.
      */
     private void saveDataRows() {
-        group("Save data");
+        group(Lang.t(R.string.set_data_group_saves));
         if (!AppFiles.hasFileAccess()) {
-            note("Izinkan akses file dulu untuk backup, impor atau reset save (save ada di " + AppFiles.userDir() + ").");
+            note(Lang.t(R.string.set_data_saves_no_access, AppFiles.userDir()));
             return;
         }
         final boolean any = SaveData.hasAny();
-        card.addView(button("Backup Save", SaveData.summary() + "\nZip semua save ke Download/B4S-save-<tanggal>.zip, lalu bisa "
-                + "langsung dibagikan.", any ? Ui.PRIMARY : Ui.PLAIN, saves::backup));
-        card.addView(button("Impor Save", "Dari zip Backup Save, save PS4 yang sudah didekripsi (Apollo Save Tool / Save Wizard), "
-                + "atau save port PC (user/savedata). Save sekarang dibackup otomatis dulu.", Ui.PLAIN, saves::importMenu));
+        card.addView(button(Lang.t(R.string.set_data_backup), SaveData.summary() + "\n" + Lang.t(R.string.set_data_backup_about),
+                any ? Ui.PRIMARY : Ui.PLAIN, saves::backup));
+        card.addView(button(Lang.t(R.string.set_data_import), Lang.t(R.string.set_data_import_about), Ui.PLAIN, saves::importMenu));
         if (any) {
-            card.addView(button("Reset Save", "Hapus save (dibackup otomatis dulu): game mulai dari awal.", Ui.DANGER, saves::reset));
+            card.addView(button(Lang.t(R.string.set_data_reset), Lang.t(R.string.set_data_reset_about), Ui.DANGER, saves::reset));
         }
         // No app version kept saves anywhere else (git history); a title folder elsewhere (another user id, the runtime's
         // UNKNOWN when it could not read param.sfo) is offered for import instead of being moved silently.
         for (File other : SaveData.elsewhere()) {
             final List<SaveData.Dir> dirs = SaveData.dirsIn(other);
-            final StringBuilder about = new StringBuilder("Save di " + other + " tidak dibaca game ini");
+            final StringBuilder about = new StringBuilder(Lang.t(R.string.set_data_elsewhere_about, other));
             for (SaveData.Dir d : dirs) about.append("\n• ").append(d.line());
-            about.append("\nKetuk untuk mengimpornya (save sekarang dibackup dulu).");
-            card.addView(button("Save di lokasi lain", about.toString(), Ui.PLAIN, () -> saves.importFile(other)));
+            about.append('\n').append(Lang.t(R.string.set_data_elsewhere_tap));
+            card.addView(button(Lang.t(R.string.set_data_elsewhere_title), about.toString(), Ui.PLAIN, () -> saves.importFile(other)));
         }
         final File[] auto = SaveData.autoBackups();
         // B4S, 2026-12-08: and one as each game starts (SaveData.startBackup), kept apart.
-        note("Save: " + SaveData.titleDir() + "\nBackup otomatis setiap game dimulai, dan sebelum impor/reset (" + SaveData.KEEP_AUTO
-                + " terakhir masing-masing): " + SaveData.backupDir()
-                + (auto.length > 0 ? " · " + auto.length + " ada, terbaru " + SaveData.date(auto[0].lastModified()) : "")
-                + "\nCatatan: logs/savedata.log (ikut Kirim Log).");
+        note(auto.length > 0 ? Lang.t(R.string.set_data_save_note_auto, SaveData.titleDir(), SaveData.KEEP_AUTO, SaveData.backupDir(),
+                auto.length, SaveData.date(auto[0].lastModified()))
+                : Lang.t(R.string.set_data_save_note, SaveData.titleDir(), SaveData.KEEP_AUTO, SaveData.backupDir()));
     }
 
     private void advancedRows() {
         // B4S, 2026-12-07 (agent CHEAT, docs/research/cheats.md): AppFiles.CHEAT_PATCH over any preset, three cheats.
         cheatRows();
         // B4S, 2026-12-09: LauncherActivity.applyOrientation (the choice's refresh applies it at once).
-        group("Tampilan launcher");
-        card.addView(choice("Orientasi launcher", "Posisi layar launcher. Ikuti HP: berputar sesuai HP (kunci rotasi sistem tetap "
-                + "berlaku). Landscape: selalu mendatar, berguna untuk tablet atau HP dengan gamepad. Game sendiri selalu "
-                + "landscape.", Lang.texts(AppFiles.LAUNCHER_ORIENTATION_NAMES), "launcher_orientation", AppFiles.launcherOrientation(a)));
+        group(Lang.t(R.string.set_adv_group_launcher));
+        card.addView(choice(Lang.t(R.string.set_adv_orientation_title), Lang.t(R.string.set_adv_orientation_about),
+                Lang.texts(AppFiles.LAUNCHER_ORIENTATION_NAMES), "launcher_orientation", AppFiles.launcherOrientation(a)));
         card.addView(languageChoice()); // B4S, 2026-12-10 (agent I18N)
         // B4S, 2026-12-09: B4S Lite's tips card on Beranda (LiteEdition), hidden there with its ×, shown again here.
         if (BuildConfig.LITE) {
-            card.addView(toggle("Tips HP lemah di Beranda", "Driver yang disarankan untuk GPU ini, setelan disarankan, menutup "
-                    + "aplikasi lain dan batas 30 FPS.", LiteEdition.TIPS_KEY, LiteEdition.tipsShown(a)));
+            card.addView(toggle(Lang.t(R.string.set_adv_lite_tips_title), Lang.t(R.string.set_adv_lite_tips_about), LiteEdition.TIPS_KEY,
+                    LiteEdition.tipsShown(a)));
         }
         // B4S, 2026-12-08 (Updater, UpdateFlow): the quiet check when the launcher opens, and a check now.
-        group("Update aplikasi");
-        card.addView(toggle("Cek update otomatis", "Saat launcher dibuka, paling sering 12 jam sekali, memeriksa rilis baru di "
-                + "GitHub (tidak pernah saat game berjalan). Kalau ada, Beranda menampilkannya; update baru dipasang setelah "
-                + "kamu setuju.", Updater.AUTO_KEY, Updater.autoCheck(a)));
+        group(Lang.t(R.string.set_adv_group_update));
+        card.addView(toggle(Lang.t(R.string.set_adv_update_auto_title), Lang.t(R.string.set_adv_update_auto_about), Updater.AUTO_KEY,
+                Updater.autoCheck(a)));
         final String found = Updater.foundVersion(a);
-        card.addView(button("Cek Update Sekarang", "Versi sekarang v" + BuildConfig.VERSION_NAME + " (build " + BuildConfig.VERSION_CODE
-                + ")" + (found != null ? " · tersedia " + found : ""), found != null ? Ui.PRIMARY : Ui.PLAIN, () -> a.updates().checkNow()));
-        group("Pemecahan masalah");
-        card.addView(toggle("Mode aman", "Tanpa kode native (librecomp): semua kode game lewat FEX. Jauh lebih lambat; "
-                + "nyalakan hanya kalau game langsung tertutup/crash di HP ini.", "safe_mode", AppFiles.safeMode(a)));
-        card.addView(button("Kirim Log", "game.log, info HP dan laporan crash terakhir dalam satu zip.", Ui.PRIMARY, () -> LogShare.share(a)));
-        card.addView(button("Salin Info Perangkat", null, Ui.PLAIN, () -> LogShare.copyDeviceInfo(a)));
-        group("Pengujian");
-        card.addView(toggle("Statistik performa di log", "Baris GPU dan frame per detik di game.log (untuk laporan).",
-                "gpu_stats", AppFiles.gpuStats(a)));
+        card.addView(button(Lang.t(R.string.set_adv_update_now), found != null
+                ? Lang.t(R.string.set_adv_update_version_found, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE, found)
+                : Lang.t(R.string.set_adv_update_version, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE),
+                found != null ? Ui.PRIMARY : Ui.PLAIN, () -> a.updates().checkNow()));
+        group(Lang.t(R.string.set_adv_group_troubleshoot));
+        card.addView(toggle(Lang.t(R.string.set_adv_safe_mode_title), Lang.t(R.string.set_adv_safe_mode_about), "safe_mode",
+                AppFiles.safeMode(a)));
+        card.addView(button(Lang.t(R.string.set_adv_send_log), Lang.t(R.string.set_adv_send_log_about), Ui.PRIMARY,
+                () -> LogShare.share(a)));
+        card.addView(button(Lang.t(R.string.set_adv_copy_device_info), null, Ui.PLAIN, () -> LogShare.copyDeviceInfo(a)));
+        group(Lang.t(R.string.set_adv_group_testing));
+        card.addView(toggle(Lang.t(R.string.set_adv_gpu_stats_title), Lang.t(R.string.set_adv_gpu_stats_about), "gpu_stats",
+                AppFiles.gpuStats(a)));
         // B4S, 2026-12-10 (agent RES2K, docs/research/res-2k-2026-12-10.md): the override of the flagship rule for 1080p/2K.
         if (!BuildConfig.LITE) {
             // B4S, 2026-12-10 (owner): 1080p and 2K have their own rules now; 2K never on a Mali without the PanVK G925 driver.
             final String gpu = AppFiles.prefs(a).getString("gpu_name", "");
             final long ram = DeviceInfo.ramMb(a);
-            card.addView(toggle("Preset 1080p dan 2K di semua HP", "Menampilkan preset 1080p dan 2K (eksperimen) di Preset grafis "
-                    + "walau HP ini tidak termasuk kelasnya (HP ini: 1080p " + (AppFiles.presetRuleMet(AppFiles.PRESET_1080, gpu, ram)
-                    ? "ya" : "tidak") + ", 2K " + (AppFiles.presetRuleMet(AppFiles.PRESET_2K, gpu, ram) ? "ya" : "tidak")
-                    + "). Di Mali, 2K hanya dengan driver PanVK G925. Sangat berat untuk GPU: battle bisa patah-patah dan HP "
-                    + "cepat panas.", AppFiles.HIGH_RES_ANY_KEY, AppFiles.highResAnyGpu(a)));
+            card.addView(toggle(Lang.t(R.string.set_adv_hires_title), Lang.t(R.string.set_adv_hires_about,
+                    Lang.t(AppFiles.presetRuleMet(AppFiles.PRESET_1080, gpu, ram) ? R.string.common_yes : R.string.common_no),
+                    Lang.t(AppFiles.presetRuleMet(AppFiles.PRESET_2K, gpu, ram) ? R.string.common_yes : R.string.common_no)),
+                    AppFiles.HIGH_RES_ANY_KEY, AppFiles.highResAnyGpu(a)));
         }
         // The lines env.txt has now: they win over the settings in the other sections (B4S_PRESET, B4S_DISPLAY, ...).
-        final StringBuilder env = new StringBuilder("Untuk pengembang: baris KEY=VALUE yang dipakai terakhir saat game mulai.");
+        final StringBuilder env = new StringBuilder(Lang.t(R.string.set_adv_env_about));
         final java.util.Map<String, String> lines = AppFiles.readEnvFile();
         if (!lines.isEmpty()) {
-            env.append("\nAktif (").append(lines.size()).append("): ");
+            final StringBuilder list = new StringBuilder();
             int shown = 0;
             for (java.util.Map.Entry<String, String> e : lines.entrySet()) {
                 if (shown == 6) {
-                    env.append(", …");
+                    list.append(", …");
                     break;
                 }
-                env.append(shown++ > 0 ? ", " : "").append(e.getKey()).append('=').append(e.getValue());
+                list.append(shown++ > 0 ? ", " : "").append(e.getKey()).append('=').append(e.getValue());
             }
+            env.append('\n').append(Lang.t(R.string.set_adv_env_active, lines.size(), list));
         }
-        card.addView(button("Opsi Pengujian (env.txt)", env.toString(), Ui.PLAIN, this::editEnv));
-        note("Folder data: " + AppFiles.dataDir() + " (log di logs/, save di user/)");
+        card.addView(button(Lang.t(R.string.set_adv_env_title), env.toString(), Ui.PLAIN, this::editEnv));
+        note(Lang.t(R.string.set_data_folder_note, AppFiles.dataDir()));
     }
 
     /**
@@ -440,7 +433,7 @@ final class SettingsPage {
                     refresh();
                 });
             }
-            s.action("Tutup", null, false, false, null).show();
+            s.action(Lang.t(R.string.common_close), null, false, false, null).show();
         });
         return row;
     }
@@ -457,28 +450,28 @@ final class SettingsPage {
         final int suggested = AppFiles.recommendedPreset(gpu);
         final StringBuilder about = new StringBuilder(AppFiles.presetAbout(selected));
         if (suggested >= 0) {
-            about.append("\nDisarankan untuk HP ini (").append(gpu).append("): ").append(AppFiles.presetName(suggested)).append('.');
+            about.append('\n').append(Lang.t(R.string.set_gfx_preset_recommended, gpu, AppFiles.presetName(suggested)));
         }
-        if (forced >= 0) about.append("\nenv.txt (B4S_PRESET) memakai ").append(AppFiles.presetName(forced)).append('.');
+        if (forced >= 0) about.append(envText("B4S_PRESET", AppFiles.presetName(forced)));
         // B4S, 2026-12-10 (owner): a saved 2K on a Mali without the PanVK G925 driver plays as 1080p.
-        if (AppFiles.twoKBlocked(a) != null) about.append("\n2K tersimpan, dipakai 1080p: di Mali, 2K hanya dengan driver PanVK G925.");
-        final LinearLayout row = row("Preset grafis", AppFiles.presetName(selected), about.toString());
+        if (AppFiles.twoKBlocked(a) != null) about.append('\n').append(Lang.t(R.string.set_gfx_preset_2k_blocked));
+        final String title = Lang.t(R.string.set_gfx_preset_title);
+        final LinearLayout row = row(title, AppFiles.presetName(selected), about.toString());
         row.setOnClickListener(v -> {
-            final Sheet s = new Sheet(a, "Preset grafis", "Berlaku saat game dimulai berikutnya. Preset yang lebih ringan membuat "
-                    + "battle lebih lancar dan HP lebih lambat panas, dengan efek grafis yang lebih sedikit.");
+            final Sheet s = new Sheet(a, title, Lang.t(R.string.set_gfx_preset_sheet));
             for (int i : AppFiles.PRESET_ORDER) { // B4S, 2026-12-07: Tinggi (index 4) first, Kustom last
                 // B4S, 2026-12-10 (agent RES2K): 2K and 1080p only on a flagship GPU (or Lanjutan's switch, or chosen already)
                 if (!AppFiles.presetListed(a, i, selected)) continue;
                 final int pick = i;
-                s.option(AppFiles.presetName(i) + (i == suggested ? " (disarankan untuk HP ini)" : ""), AppFiles.presetAbout(i),
-                        i == selected, () -> {
+                s.option(i == suggested ? Lang.t(R.string.set_gfx_preset_suggested, AppFiles.presetName(i)) : AppFiles.presetName(i),
+                        AppFiles.presetAbout(i), i == selected, () -> {
                             AppFiles.prefs(a).edit().putInt("preset", pick).apply();
                             a.refresh();
                             refresh();
-                            if (pick != selected) a.settingChangedNeedsRestart("Preset grafis");
+                            if (pick != selected) a.settingChangedNeedsRestart(title);
                         });
             }
-            s.action("Tutup", null, false, false, null).show();
+            s.action(Lang.t(R.string.common_close), null, false, false, null).show();
         });
         return row;
     }
@@ -492,19 +485,16 @@ final class SettingsPage {
         final boolean on = AppFiles.wideChoice(a);
         final int forced = AppFiles.wideFromEnv();
         final int[] wide = AppFiles.wideSize(a);
-        final String about = "Gambar memenuhi layar tanpa gepeng: dunia 3D terlihat lebih luas di kiri-kanan, HUD battle tetap "
-                + "proporsional di pojok. Masih eksperimen: sebagian menu (persiapan battle, menu utama) tetap di area 16:9 kiri, "
-                + "film menu ikut melebar, dan GPU bekerja ±20-25 % lebih berat (Resolusi layar lebar › Lebih ringan mengurangi "
-                + "beban itu)."
-                + (wide != null ? "\nUkuran game di HP ini: " + wide[0] + "x" + wide[1] + "." : on ? (BuildConfig.LITE
-                        ? "\nTidak berlaku di layar ini." : "\nTidak berlaku di layar ini / preset Kustom.") : "")
-                + (forced >= 0 ? "\nenv.txt (B4S_WIDE) memakai " + (forced == 1 ? "Aktif" : "Mati") + "." : "");
-        final View row = toggle("Layar lebar (eksperimen)", about, "widescreen", on);
+        final String about = Lang.t(R.string.set_gfx_wide_about)
+                + (wide != null ? "\n" + Lang.t(R.string.set_gfx_wide_size, wide[0], wide[1]) : on ? "\n" + Lang.t(BuildConfig.LITE
+                        ? R.string.set_gfx_wide_not_here : R.string.set_gfx_wide_not_here_or_custom) : "")
+                + (forced >= 0 ? envText("B4S_WIDE", Lang.t(forced == 1 ? R.string.set_on : R.string.set_off)) : "");
+        final View row = toggle(Lang.t(R.string.set_gfx_wide_title), about, "widescreen", on);
         row.setOnClickListener(v -> {
             AppFiles.prefs(a).edit().putBoolean("widescreen", !on).apply();
             a.refresh();
             refresh();
-            a.settingChangedNeedsRestart("Layar lebar");
+            a.settingChangedNeedsRestart(Lang.t(R.string.set_gfx_wide_name));
         });
         return row;
     }
@@ -521,34 +511,31 @@ final class SettingsPage {
         final int preset = AppFiles.preset(a);
         final int[] base = AppFiles.baseRenderSize(a);
         final int[][] sizes = {AppFiles.wideSize(a, false), AppFiles.wideSize(a, true)};
-        final String why = sizes[0] != null ? null : preset == AppFiles.PRESET_CUSTOM ? "Tidak berlaku di preset Kustom."
-                : "Tidak berlaku di layar ini: layar tidak lebih lebar dari 16:9.";
+        final String why = sizes[0] != null ? null : preset == AppFiles.PRESET_CUSTOM ? Lang.t(R.string.set_gfx_wide_tier_custom)
+                : Lang.t(R.string.set_not_wider);
         final boolean lower = AppFiles.wideTierLower(a);
-        final StringBuilder about = new StringBuilder("Sesuai preset: tinggi gambar sama dengan preset, paling tajam. Lebih "
-                + "ringan: satu tingkat di bawah preset, sedikit lebih lembut tapi GPU lebih ringan.");
+        final StringBuilder about = new StringBuilder(Lang.t(R.string.set_gfx_wide_tier_about));
         if (why != null) {
             about.append('\n').append(why);
         } else {
-            about.append("\nUkuran game di HP ini: ").append(wideSizeText(sizes[lower ? 1 : 0], base)).append(" (")
-                    .append(AppFiles.presetName(preset)).append("; ").append(Lang.t(AppFiles.WIDE_TIER_NAMES[lower ? 0 : 1])).append(": ")
-                    .append(wideSizeText(sizes[lower ? 0 : 1], base)).append("; tanpa Layar lebar: ").append(base[0]).append('x')
-                    .append(base[1]).append(").");
+            about.append('\n').append(Lang.t(R.string.set_gfx_wide_tier_sizes, wideSizeText(sizes[lower ? 1 : 0], base),
+                    AppFiles.presetName(preset), Lang.t(AppFiles.WIDE_TIER_NAMES[lower ? 0 : 1]), wideSizeText(sizes[lower ? 0 : 1], base),
+                    base[0], base[1]));
             if (AppFiles.wideTier(base, true)[1] == base[1]) {
-                about.append('\n').append(AppFiles.presetName(preset)).append(" tidak punya tingkat di bawahnya: Lebih ringan "
-                        + "sama dengan Sesuai preset.");
+                about.append('\n').append(Lang.t(R.string.set_gfx_wide_tier_no_lower, AppFiles.presetName(preset)));
             }
         }
         about.append(envLine("B4S_WIDE_TIER", Lang.t(AppFiles.WIDE_TIER_NAMES[lower ? 1 : 0])));
-        final LinearLayout row = row("Resolusi layar lebar", why != null ? "Tidak berlaku" : Lang.t(AppFiles.WIDE_TIER_NAMES[selected]),
-                about.toString());
+        final String title = Lang.t(R.string.set_gfx_wide_tier_title);
+        final LinearLayout row = row(title, why != null ? Lang.t(R.string.common_not_applicable)
+                : Lang.t(AppFiles.WIDE_TIER_NAMES[selected]), about.toString());
         if (why != null) {
             row.setAlpha(0.55f);
             row.setOnClickListener(v -> Toast.makeText(a, why, Toast.LENGTH_SHORT).show());
             return row;
         }
         row.setOnClickListener(v -> {
-            final Sheet s = new Sheet(a, "Resolusi layar lebar", "Berlaku saat game dimulai berikutnya (ukuran gambar dikunci saat "
-                    + "game mulai, tidak bisa diubah dari ≡ MENU).");
+            final Sheet s = new Sheet(a, title, Lang.t(R.string.set_gfx_wide_tier_sheet));
             for (int i = 0; i < AppFiles.WIDE_TIER_NAMES.length; i++) {
                 final int pick = i;
                 s.option(Lang.t(AppFiles.WIDE_TIER_NAMES[i]) + " (" + wideSizeText(sizes[i], base) + ")", Lang.t(AppFiles.WIDE_TIER_ABOUT[i]),
@@ -556,17 +543,17 @@ final class SettingsPage {
                             AppFiles.prefs(a).edit().putInt(AppFiles.WIDE_TIER_KEY, pick).apply();
                             a.refresh();
                             refresh();
-                            if (pick != selected) a.settingChangedNeedsRestart("Resolusi layar lebar");
+                            if (pick != selected) a.settingChangedNeedsRestart(title);
                         });
             }
-            s.action("Tutup", null, false, false, null).show();
+            s.action(Lang.t(R.string.common_close), null, false, false, null).show();
         });
         return row;
     }
 
     /** "1060x480", or where that tier gives no wider frame on this screen the preset's "960x540 16:9 dengan bar hitam". */
     private static String wideSizeText(int[] wide, int[] base) {
-        return wide != null ? wide[0] + "x" + wide[1] : base[0] + "x" + base[1] + " 16:9 dengan bar hitam";
+        return wide != null ? wide[0] + "x" + wide[1] : Lang.t(R.string.set_gfx_wide_size_bars, base[0], base[1]);
     }
 
     /**
@@ -578,30 +565,31 @@ final class SettingsPage {
         final int selected = AppFiles.fitChoice(a);
         final int forced = AppFiles.fitFromEnv();
         final int block = AppFiles.stretchBlock(a);
-        final String why = block == AppFiles.STRETCH_WIDE ? "Tidak berlaku selama Layar lebar aktif: gambar sudah selebar layar."
-                : block == AppFiles.STRETCH_NARROW ? "Tidak berlaku di layar ini: layar tidak lebih lebar dari 16:9." : null;
-        final String about = "Regang penuh: gambar memenuhi seluruh layar tanpa bar hitam, tapi terlihat sedikit melebar "
-                + "(ditarik ke samping). Layar lebar juga memenuhi layar tanpa regang, tapi GPU bekerja sedikit lebih berat."
+        final String why = block == AppFiles.STRETCH_WIDE ? Lang.t(R.string.set_gfx_fit_wide_on)
+                : block == AppFiles.STRETCH_NARROW ? Lang.t(R.string.set_not_wider) : null;
+        final String about = Lang.t(R.string.set_gfx_fit_about)
                 + (why != null ? "\n" + why : "")
-                + (forced >= 0 ? "\nenv.txt (B4S_FIT) memakai " + Lang.t(AppFiles.FIT_NAMES[forced]) + "." : "");
-        final LinearLayout row = row("Isi layar", why != null ? "Tidak berlaku" : Lang.t(AppFiles.FIT_NAMES[selected]), about);
+                + (forced >= 0 ? envText("B4S_FIT", Lang.t(AppFiles.FIT_NAMES[forced])) : "");
+        final String title = Lang.t(R.string.set_gfx_fit_title);
+        final LinearLayout row = row(title, why != null ? Lang.t(R.string.common_not_applicable) : Lang.t(AppFiles.FIT_NAMES[selected]),
+                about);
         if (why != null) {
             row.setAlpha(0.55f);
             row.setOnClickListener(v -> Toast.makeText(a, why, Toast.LENGTH_SHORT).show());
             return row;
         }
         row.setOnClickListener(v -> {
-            final Sheet s = new Sheet(a, "Isi layar", "Berlaku saat game dimulai berikutnya.");
+            final Sheet s = new Sheet(a, title, Lang.t(R.string.set_next_start));
             for (int i = 0; i < AppFiles.FIT_NAMES.length; i++) {
                 final int pick = i;
                 s.option(Lang.t(AppFiles.FIT_NAMES[i]), Lang.t(AppFiles.FIT_ABOUT[i]), i == selected, () -> {
                     AppFiles.prefs(a).edit().putInt(AppFiles.FIT_KEY, pick).apply();
                     a.refresh();
                     refresh();
-                    if (pick != selected) a.settingChangedNeedsRestart("Isi layar");
+                    if (pick != selected) a.settingChangedNeedsRestart(title);
                 });
             }
-            s.action("Tutup", null, false, false, null).show();
+            s.action(Lang.t(R.string.common_close), null, false, false, null).show();
         });
         return row;
     }
@@ -614,15 +602,15 @@ final class SettingsPage {
     private View shadowsToggle() {
         final boolean on = AppFiles.shadowsChoice(a);
         final int forced = AppFiles.shadowsFromEnv();
-        final String about = "Mati: game tidak menggambar bayangan sama sekali (permukaan tetap terang, tanpa tanah hitam). "
-                + "Battle lebih ringan untuk CPU dan GPU (sekitar 120 draw per frame lebih sedikit di Osaka)."
-                + (forced >= 0 ? "\nenv.txt (B4S_SHADOWS) memakai " + (forced == 1 ? "Aktif" : "Mati") + "." : "");
-        final View row = toggle("Bayangan", about, "shadows", on);
+        final String about = Lang.t(R.string.set_gfx_shadows_about)
+                + (forced >= 0 ? envText("B4S_SHADOWS", Lang.t(forced == 1 ? R.string.set_on : R.string.set_off)) : "");
+        final String title = Lang.t(R.string.set_gfx_shadows_title);
+        final View row = toggle(title, about, "shadows", on);
         row.setOnClickListener(v -> {
             AppFiles.prefs(a).edit().putBoolean("shadows", !on).apply();
             a.refresh();
             refresh();
-            a.settingChangedNeedsRestart("Bayangan");
+            a.settingChangedNeedsRestart(title);
         });
         return row;
     }
@@ -636,23 +624,27 @@ final class SettingsPage {
         final int selected = AppFiles.shadowQualityChoice(a);
         final int forced = AppFiles.shadowSizeFromEnv();
         final StringBuilder about = new StringBuilder(Lang.t(AppFiles.SHADOW_QUALITY_ABOUT[selected]));
-        if (selected == 0) about.append(" Preset ini: ").append(AppFiles.presetShadowSize(AppFiles.patchName(a))).append("².");
-        if (forced >= 0) about.append("\nenv.txt (B4S_SHADOW_SIZE) memakai ").append(forced == 0 ? "Otomatis" : forced + "²").append('.');
-        if (!AppFiles.shadows(a)) about.append("\nBayangan Mati: pilihan ini tidak dipakai.");
-        final LinearLayout row = row("Kualitas bayangan", Lang.t(AppFiles.SHADOW_QUALITY_NAMES[selected]), about.toString());
+        if (selected == 0) {
+            about.append(' ').append(Lang.t(R.string.set_gfx_shadow_quality_preset, AppFiles.presetShadowSize(AppFiles.patchName(a))));
+        }
+        if (forced >= 0) {
+            about.append(envText("B4S_SHADOW_SIZE", forced == 0 ? Lang.t(AppFiles.SHADOW_QUALITY_NAMES[0]) : forced + "²"));
+        }
+        if (!AppFiles.shadows(a)) about.append('\n').append(Lang.t(R.string.set_gfx_shadow_quality_shadows_off));
+        final String title = Lang.t(R.string.set_gfx_shadow_quality_title);
+        final LinearLayout row = row(title, Lang.t(AppFiles.SHADOW_QUALITY_NAMES[selected]), about.toString());
         row.setOnClickListener(v -> {
-            final Sheet s = new Sheet(a, "Kualitas bayangan", "Berlaku saat game dimulai berikutnya. Makin besar peta bayangan, "
-                    + "makin halus tepi bayangan dan makin berat untuk GPU. Tidak dipakai kalau Bayangan Mati.");
+            final Sheet s = new Sheet(a, title, Lang.t(R.string.set_gfx_shadow_quality_sheet));
             for (int i = 0; i < AppFiles.SHADOW_QUALITY_NAMES.length; i++) {
                 final int pick = i;
                 s.option(Lang.t(AppFiles.SHADOW_QUALITY_NAMES[i]), Lang.t(AppFiles.SHADOW_QUALITY_ABOUT[i]), i == selected, () -> {
                     AppFiles.prefs(a).edit().putInt(AppFiles.SHADOW_QUALITY_KEY, pick).apply();
                     a.refresh();
                     refresh();
-                    if (pick != selected) a.settingChangedNeedsRestart("Kualitas bayangan");
+                    if (pick != selected) a.settingChangedNeedsRestart(title);
                 });
             }
-            s.action("Tutup", null, false, false, null).show();
+            s.action(Lang.t(R.string.common_close), null, false, false, null).show();
         });
         return row;
     }
@@ -664,18 +656,16 @@ final class SettingsPage {
      * B4S, 2026-12-09: BASARA and Sengoku Drive are a row with a sheet, Mati / Unlimited / Trigger (AppFiles.cheatMode).
      */
     private void cheatRows() {
-        group("Cheat");
+        group(Lang.t(R.string.set_adv_group_cheat));
         final boolean on = AppFiles.cheats(a);
         // B4S, 2026-12-07 (dev42): the cheats are always in the in-game menu (AppFiles.patchLayers); this switch picks the
         // ones that start on.
-        final View row = toggle("Cheat saat game dimulai", "Cheat selalu ada di menu dalam game: tombol ≡ MENU (atau "
-                + "L3+R3) › tab Cheat, bisa dinyalakan kapan saja. Nyalakan ini untuk memilih cheat yang langsung aktif "
-                + "saat game dimulai.\nPeringatan: cheat bisa merusak event cerita dan trofi.", "cheats", on);
+        final View row = toggle(Lang.t(R.string.set_adv_cheat_start_title), Lang.t(R.string.set_adv_cheat_start_about), "cheats", on);
         row.setOnClickListener(v -> {
             AppFiles.prefs(a).edit().putBoolean("cheats", !on).apply();
             a.refresh();
             refresh();
-            a.settingChangedNeedsRestart("Cheat");
+            a.settingChangedNeedsRestart(Lang.t(R.string.set_adv_group_cheat));
         });
         card.addView(row);
         if (!on) return;
@@ -698,7 +688,7 @@ final class SettingsPage {
             // B4S, 2026-12-09 (docs/research/cheats.md "Trigger"): BASARA and Sengoku Drive: Mati / Unlimited / Trigger.
             final LinearLayout cheat = row(name, Lang.t(AppFiles.CHEAT_MODES[mode]), Lang.t(AppFiles.CHEAT_ABOUT[k]));
             cheat.setOnClickListener(v -> {
-                final Sheet s = new Sheet(a, name, "Mode saat game dimulai. Saat main, bisa diganti di ≡ MENU › Cheat.");
+                final Sheet s = new Sheet(a, name, Lang.t(R.string.set_adv_cheat_mode_sheet));
                 for (int i = 0; i < AppFiles.CHEAT_MODES.length; i++) {
                     final int pick = i;
                     s.option(Lang.t(AppFiles.CHEAT_MODES[i]), Lang.t(AppFiles.CHEAT_MODE_ABOUT[which][i]), i == mode, () -> {
@@ -708,7 +698,7 @@ final class SettingsPage {
                         if (pick != mode) a.settingChangedNeedsRestart(name);
                     });
                 }
-                s.action("Tutup", null, false, false, null).show();
+                s.action(Lang.t(R.string.common_close), null, false, false, null).show();
             });
             card.addView(cheat);
         }
@@ -730,30 +720,27 @@ final class SettingsPage {
         // B4S, 2026-12-10 (owner, docs/research/lowend-2026-12-10.md §11): on the weakest GPUs with a 120 Hz panel and the
         // lock at 30, a short hint at 24 (even at 120 Hz), and 24 in the sheet.
         final float hint24 = FpsLock.hint24(rates, lock, AppFiles.prefs(a).getString("gpu_name", ""));
-        if (hint24 > 0f) about.append("\nSaran untuk HP ini: Batas FPS 24 (rata di ").append(Math.round(hint24)).append(" Hz).");
-        if (AppFiles.gameFps30(a) && lock != 30) {
-            about.append("\n! \"Mode 30 fps bawaan game\" menyala: batas tetap 30 FPS. Matikan mode itu untuk memakai ")
-                    .append(lock).append(" FPS.");
-        }
-        if (forced >= 0) about.append("\nenv.txt (B4S_FPS_LIMIT) memakai ").append(forced).append(" FPS.");
+        if (hint24 > 0f) about.append('\n').append(Lang.t(R.string.set_perf_fps_hint24, Math.round(hint24)));
+        if (AppFiles.gameFps30(a) && lock != 30) about.append('\n').append(Lang.t(R.string.set_perf_fps_game30_on, lock));
+        if (forced >= 0) about.append(envText("B4S_FPS_LIMIT", forced + " FPS"));
         final String envCap = AppFiles.readEnvFile().get("B4S_FRAME_CAP");
-        if (envCap != null) about.append("\nenv.txt (B4S_FRAME_CAP=").append(envCap).append(") menang saat game dimulai.");
-        about.append("\nSaat main bisa diganti di ≡ MENU › Performa.");
+        if (envCap != null) about.append('\n').append(Lang.t(R.string.set_perf_fps_env_cap, envCap));
+        about.append('\n').append(Lang.t(R.string.set_perf_fps_ingame));
         final boolean preset = java.util.Arrays.binarySearch(FpsLock.PRESETS, saved) >= 0;
-        final LinearLayout row = row("Batas FPS", saved + " FPS" + (preset ? "" : " (kustom)"), about.toString());
+        final String title = Lang.t(R.string.set_perf_fps_title);
+        final LinearLayout row = row(title, preset ? saved + " FPS" : Lang.t(R.string.set_perf_fps_value_custom, saved), about.toString());
         row.setOnClickListener(v -> {
-            final Sheet s = new Sheet(a, "Batas FPS", "Berlaku saat game dimulai berikutnya. Kecepatan game tetap normal di "
-                    + "batas mana pun. Paling rata kalau refresh layar kelipatan batasnya"
-                    + (FpsLock.hzList(rates).isEmpty() ? "." : " (layar HP ini: " + FpsLock.hzList(rates) + ")."));
+            final String hz = FpsLock.hzList(rates);
+            final Sheet s = new Sheet(a, title, hz.isEmpty() ? Lang.t(R.string.set_perf_fps_sheet) : Lang.t(R.string.set_perf_fps_sheet_hz, hz));
             for (int fps : FpsLock.PRESETS) {
                 if (hint24 > 0f && fps == 25) {
-                    s.option("24 FPS (disarankan untuk HP ini)", FpsLock.presetAbout(rates, 24), false, () -> saveFpsLock(saved, 24));
+                    s.option(Lang.t(R.string.set_perf_fps_24_suggested), FpsLock.presetAbout(rates, 24), false, () -> saveFpsLock(saved, 24));
                 }
                 s.option(fps + " FPS", FpsLock.presetAbout(rates, fps), fps == saved, () -> saveFpsLock(saved, fps));
             }
-            s.option("Kustom…", preset ? "Angka sendiri, 15 sampai 60." : "Sekarang " + saved + " FPS.", !preset,
-                    () -> customFpsLock(saved, rates));
-            s.action("Tutup", null, false, false, null).show();
+            s.option(Lang.t(R.string.set_perf_fps_custom), preset ? Lang.t(R.string.set_perf_fps_custom_about)
+                    : Lang.t(R.string.set_perf_fps_custom_now, saved), !preset, () -> customFpsLock(saved, rates));
+            s.action(Lang.t(R.string.common_close), null, false, false, null).show();
         });
         return row;
     }
@@ -777,30 +764,33 @@ final class SettingsPage {
             line.setText(FpsLock.lockLine(rates, done));
         }), Ui.matchWidth(a.dp(6)));
         box.addView(line, Ui.matchWidth(a.dp(4)));
-        new Sheet(a, "Batas FPS kustom", "Angka bulat " + FpsLock.MIN + " sampai " + FpsLock.MAX + ". Berlaku saat game "
-                + "dimulai berikutnya.").view(box)
-                .action("Simpan", null, true, false, () -> saveFpsLock(saved, value[0]))
-                .action("Batal", null, false, false, null).show();
+        new Sheet(a, Lang.t(R.string.set_perf_fps_custom_title), Lang.t(R.string.set_perf_fps_custom_sheet, FpsLock.MIN, FpsLock.MAX))
+                .view(box)
+                .action(Lang.t(R.string.common_save), null, true, false, () -> saveFpsLock(saved, value[0]))
+                .action(Lang.t(R.string.common_cancel), null, false, false, null).show();
     }
 
-    /** " (layar 120 Hz: 60 → 40 → 30 → 24 → 20 FPS)": the thermal governor's steps from the lock in force, or "". */
-    private String governorStepsLine() {
+    /**
+     * The thermal governor's line, with its steps from the lock in force on this screen ("layar 120 Hz: 60 → 40 → 30 → 24 →
+     * 20 FPS") when the refresh is known.
+     */
+    private String governorAbout() {
         final float[] rates = AppFiles.panelRates(a);
         final int cap = AppFiles.frameCap(a);
         float hz = FpsLock.panelMode(rates, cap);
         if (hz <= 0f) hz = AppFiles.panelRateNow(a);
-        if (hz <= 0f) return "";
-        final StringBuilder s = new StringBuilder(" (layar ").append(Math.round(hz)).append(" Hz: ");
+        if (hz <= 0f) return Lang.t(R.string.set_perf_thermal_about);
+        final StringBuilder s = new StringBuilder();
         final java.util.List<Integer> steps = FpsLock.governorSteps(hz, cap, FpsLock.GOVERNOR_FLOOR);
         for (int i = 0; i < steps.size(); i++) s.append(i > 0 ? " → " : "").append(steps.get(i));
-        return s.append(" FPS)").toString();
+        return Lang.t(R.string.set_perf_thermal_about_steps, Math.round(hz), s);
     }
 
     private void saveFpsLock(int before, int fps) {
         AppFiles.setFpsLock(a, fps);
         a.refresh();
         refresh();
-        if (FpsLock.clamp(fps) != before) a.settingChangedNeedsRestart("Batas FPS");
+        if (FpsLock.clamp(fps) != before) a.settingChangedNeedsRestart(Lang.t(R.string.set_perf_fps_title));
     }
 
     /**
@@ -811,21 +801,21 @@ final class SettingsPage {
         final int selected = AppFiles.texMemChoice(a);
         final int forced = AppFiles.texMemFromEnv();
         final String about = Lang.t(AppFiles.TEX_MEM_ABOUT[selected])
-                + (forced >= 0 ? "\nenv.txt (B4S_TEX_MEM) memakai " + Lang.t(AppFiles.TEX_MEM_NAMES[forced]) + "." : "");
-        final LinearLayout row = row("Kualitas tekstur", Lang.t(AppFiles.TEX_MEM_NAMES[selected]), about);
+                + (forced >= 0 ? envText("B4S_TEX_MEM", Lang.t(AppFiles.TEX_MEM_NAMES[forced])) : "");
+        final String title = Lang.t(R.string.set_gfx_tex_mem_title);
+        final LinearLayout row = row(title, Lang.t(AppFiles.TEX_MEM_NAMES[selected]), about);
         row.setOnClickListener(v -> {
-            final Sheet s = new Sheet(a, "Kualitas tekstur", "Berlaku saat game dimulai berikutnya. Rendah: memori lebih "
-                    + "hemat dan lebih lancar di HP Mali / RAM kecil; tekstur sedikit lebih buram dari dekat.");
+            final Sheet s = new Sheet(a, title, Lang.t(R.string.set_gfx_tex_mem_sheet));
             for (int i = 0; i < AppFiles.TEX_MEM_NAMES.length; i++) {
                 final int pick = i;
                 s.option(Lang.t(AppFiles.TEX_MEM_NAMES[i]), Lang.t(AppFiles.TEX_MEM_ABOUT[i]), i == selected, () -> {
                     AppFiles.prefs(a).edit().putInt("tex_mem", pick).apply();
                     a.refresh();
                     refresh();
-                    if (pick != selected) a.settingChangedNeedsRestart("Kualitas tekstur");
+                    if (pick != selected) a.settingChangedNeedsRestart(title);
                 });
             }
-            s.action("Tutup", null, false, false, null).show();
+            s.action(Lang.t(R.string.common_close), null, false, false, null).show();
         });
         return row;
     }
@@ -833,9 +823,9 @@ final class SettingsPage {
     private View driverChoice() {
         final List<String> values = new ArrayList<>(), names = new ArrayList<>();
         values.add(AppFiles.DRIVER_AUTO);
-        names.add("Otomatis (Turnip untuk Adreno 6xx/7xx; driver bawaan HP untuk Adreno 8xx dan GPU lain)");
+        names.add(Lang.t(R.string.set_drv_choice_auto));
         values.add(AppFiles.DRIVER_BUNDLED);
-        names.add("Turnip bawaan aplikasi (teruji di Adreno 6xx/7xx)");
+        names.add(Lang.t(R.string.set_drv_choice_bundled));
         final List<DriverManager.Installed> installed = AppFiles.hasFileAccess() ? DriverManager.list() : new ArrayList<>();
         for (DriverManager.Installed d : installed) {
             values.add(d.value);
@@ -846,40 +836,38 @@ final class SettingsPage {
         final boolean systemOk = DeviceInfo.systemVulkanUsable(a);
         // B4S, 2026-12-08: a Mali's own driver has no BC textures (the game's are BC): it crashes on the first frames.
         final boolean mali = DeviceInfo.isMali(AppFiles.prefs(a).getString("gpu_name", ""));
-        names.add(!systemOk ? "Driver bawaan HP (tidak bisa: hanya Vulkan " + vk[0] + "." + vk[1] + ", game butuh 1.3)"
-                : mali ? "Driver bawaan HP (Vulkan " + vk[0] + "." + vk[1] + "; belum bisa di Mali: tanpa tekstur BC)"
-                : "Driver bawaan HP (Vulkan " + vk[0] + "." + vk[1] + ")");
+        names.add(Lang.t(!systemOk ? R.string.set_drv_choice_system_old : mali ? R.string.set_drv_choice_system_mali
+                : R.string.set_drv_choice_system, vk[0], vk[1]));
         final String current = AppFiles.driverChoice(a);
         final int at = values.indexOf(current);
         // What "Otomatis" comes to here (the GPU's name from the launcher's query).
         final String gpu = AppFiles.prefs(a).getString("gpu_name", "");
+        final boolean bundledUsed = AppFiles.DRIVER_BUNDLED.equals(AppFiles.effectiveDriver(a));
         final String used = AppFiles.DRIVER_AUTO.equals(current)
-                ? (AppFiles.DRIVER_BUNDLED.equals(AppFiles.effectiveDriver(a)) ? "Dipakai: Turnip bawaan" : "Dipakai: driver bawaan HP")
-                        + (gpu.isEmpty() ? "" : " (" + gpu + ")")
-                : at < 0 ? "Driver yang dipilih tidak ada lagi: Turnip bawaan dipakai bila bisa" : null;
-        final LinearLayout row = row("Driver GPU", at >= 0 ? names.get(at) : current, used);
+                ? (gpu.isEmpty() ? Lang.t(bundledUsed ? R.string.set_drv_used_bundled : R.string.set_drv_used_system)
+                        : Lang.t(bundledUsed ? R.string.set_drv_used_bundled_gpu : R.string.set_drv_used_system_gpu, gpu))
+                : at < 0 ? Lang.t(R.string.set_drv_missing) : null;
+        final String title = Lang.t(R.string.nav_section_driver);
+        final LinearLayout row = row(title, at >= 0 ? names.get(at) : current, used);
         row.setOnClickListener(v -> {
-            final Sheet s = new Sheet(a, "Driver GPU", "Berlaku saat game dimulai berikutnya. Driver tambahan disimpan di "
-                    + AppFiles.customDriverDir() + ".");
+            final Sheet s = new Sheet(a, title, Lang.t(R.string.set_drv_sheet, AppFiles.customDriverDir()));
             for (int i = 0; i < names.size(); i++) {
                 final int pick = i;
                 s.option(names.get(i), i == at, () -> {
                     if (AppFiles.DRIVER_SYSTEM.equals(values.get(pick)) && !systemOk) {
-                        new Sheet(a, "Driver bawaan HP tidak bisa dipakai", "Driver HP ini hanya Vulkan " + vk[0] + "." + vk[1]
-                                + "; game butuh Vulkan 1.3, jadi game akan langsung berhenti. Tetap pakai?")
-                                .action("Tetap Pakai", null, false, true, () -> pickDriver(values.get(pick)))
-                                .action("Batal", null, true, false, null).show();
+                        new Sheet(a, Lang.t(R.string.set_drv_system_unusable_title), Lang.t(R.string.set_drv_system_unusable, vk[0], vk[1]))
+                                .action(Lang.t(R.string.set_drv_use_anyway), null, false, true, () -> pickDriver(values.get(pick)))
+                                .action(Lang.t(R.string.common_cancel), null, true, false, null).show();
                         return;
                     }
                     pickDriver(values.get(pick));
                 });
             }
-            s.action("Unduh driver…", "Daftar build Turnip dari GitHub (" + DriverManager.REPO_URL.replace("https://github.com/", "")
-                    + "), termasuk build untuk Adreno 8xx.", false, false, () -> showDownloads(false));
-            s.action("Impor driver (.zip)", "Paket driver AdrenoTools (zip berisi meta.json dan file .so).", false, false,
-                    a::pickDriverZip);
-            if (!installed.isEmpty()) s.action("Hapus driver…", null, false, true, () -> deleteDrivers(installed));
-            s.action("Tutup", null, false, false, null).show();
+            s.action(Lang.t(R.string.set_drv_download), Lang.t(R.string.set_drv_download_about,
+                    DriverManager.REPO_URL.replace("https://github.com/", "")), false, false, () -> showDownloads(false));
+            s.action(Lang.t(R.string.set_drv_import), Lang.t(R.string.set_drv_import_about), false, false, a::pickDriverZip);
+            if (!installed.isEmpty()) s.action(Lang.t(R.string.set_drv_delete), null, false, true, () -> deleteDrivers(installed));
+            s.action(Lang.t(R.string.common_close), null, false, false, null).show();
         });
         return row;
     }
@@ -887,23 +875,23 @@ final class SettingsPage {
     private void pickDriver(String value) {
         AppFiles.prefs(a).edit().putString("driver", value).apply();
         refresh();
-        a.settingChangedNeedsRestart("Driver GPU");
+        a.settingChangedNeedsRestart(Lang.t(R.string.nav_section_driver));
     }
 
     private void deleteDrivers(List<DriverManager.Installed> installed) {
-        final Sheet s = new Sheet(a, "Hapus driver", "Pilih driver yang dihapus dari " + AppFiles.customDriverDir() + ".");
+        final Sheet s = new Sheet(a, Lang.t(R.string.set_drv_delete_title), Lang.t(R.string.set_drv_delete_sheet, AppFiles.customDriverDir()));
         for (DriverManager.Installed d : installed) {
-            s.option(d.label(), false, () -> new Sheet(a, "Hapus driver?", d.label())
-                    .action("Hapus", null, false, true, () -> {
+            s.option(d.label(), false, () -> new Sheet(a, Lang.t(R.string.set_drv_delete_confirm), d.label())
+                    .action(Lang.t(R.string.common_delete), null, false, true, () -> {
                         DriverManager.delete(d);
                         if (d.value.equals(AppFiles.driverChoice(a))) {
                             AppFiles.prefs(a).edit().putString("driver", AppFiles.DRIVER_AUTO).apply();
                         }
                         refresh();
                     })
-                    .action("Batal", null, false, false, null).show());
+                    .action(Lang.t(R.string.common_cancel), null, false, false, null).show());
         }
-        s.action("Tutup", null, false, false, null).show();
+        s.action(Lang.t(R.string.common_close), null, false, false, null).show();
     }
 
     /**
@@ -913,20 +901,16 @@ final class SettingsPage {
     private void showMaliDownloads(String gpu) {
         final java.util.List<DriverManager.Remote> list = DriverManager.recommended(gpu);
         final int model = DeviceInfo.maliModel(gpu);
-        final Sheet s = new Sheet(a, "Driver untuk " + gpu, "Mali butuh driver PanVK (driver bawaan HP tidak bisa menjalankan game). "
-                + "Driver yang sudah jalan di HP tester:");
+        final Sheet s = new Sheet(a, Lang.t(R.string.set_drv_mali_title, gpu), Lang.t(R.string.set_drv_mali_about));
         for (DriverManager.Remote r : list) {
             s.option(r.file + "\n" + r.release, false, () -> download(r));
         }
         if (model > 0 && model < 600) {
-            s.paragraph("PanVK faux123 v1.1.9: jalan di Mali-G57 (Helio G99, 20-26 fps) dan Mali-G52. Belum ada link resmi; "
-                    + "kalau punya file-nya, pakai \"Impor Driver\".");
+            s.paragraph(Lang.t(R.string.set_drv_mali_faux));
         }
-        if (DeviceInfo.bifrostMali(gpu)) {
-            s.paragraph("Mali generasi ini (G52/G72/G76) masih berat: 3-10 fps di battle. Setelan aman dipasang otomatis.");
-        }
-        if (list.isEmpty() && (model <= 0 || model >= 600)) s.paragraph("Belum ada driver yang terbukti untuk GPU ini.");
-        s.action("Tutup", null, false, false, null).show();
+        if (DeviceInfo.bifrostMali(gpu)) s.paragraph(Lang.t(R.string.set_drv_mali_bifrost));
+        if (list.isEmpty() && (model <= 0 || model >= 600)) s.paragraph(Lang.t(R.string.set_drv_mali_none));
+        s.action(Lang.t(R.string.common_close), null, false, false, null).show();
     }
 
     /** The releases' zips (from GitHub, or a copy of under an hour), newest first; a tap downloads one. */
@@ -938,7 +922,7 @@ final class SettingsPage {
         }
         final android.widget.ProgressBar bar = a.progressBar();
         bar.setIndeterminate(true);
-        final Sheet wait = new Sheet(a, "Unduh driver", "Mengambil daftar driver dari GitHub…").view(bar);
+        final Sheet wait = new Sheet(a, Lang.t(R.string.set_drv_list_title), Lang.t(R.string.set_drv_list_loading)).view(bar);
         wait.show();
         new Thread(() -> {
             List<DriverManager.Remote> list = null;
@@ -953,24 +937,24 @@ final class SettingsPage {
             a.runOnUiThread(() -> {
                 wait.dismiss();
                 if (problem != null) {
-                    new Sheet(a, "Daftar driver tidak bisa diambil", problem).action("OK", null, true, false, null).show();
+                    new Sheet(a, Lang.t(R.string.set_drv_list_failed), problem)
+                            .action(Lang.t(R.string.common_ok), null, true, false, null).show();
                     return;
                 }
-                final Sheet s = new Sheet(a, "Unduh driver", "Disarankan: \"Otomatis\" (Turnip bawaan aplikasi, yang dipakai di semua "
-                        + "pengujian), tidak perlu unduh. Build Turnip lain (Mesa, MIT) dari " + DriverManager.REPO_URL
-                        + ". \"sync\": varian dengan sinkronisasi lain; coba yang biasa dulu. A8XX/gen8: untuk Adreno 8xx.");
+                final Sheet s = new Sheet(a, Lang.t(R.string.set_drv_list_title), Lang.t(R.string.set_drv_list_about,
+                        DriverManager.REPO_URL));
                 // B4S, 2026-12-08: Adreno 8xx gets the Turnip Gen8 builds first (DriverManager.recommended).
                 for (DriverManager.Remote r : DriverManager.recommended(gpu)) {
                     s.option(r.file + "\n" + r.release + " · " + r.date + " · "
                             + String.format(java.util.Locale.ROOT, "%.1f MB", r.size / 1e6), false, () -> download(r));
                 }
                 for (DriverManager.Remote r : found) {
-                    s.option(r.file + "\n" + r.release + (r.prerelease ? " (pra-rilis)" : "") + " · " + r.date + " · "
+                    s.option(r.file + "\n" + (r.prerelease ? Lang.t(R.string.set_drv_release_pre, r.release) : r.release) + " · " + r.date + " · "
                             + String.format(java.util.Locale.ROOT, "%.1f MB", r.size / 1e6), false, () -> download(r));
                 }
-                if (found.isEmpty()) s.paragraph("Tidak ada file driver di rilis-rilisnya.");
-                s.action("Muat Ulang", null, false, false, () -> showDownloads(true));
-                s.action("Tutup", null, false, false, null).show();
+                if (found.isEmpty()) s.paragraph(Lang.t(R.string.set_drv_list_empty));
+                s.action(Lang.t(R.string.set_drv_reload), null, false, false, () -> showDownloads(true));
+                s.action(Lang.t(R.string.common_close), null, false, false, null).show();
             });
         }, "b4s:driver-list").start();
     }
@@ -987,16 +971,16 @@ final class SettingsPage {
 
     private void download(DriverManager.Remote r) {
         final android.widget.ProgressBar bar = a.progressBar();
-        final TextView label = Ui.text(a, "Mulai…", 13, Ui.SECONDARY);
+        final TextView label = Ui.text(a, Lang.t(R.string.set_drv_starting), 13, Ui.SECONDARY);
         final LinearLayout box = new LinearLayout(a);
         box.setOrientation(LinearLayout.VERTICAL);
         box.addView(bar, Ui.matchWidth(0));
         box.addView(label, Ui.matchWidth(a.dp(6)));
         final java.util.concurrent.atomic.AtomicBoolean cancel = new java.util.concurrent.atomic.AtomicBoolean();
-        final Sheet sheet = new Sheet(a, "Mengunduh driver", r.file).view(box).cancelable(false);
-        sheet.actionStay("Batal", true, b -> {
+        final Sheet sheet = new Sheet(a, Lang.t(R.string.set_drv_downloading), r.file).view(box).cancelable(false);
+        sheet.actionStay(Lang.t(R.string.common_cancel), true, b -> {
             cancel.set(true);
-            b.setText("Menghentikan…");
+            b.setText(Lang.t(R.string.common_stopping));
         });
         sheet.show();
         new Thread(() -> {
@@ -1007,9 +991,9 @@ final class SettingsPage {
                 DriverManager.download(r, zip, (got, total) -> a.runOnUiThread(() -> {
                     bar.setIndeterminate(total <= 0);
                     if (total > 0) bar.setProgress((int) (got * 1000 / total));
-                    label.setText(String.format(java.util.Locale.ROOT, "%.1f dari %.1f MB", got / 1e6, Math.max(total, got) / 1e6));
+                    label.setText(Lang.t(R.string.set_drv_progress, got / 1e6, Math.max(total, got) / 1e6));
                 }), cancel);
-                done = DriverManager.install(zip, r.file, "unduhan " + r.tag);
+                done = DriverManager.install(zip, r.file, "unduhan " + r.tag); // source.txt: data, one fixed form
             } catch (java.io.IOException e) {
                 error = e.getMessage();
             } finally {
@@ -1024,7 +1008,8 @@ final class SettingsPage {
     void importZip(android.net.Uri uri) {
         final android.widget.ProgressBar bar = a.progressBar();
         bar.setIndeterminate(true);
-        final Sheet sheet = new Sheet(a, "Impor driver", "Memeriksa file…").view(bar).cancelable(false);
+        final Sheet sheet = new Sheet(a, Lang.t(R.string.set_drv_import_title), Lang.t(R.string.set_drv_checking)).view(bar)
+                .cancelable(false);
         sheet.show();
         new Thread(() -> {
             String error = null, name = "driver.zip";
@@ -1038,19 +1023,19 @@ final class SettingsPage {
             }
             try (java.io.InputStream in = a.getContentResolver().openInputStream(uri);
                  java.io.OutputStream o = new java.io.FileOutputStream(zip)) {
-                if (in == null) throw new java.io.IOException("tidak bisa dibuka");
+                if (in == null) throw new java.io.IOException(Lang.t(R.string.set_err_cannot_open));
                 final byte[] buf = new byte[1 << 16];
                 long total = 0;
                 for (int k; (k = in.read(buf)) > 0; ) {
                     o.write(buf, 0, k);
-                    if ((total += k) > (64L << 20)) throw new java.io.IOException("file terlalu besar untuk driver");
+                    if ((total += k) > (64L << 20)) throw new java.io.IOException(Lang.t(R.string.set_drv_too_big));
                 }
             } catch (java.io.IOException | RuntimeException e) {
-                error = "File tidak bisa dibaca: " + e.getMessage();
+                error = Lang.t(R.string.set_file_unreadable, e.getMessage());
             }
             if (error == null) {
                 try {
-                    done = DriverManager.install(zip, name, "impor");
+                    done = DriverManager.install(zip, name, "impor"); // source.txt: data, one fixed form
                 } catch (java.io.IOException e) {
                     error = e.getMessage();
                 }
@@ -1067,11 +1052,11 @@ final class SettingsPage {
             sheet.dismiss();
             refresh();
             if (done != null) {
-                new Sheet(a, "Driver terpasang", done.label() + (done.vendor.isEmpty() ? "" : " · " + done.vendor))
-                        .action("Pakai Driver Ini", null, true, false, () -> pickDriver(done.value))
-                        .action("Nanti", null, false, false, null).show();
+                new Sheet(a, Lang.t(R.string.set_drv_installed), done.label() + (done.vendor.isEmpty() ? "" : " · " + done.vendor))
+                        .action(Lang.t(R.string.set_drv_use_this), null, true, false, () -> pickDriver(done.value))
+                        .action(Lang.t(R.string.common_later), null, false, false, null).show();
             } else if (error != null) {
-                new Sheet(a, "Driver tidak bisa dipasang", error).action("OK", null, true, false, null).show();
+                new Sheet(a, Lang.t(R.string.set_drv_failed), error).action(Lang.t(R.string.common_ok), null, true, false, null).show();
             }
         });
     }
@@ -1085,33 +1070,31 @@ final class SettingsPage {
         final boolean on = FrameGenSetting.on(a);
         final boolean have = FrameGenSetting.dll(a).isFile();
         final String hint = FrameGenSetting.gpuHint(AppFiles.prefs(a).getString("gpu_name", ""));
-        final String about = "Menyisipkan frame buatan di antara frame game: battle 30 FPS tampil ~60 FPS (Lossless Scaling "
-                + "Frame Generation). Hanya untuk HP kuat (Snapdragon 8 Gen 2 / 8 Elite ke atas); di HP lain FPS game justru turun. "
-                + "Gerakan lebih halus, input lag sedikit bertambah, kadang ada artefak di tepi objek atau HUD."
+        final String about = Lang.t(R.string.set_gfx_framegen_about)
                 + (hint.isEmpty() ? "" : "\n" + hint)
-                + (on && !have ? "\nBelum aktif: impor Lossless.dll dulu." : "")
-                + (FrameGenSetting.libraryPresent(a) ? "" : "\nAPK ini tidak membawa libbloodframe.so: tidak tersedia.");
-        final View row = toggle("Frame generation (eksperimen)", about, "framegen", on);
+                + (on && !have ? "\n" + Lang.t(R.string.set_gfx_framegen_no_dll) : "")
+                + (FrameGenSetting.libraryPresent(a) ? "" : "\n" + Lang.t(R.string.set_gfx_framegen_no_library));
+        final View row = toggle(Lang.t(R.string.set_gfx_framegen_title), about, "framegen", on);
         row.setOnClickListener(v -> {
             if (!on && FrameGenSetting.blockedGpu(AppFiles.prefs(a).getString("gpu_name", ""))) {
-                new Sheet(a, "Tidak tersedia di HP ini", hint).action("Tutup", null, false, false, null).show();
+                new Sheet(a, Lang.t(R.string.set_gfx_framegen_unavailable), hint)
+                        .action(Lang.t(R.string.common_close), null, false, false, null).show();
                 return;
             }
             if (!on && !have) {
-                new Sheet(a, "Butuh Lossless.dll", "Frame generation memakai shader dari Lossless.dll milik Lossless Scaling "
-                        + "(Steam) kamu sendiri. Aplikasi ini tidak menyertakan atau mengunduh file itu.")
-                        .action("Impor Lossless.dll", null, true, false, () -> {
+                new Sheet(a, Lang.t(R.string.set_gfx_framegen_need_dll_title), Lang.t(R.string.set_gfx_framegen_need_dll))
+                        .action(Lang.t(R.string.set_gfx_framegen_import), null, true, false, () -> {
                             AppFiles.prefs(a).edit().putBoolean("framegen", true).apply();
                             refresh();
                             a.pickFramegenDll();
                         })
-                        .action("Batal", null, false, false, null).show();
+                        .action(Lang.t(R.string.common_cancel), null, false, false, null).show();
                 return;
             }
             AppFiles.prefs(a).edit().putBoolean("framegen", !on).apply();
             a.refresh();
             refresh();
-            a.settingChangedNeedsRestart("Frame generation");
+            a.settingChangedNeedsRestart(Lang.t(R.string.set_gfx_group_framegen));
         });
         return row;
     }
@@ -1123,19 +1106,19 @@ final class SettingsPage {
             return;
         }
         new Sheet(a, "Lossless.dll", FrameGenSetting.status(a))
-                .action("Ganti dengan file lain", null, true, false, a::pickFramegenDll)
-                .action("Hapus", "Frame generation tidak aktif sampai ada Lossless.dll lagi.", false, true, () -> {
+                .action(Lang.t(R.string.set_gfx_framegen_replace), null, true, false, a::pickFramegenDll)
+                .action(Lang.t(R.string.common_delete), Lang.t(R.string.set_gfx_framegen_delete_about), false, true, () -> {
                     FrameGenSetting.delete(a);
                     refresh();
                 })
-                .action("Tutup", null, false, false, null).show();
+                .action(Lang.t(R.string.common_close), null, false, false, null).show();
     }
 
     /** A Lossless.dll from the system file picker (LauncherActivity): copied, checked, kept when it is the right one. */
     void importFramegenDll(android.net.Uri uri) {
         final android.widget.ProgressBar bar = a.progressBar();
         bar.setIndeterminate(true);
-        final Sheet sheet = new Sheet(a, "Impor Lossless.dll", "Menyalin dan memeriksa file (tidak dijalankan)…").view(bar)
+        final Sheet sheet = new Sheet(a, Lang.t(R.string.set_gfx_framegen_import), Lang.t(R.string.set_gfx_framegen_copying)).view(bar)
                 .cancelable(false);
         sheet.show();
         new Thread(() -> {
@@ -1144,15 +1127,15 @@ final class SettingsPage {
                 sheet.dismiss();
                 refresh();
                 if (r.problem != null) {
-                    new Sheet(a, "Lossless.dll tidak dipakai", r.problem).action("OK", null, true, false, null).show();
+                    new Sheet(a, Lang.t(R.string.set_gfx_framegen_rejected), r.problem)
+                            .action(Lang.t(R.string.common_ok), null, true, false, null).show();
                     return;
                 }
-                new Sheet(a, "Lossless.dll terpasang", String.format(java.util.Locale.ROOT, "%.1f MB, %s.\nSHA-256 %s",
+                new Sheet(a, Lang.t(R.string.set_gfx_framegen_installed), String.format(java.util.Locale.ROOT, "%.1f MB, %s.\nSHA-256 %s",
                         r.size / 1e6, r.sets, r.sha256))
-                        .paragraph(FrameGenSetting.on(a) ? "Frame generation aktif saat game dimulai berikutnya."
-                                : "Nyalakan \"Frame generation (eksperimen)\" untuk memakainya.")
-                        .action("OK", null, true, false, () -> {
-                            if (FrameGenSetting.on(a)) a.settingChangedNeedsRestart("Frame generation");
+                        .paragraph(Lang.t(FrameGenSetting.on(a) ? R.string.set_gfx_framegen_on_next : R.string.set_gfx_framegen_turn_on))
+                        .action(Lang.t(R.string.common_ok), null, true, false, () -> {
+                            if (FrameGenSetting.on(a)) a.settingChangedNeedsRestart(Lang.t(R.string.set_gfx_group_framegen));
                         }).show();
             });
         }, "b4s:framegen-import").start();
@@ -1262,13 +1245,18 @@ final class SettingsPage {
 
     /** "\nenv.txt (KEY) memakai VALUE." when env.txt sets KEY (it wins over the saved choice), else "". */
     private static String envLine(String key, String value) {
-        return AppFiles.readEnvFile().containsKey(key) ? "\nenv.txt (" + key + ") memakai " + value + "." : "";
+        return AppFiles.readEnvFile().containsKey(key) ? envText(key, value) : "";
+    }
+
+    /** "\nenv.txt (KEY) memakai VALUE." (set_env_line), for a value env.txt is known to set. */
+    private static String envText(String key, String value) {
+        return "\n" + Lang.t(R.string.set_env_line, key, value);
     }
 
     /** env.txt in a plain editor: what the developer asks a tester to add, without a PC. */
     private void editEnv() {
         if (!AppFiles.hasFileAccess()) {
-            Toast.makeText(a, "Izinkan akses file dulu.", Toast.LENGTH_LONG).show();
+            Toast.makeText(a, Lang.t(R.string.set_adv_env_no_access), Toast.LENGTH_LONG).show();
             return;
         }
         final String text = AppFiles.readText(AppFiles.envFile());
@@ -1276,7 +1264,7 @@ final class SettingsPage {
         edit.setText(text != null ? text : "");
         edit.setTextColor(Ui.TEXT);
         edit.setHintTextColor(Ui.MUTED);
-        edit.setHint("KEY=VALUE, satu per baris (# = komentar)");
+        edit.setHint(Lang.t(R.string.set_adv_env_hint));
         edit.setTypeface(Typeface.MONOSPACE);
         edit.setTextSize(13);
         edit.setMinLines(5);
@@ -1284,21 +1272,20 @@ final class SettingsPage {
         edit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         edit.setBackground(Ui.box(a, Ui.RAISED, Ui.BORDER, Ui.RADIUS_CONTROL));
         edit.setPadding(a.dp(10), a.dp(8), a.dp(10), a.dp(8));
-        new Sheet(a, "Opsi pengujian (env.txt)", "Hanya ubah kalau diminta pengembang. Berlaku saat game dimulai berikutnya; "
-                + "mengalahkan pengaturan di atas.")
+        new Sheet(a, Lang.t(R.string.set_adv_env_sheet_title), Lang.t(R.string.set_adv_env_sheet))
                 .view(edit)
                 .note(AppFiles.envFile().getPath())
-                .action("Simpan", null, true, false, () -> {
+                .action(Lang.t(R.string.common_save), null, true, false, () -> {
                     try {
                         final File dir = AppFiles.dataDir();
                         if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("cannot create " + dir);
                         AppFiles.writeText(AppFiles.envFile(), edit.getText().toString());
-                        Toast.makeText(a, "env.txt disimpan.", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(a, Lang.t(R.string.set_adv_env_saved), Toast.LENGTH_SHORT).show();
                     } catch (IOException e) {
-                        Toast.makeText(a, "Gagal menyimpan: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                        Toast.makeText(a, Lang.t(R.string.set_adv_env_save_failed, e.getMessage()), Toast.LENGTH_LONG).show();
                     }
                 })
-                .action("Batal", null, false, false, null)
+                .action(Lang.t(R.string.common_cancel), null, false, false, null)
                 .show();
     }
 
@@ -1310,7 +1297,8 @@ final class SettingsPage {
         final String line = LiteEdition.suggestionLine(a);
         if (line == null) return;
         final boolean applied = LiteEdition.suggestionApplied(a);
-        card.addView(button("Setelan disarankan", "Untuk " + AppFiles.prefs(a).getString("gpu_name", "") + ": " + line
-                + (applied ? " (sudah dipakai)" : ""), applied ? Ui.PLAIN : Ui.PRIMARY, LiteEdition.suggestionSheet(a)));
+        final String gpu = AppFiles.prefs(a).getString("gpu_name", "");
+        card.addView(button(Lang.t(R.string.set_gfx_lite_suggest_title), Lang.t(applied ? R.string.set_gfx_lite_suggest_about_applied
+                : R.string.set_gfx_lite_suggest_about, gpu, line), applied ? Ui.PLAIN : Ui.PRIMARY, LiteEdition.suggestionSheet(a)));
     }
 }
