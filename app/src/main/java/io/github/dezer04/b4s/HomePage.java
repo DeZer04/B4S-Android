@@ -13,7 +13,6 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.io.File;
-import java.util.Locale;
 
 import io.github.dezer04.b4s.pkg.GamePreparer;
 
@@ -30,6 +29,8 @@ import io.github.dezer04.b4s.pkg.GamePreparer;
  * status, the update notice and a tips card for weak phones; the status block's details are in Pengaturan.
  */
 final class HomePage {
+    /** The separator between the items of a status line. */
+    private static final String SEP = "  ·  ";
     private final LauncherActivity a;
     private final FrameLayout art;
     private final ImageView backdrop, icon;
@@ -95,29 +96,29 @@ final class HomePage {
         art.addView(title, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM));
 
-        author = Ui.text(a, "Port Android oleh DeZer04", 13, Ui.ACCENT);
+        author = Ui.text(a, Lang.t(R.string.home_author), 13, Ui.ACCENT);
         author.setTypeface(Typeface.DEFAULT_BOLD);
         author.setGravity(Gravity.CENTER);
         author.setOnClickListener(v -> a.showTab(LauncherActivity.TAB_ABOUT));
         // Main: the big button (its label and what it does follow the state: LauncherActivity.refresh, onPrimary).
-        primary = Ui.button(a, R.drawable.ic_play, "Main", Ui.PRIMARY, v -> a.onPrimary());
+        primary = Ui.button(a, R.drawable.ic_play, Lang.t(R.string.home_play), Ui.PRIMARY, v -> a.onPrimary());
         primary.setMinimumHeight(a.dp(54));
         Ui.label(primary).setTextSize(17);
         Ui.label(primary).setTypeface(Typeface.DEFAULT_BOLD);
-        restart = Ui.button(a, "Main Ulang", Ui.PLAIN, v -> a.confirmRestart());
+        restart = Ui.button(a, Lang.t(R.string.home_restart), Ui.PLAIN, v -> a.confirmRestart());
         restart.setVisibility(View.GONE);
         support = LauncherActivity.saweriaButton(a);
         status = Ui.text(a, "", 13, Ui.SECONDARY);
         status.setGravity(Gravity.CENTER);
 
         info = Ui.card(a);
-        final TextView caption = Ui.caption(a, "Status");
+        final TextView caption = Ui.caption(a, Lang.t(R.string.home_status_caption));
         caption.setPadding(0, 0, 0, a.dp(4));
         info.addView(caption);
         infoRows = new LinearLayout(a);
         infoRows.setOrientation(LinearLayout.VERTICAL);
         info.addView(infoRows, Ui.matchWidth(0));
-        log = Ui.text(a, "Ada masalah? Kirim Log", 12.5f, Ui.MUTED);
+        log = Ui.text(a, Lang.t(R.string.home_send_log), 12.5f, Ui.MUTED);
         log.setGravity(Gravity.CENTER);
         log.setPadding(0, a.dp(10), 0, a.dp(4));
         log.setOnClickListener(v -> LogShare.share(a));
@@ -205,9 +206,8 @@ final class HomePage {
     private void updateRow() {
         final String found = Updater.foundVersion(a);
         if (found == null) return;
-        infoRow(R.drawable.ic_download, "Update aplikasi", "Tersedia " + found,
-                "Ketuk untuk melihat yang baru dan memasang. Setelan dan save tetap ada.", Ui.ACCENT_PRESSED,
-                () -> a.updates().checkNow());
+        infoRow(R.drawable.ic_download, Lang.t(R.string.home_update_label), Lang.t(R.string.home_update_value, found),
+                Lang.t(R.string.home_update_sub), Ui.ACCENT_PRESSED, () -> a.updates().checkNow());
     }
 
     private void gameRow(LauncherActivity.State st) {
@@ -215,22 +215,23 @@ final class HomePage {
         String value, sub;
         switch (st == LauncherActivity.State.NO_ACCESS ? GameSource.Kind.NONE : s.kind()) {
             case FOLDER:
-                value = "Folder " + AppFiles.TITLE_ID + " (" + AppFiles.folderDir(a) + ")";
-                sub = st == LauncherActivity.State.READY ? "Siap · boot-linked.bin sudah ada" : "boot-linked.bin perlu dibuat";
+                value = Lang.t(R.string.home_game_folder_value, AppFiles.TITLE_ID, AppFiles.folderDir(a));
+                sub = Lang.t(st == LauncherActivity.State.READY ? R.string.home_game_folder_ready : R.string.home_game_folder_needs_boot);
                 break;
             case PACKAGES:
                 final int dlc = s.dlc().size();
-                value = ".pkg: game dasar " + (s.base() != null ? "✓" : "✗") + "  ·  update "
-                        + (s.update() != null ? s.update().version + " ✓" : "01.02 ✗") + (dlc > 0 ? "  ·  DLC " + dlc : "");
-                sub = st == LauncherActivity.State.READY ? (s.mode == GamePreparer.MODE_READ ? "Siap · dibaca langsung dari .pkg"
-                        : "Siap · hasil ekstrak di " + AppFiles.gameDir())
-                        : s.base() == null || s.update() == null ? "Game dasar dan update 01.02 wajib" : "Belum disiapkan";
+                value = Lang.t(R.string.home_game_pkg_base, s.base() != null ? "✓" : "✗") + SEP
+                        + Lang.t(R.string.home_game_pkg_update, s.update() != null ? s.update().version + " ✓" : "01.02 ✗")
+                        + (dlc > 0 ? SEP + Lang.t(R.string.home_game_pkg_dlc, dlc) : "");
+                sub = st == LauncherActivity.State.READY ? (s.mode == GamePreparer.MODE_READ ? Lang.t(R.string.home_game_ready_read)
+                        : Lang.t(R.string.home_game_ready_extracted, AppFiles.gameDir()))
+                        : Lang.t(s.base() == null || s.update() == null ? R.string.home_game_required : R.string.home_game_not_prepared);
                 break;
             default:
-                value = st == LauncherActivity.State.NO_ACCESS ? "Izin akses file belum diberikan" : "Belum dipilih";
-                sub = "File .pkg game milikmu: game dasar " + AppFiles.TITLE_ID + " + update 01.02";
+                value = Lang.t(st == LauncherActivity.State.NO_ACCESS ? R.string.home_game_no_access : R.string.home_game_not_chosen);
+                sub = Lang.t(R.string.home_game_choose_sub, AppFiles.TITLE_ID);
         }
-        infoRow(R.drawable.ic_folder, "File game", value, sub, st == LauncherActivity.State.READY ? Ui.SUCCESS : Ui.PENDING,
+        infoRow(R.drawable.ic_folder, Lang.t(R.string.home_game_label), value, sub, st == LauncherActivity.State.READY ? Ui.SUCCESS : Ui.PENDING,
                 () -> a.openSettings(SettingsMenu.DATA));
     }
 
@@ -241,21 +242,21 @@ final class HomePage {
         final String choice = AppFiles.driverChoice(a);
         String value;
         if (gpu == null && AppFiles.DRIVER_AUTO.equals(choice)) {
-            value = "Memeriksa GPU…";
+            value = Lang.t(R.string.home_driver_checking);
         } else {
             final String used = AppFiles.effectiveDriver(a);
             if (AppFiles.DRIVER_BUNDLED.equals(used)) {
-                value = "Turnip bawaan aplikasi";
+                value = Lang.t(R.string.home_driver_bundled);
             } else if (AppFiles.DRIVER_SYSTEM.equals(used)) {
-                value = "Driver bawaan HP";
+                value = Lang.t(R.string.home_driver_system);
             } else {
                 final DriverManager.Installed d = AppFiles.hasFileAccess() ? DriverManager.find(used) : null;
-                value = d != null ? d.label() : "Driver custom tidak ada lagi (cadangan dipakai)";
+                value = d != null ? d.label() : Lang.t(R.string.home_driver_missing);
             }
         }
-        final String sub = (AppFiles.DRIVER_AUTO.equals(choice) ? "Otomatis" : "Dipilih sendiri")
+        final String sub = Lang.t(AppFiles.DRIVER_AUTO.equals(choice) ? R.string.home_driver_auto : R.string.home_driver_chosen)
                 + (gpu != null && !gpu.isEmpty() ? " · " + gpu : "");
-        infoRow(R.drawable.ic_gpu, "Driver GPU", value, sub, Ui.TEXT, () -> a.openSettings(SettingsMenu.DRIVER));
+        infoRow(R.drawable.ic_gpu, Lang.t(R.string.nav_section_driver), value, sub, Ui.TEXT, () -> a.openSettings(SettingsMenu.DRIVER));
     }
 
     /**
@@ -267,21 +268,24 @@ final class HomePage {
         final int preset = AppFiles.recommendedPreset(gpu);
         if (preset < 0 || AppFiles.recommendedApplied(a, gpu)) return;
         final boolean shadows = AppFiles.recommendedShadows(gpu);
-        final String summary = AppFiles.presetName(preset) + (shadows ? "" : ", tanpa bayangan") + ", 30 FPS, Mode aman mati";
-        infoRow(R.drawable.ic_performance, "Setelan disarankan", "Untuk " + gpu + ": " + summary,
-                "Setelanmu sekarang berbeda. Ketuk untuk melihat dan menerapkan.", Ui.PENDING,
-                () -> new Sheet(a, "Setelan disarankan", "Untuk " + gpu + ": paling lancar tanpa stutter.")
-                        .paragraph("\u2022 Preset " + AppFiles.presetName(preset) + (shadows ? ", bayangan aktif" : ", bayangan mati")
-                                + "\n\u2022 Kualitas tekstur Otomatis (hemat memori di HP yang butuh)"
-                                + "\n\u2022 Batas FPS 30, Mode 30 fps bawaan game mati (tidak slow-mo)"
-                                + "\n\u2022 Mode aman mati (kode native, jauh lebih cepat)"
-                                + "\n\u2022 Mode latensi rendah aktif, gambar seukuran game, tanpa penajam dan frame generation")
-                        .paragraph("Sebelum main: restart HP atau tutup aplikasi lain supaya RAM lega.")
-                        .action("Terapkan", null, true, false, () -> {
+        final String summary = Lang.t(shadows ? R.string.home_recommended_summary : R.string.home_recommended_summary_noshadows,
+                AppFiles.presetName(preset));
+        final String title = Lang.t(R.string.home_recommended_title);
+        infoRow(R.drawable.ic_performance, title, Lang.t(R.string.home_recommended_value, gpu, summary),
+                Lang.t(R.string.home_recommended_sub), Ui.PENDING,
+                () -> new Sheet(a, title, Lang.t(R.string.home_recommended_sheet_sub, gpu))
+                        .paragraph(Lang.t(shadows ? R.string.home_recommended_item_preset_shadows
+                                : R.string.home_recommended_item_preset_noshadows, AppFiles.presetName(preset))
+                                + "\n" + Lang.t(R.string.home_recommended_item_tex)
+                                + "\n" + Lang.t(R.string.home_recommended_item_fps)
+                                + "\n" + Lang.t(R.string.home_recommended_item_safe)
+                                + "\n" + Lang.t(R.string.home_recommended_item_latency))
+                        .paragraph(Lang.t(R.string.home_recommended_before_play))
+                        .action(Lang.t(R.string.common_apply), null, true, false, () -> {
                             AppFiles.applyRecommended(a, gpu);
                             refresh();
                         })
-                        .action("Nanti", null, false, false, null).show());
+                        .action(Lang.t(R.string.common_later), null, false, false, null).show());
     }
 
     private void presetRow() {
@@ -290,15 +294,15 @@ final class HomePage {
         String value = AppFiles.presetName(preset);
         if (preset == AppFiles.PRESET_CUSTOM) value += " · " + Lang.t(AppFiles.PATCH_NAMES[AppFiles.patchChoice(a)]);
         // B4S, 2026-12-07 (agent SHADOW): "Batas FPS" 30 / 60 and "Bayangan" (AppFiles.frameCap, AppFiles.shadows).
-        final StringBuilder sub = new StringBuilder(AppFiles.gameFps30(a) ? "Mode 30 fps bawaan game"
-                : "Batas " + AppFiles.frameCap(a) + " FPS");
-        if (!AppFiles.shadows(a)) sub.append(" · tanpa bayangan");
-        sub.append(" · layar ").append(Lang.t(AppFiles.DISPLAY_NAMES[AppFiles.display(a)]));
-        if (AppFiles.imageSharpener(a)) sub.append(" · Penajam GSR");
+        final StringBuilder sub = new StringBuilder(AppFiles.gameFps30(a) ? Lang.t(R.string.home_preset_game_fps30)
+                : Lang.t(R.string.home_preset_fps_limit, AppFiles.frameCap(a)));
+        if (!AppFiles.shadows(a)) sub.append(" · ").append(Lang.t(R.string.home_preset_no_shadows));
+        sub.append(" · ").append(Lang.t(R.string.home_preset_display, Lang.t(AppFiles.DISPLAY_NAMES[AppFiles.display(a)])));
+        if (AppFiles.imageSharpener(a)) sub.append(" · ").append(Lang.t(R.string.home_preset_gsr));
         if (FrameGenSetting.active(a)) sub.append(" · Frame generation");
-        if (forced >= 0) sub.append("\nenv.txt (B4S_PRESET) memakai ").append(AppFiles.presetName(forced));
-        if (AppFiles.readEnvFile().containsKey("B4S_DISPLAY")) sub.append("\nenv.txt (B4S_DISPLAY) mengatur resolusi layar");
-        infoRow(R.drawable.ic_graphics, "Preset grafis", value, sub.toString(), forced >= 0 ? Ui.PENDING : Ui.TEXT,
+        if (forced >= 0) sub.append('\n').append(Lang.t(R.string.home_preset_env_preset, AppFiles.presetName(forced)));
+        if (AppFiles.readEnvFile().containsKey("B4S_DISPLAY")) sub.append('\n').append(Lang.t(R.string.home_preset_env_display));
+        infoRow(R.drawable.ic_graphics, Lang.t(R.string.home_preset_label), value, sub.toString(), forced >= 0 ? Ui.PENDING : Ui.TEXT,
                 () -> a.openSettings(SettingsMenu.GRAPHICS));
     }
 
@@ -307,18 +311,17 @@ final class HomePage {
         final android.app.ActivityManager.MemoryInfo m = LauncherActivity.memoryInfo(a);
         if (m == null) return;
         final boolean low = LauncherActivity.memoryLow(m);
-        infoRow(R.drawable.ic_performance, "RAM tersedia", GameSource.gb(m.availMem) + " dari " + GameSource.gb(m.totalMem),
-                low ? "Kurang dari 3 GB" + (m.lowMemory ? " (sistem kekurangan memori)" : "")
-                        + ": tutup aplikasi lain dulu supaya battle tidak patah-patah" : "Cukup untuk main",
+        infoRow(R.drawable.ic_performance, Lang.t(R.string.home_memory_label),
+                Lang.t(R.string.home_memory_value, GameSource.gb(m.availMem), GameSource.gb(m.totalMem)),
+                Lang.t(!low ? R.string.home_memory_ok : m.lowMemory ? R.string.home_memory_low_system : R.string.home_memory_low),
                 low ? Ui.PENDING : Ui.SUCCESS, this::refresh); // a tap reads it again
     }
 
     private void versionRow() {
         final File recomp = new File(a.getApplicationInfo().nativeLibraryDir, "librecomp.so");
-        final String sub = (recomp.isFile() ? String.format(Locale.ROOT, "Kode game native: librecomp.so, %d MB",
-                Math.round(recomp.length() / 1e6)) : "Tanpa librecomp.so: semua kode game lewat FEX")
-                + (AppFiles.safeMode(a) ? " · Mode aman aktif" : "");
-        infoRow(R.drawable.ic_info, "Versi aplikasi", "B4S-Android v" + BuildConfig.VERSION_NAME + " (build "
+        final String sub = (recomp.isFile() ? Lang.t(R.string.home_version_native, Math.round(recomp.length() / 1e6))
+                : Lang.t(R.string.home_version_fex)) + (AppFiles.safeMode(a) ? " · " + Lang.t(R.string.home_version_safe_mode) : "");
+        infoRow(R.drawable.ic_info, Lang.t(R.string.home_version_label), "B4S-Android v" + BuildConfig.VERSION_NAME + " (build "
                 + BuildConfig.VERSION_CODE + ")", sub, Ui.TEXT, () -> a.showTab(LauncherActivity.TAB_ABOUT));
     }
 

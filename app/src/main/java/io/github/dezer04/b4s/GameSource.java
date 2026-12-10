@@ -57,10 +57,10 @@ final class GameSource {
         ParcelFileDescriptor open(Context c) throws IOException {
             try {
                 final ParcelFileDescriptor pfd = c.getContentResolver().openFileDescriptor(Uri.parse(uri), "r");
-                if (pfd == null) throw new IOException("tidak bisa dibuka");
+                if (pfd == null) throw new IOException(Lang.t(R.string.source_error_cannot_open));
                 return pfd;
             } catch (SecurityException | IllegalArgumentException e) {
-                throw new IOException("izin baca untuk " + name + " sudah hilang: pilih file-nya lagi", e);
+                throw new IOException(Lang.t(R.string.source_error_permission_lost, name), e);
             }
         }
     }

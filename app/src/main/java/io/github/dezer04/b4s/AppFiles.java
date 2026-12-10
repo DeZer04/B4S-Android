@@ -1769,7 +1769,7 @@ final class AppFiles {
         if (DRIVER_SYSTEM.equals(used)) return "the phone's own driver (system)";
         if (DRIVER_BUNDLED.equals(used)) return "bundled Turnip (" + bundledDriverName(c) + ")";
         final DriverManager.Installed d = DriverManager.find(used);
-        return d != null ? "custom: " + d.label() + (d.vendor.isEmpty() ? "" : ", vendor " + d.vendor)
+        return d != null ? "custom: " + d.logLabel() + (d.vendor.isEmpty() ? "" : ", vendor " + d.vendor)
                 : "custom " + used + " (missing: the bundled Turnip or the system driver is used)";
     }
 

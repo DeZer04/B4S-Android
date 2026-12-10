@@ -45,7 +45,7 @@ final class DriverManager {
 
     private DriverManager() {}
 
-    /** A message for the player (Indonesian). */
+    /** A message for the player (in the launcher's language: Lang, B4S, 2026-12-10). */
     static final class Failure extends IOException {
         private static final long serialVersionUID = 1L;
 
@@ -88,14 +88,32 @@ final class DriverManager {
             this.library = library;
         }
 
-        /** "Turnip v26 · Mesa 25.x (mainline-turnip-V32.zip, unduhan)". */
+        /**
+         * "Turnip v26 · Mesa 25.x (mainline-turnip-V32.zip, unduhan v26)" as the player sees it: B4S, 2026-12-10 (agent I18N)
+         * source.txt's "unduhan <tag>" / "impor" (written in one fixed form, SettingsPage) in the launcher's language.
+         */
         String label() {
+            return label(shownSource(source));
+        }
+
+        /** The same with source.txt's own words, for device.txt and game.log (not translated). */
+        String logLabel() {
+            return label(source);
+        }
+
+        private String label(String from) {
             final StringBuilder s = new StringBuilder(name);
             if (!version.isEmpty()) s.append(" · ").append(version);
-            if (!zip.isEmpty() || !source.isEmpty()) {
-                s.append(" (").append(zip.isEmpty() ? source : zip + (source.isEmpty() ? "" : ", " + source)).append(')');
+            if (!zip.isEmpty() || !from.isEmpty()) {
+                s.append(" (").append(zip.isEmpty() ? from : zip + (from.isEmpty() ? "" : ", " + from)).append(')');
             }
             return s.toString();
+        }
+
+        private static String shownSource(String source) {
+            if (source.equals("impor")) return Lang.t(R.string.driver_source_import);
+            if (source.startsWith("unduhan ")) return Lang.t(R.string.driver_source_download, source.substring(8));
+            return source;
         }
     }
 
@@ -169,30 +187,30 @@ final class DriverManager {
      * the same name), with source.txt. Returns the installed driver.
      */
     static Installed install(File zip, String zipName, String source) throws IOException {
-        if (zip.length() > MAX_ZIP) throw new Failure("File terlalu besar untuk driver (" + GameSource.gb(zip.length()) + ").");
+        if (zip.length() > MAX_ZIP) throw new Failure(Lang.t(R.string.driver_error_too_big_size, GameSource.gb(zip.length())));
         final JSONObject meta;
         try (ZipFile z = new ZipFile(zip)) {
             final ZipEntry m = z.getEntry("meta.json");
-            if (m == null) throw new Failure("Bukan paket driver AdrenoTools: tidak ada meta.json di dalam zip.");
+            if (m == null) throw new Failure(Lang.t(R.string.driver_error_no_meta));
             try (InputStream in = z.getInputStream(m)) {
                 meta = new JSONObject(new String(readAll(in, 1 << 20), StandardCharsets.UTF_8));
             } catch (JSONException e) {
-                throw new Failure("meta.json di dalam zip rusak.");
+                throw new Failure(Lang.t(R.string.driver_error_bad_meta));
             }
             final String lib = meta.optString("libraryName");
             if (lib.isEmpty() || lib.contains("/") || lib.contains("\\") || !lib.endsWith(".so") || z.getEntry(lib) == null) {
-                throw new Failure("meta.json menyebut driver \"" + lib + "\", tapi file itu tidak ada di dalam zip.");
+                throw new Failure(Lang.t(R.string.driver_error_missing_library, lib));
             }
             final int minApi = meta.optInt("minApi", 0);
             if (minApi > Build.VERSION.SDK_INT) {
-                throw new Failure("Driver ini butuh Android API " + minApi + "; HP ini API " + Build.VERSION.SDK_INT + ".");
+                throw new Failure(Lang.t(R.string.driver_error_api, minApi, Build.VERSION.SDK_INT));
             }
             String id = zipName.replaceAll("(?i)\\.zip$", "").replaceAll("[^A-Za-z0-9._-]", "_");
             if (id.isEmpty() || id.startsWith(".")) id = "driver_" + id;
             final File root = AppFiles.customDriverDir();
             final File dir = new File(root, id), tmp = new File(root, "." + id + ".tmp");
             io.github.dezer04.b4s.pkg.GamePreparer.deleteTree(tmp);
-            if (!tmp.mkdirs()) throw new Failure("Tidak bisa membuat folder " + tmp + ".");
+            if (!tmp.mkdirs()) throw new Failure(Lang.t(R.string.driver_error_mkdir, tmp));
             for (Enumeration<? extends ZipEntry> e = z.entries(); e.hasMoreElements(); ) {
                 final ZipEntry entry = e.nextElement();
                 final String n = entry.getName();
@@ -203,7 +221,7 @@ final class DriverManager {
                     long total = 0;
                     for (int k; (k = in.read(buf)) > 0; ) {
                         total += k;
-                        if (total > MAX_ZIP) throw new Failure("Isi zip terlalu besar.");
+                        if (total > MAX_ZIP) throw new Failure(Lang.t(R.string.driver_error_content_too_big));
                         o.write(buf, 0, k);
                     }
                 }
@@ -211,12 +229,12 @@ final class DriverManager {
             AppFiles.writeText(new File(tmp, "source.txt"), "source=" + source + "\nzip=" + zipName + "\ninstalled="
                     + new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT).format(new Date()) + "\n");
             io.github.dezer04.b4s.pkg.GamePreparer.deleteTree(dir);
-            if (!tmp.renameTo(dir)) throw new Failure("Tidak bisa memindahkan driver ke " + dir + ".");
+            if (!tmp.renameTo(dir)) throw new Failure(Lang.t(R.string.driver_error_move, dir));
             final Installed d = readFolder(dir);
-            if (d == null) throw new Failure("Driver terpasang, tapi tidak bisa dibaca lagi.");
+            if (d == null) throw new Failure(Lang.t(R.string.driver_error_reread));
             return d;
         } catch (java.util.zip.ZipException e) {
-            throw new Failure("File ini bukan zip yang utuh.");
+            throw new Failure(Lang.t(R.string.driver_error_not_zip));
         }
     }
 
@@ -246,7 +264,7 @@ final class DriverManager {
     }
 
     private static Remote turnipZ(String why) {
-        return new Remote(why + " (TurnipZ v0.5.0, Mesa 27.0: stabil di POCO F4 / Adreno 650)", "turnipz-v0.5.0",
+        return new Remote(Lang.t(R.string.driver_rec_turnipz, why), "turnipz-v0.5.0",
                 "TurnipZ-0.5.0.zip", "https://github.com/AlexSanz0902/turnip-sd865-z/releases/download/v0.5.0/TurnipZ-0.5.0.zip",
                 "2026-11-30", 2986440, false);
     }
@@ -260,14 +278,14 @@ final class DriverManager {
             // B4S, 2026-12-08: on the POCO F7's 825, V39 stalled the GPU in three tester sessions (dev47, dev48.1: "SUBMITTED
             // WORK NOT FINISHED", then device lost). 2026-12-09: the Xiaomi 15's 830 lost the device on V39 too (1.0.1, a stage
             // load), so V37 goes first on every Adreno 8xx (it supports the 810-840, 829 included) and V39 says so.
-            out.add(new Remote("Coba dulu untuk " + gpu + ", teruji di Snapdragon 8 Elite dan POCO F7 (Turnip Gen8 V37)",
+            out.add(new Remote(Lang.t(R.string.driver_rec_gen8_v37, gpu),
                     "turnip-gen8-v37", "Turnip_Gen8_V37.zip",
                     "https://github.com/StevenMXZ/Adreno-Tools-Drivers/releases/download/v37/Turnip_Gen8_V37.zip",
                     "2026-09-30", 2767183, false));
-            out.add(new Remote("Terbaru, tapi pernah macet di Adreno 825 dan 830 (Turnip Gen8 V39, Mesa 27.0)", "turnip-gen8-v39",
+            out.add(new Remote(Lang.t(R.string.driver_rec_gen8_v39), "turnip-gen8-v39",
                     "Turnip_Gen8_V39.zip", "https://github.com/StevenMXZ/Adreno-Tools-Drivers/releases/download/v39/Turnip_Gen8_V39.zip",
                     "2026-11-07", 2668050, false));
-            if (turnipZKnows(DeviceInfo.adrenoModel(gpu))) out.add(turnipZ("Bisa dicoba untuk " + gpu));
+            if (turnipZKnows(DeviceInfo.adrenoModel(gpu))) out.add(turnipZ(Lang.t(R.string.driver_rec_try, gpu)));
             return out;
         }
         // B4S, 2026-12-08: TurnipZ (AlexSanz0902/turnip-sd865-z, Mesa-based). Its builds are tuned for the Adreno 650 and,
@@ -277,12 +295,12 @@ final class DriverManager {
         // 2026-12-08: the 7xx too, e.g. the POCO X6's 710).
         final int adreno = DeviceInfo.adrenoModel(gpu);
         if (turnipZKnows(adreno)) {
-            out.add(turnipZ((adreno == 650 ? "Teruji di " : "Bisa dicoba untuk ") + gpu));
+            out.add(turnipZ(Lang.t(adreno == 650 ? R.string.driver_rec_tested : R.string.driver_rec_try, gpu)));
             return out;
         }
         // B4S, 2026-12-09: Xclipse: JimVulkan's RADV port (MIT). A Galaxy S26 (Xclipse 960) played Tinggi at 60 fps on it.
         if (DeviceInfo.isXclipse(gpu)) {
-            out.add(new Remote("Teruji di Galaxy S26 / Xclipse 960 (radv-xclipse v1.9.0, Mesa 27.0)", "radv-xclipse-v1.9.0",
+            out.add(new Remote(Lang.t(R.string.driver_rec_xclipse), "radv-xclipse-v1.9.0",
                     "radv-xclipse-27.0.0-devel-cc87fdf.zip",
                     "https://github.com/JimVulkan/radv-xclipse/releases/download/v1.9.0/radv-xclipse-27.0.0-devel-cc87fdf.zip",
                     "2026-11-11", 4396585, false));
@@ -293,7 +311,7 @@ final class DriverManager {
         // B4S, 2026-12-09: Mali-G925 (Dimensity 9500): adesyaefull's G925 build ran a tester's phone for hours without a
         // stall or a lost device (dev38-dev47); JimVulkan r10 lost the device in 12 s on Kualitas and froze at the title.
         if (model == 925) {
-            out.add(new Remote("Disarankan untuk " + gpu + " (PanVK G925 v0.003, stabil di Dimensity 9500)", "panvk-g925-v0.0.3",
+            out.add(new Remote(Lang.t(R.string.driver_rec_g925, gpu), "panvk-g925-v0.0.3",
                     "PanVK-Kbase-Android-g925-v13-csf-v0.0.3-Mesa-27.0.0-devel-eed0ec65125.zip",
                     "https://github.com/adesyaefull/panvk-kbase-android-g925-release/releases/download/v0.0.3-csf-20261206/"
                             + "PanVK-Kbase-Android-g925-v13-csf-v0.0.3-Mesa-27.0.0-devel-eed0ec65125.zip",
@@ -301,8 +319,7 @@ final class DriverManager {
         }
         final boolean jim = model >= 600 || DeviceInfo.bifrostMali(gpu);
         if (jim) {
-            out.add(new Remote(model >= 600 ? "Disarankan untuk " + gpu + " (tampil di Mali-G615)"
-                            : "Bisa dicoba untuk " + gpu + " (Bifrost: jalan di Mali-G76)",
+            out.add(new Remote(Lang.t(model >= 600 ? R.string.driver_rec_jim : R.string.driver_rec_jim_bifrost, gpu),
                     "jimvulkan-r10", "mali-panvk-27.0.0-devel-r10.zip",
                     "https://github.com/JimVulkan/mali-panvk/releases/download/v1.6.0/mali-panvk-27.0.0-devel-r10.zip",
                     "2026-11-04", 0, false));
@@ -343,7 +360,7 @@ final class DriverManager {
         } catch (JSONException e) {
             //noinspection ResultOfMethodCallIgnored
             cache.delete();
-            throw new Failure("Daftar driver dari GitHub tidak bisa dibaca.");
+            throw new Failure(Lang.t(R.string.driver_error_list));
         }
         return out;
     }
@@ -357,16 +374,16 @@ final class DriverManager {
                 final String reset = http.getHeaderField("X-RateLimit-Reset");
                 if ("0".equals(left) && reset != null) {
                     final String at = new SimpleDateFormat("HH:mm", Locale.ROOT).format(new Date(Long.parseLong(reset) * 1000));
-                    throw new Failure("Batas akses GitHub habis (60 per jam tanpa akun). Coba lagi setelah jam " + at + ".");
+                    throw new Failure(Lang.t(R.string.driver_error_rate_limit, at));
                 }
-                throw new Failure("GitHub menolak permintaan (HTTP " + code + "). Coba lagi nanti.");
+                throw new Failure(Lang.t(R.string.driver_error_refused, code));
             }
-            if (code != 200) throw new Failure("GitHub menjawab HTTP " + code + ". Coba lagi nanti.");
+            if (code != 200) throw new Failure(Lang.t(R.string.driver_error_http, code));
             try (InputStream in = http.getInputStream()) {
                 return new String(readAll(in, 8 << 20), StandardCharsets.UTF_8);
             }
         } catch (UnknownHostException | SocketTimeoutException | java.net.ConnectException e) {
-            throw new Failure("Tidak bisa terhubung ke GitHub. Periksa koneksi internet.");
+            throw new Failure(Lang.t(R.string.driver_error_offline));
         } finally {
             http.disconnect();
         }
@@ -383,32 +400,32 @@ final class DriverManager {
         try {
             http = open(r.url);
         } catch (UnknownHostException | SocketTimeoutException | java.net.ConnectException e) {
-            throw new Failure("Tidak bisa terhubung ke GitHub. Periksa koneksi internet.");
+            throw new Failure(Lang.t(R.string.driver_error_offline));
         }
         try {
             final int code = http.getResponseCode();
-            if (code != 200) throw new Failure("Unduhan gagal (HTTP " + code + ").");
+            if (code != 200) throw new Failure(Lang.t(R.string.driver_error_download_http, code));
             final long total = http.getContentLengthLong();
-            if (total > MAX_ZIP) throw new Failure("File terlalu besar untuk driver.");
+            if (total > MAX_ZIP) throw new Failure(Lang.t(R.string.driver_error_too_big));
             try (InputStream in = http.getInputStream(); OutputStream o = new FileOutputStream(out)) {
                 final byte[] buf = new byte[1 << 16];
                 long done = 0;
                 for (int k; (k = in.read(buf)) > 0; ) {
-                    if (cancel.get()) throw new Failure("Dibatalkan.");
+                    if (cancel.get()) throw new Failure(Lang.t(R.string.common_cancelled));
                     o.write(buf, 0, k);
                     done += k;
-                    if (done > MAX_ZIP) throw new Failure("File terlalu besar untuk driver.");
+                    if (done > MAX_ZIP) throw new Failure(Lang.t(R.string.driver_error_too_big));
                     p.update(done, total);
                 }
             }
         } catch (UnknownHostException | SocketTimeoutException | java.net.ConnectException e) {
             //noinspection ResultOfMethodCallIgnored
             out.delete();
-            throw new Failure("Koneksi terputus saat mengunduh. Coba lagi.");
+            throw new Failure(Lang.t(R.string.driver_error_connection_lost));
         } catch (IOException e) {
             //noinspection ResultOfMethodCallIgnored
             out.delete();
-            throw e instanceof Failure ? e : new Failure("Unduhan gagal: " + e.getMessage());
+            throw e instanceof Failure ? e : new Failure(Lang.t(R.string.driver_error_download, e.getMessage()));
         } finally {
             http.disconnect();
         }
@@ -429,7 +446,7 @@ final class DriverManager {
         final byte[] buf = new byte[1 << 16];
         for (int k; (k = in.read(buf)) > 0; ) {
             out.write(buf, 0, k);
-            if (out.size() > limit) throw new Failure("Jawaban terlalu besar.");
+            if (out.size() > limit) throw new Failure(Lang.t(R.string.driver_error_response_too_big));
         }
         return out.toByteArray();
     }

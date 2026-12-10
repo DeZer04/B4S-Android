@@ -84,7 +84,7 @@ public final class LauncherActivity extends Activity {
 
     /** The support button: Saweria's orange with dark text, under Main (Beranda) and in Tentang. */
     static LinearLayout saweriaButton(Activity activity) {
-        final LinearLayout button = Ui.button(activity, 0, "☕  Dukung project ini di Saweria", Ui.PLAIN, v -> {
+        final LinearLayout button = Ui.button(activity, 0, Lang.t(R.string.launch_saweria_button), Ui.PLAIN, v -> {
             try {
                 activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(SAWERIA_URL)));
             } catch (ActivityNotFoundException e) {
@@ -252,33 +252,32 @@ public final class LauncherActivity extends Activity {
         switch (st) {
             case NO_ACCESS:
                 // B4S, 2026-12-09: the edition's folder (B4S-Lite in B4S Lite).
-                line = "Izinkan akses file dulu: log, save dan file boot disimpan di folder " + BuildConfig.DATA_DIR + ".";
-                button = "Izinkan Akses File";
+                line = Lang.t(R.string.launch_state_no_access, BuildConfig.DATA_DIR);
+                button = Lang.t(R.string.launch_button_allow_access);
                 break;
             case NO_GAME:
-                line = s.base() == null ? "Pilih file .pkg game milikmu: game dasar CUSA01159 dan update 01.02."
-                        : "Update 01.02 belum dipilih. Update ini wajib.";
-                button = "Pilih File Game";
+                line = Lang.t(s.base() == null ? R.string.launch_state_no_game : R.string.launch_state_no_update);
+                button = Lang.t(R.string.launch_button_pick_game);
                 break;
             case NEEDS_PREPARE:
-                line = s.kind() == GameSource.Kind.FOLDER ? "Game dari folder CUSA01159: boot-linked.bin perlu dibuat."
-                        : "File game sudah dipilih. Siapkan sekali sebelum main (beberapa detik).";
-                button = "Siapkan Game";
+                line = Lang.t(s.kind() == GameSource.Kind.FOLDER ? R.string.launch_state_prepare_folder
+                        : R.string.launch_state_prepare_pkg);
+                button = Lang.t(R.string.launch_button_prepare);
                 break;
             default:
-                line = "Siap dimainkan" + (s.kind() == GameSource.Kind.FOLDER ? " (folder CUSA01159)"
-                        : s.mode == GamePreparer.MODE_READ ? " (dibaca langsung dari .pkg)" : " (hasil ekstrak)")
-                        + (AppFiles.safeMode(this) ? " · Mode aman" : "");
-                button = "Main";
+                line = Lang.t(s.kind() == GameSource.Kind.FOLDER ? R.string.launch_state_ready_folder
+                        : s.mode == GamePreparer.MODE_READ ? R.string.launch_state_ready_read : R.string.launch_state_ready_extracted);
+                if (AppFiles.safeMode(this)) line = Lang.t(R.string.launch_state_ready_safe_mode, line);
+                button = Lang.t(R.string.launch_button_play);
         }
         // B4S, 2026-12-02 (0.1.2): a game still running in the background is brought back as it is.
         final boolean alive = gameProcess() != 0;
         if (alive) {
-            line = "Game masih berjalan di latar belakang.";
-            button = "Lanjutkan Game";
+            line = Lang.t(R.string.launch_state_running);
+            button = Lang.t(R.string.launch_button_resume);
         }
         restart.setVisibility(alive && !busy ? View.VISIBLE : View.GONE);
-        if (busy) line = "Sedang bekerja…";
+        if (busy) line = Lang.t(R.string.common_working);
         status.setText(line);
         status.setTextColor((st == State.READY || alive) && !busy ? Ui.SUCCESS : Ui.SECONDARY);
         Ui.label(primary).setText(button);
@@ -450,12 +449,11 @@ public final class LauncherActivity extends Activity {
     // --- file access ------------------------------------------------------------------------------------
 
     private void requireAccess() {
-        new Sheet(this, "Izinkan akses file", "Game menulis log, save dan file boot ke folder " + BuildConfig.DATA_DIR
-                + " di memori HP (" + AppFiles.dataDir() + "). Tanpa izin ini game tidak bisa jalan.")
-                .step("1", "Buka Pengaturan", "Nyalakan \"Izinkan akses untuk mengelola semua file\" untuk "
-                        + getString(R.string.app_name) + ".")
-                .step("2", "Kembali ke sini", "Lanjutkan dari layar ini.")
-                .action("Buka Pengaturan", null, true, false, () -> {
+        new Sheet(this, Lang.t(R.string.launch_access_title), Lang.t(R.string.launch_access_text, BuildConfig.DATA_DIR,
+                AppFiles.dataDir()))
+                .step("1", Lang.t(R.string.launch_access_open), Lang.t(R.string.launch_access_step1_text, Lang.t(R.string.app_name)))
+                .step("2", Lang.t(R.string.launch_access_step2_title), Lang.t(R.string.launch_access_step2_text))
+                .action(Lang.t(R.string.launch_access_open), null, true, false, () -> {
                     waitingAccess = true;
                     try {
                         startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
@@ -464,7 +462,7 @@ public final class LauncherActivity extends Activity {
                         startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
                     }
                 })
-                .action("Nanti", null, false, false, null)
+                .action(Lang.t(R.string.common_later), null, false, false, null)
                 .show();
     }
 
@@ -485,13 +483,12 @@ public final class LauncherActivity extends Activity {
             requireAccess();
             return;
         }
-        new Sheet(this, "Tambah DLC", "DLC dipasang ke " + AppFiles.dlcDir() + ". File atau folder asalnya tidak diubah.")
-                .action("Pilih File .pkg / .zip", "File .pkg DLC, atau .zip berisi file .pkg DLC atau folder DLC hasil ekstrak (tiap "
-                        + "folder berisi sce_sys/param.sfo). Zip dibaca langsung, tidak perlu diekstrak dulu.", true, false,
+        new Sheet(this, Lang.t(R.string.launch_dlc_add_title), Lang.t(R.string.launch_dlc_add_text, AppFiles.dlcDir()))
+                .action(Lang.t(R.string.launch_dlc_add_files), Lang.t(R.string.launch_dlc_add_files_about), true, false,
                         () -> pickPackages(REQUEST_DLC))
-                .action("Pilih Folder DLC (hasil ekstrak)", "Folder berisi folder-folder DLC (misalnya SBS4-PS4-DLC), atau satu folder "
-                        + "DLC (berisi sce_sys/param.sfo). Isinya disalin ke " + AppFiles.dlcDir() + ".", false, false, this::pickDlcFolder)
-                .action("Batal", null, false, false, null)
+                .action(Lang.t(R.string.launch_dlc_add_folder), Lang.t(R.string.launch_dlc_add_folder_about, AppFiles.dlcDir()),
+                        false, false, this::pickDlcFolder)
+                .action(Lang.t(R.string.common_cancel), null, false, false, null)
                 .show();
     }
 
@@ -502,7 +499,7 @@ public final class LauncherActivity extends Activity {
         try {
             startActivityForResult(i, REQUEST_DLC_FOLDER);
         } catch (ActivityNotFoundException e) {
-            Toast.makeText(this, "HP ini tidak punya pemilih folder.", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, Lang.t(R.string.common_no_folder_picker), Toast.LENGTH_LONG).show();
         }
     }
 
@@ -523,7 +520,7 @@ public final class LauncherActivity extends Activity {
         try {
             startActivityForResult(i, request);
         } catch (ActivityNotFoundException e) {
-            Toast.makeText(this, "HP ini tidak punya pemilih file.", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, Lang.t(R.string.common_no_file_picker), Toast.LENGTH_LONG).show();
         }
     }
 
@@ -549,7 +546,7 @@ public final class LauncherActivity extends Activity {
         try {
             startActivityForResult(i, REQUEST_DRIVER_ZIP);
         } catch (ActivityNotFoundException e) {
-            Toast.makeText(this, "HP ini tidak punya pemilih file.", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, Lang.t(R.string.common_no_file_picker), Toast.LENGTH_LONG).show();
         }
     }
 
@@ -566,7 +563,7 @@ public final class LauncherActivity extends Activity {
         try {
             startActivityForResult(i, REQUEST_FRAMEGEN_DLL);
         } catch (ActivityNotFoundException e) {
-            Toast.makeText(this, "HP ini tidak punya pemilih file.", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, Lang.t(R.string.common_no_file_picker), Toast.LENGTH_LONG).show();
         }
     }
 
@@ -584,7 +581,7 @@ public final class LauncherActivity extends Activity {
         try {
             startActivityForResult(i, REQUEST_SAVE_FILE);
         } catch (ActivityNotFoundException e) {
-            Toast.makeText(this, "HP ini tidak punya pemilih file.", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, Lang.t(R.string.common_no_file_picker), Toast.LENGTH_LONG).show();
         }
     }
 
@@ -595,7 +592,7 @@ public final class LauncherActivity extends Activity {
         try {
             startActivityForResult(i, REQUEST_SAVE_TREE);
         } catch (ActivityNotFoundException e) {
-            Toast.makeText(this, "HP ini tidak punya pemilih folder.", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, Lang.t(R.string.common_no_folder_picker), Toast.LENGTH_LONG).show();
         }
     }
 
@@ -615,7 +612,7 @@ public final class LauncherActivity extends Activity {
             busy = false;
             refresh();
             if (gameProcess() != 0) {
-                Toast.makeText(this, "Game belum tertutup. Coba lagi sebentar lagi.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, Lang.t(R.string.launch_close_game_not_yet), Toast.LENGTH_LONG).show();
                 return;
             }
             if (then != null) then.run();
@@ -626,7 +623,7 @@ public final class LauncherActivity extends Activity {
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQUEST_TOUCH_LAYOUT) {
-            if (resultCode == RESULT_OK) settingChangedNeedsRestart("Layout tombol"); // a saved change
+            if (resultCode == RESULT_OK) settingChangedNeedsRestart(Lang.t(R.string.launch_restart_what_layout)); // a saved change
             return;
         }
         if ((requestCode == REQUEST_SAVE_FILE || requestCode == REQUEST_SAVE_TREE) && resultCode == RESULT_OK && data != null
@@ -702,19 +699,20 @@ public final class LauncherActivity extends Activity {
         refresh();
         final ProgressBar bar = progressBar();
         bar.setIndeterminate(true);
-        final TextView label = Ui.text(this, folder != null ? "Membaca folder…" : zips.isEmpty() ? "Membuka file…" : "Membuka .zip…", 13,
-                Ui.SECONDARY);
+        final TextView label = Ui.text(this, Lang.t(folder != null ? R.string.launch_dlc_import_reading_folder : zips.isEmpty()
+                ? R.string.launch_dlc_import_opening_files : R.string.launch_dlc_import_opening_zip), 13, Ui.SECONDARY);
         final LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.addView(bar, Ui.matchWidth(0));
         box.addView(label, Ui.matchWidth(dp(6)));
         final AtomicBoolean cancel = new AtomicBoolean();
-        final String title = folder != null ? "Memasang DLC dari folder" : !zips.isEmpty() ? "Memasang DLC dari .zip" : "Memasang DLC";
-        final Sheet wait = new Sheet(this, title, "DLC dipasang satu per satu: file .pkg dibongkar, folder DLC (berisi "
-                + "sce_sys/param.sfo) disalin ke " + AppFiles.dlcDir() + ".").view(box).cancelable(false);
-        wait.actionStay("Batal", true, b -> {
+        final String title = Lang.t(folder != null ? R.string.launch_dlc_import_title_folder : !zips.isEmpty()
+                ? R.string.launch_dlc_import_title_zip : R.string.launch_dlc_import_title);
+        final Sheet wait = new Sheet(this, title, Lang.t(R.string.launch_dlc_import_text, AppFiles.dlcDir())).view(box)
+                .cancelable(false);
+        wait.actionStay(Lang.t(R.string.common_cancel), true, b -> {
             cancel.set(true);
-            b.setText("Menghentikan…");
+            b.setText(Lang.t(R.string.common_stopping));
         });
         wait.show();
         new Thread(() -> {
@@ -732,10 +730,10 @@ public final class LauncherActivity extends Activity {
                 final String zipName = displayName(zip);
                 try (FileInputStream in = stream(getContentResolver().openFileDescriptor(zip, "r"))) {
                     final FileChannel ch = in.getChannel();
-                    if (ch.size() <= 0) throw new IOException("bukan file biasa. Simpan .zip-nya di memori HP dulu (misalnya Download), lalu pilih lagi");
+                    if (ch.size() <= 0) throw new IOException(Lang.t(R.string.launch_error_not_plain_zip));
                     DlcImport.importZip(ch, zipName, dlcDir, scratch, progress, cancel, r);
                 } catch (IOException | RuntimeException e) {
-                    r.refused.add(new String[] {zipName, "Tidak bisa dibaca: " + e.getMessage()});
+                    r.refused.add(new String[] {zipName, Lang.t(R.string.launch_error_unreadable, e.getMessage())});
                 }
             }
             for (Uri u : now) {
@@ -743,45 +741,47 @@ public final class LauncherActivity extends Activity {
                 final String name = displayName(u);
                 try (FileInputStream in = stream(getContentResolver().openFileDescriptor(u, "r"))) {
                     final FileChannel ch = in.getChannel();
-                    if (ch.size() <= 0) throw new IOException("bukan file biasa. Simpan file-nya di memori HP dulu (misalnya Download), lalu pilih lagi");
+                    if (ch.size() <= 0) throw new IOException(Lang.t(R.string.launch_error_not_plain_file));
                     DlcImport.installPkg(ch, name, dlcDir, progress, cancel, r);
                 } catch (IOException | RuntimeException e) {
-                    r.refused.add(new String[] {name, "Tidak bisa dibaca: " + e.getMessage()});
+                    r.refused.add(new String[] {name, Lang.t(R.string.launch_error_unreadable, e.getMessage())});
                 }
             }
             if (folder != null && !cancel.get()) DlcImport.importFolder(folder, dlcDir, scratch, progress, cancel, r);
             //noinspection ResultOfMethodCallIgnored
             scratch.delete();
-            final String note = syncDlcProfile() ? null : "Daftar DLC untuk game belum bisa ditulis; dibuat lagi sebelum game dimulai.";
+            final String note = syncDlcProfile() ? null : Lang.t(R.string.launch_dlc_profile_not_written);
             final boolean stopped = cancel.get() || r.cancelled;
             main.post(() -> {
                 wait.dismiss();
                 busy = false;
                 refresh();
-                showDlcReport(folder != null ? "DLC dari folder" : !zips.isEmpty() ? "DLC dari .zip" : "Tambah DLC", r, stopped, note, later);
+                showDlcReport(Lang.t(folder != null ? R.string.launch_dlc_report_title_folder : !zips.isEmpty()
+                        ? R.string.launch_dlc_report_title_zip : R.string.launch_dlc_add_title), r, stopped, note, later);
             });
         }, "b4s:dlc-import").start();
     }
 
     /** B4S, 2026-12-09: what an import did: installed, already there (skipped) and refused add-ons, with the reasons. */
     private void showDlcReport(String title, DlcImport.Report r, boolean stopped, String note, List<Uri> later) {
-        String head = r.installed.size() + " DLC terpasang";
-        if (!r.skipped.isEmpty()) head += ", " + r.skipped.size() + " dilewati";
-        if (!r.refused.isEmpty()) head += ", " + r.refused.size() + " ditolak";
-        final Sheet s = new Sheet(this, title, head + (stopped ? " (dibatalkan)." : "."));
+        String head = Lang.t(R.string.launch_dlc_report_installed, r.installed.size());
+        if (!r.skipped.isEmpty()) head += ", " + Lang.t(R.string.launch_dlc_report_skipped, r.skipped.size());
+        if (!r.refused.isEmpty()) head += ", " + Lang.t(R.string.launch_dlc_report_refused, r.refused.size());
+        final Sheet s = new Sheet(this, title, Lang.t(stopped ? R.string.launch_dlc_report_line_cancelled : R.string.launch_dlc_report_line,
+                head));
         if (!r.installed.isEmpty()) {
             final StringBuilder names = new StringBuilder();
             for (String[] i : r.installed) names.append(names.length() > 0 ? ", " : "").append(DlcImport.label(i[1]));
-            s.step("✓", r.installed.size() + " DLC terpasang di " + AppFiles.dlcDir(), names.toString());
+            s.step("✓", Lang.t(R.string.launch_dlc_report_installed_in, r.installed.size(), AppFiles.dlcDir()), names.toString());
         }
         if (!r.skipped.isEmpty()) {
             final StringBuilder why = new StringBuilder();
             for (String[] i : r.skipped) why.append(why.length() > 0 ? "\n" : "").append(i[0]).append(": ").append(i[1]);
-            s.step("–", r.skipped.size() + " DLC dilewati", why.toString());
+            s.step("–", Lang.t(R.string.launch_dlc_report_skipped_title, r.skipped.size()), why.toString());
         }
         for (String[] i : r.refused) s.warning(i[0], i[1]);
         if (note != null) s.paragraph(note);
-        s.action("OK", null, true, false, () -> {
+        s.action(Lang.t(R.string.common_ok), null, true, false, () -> {
             if (!later.isEmpty()) checkPicked(later, true);
         }).show();
     }
@@ -790,9 +790,9 @@ public final class LauncherActivity extends Activity {
     private void dlcFolderPicked(Uri tree) {
         final File dir = treePath(tree);
         if (dir == null || !dir.isDirectory() || dir.list() == null) {
-            new Sheet(this, "Folder tidak bisa dibaca", "Folder " + (dir != null ? dir : tree) + " tidak bisa dibaca langsung. Pilih "
-                    + "folder di memori HP atau kartu memori (misalnya Download/SBS4-PS4-DLC).")
-                    .action("Tutup", null, false, false, null).show();
+            new Sheet(this, Lang.t(R.string.launch_folder_unreadable_title), Lang.t(R.string.launch_folder_unreadable_text,
+                    dir != null ? dir : tree))
+                    .action(Lang.t(R.string.common_close), null, false, false, null).show();
             return;
         }
         importDlc(new ArrayList<>(), new ArrayList<>(), dir, new ArrayList<>());
@@ -852,7 +852,8 @@ public final class LauncherActivity extends Activity {
         refresh();
         final ProgressBar bar = progressBar();
         bar.setIndeterminate(true);
-        final Sheet wait = new Sheet(this, "Memeriksa file", "Membaca header " + uris.size() + " file…").view(bar).cancelable(false);
+        final Sheet wait = new Sheet(this, Lang.t(R.string.launch_check_title), Lang.t(R.string.launch_check_text, uris.size()))
+                .view(bar).cancelable(false);
         wait.show();
         new Thread(() -> {
             final List<String[]> lines = new ArrayList<>(); // {name, text, ok}
@@ -873,9 +874,9 @@ public final class LauncherActivity extends Activity {
                     final FileChannel ch = in.getChannel();
                     if (size < 0) size = ch.size();
                     checked = ch.size() > 0 ? GamePreparer.check(ch, name) : null;
-                    if (checked == null) throw new IOException("bukan file biasa (simpan file-nya di memori HP dulu)");
+                    if (checked == null) throw new IOException(Lang.t(R.string.launch_error_not_plain_short));
                 } catch (IOException | RuntimeException e) {
-                    lines.add(new String[] {name, "Tidak bisa dibaca: " + e.getMessage(), "0"});
+                    lines.add(new String[] {name, Lang.t(R.string.launch_error_unreadable, e.getMessage()), "0"});
                     continue;
                 }
                 if (checked.problem != null) {
@@ -883,23 +884,22 @@ public final class LauncherActivity extends Activity {
                     continue;
                 }
                 if (dlcOnly && !GamePreparer.ROLE_DLC.equals(checked.role)) {
-                    lines.add(new String[] {name, "Bukan DLC (" + (GamePreparer.ROLE_BASE.equals(checked.role) ? "game dasar" : "update")
-                            + "). Pakai \"Pilih File .pkg\" untuk game dasar dan update.", "0"});
+                    lines.add(new String[] {name, Lang.t(GamePreparer.ROLE_BASE.equals(checked.role) ? R.string.launch_check_not_dlc_base
+                            : R.string.launch_check_not_dlc_update), "0"});
                     continue;
                 }
                 try {
                     getContentResolver().takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 } catch (SecurityException e) {
-                    lines.add(new String[] {name, "Lokasi file ini tidak bisa diingat. Pindahkan ke memori HP (misalnya Download) lalu pilih lagi.", "0"});
+                    lines.add(new String[] {name, Lang.t(R.string.launch_check_not_persistable), "0"});
                     continue;
                 }
                 final String title = checked.info.title != null ? checked.info.title : "";
                 source.put(new GameSource.Pkg(u.toString(), name, checked.role, checked.info.titleId,
                         checked.info.appVersion != null ? checked.info.appVersion : "?", checked.info.contentId, title, size));
-                final String what = GamePreparer.ROLE_BASE.equals(checked.role) ? "game dasar"
-                        : GamePreparer.ROLE_UPDATE.equals(checked.role) ? "update" : "DLC";
-                lines.add(new String[] {name, what + " " + checked.info.titleId + " v" + checked.info.appVersion + " · "
-                        + GameSource.gb(size), "1"});
+                final int what = GamePreparer.ROLE_BASE.equals(checked.role) ? R.string.launch_check_ok_base
+                        : GamePreparer.ROLE_UPDATE.equals(checked.role) ? R.string.launch_check_ok_update : R.string.launch_check_ok_dlc;
+                lines.add(new String[] {name, Lang.t(what, checked.info.titleId, checked.info.appVersion, GameSource.gb(size)), "1"});
                 if (GamePreparer.ROLE_BASE.equals(checked.role)) saveIcon(u);
             }
             source.save(this);
@@ -932,19 +932,19 @@ public final class LauncherActivity extends Activity {
 
     private void showPickResult(List<String[]> lines, GameSource source) {
         final boolean complete = source.base() != null && source.update() != null;
-        final Sheet s = new Sheet(this, "File dipilih", null);
+        final Sheet s = new Sheet(this, Lang.t(R.string.launch_pick_result_title), null);
         for (String[] l : lines) {
             if ("1".equals(l[2])) s.step("✓", l[0], l[1]);
             else s.warning(l[0], l[1]);
         }
-        if (source.base() == null) s.paragraph("Masih perlu: game dasar (base game) CUSA01159.");
-        if (source.update() == null) s.paragraph("Masih perlu: update 01.02 (wajib).");
+        if (source.base() == null) s.paragraph(Lang.t(R.string.launch_pick_result_need_base));
+        if (source.update() == null) s.paragraph(Lang.t(R.string.launch_pick_result_need_update));
         if (complete) {
-            s.action("Siapkan Sekarang", null, true, false, () -> prepare(false));
-            s.action("Nanti", null, false, false, null);
+            s.action(Lang.t(R.string.launch_button_prepare_now), null, true, false, () -> prepare(false));
+            s.action(Lang.t(R.string.common_later), null, false, false, null);
         } else {
-            s.action("Pilih File Lagi", null, true, false, this::pickPackages);
-            s.action("Tutup", null, false, false, null);
+            s.action(Lang.t(R.string.launch_button_pick_again), null, true, false, this::pickPackages);
+            s.action(Lang.t(R.string.common_close), null, false, false, null);
         }
         s.show();
     }
@@ -987,7 +987,7 @@ public final class LauncherActivity extends Activity {
         try {
             startActivityForResult(i, REQUEST_GAME_FOLDER);
         } catch (ActivityNotFoundException e) {
-            Toast.makeText(this, "HP ini tidak punya pemilih folder.", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, Lang.t(R.string.common_no_folder_picker), Toast.LENGTH_LONG).show();
         }
     }
 
@@ -1008,10 +1008,9 @@ public final class LauncherActivity extends Activity {
             }
         }
         if (game == null) {
-            new Sheet(this, "Bukan folder game", "Folder " + (dir != null ? dir : tree) + " tidak berisi eboot.bin dan "
-                    + "sce_sys/param.sfo. Pilih folder " + AppFiles.TITLE_ID + " hasil ekstrak (isinya eboot.bin, sce_sys, "
-                    + "sce_module, nativePS4...). File .zip harus diekstrak dulu, misalnya dengan ZArchiver.")
-                    .action("Tutup", null, false, false, null).show();
+            new Sheet(this, Lang.t(R.string.launch_not_game_folder_title), Lang.t(R.string.launch_not_game_folder_text,
+                    dir != null ? dir : tree, AppFiles.TITLE_ID))
+                    .action(Lang.t(R.string.common_close), null, false, false, null).show();
             return;
         }
         AppFiles.prefs(this).edit().putString("game_folder", game.getPath()).apply();
@@ -1077,7 +1076,7 @@ public final class LauncherActivity extends Activity {
         }
         final GameSource source = GameSource.load(this);
         if (source.kind() == GameSource.Kind.FOLDER) {
-            run("Menyiapkan game", null);
+            run(Lang.t(R.string.launch_prepare_title), null);
             return;
         }
         if (source.base() == null || source.update() == null) {
@@ -1085,7 +1084,7 @@ public final class LauncherActivity extends Activity {
             return;
         }
         if (again) {
-            run("Menyiapkan game", source);
+            run(Lang.t(R.string.launch_prepare_title), source);
             return;
         }
         busy = true;
@@ -1105,7 +1104,7 @@ public final class LauncherActivity extends Activity {
                 busy = false;
                 refresh();
                 if (problem != null) {
-                    LogShare.errorSheet(this, "File game tidak bisa dibuka", problem, null).show();
+                    LogShare.errorSheet(this, Lang.t(R.string.launch_prepare_open_failed), problem, null).show();
                     return;
                 }
                 chooseMode(source, bytes);
@@ -1116,27 +1115,26 @@ public final class LauncherActivity extends Activity {
     private void chooseMode(GameSource source, long bytes) {
         final long free = AppFiles.dataDir().getUsableSpace();
         final boolean fits = bytes + (512L << 20) < free;
-        new Sheet(this, "Cara memuat game", "Keduanya memainkan game yang sama; save tetap aman.")
-                .action("Baca langsung dari .pkg (disarankan)", "Tidak perlu ruang tambahan. File .pkg harus tetap di "
-                        + "tempatnya. Siap dalam beberapa detik.", true, false, () -> {
+        new Sheet(this, Lang.t(R.string.launch_mode_title), Lang.t(R.string.launch_mode_text))
+                .action(Lang.t(R.string.launch_mode_read), Lang.t(R.string.launch_mode_read_about), true, false, () -> {
                     source.mode = GamePreparer.MODE_READ;
                     source.save(this);
-                    run("Menyiapkan game", source);
+                    run(Lang.t(R.string.launch_prepare_title), source);
                 })
-                .action("Ekstrak sekali ke memori HP", "Butuh " + GameSource.gb(bytes) + ", tersedia " + GameSource.gb(free)
-                        + (fits ? ". Lama (puluhan menit); setelahnya file .pkg boleh dipindah." : ". Ruang tidak cukup."),
+                .action(Lang.t(R.string.launch_mode_extract), Lang.t(fits ? R.string.launch_mode_extract_about
+                        : R.string.launch_mode_extract_about_no_space, GameSource.gb(bytes), GameSource.gb(free)),
                         false, false, () -> {
                     if (!fits) {
-                        new Sheet(this, "Ruang tidak cukup", "Ekstrak butuh " + GameSource.gb(bytes + (512L << 20)) + ", tersedia "
-                                + GameSource.gb(free) + ". Kosongkan ruang, atau pilih Baca langsung dari .pkg.")
-                                .action("OK", null, true, false, null).show();
+                        new Sheet(this, Lang.t(R.string.launch_no_space_title), Lang.t(R.string.launch_no_space_text,
+                                GameSource.gb(bytes + (512L << 20)), GameSource.gb(free)))
+                                .action(Lang.t(R.string.common_ok), null, true, false, null).show();
                         return;
                     }
                     source.mode = GamePreparer.MODE_EXTRACT;
                     source.save(this);
-                    run("Mengekstrak game", source);
+                    run(Lang.t(R.string.launch_extract_title), source);
                 })
-                .action("Batal", null, false, false, null)
+                .action(Lang.t(R.string.common_cancel), null, false, false, null)
                 .show();
     }
 
@@ -1145,17 +1143,17 @@ public final class LauncherActivity extends Activity {
         busy = true;
         refresh();
         final ProgressBar bar = progressBar();
-        final TextView label = Ui.text(this, "Mulai…", 13.5f, Ui.SECONDARY);
+        final TextView label = Ui.text(this, Lang.t(R.string.launch_prepare_starting), 13.5f, Ui.SECONDARY);
         final LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.addView(bar, Ui.matchWidth(0));
         box.addView(label, Ui.matchWidth(dp(6)));
         final AtomicBoolean cancel = new AtomicBoolean();
-        final Sheet sheet = new Sheet(this, title, "Biarkan aplikasi terbuka sampai selesai.").view(box).cancelable(false);
-        sheet.actionStay("Batal", true, b -> {
+        final Sheet sheet = new Sheet(this, title, Lang.t(R.string.launch_prepare_keep_open)).view(box).cancelable(false);
+        sheet.actionStay(Lang.t(R.string.common_cancel), true, b -> {
             cancel.set(true);
-            b.setText("Menghentikan…");
-            label.setText("Menghentikan… (bagian yang sudah selesai disimpan)");
+            b.setText(Lang.t(R.string.common_stopping));
+            label.setText(Lang.t(R.string.launch_prepare_stopping));
         });
         sheet.show();
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -1184,7 +1182,7 @@ public final class LauncherActivity extends Activity {
                     }
                 };
                 try {
-                    listener.step("Memasang file boot bawaan aplikasi", 1);
+                    listener.step(Lang.t(R.string.launch_prepare_step_bundled), 1);
                     log.println("bundled boot files written: " + BootFiles.installBundled(this, AppFiles.bootDir()));
                     if (source == null) {
                         prepareFolder(listener);
@@ -1200,7 +1198,7 @@ public final class LauncherActivity extends Activity {
                     detail = e.detail;
                     log.println("problem " + e.kind + ": " + e.getMessage() + (e.detail != null ? " / " + e.detail : ""));
                 } catch (IOException | RuntimeException | OutOfMemoryError e) {
-                    failure = "Gagal: " + e.getMessage();
+                    failure = Lang.t(R.string.launch_prepare_failed, e.getMessage());
                     detail = String.valueOf(e);
                     e.printStackTrace(log);
                 }
@@ -1213,11 +1211,11 @@ public final class LauncherActivity extends Activity {
                 sheet.dismiss();
                 refresh();
                 if (stopped) {
-                    Toast.makeText(this, "Dihentikan. Siapkan lagi untuk melanjutkan.", Toast.LENGTH_LONG).show();
+                    Toast.makeText(this, Lang.t(R.string.launch_prepare_stopped), Toast.LENGTH_LONG).show();
                 } else if (error != null) {
-                    LogShare.errorSheet(this, "Game belum bisa disiapkan", error, why).show();
+                    LogShare.errorSheet(this, Lang.t(R.string.launch_prepare_error_title), error, why).show();
                 } else {
-                    Toast.makeText(this, "Game siap dimainkan.", Toast.LENGTH_LONG).show();
+                    Toast.makeText(this, Lang.t(R.string.launch_prepare_done), Toast.LENGTH_LONG).show();
                 }
             });
         }, "b4s:prepare").start();
@@ -1269,7 +1267,7 @@ public final class LauncherActivity extends Activity {
      * closes the ParcelFileDescriptor once (closing both would close the fd twice, which fdsan reports).
      */
     static FileInputStream stream(ParcelFileDescriptor pfd) throws IOException {
-        if (pfd == null) throw new IOException("tidak bisa dibuka");
+        if (pfd == null) throw new IOException(Lang.t(R.string.launch_error_cannot_open));
         return new ParcelFileDescriptor.AutoCloseInputStream(pfd);
     }
 
@@ -1277,7 +1275,7 @@ public final class LauncherActivity extends Activity {
         final FileInputStream in = stream(p.open(this));
         streams.add(in);
         if (in.getChannel().size() != p.size && p.size > 0) {
-            throw new GamePreparer.Problem(GamePreparer.Problem.Kind.CORRUPT, p.name + " berubah ukuran sejak dipilih. Pilih file-nya lagi.",
+            throw new GamePreparer.Problem(GamePreparer.Problem.Kind.CORRUPT, Lang.t(R.string.launch_error_size_changed_picked, p.name),
                     null);
         }
         return new GamePreparer.Input(in.getChannel(), p.name);
@@ -1288,16 +1286,15 @@ public final class LauncherActivity extends Activity {
         final File dir = AppFiles.folderDir(this);
         final BootStatus st = BootFiles.status(dir, AppFiles.bootDir());
         if (!st.canGenerate()) {
-            throw new GamePreparer.Problem(GamePreparer.Problem.Kind.CORRUPT, "Folder game " + dir
-                    + " tidak lengkap: " + String.join("; ", st.gameProblems), null);
+            throw new GamePreparer.Problem(GamePreparer.Problem.Kind.CORRUPT, Lang.t(R.string.launch_error_folder_incomplete, dir,
+                    String.join("; ", st.gameProblems)), null);
         }
         try {
             final BootLinker.Result r = BootFiles.generate(dir, AppFiles.bootDir(),
-                    (step, percent) -> listener.step("Membuat boot-linked.bin", percent));
+                    (step, percent) -> listener.step(Lang.t(R.string.launch_prepare_step_boot_linked), percent));
             listener.log("boot-linked.bin: " + r.sha256 + (r.verified ? " (the tested v1.02 file)" : " NOT verified: " + r.notes));
             if (!r.verified) {
-                throw new GamePreparer.Problem(GamePreparer.Problem.Kind.BOOT_MISMATCH, "boot-linked.bin dari folder game tidak sama "
-                        + "dengan file versi 01.02 yang sudah diuji. Pastikan folder berisi game 01.02 yang tidak dimodifikasi.",
+                throw new GamePreparer.Problem(GamePreparer.Problem.Kind.BOOT_MISMATCH, Lang.t(R.string.launch_error_boot_mismatch),
                         String.join("; ", r.notes));
             }
             final File icon = new File(dir, "sce_sys/icon0.png");
@@ -1309,7 +1306,8 @@ public final class LauncherActivity extends Activity {
                 listener.log("content profile: " + e);
             }
         } catch (BootException e) {
-            throw new GamePreparer.Problem(GamePreparer.Problem.Kind.CORRUPT, "boot-linked.bin tidak bisa dibuat: " + e.getMessage(), null);
+            throw new GamePreparer.Problem(GamePreparer.Problem.Kind.CORRUPT, Lang.t(R.string.launch_error_boot_failed, e.getMessage()),
+                    null);
         }
     }
 
@@ -1353,7 +1351,7 @@ public final class LauncherActivity extends Activity {
             if (s.kind() == GameSource.Kind.PACKAGES && s.mode == GamePreparer.MODE_READ) {
                 for (GameSource.Pkg p : new GameSource.Pkg[] {s.base(), s.update()}) {
                     try (ParcelFileDescriptor pfd = p.open(this)) {
-                        if (pfd.getStatSize() != p.size) missing = p.name + " berubah ukuran sejak disiapkan.";
+                        if (pfd.getStatSize() != p.size) missing = Lang.t(R.string.launch_error_size_changed_prepared, p.name);
                     } catch (IOException e) {
                         missing = p.name + ": " + e.getMessage();
                     }
@@ -1366,27 +1364,25 @@ public final class LauncherActivity extends Activity {
                 busy = false;
                 refresh();
                 if (problem != null) {
-                    new Sheet(this, "File .pkg tidak ditemukan", problem + " Pilih file-nya lagi di Pengaturan > Data game, lalu siapkan ulang.")
-                            .action("Pilih File", null, true, false, this::pickPackages)
-                            .action("Tutup", null, false, false, null).show();
+                    new Sheet(this, Lang.t(R.string.launch_pkg_missing_title), Lang.t(R.string.launch_pkg_missing_text, problem))
+                            .action(Lang.t(R.string.launch_button_pick_file), null, true, false, this::pickPackages)
+                            .action(Lang.t(R.string.common_close), null, false, false, null).show();
                     return;
                 }
                 // B4S, 2026-12-07: an ARMv8.0 CPU (Snapdragon 680 class) cannot run the native code at all (SIGILL).
                 // B4S, 2026-12-10: the ARMv8.0 build (BuildConfig.CPU_V80, docs/research/armv80-2026-12-10.md) runs there;
                 // the normal one points to it.
                 if (!BuildConfig.CPU_V80 && !DeviceInfo.cpuSupported()) {
-                    new Sheet(this, "CPU HP ini butuh APK ARMv8.0", "Prosesor HP ini (ARMv8.0, misalnya Snapdragon 460/662/665/680/685 "
-                            + "atau Helio G35/G37) tidak punya instruksi yang dipakai APK ini, jadi game langsung tertutup saat dibuka.")
-                            .paragraph("Pasang APK edisi ARMv8.0 dari halaman rilis: file yang namanya berakhiran -android-armv8.0.apk. "
-                                    + "APK itu terpasang di atas yang ini; save dan setelan tetap ada.")
-                            .action("Buka Halaman Rilis", null, true, false, () -> {
+                    new Sheet(this, Lang.t(R.string.launch_cpu_v80_title), Lang.t(R.string.launch_cpu_v80_text))
+                            .paragraph(Lang.t(R.string.launch_cpu_v80_install))
+                            .action(Lang.t(R.string.launch_button_open_releases), null, true, false, () -> {
                                 try {
                                     startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(Updater.RELEASES_PAGE)));
                                 } catch (RuntimeException e) {
                                     Toast.makeText(this, Updater.RELEASES_PAGE, Toast.LENGTH_LONG).show();
                                 }
                             })
-                            .action("Tutup", null, false, false, null).show();
+                            .action(Lang.t(R.string.common_close), null, false, false, null).show();
                     return;
                 }
                 // B4S, 2026-12-07: soulexit PanVK 1.0.004 drew skinned models as long spikes on two Mali-G52 testers'
@@ -1400,16 +1396,15 @@ public final class LauncherActivity extends Activity {
                         if (d.label().toLowerCase(java.util.Locale.ROOT).contains("faux123") && d.label().contains("1.1.9")) faux = d;
                     }
                     final DriverManager.Installed better = faux;
-                    final Sheet swap = new Sheet(this, "Driver soulexit kurang cocok", "Di Mali-G52, driver soulexit membuat model karakter "
-                            + "tampil rusak (melar seperti duri). PanVK faux123 v1.1.9 menampilkannya dengan benar."
-                            + (better == null ? " Impor faux123 v1.1.9 di Pengaturan > Driver GPU." : ""));
+                    final Sheet swap = new Sheet(this, Lang.t(R.string.launch_soulexit_title), Lang.t(R.string.launch_soulexit_text)
+                            + (better == null ? " " + Lang.t(R.string.launch_soulexit_import) : ""));
                     if (better != null) {
-                        swap.action("Ganti ke faux123", null, true, false, () -> {
+                        swap.action(Lang.t(R.string.launch_soulexit_switch), null, true, false, () -> {
                             AppFiles.prefs(this).edit().putString("driver", better.value).apply();
                             launchChecked();
                         });
                     }
-                    swap.action("Tetap Main", null, better == null, false, this::launchChecked).show();
+                    swap.action(Lang.t(R.string.launch_button_play_anyway), null, better == null, false, this::launchChecked).show();
                     return;
                 }
                 // B4S, 2026-12-09: a Turnip build (Adreno only: it needs Qualcomm's KGSL) chosen on another GPU finds no
@@ -1417,15 +1412,14 @@ public final class LauncherActivity extends Activity {
                 final DriverManager.Installed picked = DriverManager.find(AppFiles.driverChoice(this));
                 if (picked != null && !DeviceInfo.isAdreno(gpu)
                         && picked.label().toLowerCase(java.util.Locale.ROOT).contains("turnip")) {
-                    new Sheet(this, "Turnip hanya untuk Adreno", picked.label() + " adalah driver untuk GPU Adreno (Snapdragon). Di "
-                            + gpu + " game langsung berhenti. " + (DeviceInfo.isMali(gpu) ? "Pakai driver PanVK."
-                            : "Pakai driver bawaan HP (Otomatis) atau driver yang dibuat untuk GPU ini."))
-                            .action("Pakai Otomatis", null, true, false, () -> {
+                    new Sheet(this, Lang.t(R.string.launch_turnip_only_title), Lang.t(R.string.launch_turnip_only_text, picked.label(), gpu)
+                            + " " + Lang.t(DeviceInfo.isMali(gpu) ? R.string.launch_turnip_only_mali : R.string.launch_turnip_only_other))
+                            .action(Lang.t(R.string.launch_turnip_use_auto), null, true, false, () -> {
                                 AppFiles.prefs(this).edit().putString("driver", AppFiles.DRIVER_AUTO).apply();
                                 refresh();
                                 play();
                             })
-                            .action("Batal", null, false, false, null).show();
+                            .action(Lang.t(R.string.common_cancel), null, false, false, null).show();
                     return;
                 }
                 // B4S, 2026-12-09: a Mali on the phone's own driver crashes in libGLES_mali.so at the first frames (POCO X7
@@ -1438,34 +1432,34 @@ public final class LauncherActivity extends Activity {
                         if (l.contains("panvk") || l.contains("mali")) panvk = d;
                     }
                     final java.util.List<DriverManager.Remote> rec = DriverManager.recommended(gpu);
-                    final Sheet need = new Sheet(this, "Mali butuh driver PanVK", "Driver bawaan HP (Mali) membuat game tertutup "
-                            + "di frame pertama. Pakai driver PanVK" + (panvk != null ? ": sudah ada di HP ini." : ".")
-                            + " Bisa diganti lagi di Pengaturan > Driver GPU.");
+                    final Sheet need = new Sheet(this, Lang.t(R.string.launch_mali_panvk_title), Lang.t(panvk != null
+                            ? R.string.launch_mali_panvk_text_installed : R.string.launch_mali_panvk_text));
                     if (panvk != null) {
                         final DriverManager.Installed use = panvk;
-                        need.action("Pakai " + use.label(), null, true, false, () -> {
+                        need.action(Lang.t(R.string.launch_mali_use, use.label()), null, true, false, () -> {
                             AppFiles.prefs(this).edit().putString("driver", use.value).apply();
                             refresh();
                             launchChecked();
                         });
                     } else if (!rec.isEmpty()) {
                         final DriverManager.Remote first = rec.get(0);
-                        need.action("Unduh " + first.file.replace(".zip", "") + " (disarankan)", first.release, true, false,
-                                () -> settingsPage.downloadRecommended(first));
+                        need.action(Lang.t(R.string.launch_download_recommended, first.file.replace(".zip", "")), first.release, true,
+                                false, () -> settingsPage.downloadRecommended(first));
                     } else {
-                        need.paragraph("Impor driver PanVK (misalnya faux123 v1.1.9) di Pengaturan > Driver GPU > Impor driver (.zip).");
+                        need.paragraph(Lang.t(R.string.launch_mali_import));
                     }
-                    need.action("Tetap Main", "Kemungkinan besar langsung tertutup", false, true, this::launchChecked)
-                            .action("Batal", null, false, false, null).show();
+                    need.action(Lang.t(R.string.launch_button_play_anyway), Lang.t(R.string.launch_mali_play_anyway_about), false, true,
+                                    this::launchChecked)
+                            .action(Lang.t(R.string.common_cancel), null, false, false, null).show();
                     return;
                 }
                 final String gpuProblem = DeviceInfo.gpuProblem(this, gpu);
                 final android.content.SharedPreferences prefs = AppFiles.prefs(this);
                 if (gpuProblem != null && !gpu.equals(prefs.getString("gpu_warned", null))) {
                     prefs.edit().putString("gpu_warned", gpu).apply();
-                    new Sheet(this, "GPU ini mungkin tidak didukung", gpuProblem)
-                            .action("Tetap Main", null, true, false, this::launchChecked)
-                            .action("Batal", null, false, false, null).show();
+                    new Sheet(this, Lang.t(R.string.launch_gpu_unsupported_title), gpuProblem)
+                            .action(Lang.t(R.string.launch_button_play_anyway), null, true, false, this::launchChecked)
+                            .action(Lang.t(R.string.common_cancel), null, false, false, null).show();
                     return;
                 }
                 launchChecked();
@@ -1519,7 +1513,7 @@ public final class LauncherActivity extends Activity {
         final LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(0, dp(8), 0, dp(4));
-        final TextView rowText = Ui.text(this, "Jangan tampilkan lagi", 13.5f, Ui.SECONDARY);
+        final TextView rowText = Ui.text(this, Lang.t(R.string.launch_memory_dont_show), 13.5f, Ui.SECONDARY);
         final LinearLayout.LayoutParams textParams = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         textParams.rightMargin = dp(12);
         row.addView(rowText, textParams);
@@ -1533,16 +1527,15 @@ public final class LauncherActivity extends Activity {
         final Runnable remember = () -> {
             if (never[0]) AppFiles.prefs(this).edit().putBoolean("memory_warn", false).apply();
         };
-        new Sheet(this, "Memori HP hampir penuh", "Tersedia " + GameSource.gb(info.availMem) + " dari "
-                + GameSource.gb(info.totalMem) + " RAM" + (info.lowMemory ? " (sistem sedang kekurangan memori)" : "") + ".")
-                .paragraph("Tutup aplikasi lain dulu (tombol Recent → Hapus semua) agar battle tidak patah-patah. Kalau memori "
-                        + "kurang, HP menutup dan membuka ulang aplikasi di tengah battle, dan frame rate turun.")
+        new Sheet(this, Lang.t(R.string.launch_memory_title), Lang.t(info.lowMemory ? R.string.launch_memory_text_low
+                : R.string.launch_memory_text, GameSource.gb(info.availMem), GameSource.gb(info.totalMem)))
+                .paragraph(Lang.t(R.string.launch_memory_advice))
                 .view(row)
-                .action("Lanjutkan", null, true, false, () -> {
+                .action(Lang.t(R.string.launch_button_continue), null, true, false, () -> {
                     remember.run();
                     launch();
                 })
-                .action("Batal", null, false, false, remember)
+                .action(Lang.t(R.string.common_cancel), null, false, false, remember)
                 .onCancel(remember)
                 .show();
     }
@@ -1567,10 +1560,9 @@ public final class LauncherActivity extends Activity {
         final android.content.SharedPreferences prefs = AppFiles.prefs(this);
         if (prefs.getBoolean(NOTIFICATIONS_ASKED_KEY, false)) return false;
         prefs.edit().putBoolean(NOTIFICATIONS_ASKED_KEY, true).apply();
-        new Sheet(this, "Notifikasi \"Game berjalan\"", "Saat game berjalan, aplikasi menampilkan notifikasi yang menjaga game tetap "
-                + "di memori saat kamu membuka aplikasi lain. Ketuk notifikasinya untuk kembali ke game.")
-                .paragraph("Kalau tidak diizinkan, game tetap terjaga, hanya notifikasinya tidak tampil.")
-                .action("Izinkan", null, true, false, () -> {
+        new Sheet(this, Lang.t(R.string.launch_notif_title), Lang.t(R.string.launch_notif_text))
+                .paragraph(Lang.t(R.string.launch_notif_denied))
+                .action(Lang.t(R.string.launch_notif_allow), null, true, false, () -> {
                     afterNotifications = then;
                     try {
                         requestPermissions(new String[] {android.Manifest.permission.POST_NOTIFICATIONS}, REQUEST_NOTIFICATIONS);
@@ -1580,7 +1572,7 @@ public final class LauncherActivity extends Activity {
                         then.run();
                     }
                 })
-                .action("Nanti", null, false, false, then)
+                .action(Lang.t(R.string.common_later), null, false, false, then)
                 .onCancel(then)
                 .show();
         return true;
@@ -1602,9 +1594,8 @@ public final class LauncherActivity extends Activity {
             refresh();
             return;
         }
-        new Sheet(this, "Main ulang?", "Game yang berjalan di latar belakang ditutup dan dimulai dari awal. Progres sejak save "
-                + "terakhir hilang.")
-                .action("Main Ulang", null, true, false, () -> {
+        new Sheet(this, Lang.t(R.string.launch_restart_title), Lang.t(R.string.launch_restart_text))
+                .action(Lang.t(R.string.launch_button_restart), null, true, false, () -> {
                     CrashReport.leavingOnPurpose(this, pid);
                     android.os.Process.killProcess(pid);
                     busy = true;
@@ -1616,7 +1607,7 @@ public final class LauncherActivity extends Activity {
                         if (state() == State.READY) play();
                     }, 800);
                 })
-                .action("Batal", null, false, false, null).show();
+                .action(Lang.t(R.string.common_cancel), null, false, false, null).show();
     }
 
     /** B4S, 2026-12-08: a game runs (in the foreground or the background): no update check or install then. */
@@ -1638,18 +1629,29 @@ public final class LauncherActivity extends Activity {
 
     /**
      * A setting that only a new start of the game takes (the GPU driver): while a game still runs in the
-     * background, Main would bring that one back, so ask to close it now.
+     * background, Main would bring that one back, so ask to close it now. `what`: the setting's name in the launcher's
+     * language (B4S, 2026-12-10, agent I18N: callers pass Lang.t(...)).
      */
     void settingChangedNeedsRestart(String what) {
         final int pid = gameProcess();
         if (pid == 0) return;
-        new Sheet(this, what + " diganti", "Game masih berjalan di latar belakang dengan pengaturan lama. Tutup game sekarang "
-                + "supaya Main memulainya lagi dengan " + what.toLowerCase(Locale.ROOT) + " yang baru? Progres sejak save terakhir hilang.")
-                .action("Tutup Game", null, true, false, () -> {
+        new Sheet(this, Lang.t(R.string.launch_setting_changed_title, what), Lang.t(R.string.launch_setting_changed_text,
+                inSentence(what)))
+                .action(Lang.t(R.string.launch_button_close_game), null, true, false, () -> {
                     CrashReport.leavingOnPurpose(this, pid);
                     android.os.Process.killProcess(pid);
                 })
-                .action("Nanti", null, false, false, null).show();
+                .action(Lang.t(R.string.common_later), null, false, false, null).show();
+    }
+
+    /**
+     * B4S, 2026-12-10 (agent I18N): a setting's name inside a sentence: Bahasa Indonesia all lower case, as before ("driver
+     * gpu"); English only its first letter, and not an abbreviation's ("GPU driver", "graphics preset").
+     */
+    private static String inSentence(String name) {
+        if (!Lang.english()) return name.toLowerCase(Locale.ROOT);
+        if (name.length() < 2 || !Character.isLowerCase(name.charAt(1))) return name;
+        return Character.toLowerCase(name.charAt(0)) + name.substring(1);
     }
 
     /**
@@ -1662,15 +1664,16 @@ public final class LauncherActivity extends Activity {
         if (r.what != null) body.append(r.what);
         if (r.stallDriver != null) {
             if (body.length() > 0) body.append("\n\n");
-            body.append(String.format(Locale.ROOT, "GPU sempat macet %d kali, sampai %.0f detik, dengan %s.", r.stallCount,
-                    r.stallSeconds, "system".equals(r.stallDriver) ? "driver bawaan HP" : "custom".equals(r.stallDriver)
-                            ? "driver custom" : "driver Turnip bawaan"));
+            body.append(Lang.t(R.string.launch_crash_stall, r.stallCount, r.stallSeconds, Lang.t("system".equals(r.stallDriver)
+                    ? R.string.launch_crash_stall_driver_system : "custom".equals(r.stallDriver) ? R.string.launch_crash_stall_driver_custom
+                    : R.string.launch_crash_stall_driver_bundled)));
         }
-        final Sheet s = new Sheet(this, r.what != null ? "Game tertutup tiba-tiba" : "Game sempat macet", body.toString());
+        final Sheet s = new Sheet(this, Lang.t(r.what != null ? R.string.launch_crash_title : R.string.launch_crash_stall_title),
+                body.toString());
         final String tail = AppFiles.hasFileAccess() ? AppFiles.logTail(6) : null;
         if (tail != null) s.note(tail);
-        s.paragraph("Kirim log ke pengembang supaya bisa diperbaiki.");
-        s.action("Kirim Log", null, true, false, () -> LogShare.share(this));
+        s.paragraph(Lang.t(R.string.launch_crash_send_log_hint));
+        s.action(Lang.t(R.string.launch_button_send_log), null, true, false, () -> LogShare.share(this));
         final boolean onSystem = AppFiles.DRIVER_SYSTEM.equals(AppFiles.effectiveDriver(this));
         final String gpu = AppFiles.prefs(this).getString("gpu_name", "");
         // B4S, 2026-12-08: a device lost on the bundled Turnip of an Adreno 6xx/740/8xx: the driver that held there first.
@@ -1680,16 +1683,16 @@ public final class LauncherActivity extends Activity {
         final int adreno = DeviceInfo.adrenoModel(gpu);
         final java.util.List<DriverManager.Remote> better = DeviceInfo.isAdreno(gpu) && r.what != null
                 && (adreno < 700 || adreno == 740 || adreno >= 800)
-                && r.what.contains("device lost") && AppFiles.DRIVER_BUNDLED.equals(AppFiles.effectiveDriver(this))
+                && r.deviceLost && AppFiles.DRIVER_BUNDLED.equals(AppFiles.effectiveDriver(this))
                 ? DriverManager.recommended(gpu) : java.util.Collections.emptyList();
         if (!better.isEmpty()) {
             final DriverManager.Remote first = better.get(0);
-            s.action("Unduh " + first.file.replace(".zip", "") + " (disarankan)", first.release, true, false,
+            s.action(Lang.t(R.string.launch_download_recommended, first.file.replace(".zip", "")), first.release, true, false,
                     () -> settingsPage.downloadRecommended(first));
         }
         if (r.vulkanTooOld && DeviceInfo.isAdreno(gpu)) {
             // B4S (0.1.2): the driver in use had no Vulkan 1.3; Turnip has it on an Adreno.
-            s.action("Pakai Turnip", "Driver Turnip bawaan aplikasi (Vulkan 1.3+). Bisa diganti lagi di Pengaturan > Driver GPU.",
+            s.action(Lang.t(R.string.launch_crash_use_turnip), Lang.t(R.string.launch_crash_use_turnip_about),
                     true, false, () -> {
                         AppFiles.prefs(this).edit().putString("driver", AppFiles.DRIVER_BUNDLED).apply();
                         refresh();
@@ -1697,32 +1700,32 @@ public final class LauncherActivity extends Activity {
         } else if (!onSystem && DeviceInfo.systemVulkanUsable(this) && !DeviceInfo.isMali(gpu)) {
             // B4S, 2026-12-08: not on a Mali. No Mali driver of the phone has BC textures, and the POCO X7 Pro's
             // (Mali-G720, r49p1, Vulkan 1.3) crashed in libGLES_mali.so on the first frames.
-            s.action("Coba Driver bawaan HP", "Pakai driver GPU dari HP ini. Bisa diganti lagi di Pengaturan > Driver GPU.",
+            s.action(Lang.t(R.string.launch_crash_try_system), Lang.t(R.string.launch_crash_try_system_about),
                     false, false, () -> {
                         AppFiles.prefs(this).edit().putString("driver", AppFiles.DRIVER_SYSTEM).apply();
                         refresh();
                     });
         } else if (DeviceInfo.isAdreno(gpu)) {
-            s.action("Coba Driver Turnip", "Pakai driver Turnip bawaan aplikasi. Bisa diganti lagi di Pengaturan > Driver GPU.",
+            s.action(Lang.t(R.string.launch_crash_try_turnip), Lang.t(R.string.launch_crash_try_turnip_about),
                     false, false, () -> {
                         AppFiles.prefs(this).edit().putString("driver", AppFiles.DRIVER_BUNDLED).apply();
                         refresh();
                     });
         }
         if (r.nativeCrash && !AppFiles.safeMode(this)) {
-            s.action("Coba Mode Aman", "Main tanpa kode native (lebih lambat). Bisa dimatikan lagi di Pengaturan.", false, false, () -> {
+            s.action(Lang.t(R.string.launch_crash_try_safe), Lang.t(R.string.launch_crash_try_safe_about), false, false, () -> {
                 AppFiles.prefs(this).edit().putBoolean("safe_mode", true).apply();
                 refresh();
             });
         } else if (r.failed && !r.nativeCrash && AppFiles.safeMode(this)) {
             // B4S, 2026-12-07: Mode aman on, and an end it cannot help with (CrashReport.Report.nativeCrash).
-            s.action("Matikan Mode Aman", "Mode aman tidak membantu error GPU dan membuat game jauh lebih lambat.", false, false,
+            s.action(Lang.t(R.string.launch_crash_safe_off), Lang.t(R.string.launch_crash_safe_off_about), false, false,
                     () -> {
                         AppFiles.prefs(this).edit().putBoolean("safe_mode", false).apply();
                         refresh();
                     });
         }
-        s.action("Tutup", null, false, false, null).show();
+        s.action(Lang.t(R.string.common_close), null, false, false, null).show();
     }
 
     // --- pieces ---------------------------------------------------------------------------------------------

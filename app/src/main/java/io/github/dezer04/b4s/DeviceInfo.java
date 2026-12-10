@@ -306,12 +306,11 @@ final class DeviceInfo {
         if (isAdreno(gpu)) {
             final int model = adrenoModel(gpu);
             if (model > 0 && model < 600) {
-                return gpu + " terlalu lama: game butuh Adreno 6xx/7xx (lewat driver Turnip bawaan).";
+                return Lang.t(R.string.device_gpu_too_old, gpu);
             }
             if (turnipVerified(gpu)) return null; // the bundled Turnip gives Vulkan 1.3+
             if (model >= 800) {
-                return gpu + " (Adreno 8xx) belum didukung penuh. Game memakai driver bawaan HP (Vulkan " + vk[0] + "." + vk[1]
-                        + "); Turnip bawaan sempat macet di Adreno 830. Kalau gagal, kirim log.";
+                return Lang.t(R.string.device_gpu_adreno8, gpu, vk[0], vk[1]);
             }
         }
         // B4S, 2026-12-07: which PanVK build the testers' Malis showed a picture with.
@@ -319,23 +318,21 @@ final class DeviceInfo {
             final int m = maliModel(gpu);
             final String driver = m == 925 ? "PanVK G925 v0.003 (adesyaefull)" : m >= 600 ? "JimVulkan mali-panvk r10"
                     : "PanVK faux123 v1.1.9";
-            return gpu + " butuh driver PanVK (Pengaturan > Driver GPU). Yang sudah dicoba tester: " + driver
-                    + (bifrostMali(gpu) ? ". Mali generasi ini masih sangat berat (3-10 fps di battle)." : ".")
-                    + " Driver bawaan HP tidak bisa menjalankan game ini.";
+            return Lang.t(bifrostMali(gpu) ? R.string.device_gpu_mali_bifrost : R.string.device_gpu_mali, gpu, driver) + " "
+                    + Lang.t(R.string.device_gpu_mali_no_system);
         }
         // B4S, 2026-12-09: a Galaxy S26 (Xclipse 960) with JimVulkan's radv-xclipse v1.9.0 played Tinggi at 60 fps (battle
         // median 59.9), 26 minutes without a stall. Cutscenes went black at 1-2 fps for a while there (BC7/BC4 images the
         // driver refused), so it is the suggestion, not a promise; Samsung's own driver is untested.
         if (isXclipse(gpu)) {
-            return gpu + ": coba driver radv-xclipse (Pengaturan > Driver GPU > Unduh). Di Galaxy S26 (Xclipse 960) game "
-                    + "jalan di Tinggi 60 fps; saat cutscene layar bisa hitam sebentar. Driver bawaan Samsung belum diuji.";
+            return Lang.t(R.string.device_gpu_xclipse, gpu);
         }
-        if (vk[0] == 0) return "HP ini tidak punya Vulkan. Game butuh Vulkan 1.3.";
+        if (vk[0] == 0) return Lang.t(R.string.device_no_vulkan);
         if (vk[0] == 1 && vk[1] < 3) {
-            return "Vulkan di HP ini versi " + vk[0] + "." + vk[1] + "; game butuh Vulkan 1.3. Kemungkinan besar game tidak jalan.";
+            return Lang.t(R.string.device_vulkan_old, vk[0], vk[1]);
         }
-        return "GPU " + (gpu.isEmpty() ? "HP ini" : gpu) + " belum pernah diuji. Port ini dibuat dan diuji di GPU Adreno "
-                + "(Snapdragon); di Mali, PowerVR atau Xclipse game bisa gagal tampil.";
+        return (gpu.isEmpty() ? Lang.t(R.string.device_gpu_untested_unknown) : Lang.t(R.string.device_gpu_untested, gpu)) + " "
+                + Lang.t(R.string.device_gpu_untested_note);
     }
 
     /** device.txt: the phone, the app and every launcher setting, one per line. */
@@ -358,7 +355,7 @@ final class DeviceInfo {
         s.append("gpu: ").append(gpu).append(", system vulkan ").append(vk[0]).append('.').append(vk[1]).append('\n');
         s.append("gpu driver: ").append(AppFiles.driverChoice(c)).append(" -> ").append(AppFiles.driverDescription(c)).append('\n');
         if (AppFiles.hasFileAccess()) {
-            for (DriverManager.Installed i : DriverManager.list()) s.append("installed driver: ").append(i.label()).append('\n');
+            for (DriverManager.Installed i : DriverManager.list()) s.append("installed driver: ").append(i.logLabel()).append('\n');
         }
         final File recomp = new File(c.getApplicationInfo().nativeLibraryDir, "librecomp.so");
         s.append("frame rate: ").append(AppFiles.frameRateDescription(c)).append('\n');

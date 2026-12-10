@@ -69,7 +69,7 @@ final class LiteEdition {
         updateTitle = Ui.text(a, "", 14, Ui.ACCENT_PRESSED);
         updateTitle.setTypeface(Typeface.DEFAULT_BOLD);
         words.addView(updateTitle);
-        words.addView(Ui.text(a, "Ketuk untuk melihat yang baru dan memasang. Setelan dan save tetap ada.", 12, Ui.SECONDARY));
+        words.addView(Ui.text(a, Lang.t(R.string.home_update_sub), 12, Ui.SECONDARY));
         update.addView(words, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         update.addView(Ui.text(a, "›", 18, Ui.ACCENT_PRESSED));
         update.setOnClickListener(v -> {
@@ -139,22 +139,22 @@ final class LiteEdition {
     /** The status line under LauncherActivity's, the update notice and the tips again (HomePage.refresh). */
     void refresh() {
         final int preset = AppFiles.preset(a);
-        detail.setText("Driver: " + driverWords(a) + "  ·  " + AppFiles.presetName(preset)
+        detail.setText(Lang.t(R.string.lite_detail_driver, driverWords(a)) + "  ·  " + AppFiles.presetName(preset)
                 + (AppFiles.presetFromEnv() >= 0 ? " (env.txt)" : "") + "  ·  " + AppFiles.frameCap(a) + " FPS  ›");
         final String found = Updater.foundVersion(a);
         update.setVisibility(found == null ? View.GONE : View.VISIBLE);
-        if (found != null) updateTitle.setText("Update tersedia: " + found);
+        if (found != null) updateTitle.setText(Lang.t(R.string.lite_update_title, found));
         drawTips();
     }
 
     /** The driver in use in a few words: "Turnip bawaan", "bawaan HP" (the phone's own), a downloaded one's name. */
     private static String driverWords(LauncherActivity a) {
-        if (gpu(a) == null && AppFiles.DRIVER_AUTO.equals(AppFiles.driverChoice(a))) return "memeriksa GPU…";
+        if (gpu(a) == null && AppFiles.DRIVER_AUTO.equals(AppFiles.driverChoice(a))) return Lang.t(R.string.lite_driver_checking);
         final String used = AppFiles.effectiveDriver(a);
-        if (AppFiles.DRIVER_BUNDLED.equals(used)) return "Turnip bawaan";
-        if (AppFiles.DRIVER_SYSTEM.equals(used)) return "bawaan HP";
+        if (AppFiles.DRIVER_BUNDLED.equals(used)) return Lang.t(R.string.lite_driver_bundled);
+        if (AppFiles.DRIVER_SYSTEM.equals(used)) return Lang.t(R.string.lite_driver_system);
         final DriverManager.Installed d = AppFiles.hasFileAccess() ? DriverManager.find(used) : null;
-        return d != null ? d.name : "custom tidak ada lagi";
+        return d != null ? d.name : Lang.t(R.string.lite_driver_missing);
     }
 
     // --- the tips card -----------------------------------------------------------------------------------
@@ -169,17 +169,16 @@ final class LiteEdition {
         if (!tipsShown(a)) return;
         final LinearLayout head = new LinearLayout(a);
         head.setGravity(Gravity.CENTER_VERTICAL);
-        final TextView caption = Ui.caption(a, "Tips untuk HP lemah");
+        final TextView caption = Ui.caption(a, Lang.t(R.string.lite_tips_caption));
         caption.setPadding(0, 0, 0, 0);
         head.addView(caption, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         final TextView close = Ui.text(a, "✕", 15, Ui.MUTED);
         close.setGravity(Gravity.CENTER);
         close.setBackground(Ui.touchBox(a, 0, 0, Ui.RADIUS_PILL));
-        close.setContentDescription("Sembunyikan tips");
+        close.setContentDescription(Lang.t(R.string.lite_tips_hide));
         close.setOnClickListener(v -> {
             AppFiles.prefs(a).edit().putBoolean(TIPS_KEY, false).apply();
-            Toast.makeText(a, "Tips disembunyikan. Munculkan lagi di Pengaturan › Lanjutan › Tampilan launcher.",
-                    Toast.LENGTH_LONG).show();
+            Toast.makeText(a, Lang.t(R.string.lite_tips_hidden), Toast.LENGTH_LONG).show();
             a.showTab(LauncherActivity.TAB_HOME);
         });
         head.addView(close, new LinearLayout.LayoutParams(a.dp(32), a.dp(32)));
@@ -189,27 +188,28 @@ final class LiteEdition {
         final String suggested = suggestionLine(a);
         if (suggested != null) {
             final boolean applied = suggestionApplied(a);
-            tip(R.drawable.ic_graphics, "Setelan disarankan untuk " + gpu, suggested + (applied ? "  ✓ sudah dipakai" : ""),
-                    applied ? Ui.SUCCESS : Ui.SECONDARY, applied ? null : Ui.chip(a, "Lihat & Terapkan", true, v -> {
+            tip(R.drawable.ic_graphics, Lang.t(R.string.lite_tip_suggested_title, gpu),
+                    applied ? Lang.t(R.string.lite_tip_suggested_applied, suggested) : suggested,
+                    applied ? Ui.SUCCESS : Ui.SECONDARY, applied ? null : Ui.chip(a, Lang.t(R.string.lite_tip_suggested_apply), true, v -> {
                         if (!a.busy()) suggestionSheet(a).run();
                     }));
         }
         final android.app.ActivityManager.MemoryInfo m = LauncherActivity.memoryInfo(a);
         final boolean low = m != null && LauncherActivity.memoryLow(m);
-        tip(R.drawable.ic_info, "Tutup aplikasi lain sebelum main", (m != null ? "RAM tersedia sekarang " + GameSource.gb(m.availMem)
-                + " dari " + GameSource.gb(m.totalMem) + ". " : "") + "Aplikasi lain yang terbuka mengambil RAM, battle jadi "
-                + "patah-patah. Restart HP juga membantu.", low ? Ui.PENDING : Ui.SECONDARY, null);
+        tip(R.drawable.ic_info, Lang.t(R.string.lite_tip_close_apps_title), (m != null ? Lang.t(R.string.lite_tip_close_apps_ram,
+                GameSource.gb(m.availMem), GameSource.gb(m.totalMem)) + " " : "") + Lang.t(R.string.lite_tip_close_apps_body),
+                low ? Ui.PENDING : Ui.SECONDARY, null);
         // B4S, 2026-12-09 (custom FPS lock): 30 or under (20, 25: steady on phones that cannot hold 30) is fine here.
         final int lock = AppFiles.fpsLockSaved(a);
         final boolean fps30 = lock <= 30 && !AppFiles.gameFps30(a);
-        tip(R.drawable.ic_performance, "Biarkan Batas FPS di 30 (atau 20)", "Lebih stabil dan HP lebih dingin; 20 kalau 30 masih "
-                + "patah-patah. Di atas 30 FPS dan \"Mode 30 fps bawaan game\" membuat HP lemah patah-patah atau slow-mo."
-                + (fps30 ? "" : AppFiles.gameFps30(a) ? "\nSekarang: Mode 30 fps bawaan game menyala." : "\nSekarang: " + lock + " FPS."),
-                fps30 ? Ui.SECONDARY : Ui.PENDING, fps30 ? null : Ui.chip(a, "Kembalikan ke 30 FPS", true, v -> {
+        tip(R.drawable.ic_performance, Lang.t(R.string.lite_tip_fps_title), Lang.t(R.string.lite_tip_fps_body)
+                + (fps30 ? "" : "\n" + (AppFiles.gameFps30(a) ? Lang.t(R.string.lite_tip_fps_now_game30)
+                        : Lang.t(R.string.lite_tip_fps_now, lock))),
+                fps30 ? Ui.SECONDARY : Ui.PENDING, fps30 ? null : Ui.chip(a, Lang.t(R.string.lite_tip_fps_reset), true, v -> {
                     AppFiles.setFpsLock(a, 30);
                     AppFiles.prefs(a).edit().putBoolean("game_fps30", false).apply();
                     a.refresh();
-                    a.settingChangedNeedsRestart("Batas FPS");
+                    a.settingChangedNeedsRestart(Lang.t(R.string.lite_setting_fps_limit));
                 }));
     }
 
@@ -222,21 +222,19 @@ final class LiteEdition {
         final List<DriverManager.Remote> list = DriverManager.recommended(gpu);
         final String title, body;
         if (DeviceInfo.turnipVerified(gpu)) {
-            title = "Driver: Otomatis (Turnip bawaan) sudah cocok untuk " + gpu;
-            body = list.isEmpty() ? "Tidak perlu unduh driver."
-                    : "Kalau game sering macet atau keluar sendiri: " + list.get(0).release + ".";
+            title = Lang.t(R.string.lite_tip_driver_ok_title, gpu);
+            body = list.isEmpty() ? Lang.t(R.string.lite_tip_driver_ok_none) : Lang.t(R.string.lite_tip_driver_ok_alt, list.get(0).release);
         } else if (!list.isEmpty()) {
-            title = "Driver untuk " + gpu;
+            title = Lang.t(R.string.lite_tip_driver_title, gpu);
             body = list.get(0).release + " · " + list.get(0).file;
         } else if (DeviceInfo.isMali(gpu)) {
-            title = "Driver untuk " + gpu;
-            body = "PanVK faux123 v1.1.9 (jalan di Mali-G57 dan G52). Belum ada link resmi: kalau punya file-nya, pakai "
-                    + "Pengaturan › Driver GPU › Impor driver.";
+            title = Lang.t(R.string.lite_tip_driver_title, gpu);
+            body = Lang.t(R.string.lite_tip_driver_mali);
         } else {
             return; // a GPU no tester has run: DeviceInfo.gpuProblem's notice before Main says so
         }
-        tip(R.drawable.ic_gpu, title, body + "\nDipakai sekarang: driver " + driverWords(a) + ".", Ui.SECONDARY,
-                Ui.chip(a, "Unduh driver", false, v -> {
+        tip(R.drawable.ic_gpu, title, body + "\n" + Lang.t(R.string.lite_tip_driver_in_use, driverWords(a)), Ui.SECONDARY,
+                Ui.chip(a, Lang.t(R.string.lite_tip_driver_download), false, v -> {
                     if (!a.busy()) a.openDriverDownloads();
                 }));
     }
@@ -291,7 +289,7 @@ final class LiteEdition {
     /** "Super Ringan, tanpa bayangan, 30 FPS, HUD minimal" for this GPU (AppFiles.recommendedPreset), or null: none. */
     static String suggestionLine(LauncherActivity a) {
         final int preset = AppFiles.recommendedPreset(gpu(a));
-        return preset < 0 ? null : AppFiles.presetName(preset) + ", tanpa bayangan, 30 FPS, HUD minimal";
+        return preset < 0 ? null : Lang.t(R.string.lite_suggestion_line, AppFiles.presetName(preset));
     }
 
     static boolean suggestionApplied(LauncherActivity a) {
@@ -306,19 +304,18 @@ final class LiteEdition {
             if (preset < 0) return;
             // Low latency as the normal app has it: on, and GameActivity keeps it off on a Mali older than the G720 MC6.
             final boolean lowLatency = !DeviceInfo.isMali(gpu) || DeviceInfo.bigNewMali(gpu);
-            new Sheet(a, "Setelan disarankan", "Untuk " + gpu + " di B4S Lite: satu tingkat lebih ringan dari saran B4S biasa, "
-                    + "supaya lancar tanpa stutter dan HP tidak cepat panas.")
-                    .paragraph("• Preset " + AppFiles.presetName(preset) + ", bayangan mati"
-                            + "\n• Batas FPS 30, Mode 30 fps bawaan game mati (tidak slow-mo)"
-                            + "\n• HUD minimal aktif"
-                            + "\n• Kualitas tekstur Otomatis, Mode aman mati"
-                            + "\n• Gambar seukuran game" + (lowLatency ? ", mode latensi rendah aktif" : ""))
-                    .paragraph("Sebelum main: restart HP atau tutup aplikasi lain supaya RAM lega.")
-                    .action("Terapkan", null, true, false, () -> {
+            new Sheet(a, Lang.t(R.string.home_recommended_title), Lang.t(R.string.lite_suggestion_sub, gpu))
+                    .paragraph(Lang.t(R.string.home_recommended_item_preset_noshadows, AppFiles.presetName(preset))
+                            + "\n" + Lang.t(R.string.home_recommended_item_fps)
+                            + "\n" + Lang.t(R.string.lite_suggestion_item_hud)
+                            + "\n" + Lang.t(R.string.lite_suggestion_item_tex_safe)
+                            + "\n" + Lang.t(lowLatency ? R.string.lite_suggestion_item_image_latency : R.string.lite_suggestion_item_image))
+                    .paragraph(Lang.t(R.string.home_recommended_before_play))
+                    .action(Lang.t(R.string.common_apply), null, true, false, () -> {
                         AppFiles.applyRecommended(a, gpu);
                         a.refresh();
                     })
-                    .action("Nanti", null, false, false, null).show();
+                    .action(Lang.t(R.string.common_later), null, false, false, null).show();
         };
     }
 
@@ -328,7 +325,7 @@ final class LiteEdition {
     static View.OnClickListener displaySheet(LauncherActivity a, String about) {
         return v -> {
             final int selected = AppFiles.displayChoice(a);
-            final Sheet s = new Sheet(a, "Resolusi layar", about);
+            final Sheet s = new Sheet(a, Lang.t(R.string.lite_display_title), about);
             for (int i : DISPLAY_ORDER) {
                 final int pick = i;
                 s.option(Lang.t(AppFiles.DISPLAY_NAMES[i]), i == selected, () -> {
@@ -336,7 +333,7 @@ final class LiteEdition {
                     a.refresh();
                 });
             }
-            s.action("Tutup", null, false, false, null).show();
+            s.action(Lang.t(R.string.common_close), null, false, false, null).show();
         };
     }
 

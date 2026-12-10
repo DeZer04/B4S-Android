@@ -1,0 +1,183 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    B4S, 2026-12-10 (agent I18N): the launcher's own screens in English (LauncherActivity: Home's state line and button, the
+    first-run checks, choosing and preparing the game, Add DLC, the checks before Play, the crash notice; GameSource's file
+    errors). values/strings_launcher.xml has the same names in Bahasa Indonesia.
+-->
+<resources>
+    <!-- the support button (Home, About) -->
+    <string name="launch_saweria_button">☕ \u0020Support this project on Saweria</string>
+
+    <!-- Home: the state line and the main button (refresh) -->
+    <string name="launch_state_no_access">Allow file access first: logs, saves and boot files are kept in the %1$s folder.</string>
+    <string name="launch_state_no_game">Choose your game\'s .pkg files: the base game CUSA01159 and update 01.02.</string>
+    <string name="launch_state_no_update">Update 01.02 is not chosen yet. This update is required.</string>
+    <string name="launch_state_prepare_folder">Game from the CUSA01159 folder: boot-linked.bin has to be made.</string>
+    <string name="launch_state_prepare_pkg">The game files are chosen. Prepare them once before playing (a few seconds).</string>
+    <string name="launch_state_ready_folder">Ready to play (CUSA01159 folder)</string>
+    <string name="launch_state_ready_read">Ready to play (read directly from the .pkg)</string>
+    <string name="launch_state_ready_extracted">Ready to play (extracted)</string>
+    <string name="launch_state_ready_safe_mode">%1$s · Safe mode</string>
+    <string name="launch_state_running">The game is still running in the background.</string>
+    <string name="launch_button_allow_access">Allow File Access</string>
+    <string name="launch_button_pick_game">Choose Game Files</string>
+    <string name="launch_button_prepare">Prepare Game</string>
+    <string name="launch_button_play">Play</string>
+    <string name="launch_button_resume">Resume Game</string>
+    <string name="launch_button_restart">Restart Game</string>
+    <string name="launch_button_prepare_now">Prepare Now</string>
+    <string name="launch_button_pick_again">Choose Files Again</string>
+    <string name="launch_button_pick_file">Choose File</string>
+    <string name="launch_button_play_anyway">Play Anyway</string>
+    <string name="launch_button_continue">Continue</string>
+    <string name="launch_button_close_game">Close Game</string>
+    <string name="launch_button_send_log">Send Log</string>
+    <string name="launch_button_open_releases">Open Releases Page</string>
+    <string name="launch_close_game_not_yet">The game has not closed yet. Try again in a moment.</string>
+
+    <!-- the file access sheet -->
+    <string name="launch_access_title">Allow file access</string>
+    <string name="launch_access_text">The game writes logs, saves and boot files to the %1$s folder in the phone\'s storage (%2$s). Without this permission the game cannot run.</string>
+    <string name="launch_access_open">Open Settings</string>
+    <string name="launch_access_step1_text">Turn on \"Allow access to manage all files\" for %1$s.</string>
+    <string name="launch_access_step2_title">Come back here</string>
+    <string name="launch_access_step2_text">Carry on from this screen.</string>
+
+    <!-- Add DLC -->
+    <string name="launch_dlc_add_title">Add DLC</string>
+    <string name="launch_dlc_add_text">DLC is installed to %1$s. The original files or folders are not changed.</string>
+    <string name="launch_dlc_add_files">Choose .pkg / .zip Files</string>
+    <string name="launch_dlc_add_files_about">DLC .pkg files, or a .zip holding DLC .pkg files or extracted DLC folders (each folder holds sce_sys/param.sfo). The zip is read directly; there is no need to extract it first.</string>
+    <string name="launch_dlc_add_folder">Choose DLC Folder (extracted)</string>
+    <string name="launch_dlc_add_folder_about">A folder holding DLC folders (e.g. SengokuBasara4-DLC), or a single DLC folder (holding sce_sys/param.sfo). Its contents are copied to %1$s.</string>
+    <string name="launch_dlc_import_reading_folder">Reading the folder…</string>
+    <string name="launch_dlc_import_opening_files">Opening the files…</string>
+    <string name="launch_dlc_import_opening_zip">Opening the .zip…</string>
+    <string name="launch_dlc_import_title">Installing DLC</string>
+    <string name="launch_dlc_import_title_folder">Installing DLC from a folder</string>
+    <string name="launch_dlc_import_title_zip">Installing DLC from a .zip</string>
+    <string name="launch_dlc_import_text">DLC is installed one at a time: .pkg files are unpacked, DLC folders (holding sce_sys/param.sfo) are copied to %1$s.</string>
+    <string name="launch_dlc_profile_not_written">The game\'s DLC list could not be written yet; it is made again before the game starts.</string>
+    <string name="launch_dlc_report_title_folder">DLC from a folder</string>
+    <string name="launch_dlc_report_title_zip">DLC from a .zip</string>
+    <string name="launch_dlc_report_installed">%1$d DLC installed</string>
+    <string name="launch_dlc_report_skipped">%1$d skipped</string>
+    <string name="launch_dlc_report_refused">%1$d refused</string>
+    <string name="launch_dlc_report_line">%1$s.</string>
+    <string name="launch_dlc_report_line_cancelled">%1$s (cancelled).</string>
+    <string name="launch_dlc_report_installed_in">%1$d DLC installed in %2$s</string>
+    <string name="launch_dlc_report_skipped_title">%1$d DLC skipped</string>
+    <string name="launch_folder_unreadable_title">Folder cannot be read</string>
+    <string name="launch_folder_unreadable_text">The folder %1$s cannot be read directly. Choose a folder in the phone\'s storage or on a memory card (e.g. Download/SengokuBasara4-DLC).</string>
+
+    <!-- picked files: errors and the check -->
+    <string name="launch_error_unreadable">Cannot be read: %1$s</string>
+    <string name="launch_error_not_plain_zip">not a regular file. Save the .zip to the phone\'s storage first (e.g. Download), then choose it again</string>
+    <string name="launch_error_not_plain_file">not a regular file. Save the file to the phone\'s storage first (e.g. Download), then choose it again</string>
+    <string name="launch_error_not_plain_short">not a regular file (save it to the phone\'s storage first)</string>
+    <string name="launch_error_cannot_open">cannot be opened</string>
+    <string name="launch_check_title">Checking files</string>
+    <string name="launch_check_text">Reading the headers of %1$d file(s)…</string>
+    <string name="launch_check_not_dlc_base">Not DLC (base game). Use \"Choose .pkg Files\" for the base game and the update.</string>
+    <string name="launch_check_not_dlc_update">Not DLC (update). Use \"Choose .pkg Files\" for the base game and the update.</string>
+    <string name="launch_check_not_persistable">This file\'s location cannot be remembered. Move it to the phone\'s storage (e.g. Download), then choose it again.</string>
+    <string name="launch_check_ok_base">base game %1$s v%2$s · %3$s</string>
+    <string name="launch_check_ok_update">update %1$s v%2$s · %3$s</string>
+    <string name="launch_check_ok_dlc">DLC %1$s v%2$s · %3$s</string>
+    <string name="launch_pick_result_title">Chosen files</string>
+    <string name="launch_pick_result_need_base">Still needed: the base game CUSA01159.</string>
+    <string name="launch_pick_result_need_update">Still needed: update 01.02 (required).</string>
+    <string name="launch_not_game_folder_title">Not a game folder</string>
+    <string name="launch_not_game_folder_text">The folder %1$s has no eboot.bin and sce_sys/param.sfo. Choose the extracted %2$s folder (with eboot.bin, sce_sys, sce_module, nativePS4...). A .zip file has to be extracted first, e.g. with ZArchiver.</string>
+    <string name="launch_restart_what_layout">Button layout</string>
+
+    <!-- preparing the game -->
+    <string name="launch_prepare_title">Preparing the game</string>
+    <string name="launch_extract_title">Extracting the game</string>
+    <string name="launch_prepare_open_failed">The game files cannot be opened</string>
+    <string name="launch_mode_title">How to load the game</string>
+    <string name="launch_mode_text">Both play the same game; saves stay safe.</string>
+    <string name="launch_mode_read">Read directly from the .pkg (recommended)</string>
+    <string name="launch_mode_read_about">No extra space needed. The .pkg files have to stay where they are. Ready in a few seconds.</string>
+    <string name="launch_mode_extract">Extract once to the phone\'s storage</string>
+    <string name="launch_mode_extract_about">Needs %1$s, %2$s free. Slow (tens of minutes); afterwards the .pkg files may be moved.</string>
+    <string name="launch_mode_extract_about_no_space">Needs %1$s, %2$s free. Not enough space.</string>
+    <string name="launch_no_space_title">Not enough space</string>
+    <string name="launch_no_space_text">Extracting needs %1$s, %2$s free. Free up space, or choose Read directly from the .pkg.</string>
+    <string name="launch_prepare_starting">Starting…</string>
+    <string name="launch_prepare_keep_open">Keep the app open until it finishes.</string>
+    <string name="launch_prepare_stopping">Stopping… (the parts already done are kept)</string>
+    <string name="launch_prepare_step_bundled">Installing the app\'s bundled boot files</string>
+    <string name="launch_prepare_step_boot_linked">Making boot-linked.bin</string>
+    <string name="launch_prepare_failed">Failed: %1$s</string>
+    <string name="launch_prepare_stopped">Stopped. Prepare again to continue.</string>
+    <string name="launch_prepare_error_title">The game could not be prepared</string>
+    <string name="launch_prepare_done">The game is ready to play.</string>
+    <string name="launch_error_size_changed_picked">%1$s has changed size since it was chosen. Choose the file again.</string>
+    <string name="launch_error_size_changed_prepared">%1$s has changed size since it was prepared.</string>
+    <string name="launch_error_folder_incomplete">The game folder %1$s is incomplete: %2$s</string>
+    <string name="launch_error_boot_mismatch">The boot-linked.bin made from the game folder is not the tested version 01.02 file. Make sure the folder holds an unmodified 01.02 game.</string>
+    <string name="launch_error_boot_failed">boot-linked.bin cannot be made: %1$s</string>
+
+    <!-- the checks before Play -->
+    <string name="launch_pkg_missing_title">.pkg file not found</string>
+    <string name="launch_pkg_missing_text">%1$s Choose the file again in Settings > Game data, then prepare the game again.</string>
+    <string name="launch_cpu_v80_title">This phone\'s CPU needs the ARMv8.0 APK</string>
+    <string name="launch_cpu_v80_text">This phone\'s processor (ARMv8.0, e.g. Snapdragon 460/662/665/680/685 or Helio G35/G37) lacks instructions this APK uses, so the game closes as soon as it opens.</string>
+    <string name="launch_cpu_v80_install">Install the ARMv8.0 edition APK from the releases page: the file whose name ends in -android-armv8.0.apk. It installs over this one; saves and settings stay.</string>
+    <string name="launch_soulexit_title">The soulexit driver is a poor fit</string>
+    <string name="launch_soulexit_text">On the Mali-G52, the soulexit driver draws character models broken (stretched into spikes). PanVK faux123 v1.1.9 draws them correctly.</string>
+    <string name="launch_soulexit_import">Import faux123 v1.1.9 in Settings > GPU driver.</string>
+    <string name="launch_soulexit_switch">Switch to faux123</string>
+    <string name="launch_turnip_only_title">Turnip is for Adreno only</string>
+    <string name="launch_turnip_only_text">%1$s is a driver for Adreno GPUs (Snapdragon). On %2$s the game stops at once.</string>
+    <string name="launch_turnip_only_mali">Use a PanVK driver.</string>
+    <string name="launch_turnip_only_other">Use the phone\'s own driver (Automatic) or a driver made for this GPU.</string>
+    <string name="launch_turnip_use_auto">Use Automatic</string>
+    <string name="launch_mali_panvk_title">Mali needs a PanVK driver</string>
+    <string name="launch_mali_panvk_text">The phone\'s own driver (Mali) closes the game on the first frame. Use a PanVK driver. You can change it again in Settings > GPU driver.</string>
+    <string name="launch_mali_panvk_text_installed">The phone\'s own driver (Mali) closes the game on the first frame. Use a PanVK driver: one is already on this phone. You can change it again in Settings > GPU driver.</string>
+    <string name="launch_mali_use">Use %1$s</string>
+    <string name="launch_mali_import">Import a PanVK driver (e.g. faux123 v1.1.9) in Settings > GPU driver > Import driver (.zip).</string>
+    <string name="launch_mali_play_anyway_about">It will most likely close at once</string>
+    <string name="launch_download_recommended">Download %1$s (recommended)</string>
+    <string name="launch_gpu_unsupported_title">This GPU may not be supported</string>
+    <string name="launch_memory_title">Phone memory is almost full</string>
+    <string name="launch_memory_text">%1$s of %2$s RAM available.</string>
+    <string name="launch_memory_text_low">%1$s of %2$s RAM available (the system is low on memory).</string>
+    <string name="launch_memory_advice">Close other apps first (Recents button → Clear all) so battles do not stutter. When memory runs short, the phone closes and reopens apps in the middle of a battle, and the frame rate drops.</string>
+    <string name="launch_memory_dont_show">Don\'t show again</string>
+    <string name="launch_notif_title">\"Game running\" notification</string>
+    <string name="launch_notif_text">While the game runs, the app shows a notification that keeps the game in memory when you open other apps. Tap the notification to return to the game.</string>
+    <string name="launch_notif_denied">If you do not allow it, the game is still kept in memory; only the notification is not shown.</string>
+    <string name="launch_notif_allow">Allow</string>
+
+    <!-- a game running in the background -->
+    <string name="launch_restart_title">Restart the game?</string>
+    <string name="launch_restart_text">The game running in the background is closed and started from the beginning. Progress since the last save is lost.</string>
+    <string name="launch_setting_changed_title">%1$s changed</string>
+    <string name="launch_setting_changed_text">The game is still running in the background with the old settings. Close the game now so that Play starts it again with the new %1$s? Progress since the last save is lost.</string>
+
+    <!-- the crash notice -->
+    <string name="launch_crash_title">The game closed unexpectedly</string>
+    <string name="launch_crash_stall_title">The game stalled</string>
+    <string name="launch_crash_stall">The GPU stalled %1$d time(s), for up to %2$.0f seconds, with %3$s.</string>
+    <string name="launch_crash_stall_driver_system">the phone\'s own driver</string>
+    <string name="launch_crash_stall_driver_custom">a custom driver</string>
+    <string name="launch_crash_stall_driver_bundled">the bundled Turnip driver</string>
+    <string name="launch_crash_send_log_hint">Send the log to the developer so it can be fixed.</string>
+    <string name="launch_crash_use_turnip">Use Turnip</string>
+    <string name="launch_crash_use_turnip_about">The app\'s bundled Turnip driver (Vulkan 1.3+). You can change it again in Settings > GPU driver.</string>
+    <string name="launch_crash_try_system">Try the Phone\'s Own Driver</string>
+    <string name="launch_crash_try_system_about">Use this phone\'s own GPU driver. You can change it again in Settings > GPU driver.</string>
+    <string name="launch_crash_try_turnip">Try the Turnip Driver</string>
+    <string name="launch_crash_try_turnip_about">Use the app\'s bundled Turnip driver. You can change it again in Settings > GPU driver.</string>
+    <string name="launch_crash_try_safe">Try Safe Mode</string>
+    <string name="launch_crash_try_safe_about">Play without the native code (slower). You can turn it off again in Settings.</string>
+    <string name="launch_crash_safe_off">Turn Off Safe Mode</string>
+    <string name="launch_crash_safe_off_about">Safe mode does not help with GPU errors and makes the game much slower.</string>
+
+    <!-- GameSource: a chosen .pkg that cannot be opened -->
+    <string name="source_error_cannot_open">cannot be opened</string>
+    <string name="source_error_permission_lost">read permission for %1$s is gone: choose the file again</string>
+</resources>

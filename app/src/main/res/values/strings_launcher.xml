@@ -1,0 +1,183 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    B4S, 2026-12-10 (agent I18N): the launcher's own screens in Bahasa Indonesia (LauncherActivity: Beranda's state line and
+    button, the first-run checks, choosing and preparing the game, Tambah DLC, the checks before Main, the crash notice;
+    GameSource's file errors). values-en/strings_launcher.xml has the same names in English.
+-->
+<resources>
+    <!-- the support button (Beranda, Tentang) -->
+    <string name="launch_saweria_button">☕ \u0020Dukung project ini di Saweria</string>
+
+    <!-- Beranda: the state line and the main button (refresh) -->
+    <string name="launch_state_no_access">Izinkan akses file dulu: log, save dan file boot disimpan di folder %1$s.</string>
+    <string name="launch_state_no_game">Pilih file .pkg game milikmu: game dasar CUSA01159 dan update 01.02.</string>
+    <string name="launch_state_no_update">Update 01.02 belum dipilih. Update ini wajib.</string>
+    <string name="launch_state_prepare_folder">Game dari folder CUSA01159: boot-linked.bin perlu dibuat.</string>
+    <string name="launch_state_prepare_pkg">File game sudah dipilih. Siapkan sekali sebelum main (beberapa detik).</string>
+    <string name="launch_state_ready_folder">Siap dimainkan (folder CUSA01159)</string>
+    <string name="launch_state_ready_read">Siap dimainkan (dibaca langsung dari .pkg)</string>
+    <string name="launch_state_ready_extracted">Siap dimainkan (hasil ekstrak)</string>
+    <string name="launch_state_ready_safe_mode">%1$s · Mode aman</string>
+    <string name="launch_state_running">Game masih berjalan di latar belakang.</string>
+    <string name="launch_button_allow_access">Izinkan Akses File</string>
+    <string name="launch_button_pick_game">Pilih File Game</string>
+    <string name="launch_button_prepare">Siapkan Game</string>
+    <string name="launch_button_play">Main</string>
+    <string name="launch_button_resume">Lanjutkan Game</string>
+    <string name="launch_button_restart">Main Ulang</string>
+    <string name="launch_button_prepare_now">Siapkan Sekarang</string>
+    <string name="launch_button_pick_again">Pilih File Lagi</string>
+    <string name="launch_button_pick_file">Pilih File</string>
+    <string name="launch_button_play_anyway">Tetap Main</string>
+    <string name="launch_button_continue">Lanjutkan</string>
+    <string name="launch_button_close_game">Tutup Game</string>
+    <string name="launch_button_send_log">Kirim Log</string>
+    <string name="launch_button_open_releases">Buka Halaman Rilis</string>
+    <string name="launch_close_game_not_yet">Game belum tertutup. Coba lagi sebentar lagi.</string>
+
+    <!-- the file access sheet -->
+    <string name="launch_access_title">Izinkan akses file</string>
+    <string name="launch_access_text">Game menulis log, save dan file boot ke folder %1$s di memori HP (%2$s). Tanpa izin ini game tidak bisa jalan.</string>
+    <string name="launch_access_open">Buka Pengaturan</string>
+    <string name="launch_access_step1_text">Nyalakan \"Izinkan akses untuk mengelola semua file\" untuk %1$s.</string>
+    <string name="launch_access_step2_title">Kembali ke sini</string>
+    <string name="launch_access_step2_text">Lanjutkan dari layar ini.</string>
+
+    <!-- Tambah DLC -->
+    <string name="launch_dlc_add_title">Tambah DLC</string>
+    <string name="launch_dlc_add_text">DLC dipasang ke %1$s. File atau folder asalnya tidak diubah.</string>
+    <string name="launch_dlc_add_files">Pilih File .pkg / .zip</string>
+    <string name="launch_dlc_add_files_about">File .pkg DLC, atau .zip berisi file .pkg DLC atau folder DLC hasil ekstrak (tiap folder berisi sce_sys/param.sfo). Zip dibaca langsung, tidak perlu diekstrak dulu.</string>
+    <string name="launch_dlc_add_folder">Pilih Folder DLC (hasil ekstrak)</string>
+    <string name="launch_dlc_add_folder_about">Folder berisi folder-folder DLC (misalnya SengokuBasara4-DLC), atau satu folder DLC (berisi sce_sys/param.sfo). Isinya disalin ke %1$s.</string>
+    <string name="launch_dlc_import_reading_folder">Membaca folder…</string>
+    <string name="launch_dlc_import_opening_files">Membuka file…</string>
+    <string name="launch_dlc_import_opening_zip">Membuka .zip…</string>
+    <string name="launch_dlc_import_title">Memasang DLC</string>
+    <string name="launch_dlc_import_title_folder">Memasang DLC dari folder</string>
+    <string name="launch_dlc_import_title_zip">Memasang DLC dari .zip</string>
+    <string name="launch_dlc_import_text">DLC dipasang satu per satu: file .pkg dibongkar, folder DLC (berisi sce_sys/param.sfo) disalin ke %1$s.</string>
+    <string name="launch_dlc_profile_not_written">Daftar DLC untuk game belum bisa ditulis; dibuat lagi sebelum game dimulai.</string>
+    <string name="launch_dlc_report_title_folder">DLC dari folder</string>
+    <string name="launch_dlc_report_title_zip">DLC dari .zip</string>
+    <string name="launch_dlc_report_installed">%1$d DLC terpasang</string>
+    <string name="launch_dlc_report_skipped">%1$d dilewati</string>
+    <string name="launch_dlc_report_refused">%1$d ditolak</string>
+    <string name="launch_dlc_report_line">%1$s.</string>
+    <string name="launch_dlc_report_line_cancelled">%1$s (dibatalkan).</string>
+    <string name="launch_dlc_report_installed_in">%1$d DLC terpasang di %2$s</string>
+    <string name="launch_dlc_report_skipped_title">%1$d DLC dilewati</string>
+    <string name="launch_folder_unreadable_title">Folder tidak bisa dibaca</string>
+    <string name="launch_folder_unreadable_text">Folder %1$s tidak bisa dibaca langsung. Pilih folder di memori HP atau kartu memori (misalnya Download/SengokuBasara4-DLC).</string>
+
+    <!-- picked files: errors and the check -->
+    <string name="launch_error_unreadable">Tidak bisa dibaca: %1$s</string>
+    <string name="launch_error_not_plain_zip">bukan file biasa. Simpan .zip-nya di memori HP dulu (misalnya Download), lalu pilih lagi</string>
+    <string name="launch_error_not_plain_file">bukan file biasa. Simpan file-nya di memori HP dulu (misalnya Download), lalu pilih lagi</string>
+    <string name="launch_error_not_plain_short">bukan file biasa (simpan file-nya di memori HP dulu)</string>
+    <string name="launch_error_cannot_open">tidak bisa dibuka</string>
+    <string name="launch_check_title">Memeriksa file</string>
+    <string name="launch_check_text">Membaca header %1$d file…</string>
+    <string name="launch_check_not_dlc_base">Bukan DLC (game dasar). Pakai \"Pilih File .pkg\" untuk game dasar dan update.</string>
+    <string name="launch_check_not_dlc_update">Bukan DLC (update). Pakai \"Pilih File .pkg\" untuk game dasar dan update.</string>
+    <string name="launch_check_not_persistable">Lokasi file ini tidak bisa diingat. Pindahkan ke memori HP (misalnya Download) lalu pilih lagi.</string>
+    <string name="launch_check_ok_base">game dasar %1$s v%2$s · %3$s</string>
+    <string name="launch_check_ok_update">update %1$s v%2$s · %3$s</string>
+    <string name="launch_check_ok_dlc">DLC %1$s v%2$s · %3$s</string>
+    <string name="launch_pick_result_title">File dipilih</string>
+    <string name="launch_pick_result_need_base">Masih perlu: game dasar (base game) CUSA01159.</string>
+    <string name="launch_pick_result_need_update">Masih perlu: update 01.02 (wajib).</string>
+    <string name="launch_not_game_folder_title">Bukan folder game</string>
+    <string name="launch_not_game_folder_text">Folder %1$s tidak berisi eboot.bin dan sce_sys/param.sfo. Pilih folder %2$s hasil ekstrak (isinya eboot.bin, sce_sys, sce_module, nativePS4...). File .zip harus diekstrak dulu, misalnya dengan ZArchiver.</string>
+    <string name="launch_restart_what_layout">Layout tombol</string>
+
+    <!-- preparing the game -->
+    <string name="launch_prepare_title">Menyiapkan game</string>
+    <string name="launch_extract_title">Mengekstrak game</string>
+    <string name="launch_prepare_open_failed">File game tidak bisa dibuka</string>
+    <string name="launch_mode_title">Cara memuat game</string>
+    <string name="launch_mode_text">Keduanya memainkan game yang sama; save tetap aman.</string>
+    <string name="launch_mode_read">Baca langsung dari .pkg (disarankan)</string>
+    <string name="launch_mode_read_about">Tidak perlu ruang tambahan. File .pkg harus tetap di tempatnya. Siap dalam beberapa detik.</string>
+    <string name="launch_mode_extract">Ekstrak sekali ke memori HP</string>
+    <string name="launch_mode_extract_about">Butuh %1$s, tersedia %2$s. Lama (puluhan menit); setelahnya file .pkg boleh dipindah.</string>
+    <string name="launch_mode_extract_about_no_space">Butuh %1$s, tersedia %2$s. Ruang tidak cukup.</string>
+    <string name="launch_no_space_title">Ruang tidak cukup</string>
+    <string name="launch_no_space_text">Ekstrak butuh %1$s, tersedia %2$s. Kosongkan ruang, atau pilih Baca langsung dari .pkg.</string>
+    <string name="launch_prepare_starting">Mulai…</string>
+    <string name="launch_prepare_keep_open">Biarkan aplikasi terbuka sampai selesai.</string>
+    <string name="launch_prepare_stopping">Menghentikan… (bagian yang sudah selesai disimpan)</string>
+    <string name="launch_prepare_step_bundled">Memasang file boot bawaan aplikasi</string>
+    <string name="launch_prepare_step_boot_linked">Membuat boot-linked.bin</string>
+    <string name="launch_prepare_failed">Gagal: %1$s</string>
+    <string name="launch_prepare_stopped">Dihentikan. Siapkan lagi untuk melanjutkan.</string>
+    <string name="launch_prepare_error_title">Game belum bisa disiapkan</string>
+    <string name="launch_prepare_done">Game siap dimainkan.</string>
+    <string name="launch_error_size_changed_picked">%1$s berubah ukuran sejak dipilih. Pilih file-nya lagi.</string>
+    <string name="launch_error_size_changed_prepared">%1$s berubah ukuran sejak disiapkan.</string>
+    <string name="launch_error_folder_incomplete">Folder game %1$s tidak lengkap: %2$s</string>
+    <string name="launch_error_boot_mismatch">boot-linked.bin dari folder game tidak sama dengan file versi 01.02 yang sudah diuji. Pastikan folder berisi game 01.02 yang tidak dimodifikasi.</string>
+    <string name="launch_error_boot_failed">boot-linked.bin tidak bisa dibuat: %1$s</string>
+
+    <!-- the checks before Main -->
+    <string name="launch_pkg_missing_title">File .pkg tidak ditemukan</string>
+    <string name="launch_pkg_missing_text">%1$s Pilih file-nya lagi di Pengaturan > Data game, lalu siapkan ulang.</string>
+    <string name="launch_cpu_v80_title">CPU HP ini butuh APK ARMv8.0</string>
+    <string name="launch_cpu_v80_text">Prosesor HP ini (ARMv8.0, misalnya Snapdragon 460/662/665/680/685 atau Helio G35/G37) tidak punya instruksi yang dipakai APK ini, jadi game langsung tertutup saat dibuka.</string>
+    <string name="launch_cpu_v80_install">Pasang APK edisi ARMv8.0 dari halaman rilis: file yang namanya berakhiran -android-armv8.0.apk. APK itu terpasang di atas yang ini; save dan setelan tetap ada.</string>
+    <string name="launch_soulexit_title">Driver soulexit kurang cocok</string>
+    <string name="launch_soulexit_text">Di Mali-G52, driver soulexit membuat model karakter tampil rusak (melar seperti duri). PanVK faux123 v1.1.9 menampilkannya dengan benar.</string>
+    <string name="launch_soulexit_import">Impor faux123 v1.1.9 di Pengaturan > Driver GPU.</string>
+    <string name="launch_soulexit_switch">Ganti ke faux123</string>
+    <string name="launch_turnip_only_title">Turnip hanya untuk Adreno</string>
+    <string name="launch_turnip_only_text">%1$s adalah driver untuk GPU Adreno (Snapdragon). Di %2$s game langsung berhenti.</string>
+    <string name="launch_turnip_only_mali">Pakai driver PanVK.</string>
+    <string name="launch_turnip_only_other">Pakai driver bawaan HP (Otomatis) atau driver yang dibuat untuk GPU ini.</string>
+    <string name="launch_turnip_use_auto">Pakai Otomatis</string>
+    <string name="launch_mali_panvk_title">Mali butuh driver PanVK</string>
+    <string name="launch_mali_panvk_text">Driver bawaan HP (Mali) membuat game tertutup di frame pertama. Pakai driver PanVK. Bisa diganti lagi di Pengaturan > Driver GPU.</string>
+    <string name="launch_mali_panvk_text_installed">Driver bawaan HP (Mali) membuat game tertutup di frame pertama. Pakai driver PanVK: sudah ada di HP ini. Bisa diganti lagi di Pengaturan > Driver GPU.</string>
+    <string name="launch_mali_use">Pakai %1$s</string>
+    <string name="launch_mali_import">Impor driver PanVK (misalnya faux123 v1.1.9) di Pengaturan > Driver GPU > Impor driver (.zip).</string>
+    <string name="launch_mali_play_anyway_about">Kemungkinan besar langsung tertutup</string>
+    <string name="launch_download_recommended">Unduh %1$s (disarankan)</string>
+    <string name="launch_gpu_unsupported_title">GPU ini mungkin tidak didukung</string>
+    <string name="launch_memory_title">Memori HP hampir penuh</string>
+    <string name="launch_memory_text">Tersedia %1$s dari %2$s RAM.</string>
+    <string name="launch_memory_text_low">Tersedia %1$s dari %2$s RAM (sistem sedang kekurangan memori).</string>
+    <string name="launch_memory_advice">Tutup aplikasi lain dulu (tombol Recent → Hapus semua) agar battle tidak patah-patah. Kalau memori kurang, HP menutup dan membuka ulang aplikasi di tengah battle, dan frame rate turun.</string>
+    <string name="launch_memory_dont_show">Jangan tampilkan lagi</string>
+    <string name="launch_notif_title">Notifikasi \"Game berjalan\"</string>
+    <string name="launch_notif_text">Saat game berjalan, aplikasi menampilkan notifikasi yang menjaga game tetap di memori saat kamu membuka aplikasi lain. Ketuk notifikasinya untuk kembali ke game.</string>
+    <string name="launch_notif_denied">Kalau tidak diizinkan, game tetap terjaga, hanya notifikasinya tidak tampil.</string>
+    <string name="launch_notif_allow">Izinkan</string>
+
+    <!-- a game running in the background -->
+    <string name="launch_restart_title">Main ulang?</string>
+    <string name="launch_restart_text">Game yang berjalan di latar belakang ditutup dan dimulai dari awal. Progres sejak save terakhir hilang.</string>
+    <string name="launch_setting_changed_title">%1$s diganti</string>
+    <string name="launch_setting_changed_text">Game masih berjalan di latar belakang dengan pengaturan lama. Tutup game sekarang supaya Main memulainya lagi dengan %1$s yang baru? Progres sejak save terakhir hilang.</string>
+
+    <!-- the crash notice -->
+    <string name="launch_crash_title">Game tertutup tiba-tiba</string>
+    <string name="launch_crash_stall_title">Game sempat macet</string>
+    <string name="launch_crash_stall">GPU sempat macet %1$d kali, sampai %2$.0f detik, dengan %3$s.</string>
+    <string name="launch_crash_stall_driver_system">driver bawaan HP</string>
+    <string name="launch_crash_stall_driver_custom">driver custom</string>
+    <string name="launch_crash_stall_driver_bundled">driver Turnip bawaan</string>
+    <string name="launch_crash_send_log_hint">Kirim log ke pengembang supaya bisa diperbaiki.</string>
+    <string name="launch_crash_use_turnip">Pakai Turnip</string>
+    <string name="launch_crash_use_turnip_about">Driver Turnip bawaan aplikasi (Vulkan 1.3+). Bisa diganti lagi di Pengaturan > Driver GPU.</string>
+    <string name="launch_crash_try_system">Coba Driver bawaan HP</string>
+    <string name="launch_crash_try_system_about">Pakai driver GPU dari HP ini. Bisa diganti lagi di Pengaturan > Driver GPU.</string>
+    <string name="launch_crash_try_turnip">Coba Driver Turnip</string>
+    <string name="launch_crash_try_turnip_about">Pakai driver Turnip bawaan aplikasi. Bisa diganti lagi di Pengaturan > Driver GPU.</string>
+    <string name="launch_crash_try_safe">Coba Mode Aman</string>
+    <string name="launch_crash_try_safe_about">Main tanpa kode native (lebih lambat). Bisa dimatikan lagi di Pengaturan.</string>
+    <string name="launch_crash_safe_off">Matikan Mode Aman</string>
+    <string name="launch_crash_safe_off_about">Mode aman tidak membantu error GPU dan membuat game jauh lebih lambat.</string>
+
+    <!-- GameSource: a chosen .pkg that cannot be opened -->
+    <string name="source_error_cannot_open">tidak bisa dibuka</string>
+    <string name="source_error_permission_lost">izin baca untuk %1$s sudah hilang: pilih file-nya lagi</string>
+</resources>
