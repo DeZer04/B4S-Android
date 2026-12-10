@@ -287,6 +287,27 @@ inline u8 B4sPrecisionFlags() {
     return u8(flags);
 }
 
+/// B4S, 2026-12-10 (round 3, docs/research/native-engine-2026-12-10.md §10): B4S_SLOT_CB_CHECK=0 (default: the
+/// check) leaves out the slot layout's own bounds check on constant-buffer reads (EmitReadConstBuffer: OpArrayLength,
+/// a compare and two selects on every read), for an A/B of what it costs a weak GPU (a Mali-G57 ran B4S_NDRAW_NATIVE=mesh
+/// with ~40 % more GPU time a frame). A read past the bound range is then the driver's: zero with VK_EXT_robustness2
+/// (the slot layout binds exact ranges), unspecified without it. Only slot-layout stages (B4S_NDRAW_NATIVE=m2/mesh)
+/// translate differently; the cache folder gets "-ncb" with it, so SPIR-V of the two never mixes.
+inline std::atomic<bool> b4s_slot_cb_unchecked{false};
+
+/// True when slot-layout constant-buffer reads go without the shader's bounds check (set once, before translation).
+inline bool B4sSlotCbUnchecked() {
+    return b4s_slot_cb_unchecked.load(std::memory_order_relaxed);
+}
+
+/// Reads B4S_SLOT_CB_CHECK ("0" or "off": no check) and returns it. Call before the shader cache opens.
+inline bool B4sSetSlotCbUnchecked() {
+    const char* value = std::getenv("B4S_SLOT_CB_CHECK");
+    const bool off = value && (value[0] == '0' || !std::strcmp(value, "off"));
+    b4s_slot_cb_unchecked.store(off, std::memory_order_relaxed);
+    return off;
+}
+
 /// The pipeline cache folder's suffix for a set: none for the default set; "-nfsg" added for pixel shaders
 /// without subgroup operations (B4sNoFragSubgroups); "-fsc" / "-fsca" and "-fsr" for the precision switches
 /// (B4sPrecisionFlags); "-nx" for fixed-point exports without NaN (B4sNanExport).
@@ -311,6 +332,9 @@ inline std::string B4sShaderCacheSuffix(u8 flags) {
     }
     if (B4sNanExport()) {
         suffix += "-nx";
+    }
+    if (B4sSlotCbUnchecked()) {
+        suffix += "-ncb";
     }
     return suffix;
 }

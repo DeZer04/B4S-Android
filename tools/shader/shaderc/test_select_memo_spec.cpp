@@ -16,6 +16,8 @@
 // specialization equals nothing, not even itself, so the selection translates a new permutation every time), and
 // keyed draws must keep the soundness above.
 #include <cstdio>
+#include <cstdlib>
+#include <string>
 #include <array>
 #include <cstring>
 #include <iterator>
@@ -23,6 +25,7 @@
 #include <vector>
 
 #include "bbport_select_memo_sharps.h"
+#include "shader_recompiler/b4s_shader_flags.h"
 #include "shader_recompiler/profile.h"
 #include "shader_recompiler/runtime_info.h"
 #include "shader_recompiler/specialization.h"
@@ -212,7 +215,27 @@ Slot RandomSlot(std::mt19937& rng) {
 }
 } // namespace
 
+/// Round 3: B4S_SLOT_CB_CHECK=0 moves the shader cache to a folder of its own ("-ncb"); unset, the folder as before.
+void CheckCbSuffix() {
+    const u8 flags = Shader::B4sDefaultShaderFlags;
+    unsetenv("B4S_SLOT_CB_CHECK");
+    CHECK(!Shader::B4sSetSlotCbUnchecked());
+    const std::string plain = Shader::B4sShaderCacheSuffix(flags);
+    CHECK(plain.find("-ncb") == std::string::npos);
+    setenv("B4S_SLOT_CB_CHECK", "1", 1);
+    CHECK(!Shader::B4sSetSlotCbUnchecked());
+    CHECK(Shader::B4sShaderCacheSuffix(flags) == plain);
+    setenv("B4S_SLOT_CB_CHECK", "0", 1);
+    CHECK(Shader::B4sSetSlotCbUnchecked());
+    CHECK(Shader::B4sShaderCacheSuffix(flags) == plain + "-ncb");
+    unsetenv("B4S_SLOT_CB_CHECK");
+    CHECK(!Shader::B4sSetSlotCbUnchecked());
+    std::printf("cache folder suffix: \"%s\" by default, \"%s-ncb\" with B4S_SLOT_CB_CHECK=0\n", plain.c_str(),
+                plain.c_str());
+}
+
 int main(int argc, char** argv) {
+    CheckCbSuffix();
     const int stages = argc > 1 ? std::atoi(argv[1]) : 2000;
     std::mt19937 rng(argc > 2 ? std::atoi(argv[2]) : 1);
     long long pairs = 0, sound = 0, kept = 0, finer = 0, spec_changes = 0, unkeyed = 0, slot_pairs = 0,

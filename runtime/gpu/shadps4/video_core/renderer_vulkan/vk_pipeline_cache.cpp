@@ -583,6 +583,16 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
                     vis && vis[0] == '1' ? ", B4S_SHADER_NANVIS=1" : "", on ? ", cache folder suffix -nx" : "");
         std::fflush(stdout);
     }
+    // B4S, 2026-12-10 (round 3, docs/research/native-engine-2026-12-10.md §10): B4S_SLOT_CB_CHECK=0, slot-layout
+    // constant-buffer reads without the shader's bounds check (an A/B). Before the cache folder is named.
+    if (Shader::B4sSetSlotCbUnchecked()) {
+        std::printf("Shaders: slot-layout constant-buffer reads without the shader's bounds check (B4S_SLOT_CB_CHECK=0; "
+                    "%s), cache folder suffix -ncb\n",
+                    instance.IsNullDescriptorSupported()
+                        ? "VK_EXT_robustness2: a read past the bound range returns zero, as the check did"
+                        : "no VK_EXT_robustness2: a read past the bound range is unspecified");
+        std::fflush(stdout);
+    }
     // B4S, 2026-12-08 (docs/research/opt-plan-A-stutter.md L2 d): what the driver reports for
     // VK_EXT_graphics_pipeline_library (fast-linked pipelines from precompiled stages). Not used yet; the line says
     // whether it could be.

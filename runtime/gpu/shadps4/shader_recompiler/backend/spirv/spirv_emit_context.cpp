@@ -904,7 +904,8 @@ void EmitContext::DefineBuffers() {
         const u32 offset_index = slot ? SlotBufOffsetBase(slot_stage) + index : binding.buffer;
         ++binding.buffer;
         auto& spv_buffer = buffers.emplace_back(offset_index, desc.buffer_type);
-        spv_buffer.cb_bounds = slot && slot->cls == SlotClass::ConstBuffer;
+        // B4S, 2026-12-10 (round 3): B4S_SLOT_CB_CHECK=0 leaves the check out (b4s_shader_flags.h)
+        spv_buffer.cb_bounds = slot && slot->cls == SlotClass::ConstBuffer && !B4sSlotCbUnchecked();
         if (True(desc.used_types & IR::Type::U64)) {
             spv_buffer.Alias(PointerType::U64) =
                 DefineBuffer(desc.is_written, is_coherent, 3, desc.buffer_type, U64, set, bind);
