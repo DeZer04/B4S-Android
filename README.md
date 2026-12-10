@@ -57,15 +57,15 @@ Known problems (1.1.0):
 
 | Preset | Render size | What it cuts |
 |---|---|---|
-| 2K (eksperimen) | 1440p | nothing, shadows 2048²; very heavy, presented at the game's size (flagship GPUs only, not in B4S Lite) |
-| 1080p | 1080p | nothing, shadows 2048² (flagship GPUs only, not in B4S Lite) |
+| 2K (eksperimen) | 1440p | nothing, shadows 2048²; menu 3D background at 1080p; very heavy, presented at the game's size (Snapdragon 8 Gen 3 / 8 Elite class with 12 GB RAM; on a Mali only with the PanVK G925 driver; not in B4S Lite) |
+| 1080p | 1080p | nothing, shadows 2048² (flagship GPUs from the Adreno 740, 8 GB RAM; not in B4S Lite) |
 | Tinggi | 720p | nothing, shadows 2048² (flagships only) |
 | Kualitas | 540p | shadows 512² |
 | Seimbang | 540p | + simpler motion blur, water reflection at a quarter of the screen |
 | Ringan | 480p | + motion blur, DOF, bokeh, bloom, god rays, stage fog; medium effect tier; 4x anisotropy |
 | Super Ringan | 360p | as Ringan with the low effect tier, for Snapdragon 7xx-class and Helio G99/G100 phones |
 | Ultra Ringan | 270p | for phones below the Helio G99 (Mali-G52, G76) |
-| Kentang | 270p | + effects beyond 30 m, the stage overlay planes and shadows off, lower effect and stage detail; fewer render pass begins (Mali-G52, G76, Adreno 610/618) |
+| Kentang | 270p | + effects beyond 30 m, the stage overlay planes and shadows off, lower effect and stage detail; fewer render pass begins, the pipeline-selection memo (suggested for Mali-G52, G57 MC2, G76 and Adreno below 630) |
 | Kustom | your choice | the older resolution list |
 
 Every preset also has:
