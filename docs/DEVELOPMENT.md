@@ -433,7 +433,7 @@ Plan, census and status: [static-recomp-plan.md](research/static-recomp-plan.md)
 
 | Document | What |
 |---|---|
-| [PLAN.md](../PLAN.md) | the port plan and its phases |
+| [PLAN.md](PLAN.md) | the port plan and its phases (moved from the repository root on 2026-12-11) |
 | [CHANGELOG.md](../CHANGELOG.md), [release/CHECKLIST.md](release/CHECKLIST.md) | what changed per release; the steps to cut one |
 | [NOTICE.md](../NOTICE.md) | credits and licenses (bundled in the APK) |
 | [research/poco-runs-2026-12-07.md](research/poco-runs-2026-12-07.md) | every measured run behind the README's status table |

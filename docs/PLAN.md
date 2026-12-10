@@ -8,10 +8,10 @@ Draft, updated 2026-11-30; status line updated 2026-12-07.
 - **Launcher.** It reads the player's `.pkg` files and builds the boot files on the phone.
 - **GPUs.** Adreno 6xx/7xx run the bundled Turnip; Mali phones run a custom PanVK driver.
 - **Current work:** Phase 6 (performance per phone class:
-  [docs/research/performance-plan.md](docs/research/performance-plan.md)) and Phase 7 (tester builds since 0.1.0
+  [docs/research/performance-plan.md](research/performance-plan.md)) and Phase 7 (tester builds since 0.1.0
   on 2026-12-02).
 - **Where the current state is.** The phase checklists below are kept as first written. The current state is in
-  [README.md](README.md) and [CHANGELOG.md](CHANGELOG.md).
+  [README.md](../README.md) and [CHANGELOG.md](../CHANGELOG.md).
 
 - **Project:** `F:\basara_work\B4S-Android`
 - **Base:** `krixsan/Basara-4-Sumeragi-Native-PC` @ `9fa72fd` (v2.1.2), cloned read-only at `F:\basara_work\Basara-4-Sumeragi-Native-PC`
@@ -282,7 +282,7 @@ Status 2026-12-07: **done for testers.**
 
 Status 2026-12-07:
 - Tester builds since 0.1.0. GitHub pre-release `dev-0.1.3-dev18`; Pixeldrain builds 0.1.3 to 0.1.3-dev35.
-- 0.1.4 is the next release ([docs/release/CHECKLIST.md](docs/release/CHECKLIST.md)).
+- 0.1.4 is the next release ([docs/release/CHECKLIST.md](release/CHECKLIST.md)).
 - The README's status table lists the phones tested so far.
 
 - [ ] Closed beta on several phones, from the Poco X6 class up to flagships, with a tested-devices table in the README.

@@ -124,7 +124,7 @@ Details: [docs/research/savedata-backup-import.md](docs/research/savedata-backup
 - [CHANGELOG.md](CHANGELOG.md): what changed in each release.
 - [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md): architecture, building (Windows and Linux), preparing the game
   files, testing on a phone, environment flags, contribution rules.
-- [PLAN.md](PLAN.md) is the port plan, and [docs/research/](docs/research/) has the design notes and
+- [docs/PLAN.md](docs/PLAN.md) is the port plan, and [docs/research/](docs/research/) has the design notes and
   measurements. The recent ones:
   - [savedata-backup-import.md](docs/research/savedata-backup-import.md)
   - [memory-adaptive.md](docs/research/memory-adaptive.md)
