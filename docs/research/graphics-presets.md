@@ -40,6 +40,12 @@ request before the phone A/B of model-lod-patch.md §8; the cheat module (`ee3ee
 - **Super Ringan** (`0.1.3-dev27`, saved index 5, listed after Ringan): Ringan at 640x360. It needs the module
   **all6c-sr**. Section 10 below.
 
+**Update 2026-12-10:** two presets above Tinggi:
+- **1080p** (index 7, `patches-1080p.bin`) and **2K (eksperimen)** (index 8, `patches-1440p.bin`, 2560x1440).
+- Both are offered on flagship GPUs only, and B4S Lite does not list them.
+- 2K presents at the game's size.
+- Commands, checks, memory and the phone plan: [res-2k-2026-12-10.md](res-2k-2026-12-10.md).
+
 **Exact writes** (image offsets, bytes; `check_patches.py` and the file itself list them):
 
 - Kualitas: `0xc32cf2+6 0x1063e20+30` (canary), `0xdbc322+4 0xdbc32d+4 0xdbc362+8 0xdbcbeb+8 0xdbd21d+4 0xdbd227+4
