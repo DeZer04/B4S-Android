@@ -4,8 +4,9 @@
     values/strings.xml (Bahasa Indonesia, the default; tools/app/check_strings.py keeps the two in step). Names marked
     translatable="false" there (app_name, "Bahasa / Language", ...) are not repeated here: B4S Lite's own app_name
     (src/lite/res) must stay in force in English too.
-    The graphics presets keep their names (Kualitas, Seimbang, Ringan, ...: what env.txt, game.log, the guide and the
-    testers use); each line under a name starts with what it means.
+    B4S, 2026-12-10 (owner, dev14): the graphics presets have English names here (Quality, Balanced, Light, Super Light,
+    Ultra Light, Potato, High, Custom); env.txt's B4S_PRESET keys, game.log and device.txt keep the Indonesian ones
+    (AppFiles.PRESET_NAMES, PRESET_KEYS; Lang.indonesian).
 -->
 <resources>
     <!-- common: buttons and words used on many screens -->
@@ -36,6 +37,10 @@
     <string name="set_art_deleted">The pictures from the game were deleted.</string>
     <string name="set_art_making">The pictures from the game are being made in the background.</string>
 
+    <!-- wizard: the first-run flow (FirstRunWizard; B4S, 2026-12-10, dev14), its language page first -->
+    <string name="wizard_next">Continue</string>
+    <string name="wizard_lang_auto_now">Follows the phone\'s language: %1$s now</string>
+
     <!-- nav: the launcher's pages and the Settings sections (LauncherActivity, SettingsMenu) -->
     <string name="nav_tab_home">Home</string>
     <string name="nav_tab_settings">Settings</string>
@@ -59,29 +64,29 @@
     <string name="opt_patch_540p_views">540p + scene views (experimental: enemy names shift)</string>
     <string name="opt_patch_none">No patch (1080p)</string>
 
-    <string name="opt_preset_kualitas_name">Kualitas</string>
-    <string name="opt_preset_seimbang_name">Seimbang</string>
-    <string name="opt_preset_ringan_name">Ringan</string>
-    <string name="opt_preset_kustom_name">Kustom</string>
-    <string name="opt_preset_tinggi_name">Tinggi</string>
-    <string name="opt_preset_superringan_name">Super Ringan</string>
-    <string name="opt_preset_ultraringan_name">Ultra Ringan</string>
+    <string name="opt_preset_kualitas_name">Quality</string>
+    <string name="opt_preset_seimbang_name">Balanced</string>
+    <string name="opt_preset_ringan_name">Light</string>
+    <string name="opt_preset_kustom_name">Custom</string>
+    <string name="opt_preset_tinggi_name">High</string>
+    <string name="opt_preset_superringan_name">Super Light</string>
+    <string name="opt_preset_ultraringan_name">Ultra Light</string>
     <string name="opt_preset_1080p_name">1080p</string>
     <string name="opt_preset_2k_name">2K (experimental)</string>
-    <string name="opt_preset_kentang_name">Kentang</string>
-    <string name="opt_preset_kualitas_about">“Quality”: 540p, 512 shadows, all effects. For high-end phones (Snapdragon 8 Gen 1 and up).</string>
-    <string name="opt_preset_seimbang_about">“Balanced”: Kualitas with simple motion blur and lighter water reflections (¼ screen). For the Snapdragon 7s Gen 2 (Poco X6) and phones of its class.</string>
-    <string name="opt_preset_ringan_about">“Light”: Seimbang at 480p, without motion blur, depth of field, bloom and god rays. For weaker phones or phones that heat up quickly.</string>
+    <string name="opt_preset_kentang_name">Potato</string>
+    <string name="opt_preset_kualitas_about">540p, 512 shadows, all effects. For high-end phones (Snapdragon 8 Gen 1 and up).</string>
+    <string name="opt_preset_seimbang_about">Quality with simple motion blur and lighter water reflections (¼ screen). For the Snapdragon 7s Gen 2 (Poco X6) and phones of its class.</string>
+    <string name="opt_preset_ringan_about">Balanced at 480p, without motion blur, depth of field, bloom and god rays. For weaker phones or phones that heat up quickly.</string>
     <string name="opt_preset_ringan_about_gsr">Turn on Image sharpener (GSR) so 480p does not look too blurry; it costs little.</string>
-    <string name="opt_preset_kustom_about">“Custom”: choose the game resolution and its patch yourself (for testers).</string>
-    <string name="opt_preset_tinggi_about">“High”: 720p, full 2048 shadows as on PS4, all effects. For the most powerful phones (Snapdragon 8 Gen 2 and up).</string>
-    <string name="opt_preset_superringan_about">“Super Light”: Ringan at 360p: a softer (less sharp) image, but much lighter on the GPU. For older Snapdragon 7xx phones (e.g. 732G) / Helio G99.</string>
+    <string name="opt_preset_kustom_about">Choose the game resolution and its patch yourself (for testers).</string>
+    <string name="opt_preset_tinggi_about">720p, full 2048 shadows as on PS4, all effects. For the most powerful phones (Snapdragon 8 Gen 2 and up).</string>
+    <string name="opt_preset_superringan_about">Light at 360p: a softer (less sharp) image, but much lighter on the GPU. For older Snapdragon 7xx phones (e.g. 732G) / Helio G99.</string>
     <string name="opt_preset_superringan_about_gsr">Image sharpener (GSR) helps keep it from looking too blurry.</string>
-    <string name="opt_preset_ultraringan_about">“Ultra Light”: Super Ringan at 270p (500x280): the softest image, the lightest GPU load. For phones below the Helio G99 (Mali-G52, G76) or phones that still stutter on Super Ringan.</string>
+    <string name="opt_preset_ultraringan_about">Super Light at 270p (500x280): the softest image, the lightest GPU load. For phones below the Helio G99 (Mali-G52, G76) or phones that still stutter on Super Light.</string>
     <string name="opt_preset_ultraringan_about_gsr">Turn on Image sharpener (GSR).</string>
-    <string name="opt_preset_1080p_about">1920x1080 as on PS4, 2048 shadows, all effects. For flagship phones (Snapdragon 8 Gen 2 and up, Dimensity 9xxx, Exynos 2400 and up). About 2x the GPU load of Tinggi: the phone heats up faster.</string>
-    <string name="opt_preset_2k_about">2560x1440, 2048 shadows, all effects. For Snapdragon 8 Gen 3 / 8 Elite class phones with 12 GB of RAM. Warning: very heavy on the GPU (about 7x the pixels of Kualitas, 1.8x 1080p), the phone heats up quickly, about 0.5-0.9 GB more GPU memory; battles can drop below 30 fps. The 3D menu background stays at 1080p (without Widescreen). The image is always sent to the screen at the game\'s size. On a 1080-line phone screen the result is smoother, not sharper.</string>
-    <string name="opt_preset_kentang_about">“Potato”: Ultra Ringan cut down further, for the weakest phones (Mali-G52, G57 MC2, G76, Adreno 610/618): distant effects (beyond 30 m) are not drawn, effect and stage model detail drops at a shorter distance, the stage\'s colour overlay layers are off, shadows are always off. A simpler image, but the smallest GPU and CPU load.</string>
+    <string name="opt_preset_1080p_about">1920x1080 as on PS4, 2048 shadows, all effects. For flagship phones (Snapdragon 8 Gen 2 and up, Dimensity 9xxx, Exynos 2400 and up). About 2x the GPU load of High: the phone heats up faster.</string>
+    <string name="opt_preset_2k_about">2560x1440, 2048 shadows, all effects. For Snapdragon 8 Gen 3 / 8 Elite class phones with 12 GB of RAM. Warning: very heavy on the GPU (about 7x the pixels of Quality, 1.8x 1080p), the phone heats up quickly, about 0.5-0.9 GB more GPU memory; battles can drop below 30 fps. The 3D menu background stays at 1080p (without Widescreen). The image is always sent to the screen at the game\'s size. On a 1080-line phone screen the result is smoother, not sharper.</string>
+    <string name="opt_preset_kentang_about">Ultra Light cut down further, for the weakest phones (Mali-G52, G57 MC2, G76, Adreno 610/618): distant effects (beyond 30 m) are not drawn, effect and stage model detail drops at a shorter distance, the stage\'s colour overlay layers are off, shadows are always off. A simpler image, but the smallest GPU and CPU load.</string>
 
     <string name="opt_cheat_basara_name">BASARA Gauge</string>
     <string name="opt_cheat_mode_off">Off</string>
@@ -107,7 +112,7 @@
     <string name="opt_shadow_quality_low">Low (512²)</string>
     <string name="opt_shadow_quality_medium">Medium (1024²)</string>
     <string name="opt_shadow_quality_high">High (2048²)</string>
-    <string name="opt_shadow_quality_auto_about">Follows the preset: Tinggi, 1080p and 2K use 2048², the other presets 512².</string>
+    <string name="opt_shadow_quality_auto_about">Follows the preset: High, 1080p and 2K use 2048², the other presets 512².</string>
     <string name="opt_shadow_quality_low_about">512² shadow maps. The lightest; rough shadow edges (visibly pixelated), especially at 540p and below.</string>
     <string name="opt_shadow_quality_medium_about">1024² shadow maps. Much smoother shadow edges. About +1.5–2 ms of GPU time per frame compared with Low (Poco X6).</string>
     <string name="opt_shadow_quality_high_about">2048² shadow maps as on PS4. The smoothest, about +8 ms of GPU time per frame compared with Low, and more GPU memory. For flagship phones.</string>
@@ -115,7 +120,7 @@
     <string name="opt_wide_tier_preset">Match preset</string>
     <string name="opt_wide_tier_lower">Lighter</string>
     <string name="opt_wide_tier_preset_about" formatted="false">The image height matches the preset, its width fills the screen. The sharpest; about 20-25 % more GPU load than without Widescreen.</string>
-    <string name="opt_wide_tier_lower_about">The image height is one step below the preset (720 → 540, 540 → 480, 480 → 360, 360 → 280 lines), its width fills the screen. Slightly softer, but lighter on the GPU: on Kualitas and Seimbang the pixel count is almost the same as without Widescreen.</string>
+    <string name="opt_wide_tier_lower_about">The image height is one step below the preset (720 → 540, 540 → 480, 480 → 360, 360 → 280 lines), its width fills the screen. Slightly softer, but lighter on the GPU: on Quality and Balanced the pixel count is almost the same as without Widescreen.</string>
 
     <string name="opt_fit_bars">Fit (black bars)</string>
     <string name="opt_fit_stretch">Stretch to fill</string>
@@ -495,7 +500,7 @@
     <string name="device_gpu_mali">%1$s needs a PanVK driver (Settings &gt; GPU driver). What testers have tried: %2$s.</string>
     <string name="device_gpu_mali_bifrost">%1$s needs a PanVK driver (Settings &gt; GPU driver). What testers have tried: %2$s. Malis of this generation are still very heavy (3-10 fps in battle).</string>
     <string name="device_gpu_mali_no_system">The phone\'s own driver cannot run this game.</string>
-    <string name="device_gpu_xclipse">%1$s: try the radv-xclipse driver (Settings &gt; GPU driver &gt; Download). On a Galaxy S26 (Xclipse 960) the game runs Tinggi at 60 fps; during cutscenes the screen can go black for a moment. Samsung\'s own driver is untested.</string>
+    <string name="device_gpu_xclipse">%1$s: try the radv-xclipse driver (Settings &gt; GPU driver &gt; Download). On a Galaxy S26 (Xclipse 960) the game runs High at 60 fps; during cutscenes the screen can go black for a moment. Samsung\'s own driver is untested.</string>
     <string name="device_no_vulkan">This phone has no Vulkan. The game needs Vulkan 1.3.</string>
     <string name="device_vulkan_old">This phone\'s Vulkan is version %1$d.%2$d; the game needs Vulkan 1.3. The game will most likely not run.</string>
     <string name="device_gpu_untested">The GPU %1$s has never been tested.</string>
@@ -526,7 +531,7 @@
     <string name="set_gfx_lite_suggest_about">For %1$s: %2$s</string>
     <string name="set_gfx_lite_suggest_about_applied">For %1$s: %2$s (already in use)</string>
     <string name="set_gfx_resolution_title">Game resolution</string>
-    <string name="set_gfx_resolution_about">The game\'s resolution patch for the Kustom preset; smaller is lighter.</string>
+    <string name="set_gfx_resolution_about">The game\'s resolution patch for the Custom preset; smaller is lighter.</string>
     <string name="set_gfx_shadows_title">Shadows</string>
     <string name="set_gfx_shadows_about">Off: the game draws no shadows at all (surfaces stay lit, no black ground). Battles are lighter on the CPU and GPU (about 120 fewer draws per frame in Osaka).</string>
     <string name="set_gfx_shadow_quality_title">Shadow quality</string>
@@ -538,9 +543,9 @@
     <string name="set_gfx_wide_about" formatted="false">The image fills the screen without squashing: you see more of the 3D world on the left and right, and the battle HUD keeps its proportions in the corners. Still experimental: some menus (battle preparation, main menu) stay in the left 16:9 area, menu movies are stretched wider, and the GPU works ±20-25 % harder (Widescreen resolution › Lighter reduces that load).</string>
     <string name="set_gfx_wide_size">Game size on this phone: %1$dx%2$d.</string>
     <string name="set_gfx_wide_not_here">Not applicable on this screen.</string>
-    <string name="set_gfx_wide_not_here_or_custom">Not applicable on this screen / the Kustom preset.</string>
+    <string name="set_gfx_wide_not_here_or_custom">Not applicable on this screen / the Custom preset.</string>
     <string name="set_gfx_wide_tier_title">Widescreen resolution</string>
-    <string name="set_gfx_wide_tier_custom">Not applicable on the Kustom preset.</string>
+    <string name="set_gfx_wide_tier_custom">Not applicable on the Custom preset.</string>
     <string name="set_gfx_wide_tier_about">Match preset: the same image height as the preset, the sharpest. Lighter: one step below the preset, slightly softer but lighter on the GPU.</string>
     <string name="set_gfx_wide_tier_sizes">Game size on this phone: %1$s (%2$s; %3$s: %4$s; without Widescreen: %5$dx%6$d).</string>
     <string name="set_gfx_wide_tier_no_lower">%1$s has no step below it: Lighter is the same as Match preset.</string>
@@ -556,7 +561,7 @@
     <string name="set_gfx_fit_wide_on">Not applicable while Widescreen is on: the image is already as wide as the screen.</string>
     <string name="set_gfx_fit_about">Stretch to fill: the image fills the whole screen without black bars, but looks slightly widened (stretched sideways). Widescreen also fills the screen without stretching, but the GPU works a little harder.</string>
     <string name="set_gfx_gsr_title">Image sharpener (Snapdragon GSR)</string>
-    <string name="set_gfx_gsr_about">Sharper edges in the game\'s image. With Display resolution \"Same as game\" it only sharpens (the lightest); with 1080p or Phone screen resolution the image is also upscaled more sharply, and the bigger it is, the heavier for the GPU. Most noticeable on the Ringan preset.</string>
+    <string name="set_gfx_gsr_about">Sharper edges in the game\'s image. With Display resolution \"Same as game\" it only sharpens (the lightest); with 1080p or Phone screen resolution the image is also upscaled more sharply, and the bigger it is, the heavier for the GPU. Most noticeable on the Light preset.</string>
     <string name="set_gfx_menu_movie_title">Menu background movie at game resolution</string>
     <string name="set_gfx_menu_movie_about">Lighter menus.</string>
     <string name="set_gfx_tex_mem_title">Texture quality</string>
@@ -1209,7 +1214,7 @@
     <string name="crash_exit_renderer">The renderer or the game stopped because of an error.</string>
     <string name="crash_exit_error">The game stopped with an error.</string>
     <string name="crash_with_code">%1$s (code %2$d)</string>
-    <string name="crash_killed_by_system">The system force-stopped the game (signal 9), usually because the phone\'s memory was full or because of a cleaner or battery saver app. Close other apps, use the Ringan preset, then try again.</string>
+    <string name="crash_killed_by_system">The system force-stopped the game (signal 9), usually because the phone\'s memory was full or because of a cleaner or battery saver app. Close other apps, use the Light preset, then try again.</string>
     <string name="crash_killed_signal">The game was stopped by signal %1$d.</string>
     <string name="crash_low_memory">Android closed the game because the phone\'s memory was full. Close other apps and try again.</string>
     <string name="crash_excessive_use">Android closed the game because it used too many resources.</string>

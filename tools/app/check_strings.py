@@ -8,7 +8,8 @@
      drops or collapses them), and with --aapt2 (found in the SDK by default) aapt2 compiles and links every res folder;
   4. every R.string.<name> in the app's Java exists; every PkgText.t("<name>", "<Indonesian>", ...) in the pkg package
      names a string whose Indonesian text is the same (the PC harness shows that text); names nothing uses are listed;
-  5. assets/teks and assets/teks-en hold the same pages (TextPage).
+  5. assets/teks and assets/teks-en hold the same pages (TextPage);
+  6. the graphics presets' English names in values-en (owner, dev14).
 
     python -I tools/app/check_strings.py [--aapt2 <aapt2.exe>|none] [--android-jar <android.jar>] [--scan]
 
@@ -30,6 +31,12 @@ RES_DIRS = [MAIN / 'res', REPO / 'app/src/lite/res']
 JAVA = MAIN / 'java'
 PKG = JAVA / 'io/github/dezer04/b4s/pkg'
 
+# B4S, 2026-12-10 (owner, dev14): the presets' names in English (values-en).
+PRESET_NAMES_EN = {'opt_preset_kualitas_name': 'Quality', 'opt_preset_seimbang_name': 'Balanced',
+                   'opt_preset_ringan_name': 'Light', 'opt_preset_superringan_name': 'Super Light',
+                   'opt_preset_ultraringan_name': 'Ultra Light', 'opt_preset_kentang_name': 'Potato',
+                   'opt_preset_tinggi_name': 'High', 'opt_preset_kustom_name': 'Custom', 'opt_preset_1080p_name': '1080p',
+                   'opt_preset_2k_name': '2K (experimental)'}
 FORMAT = re.compile(r'%(?:(\d+)\$)?([-#+ 0,(<]*)(\d+)?(?:\.(\d+))?([a-zA-Z%])')
 errors = []
 warnings = []
@@ -318,6 +325,13 @@ def main():
     unused = sorted(set(base) - used)
     if unused:
         warn(f'{len(unused)} names nothing uses: ' + ', '.join(unused))
+
+    # 6. B4S, 2026-12-10 (owner, dev14): the graphics presets' English names (values-en); the Indonesian ones stay in values
+    # and in the logs (AppFiles.PRESET_NAMES, Lang.indonesian).
+    for name, want in PRESET_NAMES_EN.items():
+        got = unescape(en[name][0]) if name in en else None
+        if got != want:
+            err(f'values-en: {name} is {got!r}, the English preset name is {want!r}')
 
     # 5. the pages
     teks = {p.name for p in (MAIN / 'assets/teks').glob('*.txt')}

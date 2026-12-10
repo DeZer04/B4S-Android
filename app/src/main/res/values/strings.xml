@@ -41,6 +41,12 @@
     <string name="set_art_deleted">Gambar dari game dihapus.</string>
     <string name="set_art_making">Gambar dari game dibuat di latar belakang.</string>
 
+    <!-- wizard: the first-run flow (FirstRunWizard; B4S, 2026-12-10, dev14), its language page first -->
+    <string name="wizard_next">Lanjut</string>
+    <string name="wizard_lang_lead" translatable="false">Bahasa launcher dan menu dalam game. Bisa diganti kapan saja lewat tombol ID / EN di Beranda.\nLanguage of the launcher and the in-game menu. Change it any time with the ID / EN button on Home.</string>
+    <string name="wizard_lang_auto" translatable="false">Otomatis / Automatic</string>
+    <string name="wizard_lang_auto_now">Ikuti bahasa HP: sekarang %1$s</string>
+
     <!-- nav: the launcher's pages and Pengaturan's sections (LauncherActivity, SettingsMenu) -->
     <string name="nav_tab_home">Beranda</string>
     <string name="nav_tab_settings">Pengaturan</string>

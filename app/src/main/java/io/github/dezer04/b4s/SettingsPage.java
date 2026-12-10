@@ -406,17 +406,7 @@ final class SettingsPage {
         final String value = Lang.AUTO.equals(now) ? Lang.t(R.string.set_adv_language_value_auto,
                 Lang.t(Lang.english() ? R.string.lang_choice_en : R.string.lang_choice_id)) : Lang.t(Lang.CHOICE_NAMES[selected]);
         final LinearLayout row = row(title, value, about);
-        final int current = selected;
-        row.setOnClickListener(v -> {
-            final Sheet s = new Sheet(a, title, about);
-            for (int i = 0; i < Lang.CHOICES.length; i++) {
-                final String pick = Lang.CHOICES[i];
-                s.option(Lang.t(Lang.CHOICE_NAMES[i]), i == current, () -> {
-                    if (!pick.equals(now)) a.setLanguage(pick);
-                });
-            }
-            s.action(Lang.t(R.string.common_close), null, false, false, null).show();
-        });
+        row.setOnClickListener(v -> a.languageSheet()); // B4S, 2026-12-10 (dev14): the same sheet as Beranda's ID / EN chip
         return row;
     }
 

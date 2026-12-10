@@ -136,6 +136,10 @@ public final class LauncherActivity extends Activity {
     private boolean scripted;
     /** B4S, 2026-12-10 (agent I18N): the open page and settings section kept across recreate() (setLanguage). */
     private static final String STATE_TAB = "b4s_tab", STATE_SECTION = "b4s_section";
+    /** B4S, 2026-12-10 (dev14): the first-run flow's page (FirstRunWizard), -1 when it is not open; kept the same way. */
+    private static final String STATE_WIZARD = "b4s_wizard";
+    /** B4S, 2026-12-10 (dev14): the first-run flow while it is open (in place of the tabs), else null. */
+    private FirstRunWizard wizard;
 
     /** B4S, 2026-12-10 (agent I18N): the launcher's language for this screen (Lang; setLanguage changes it). */
     @Override
@@ -156,6 +160,14 @@ public final class LauncherActivity extends Activity {
         if (savedInstanceState != null && tab == TAB_SETTINGS) {
             settingsMenu.show(savedInstanceState.getInt(STATE_SECTION, SettingsMenu.GRAPHICS));
         }
+        // B4S, 2026-12-10 (dev14): the first-run flow (its language page first) on a new install, or again at the page it
+        // was on (a language picked there makes the screen again). Never for the scripted tests (autostart).
+        final int wizardStep = savedInstanceState != null ? savedInstanceState.getInt(STATE_WIZARD, -1) : -1;
+        if (wizardStep >= 0) {
+            openWizard(wizardStep);
+        } else if (savedInstanceState == null && !getIntent().getBooleanExtra("autostart", false) && FirstRunWizard.wanted(this)) {
+            openWizard(FirstRunWizard.STEP_LANGUAGE);
+        }
         // The GPU's name, for the driver choice and the notices (a GLES context: off the main thread, once); Beranda
         // shows the driver it gives once it is known.
         new Thread(() -> {
@@ -169,6 +181,47 @@ public final class LauncherActivity extends Activity {
         super.onSaveInstanceState(out);
         out.putInt(STATE_TAB, tab);
         if (settingsMenu != null) out.putInt(STATE_SECTION, settingsMenu.section());
+        out.putInt(STATE_WIZARD, wizard != null ? wizard.step() : -1);
+    }
+
+    /** B4S, 2026-12-10 (dev14): the first-run flow in place of the tabs, at `step`. */
+    void openWizard(int step) {
+        wizard = new FirstRunWizard(this, step);
+        if (root != null) arrange(landscapeLayout);
+    }
+
+    /** B4S, 2026-12-10 (dev14): back to the tabs (Beranda) from the first-run flow. */
+    void closeWizard() {
+        wizard = null;
+        tab = TAB_HOME;
+        if (root != null) arrange(landscapeLayout);
+        refresh();
+    }
+
+    @Override
+    public void onBackPressed() {
+        // B4S, 2026-12-10 (dev14): Back on a first-run page leaves it (FirstRunWizard.back), never the app at once.
+        if (wizard != null) {
+            wizard.back();
+            return;
+        }
+        super.onBackPressed();
+    }
+
+    /**
+     * B4S, 2026-12-10 (dev14, owner: the language within reach): "Bahasa / Language"'s three choices in a sheet, from
+     * Beranda's ID / EN chip and Pengaturan › Lanjutan's row (the same choice: Lang).
+     */
+    void languageSheet() {
+        final String now = Lang.choice(this);
+        final Sheet s = new Sheet(this, Lang.t(R.string.set_adv_language_title), Lang.t(R.string.set_adv_language_about));
+        for (int i = 0; i < Lang.CHOICES.length; i++) {
+            final String pick = Lang.CHOICES[i];
+            s.option(Lang.t(Lang.CHOICE_NAMES[i]), pick.equals(now), () -> {
+                if (!pick.equals(now)) setLanguage(pick);
+            });
+        }
+        s.action(Lang.t(R.string.common_close), null, false, false, null).show();
     }
 
     /**
@@ -349,6 +402,11 @@ public final class LauncherActivity extends Activity {
         HomePage.detach(nav);
         HomePage.detach(body);
         root.removeAllViews();
+        if (wizard != null) { // B4S, 2026-12-10 (dev14): the first-run flow fills the screen, no tabs
+            root.addView(wizard.view(landscape), new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+            return;
+        }
         final LinearLayout frame = new LinearLayout(this);
         nav.setOrientation(landscape ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
         nav.setPadding(dp(landscape ? 6 : 3), dp(landscape ? 6 : 3), dp(landscape ? 6 : 3), dp(landscape ? 6 : 3));

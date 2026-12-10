@@ -95,6 +95,12 @@ final class HomePage {
         title.addView(names, np);
         art.addView(title, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM));
+        // B4S, 2026-12-10 (dev14, owner: the language within reach): ID / EN at the header's top right, both editions.
+        final FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END);
+        lp.topMargin = a.dp(10);
+        lp.rightMargin = a.dp(10);
+        art.addView(languageChip(a), lp);
 
         author = Ui.text(a, Lang.t(R.string.home_author), 13, Ui.ACCENT);
         author.setTypeface(Typeface.DEFAULT_BOLD);
@@ -408,6 +414,35 @@ final class HomePage {
     }
 
     // --- pieces ----------------------------------------------------------------------------------------
+
+    /**
+     * B4S, 2026-12-10 (dev14): the language chip: a globe, then "ID / EN" with the one in force bright; a tap opens
+     * Bahasa / Language's three choices (LauncherActivity.languageSheet).
+     */
+    static View languageChip(LauncherActivity a) {
+        final LinearLayout chip = new LinearLayout(a);
+        chip.setGravity(Gravity.CENTER_VERTICAL);
+        chip.setPadding(a.dp(11), a.dp(6), a.dp(13), a.dp(6));
+        chip.setMinimumHeight(a.dp(40));
+        chip.setBackground(Ui.focusBox(a, 0xC00C0A0B, 0, Ui.RADIUS_PILL));
+        chip.addView(Ui.icon(a, R.drawable.ic_globe, Ui.TEXT, 16));
+        final boolean english = Lang.english();
+        final String[] codes = {"ID", "/", "EN"};
+        for (int i = 0; i < codes.length; i++) {
+            final boolean on = i == 1 ? false : (i == 2) == english;
+            final TextView t = Ui.text(a, codes[i], 12.5f, on ? Ui.TEXT : Ui.MUTED);
+            t.setTypeface(on ? Typeface.DEFAULT_BOLD : Ui.MEDIUM);
+            final LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            p.leftMargin = a.dp(i == 0 ? 7 : 4);
+            chip.addView(t, p);
+        }
+        chip.setContentDescription(Lang.t(R.string.set_adv_language_title));
+        chip.setFocusable(true);
+        chip.setClickable(true);
+        chip.setOnClickListener(v -> a.languageSheet());
+        return chip;
+    }
 
     private LinearLayout column() {
         final LinearLayout c = new LinearLayout(a);
