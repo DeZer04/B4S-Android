@@ -47,7 +47,7 @@ SHADOW_FUNCTIONS = {0xb487f0: 'constructor', 0xb4a140: 'size setter', 0xb4b0d0: 
 SIZES = (512, 1024, 2048)
 CHOICES = (0, 512, 1024, 2048)  # AppFiles.SHADOW_QUALITY_SIZES (0: Otomatis, the preset's own)
 # The wide size per preset height on a 2712x1220 screen (AppFiles.wideSize: height * 2712 / 1220 in whole 20 px tiles).
-WIDE = {280: 620, 360: 800, 480: 1060, 540: 1200, 720: 1600}
+WIDE = {280: 620, 360: 800, 480: 1060, 540: 1200, 720: 1600, 1080: 2400, 1440: 3200}  # 1080, 1440: B4S, 2026-12-10
 # The bundled preset files' make_patches.py commands (docs/research/graphics-presets.md, docs/release/CHECKLIST.md,
 # docs/research/mali-lowend-2026-12-08.md; the water reflection at a quarter since 1.0).
 _MAX = ['--water-reflection-quarter', '--motion-blur', 'off', '--skip-filters', 'dof,bokeh,bloom,godrays', '--menu-res',
@@ -59,6 +59,8 @@ PRESET_COMMANDS = {
     'patches-480p-shadow512-mobile-max.bin': ['--resolution', '480p', '--shadow-size', '512', *_MAX, '--effect-volume',
                                               'medium', '--model-lod-scale', '0.7'],
     'patches-720p.bin': ['--resolution', '720p', '--menu-res'],
+    'patches-1080p.bin': ['--resolution', '1080p', '--menu-res'],  # B4S, 2026-12-10 (agent RES2K)
+    'patches-1440p.bin': ['--resolution', '1440p', '--menu-res'],
     'patches-360p-shadow512-mobile-max.bin': ['--resolution', '360p', '--shadow-size', '512', *_MAX, '--effect-volume', 'low',
                                               '--model-lod-scale', '0.5'],
     'patches-270p-shadow512-mobile-max.bin': ['--resolution', '270p', '--shadow-size', '512', *_MAX, '--effect-volume', 'low',

@@ -51,7 +51,9 @@ PER_FRAME = (0x1d8bc0, 0xaea780, 0xb394e0)
 # variant keeps the old anchors there (menus at the left), so it must be native too.
 NEEDS_VARIANT = (0xaec2d0,)
 # AppFiles.baseRenderSize: a preset file's height from its name.
-HEIGHT_TAGS = (('270p', 280), ('360p', 360), ('480p', 480), ('540p', 540), ('720p', 720))
+# B4S, 2026-12-10 (agent RES2K): the 1080p and 2K presets (AppFiles.RENDER_TIERS' 1080 and 1440).
+HEIGHT_TAGS = (('270p', 280), ('360p', 360), ('480p', 480), ('540p', 540), ('720p', 720), ('1080p', 1080),
+               ('1440p', 1440))
 NO_SHADOW, CHEATS = 'patches-noshadow.bin', 'patches-cheats.bin'
 LITE_HUD = 'patches-litehud.bin'  # B4S, 2026-12-09: after the cheats, as AppFiles.patchLayers
 

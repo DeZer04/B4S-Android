@@ -9,7 +9,7 @@
 # threads ran (from /proc/<pid>/task/*/stat).
 #   usage: [SERIAL=<serial or ip:port>] tools/phone/battle_bench.sh <label> [measure seconds=60] [KEY=VALUE...]
 # The KEY=VALUE arguments become /sdcard/B4S/env.txt, after the pad file and the GPU/frame stats lines.
-# B4S_PRESET=kualitas|seimbang|ringan|superringan|tinggi among them picks the launcher's graphics preset for this start without the
+# B4S_PRESET=kualitas|seimbang|ringan|superringan|tinggi|1080p|2k among them picks the launcher's graphics preset for this start without the
 # screen (the app reads it from env.txt; game.log's device line and "Patches:" line show the file; see
 # docs/research/graphics-presets.md).
 # SERIAL defaults to the owner's Poco X6 on USB; ADB to the owner's adb.exe. FORCE=1 runs although another
@@ -119,10 +119,17 @@ sleep 10
 # the menu counts only when the last two GPU stats lines both have 95+ draws (101 with the cursor on
 # 戦国創世・極 after a story session, ~116 on other entries; the title has ~83).
 menu2() { $A shell "grep 'GPU stats' $LOG | tail -2" | awk '$5 >= 95 {c++} END {exit !(c == 2)}'; }
+# B4S, 2026-12-10 (docs/research/res-2k-2026-12-10.md): TITLE_SHOT=1 also saves title.png, once the last two GPU stats lines
+# have the title's draws (60-94: ~83), for the look checks at each render size. Off by default (the route as before).
+title2() { $A shell "grep 'GPU stats' $LOG | tail -2" | awk '$5 >= 60 && $5 < 95 {c++} END {exit !(c == 2)}'; }
 for _ in 1 2 3 4 5 6; do
   pad touchpad
   until=$((SECONDS + 15))
   while [ $SECONDS -lt $until ]; do
+    if [ "${TITLE_SHOT:-0}" = 1 ] && [ ! -s "$OUT/title.png" ] && title2; then
+      sleep 2
+      focused && $A exec-out screencap -p > "$OUT/title.png"
+    fi
     menu2 && break 2
     alive || fail "the game ended"
     sleep 1
