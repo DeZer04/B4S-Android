@@ -389,7 +389,7 @@ private:
     bool stop = false;
 };
 
-// B4S B4S_SELECT_MEMO (shim/bbport_select_memo.h, docs/research/native-engine-2026-12-10.md §7). Defined before the
+// B4S B4S_SELECT_MEMO (shim/bbport_select_memo.h, docs/research/native-engine-2026-12-10.md §6). Defined before the
 // constructor, like PipelineCompiler: the unique_ptr's destructor needs the complete type there.
 struct PipelineCache::SelectMemo {
     struct Entry {
@@ -446,7 +446,7 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
     : instance{instance_}, scheduler{scheduler_}, liverpool{liverpool_},
       desc_heap{instance, scheduler.GetWorkSemaphore(), DescriptorHeapSizes} {
     sel.regs = &liverpool->regs;
-    // B4S B4S_SELECT_MEMO (docs/research/native-engine-2026-12-10.md §7): unset or 0 leaves select_memo null, and the
+    // B4S B4S_SELECT_MEMO (docs/research/native-engine-2026-12-10.md §6): unset or 0 leaves select_memo null, and the
     // selection exactly as before.
     if (const auto mode = BbSelectMemo::ParseMode(std::getenv("B4S_SELECT_MEMO")); mode != BbSelectMemo::Mode::Off) {
         select_memo = std::make_unique<SelectMemo>();
@@ -1397,6 +1397,13 @@ bool PipelineCache::MemoFetch(BbSelectMemo::Hasher& hasher, const Shader::Info& 
     }
     BbSelectMemo::HashFetchAttributes(hasher, it->second.data, info);
     return true;
+}
+
+void PipelineCache::ForgetMemo() {
+    if (select_memo) {
+        select_memo->table.Clear();
+        select_memo->fetches.clear();
+    }
 }
 
 void PipelineCache::ReportMemo() {
@@ -2393,6 +2400,7 @@ std::optional<vk::ShaderModule> PipelineCache::ReplaceShader(vk::ShaderModule mo
         }
     }
     if (module_related_pipelines.contains(module)) {
+        ForgetMemo(); // B4S B4S_SELECT_MEMO: its entries may point to the pipelines erased here
         auto& pipeline_keys = module_related_pipelines[module];
         for (auto& key : pipeline_keys) {
             if (std::holds_alternative<GraphicsPipelineKey>(key)) {

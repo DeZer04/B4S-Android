@@ -1,6 +1,6 @@
 // tools/shader/shaderc: B4S_SELECT_MEMO's per-stage key (runtime/gpu/shim/bbport_select_memo_sharps.h) against the real
 // Shader::StageSpecialization of the runtime's shader recompiler, on the build host (docs/research/
-// native-engine-2026-12-10.md §7.4). A stage with random buffer, image, sampler and FMask resources reads its sharps
+// native-engine-2026-12-10.md §6.4). A stage with random buffer, image, sampler and FMask resources reads its sharps
 // from a random flattened user-data buffer; the buffer is changed in the ways a game changes it between draws, and
 // for every pair the test checks:
 //   - soundness: equal memo hashes => equal specializations (a memo hit is never a permutation the selection would

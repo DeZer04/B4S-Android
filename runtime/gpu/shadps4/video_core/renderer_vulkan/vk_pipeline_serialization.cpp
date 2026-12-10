@@ -1333,6 +1333,7 @@ void PipelineCache::PrebuildFromRecipe() {
     }
     db.Flush();
 
+    ForgetMemo(); // B4S B4S_SELECT_MEMO: the pipelines and programs it points to go
     graphics_pipelines.clear();
     compute_pipelines.clear();
     std::unordered_set<VkShaderModule> modules;
@@ -1616,6 +1617,7 @@ void PipelineCache::WarmUp() {
         // Nothing preloaded is trusted: modules of a damaged entry may sit in programs that later
         // lookups would reuse. Start as with no cache and write a fresh one.
         LOG_WARNING(Render, "Pipeline cache: {} damaged entries, rebuilding it", num_damaged);
+        ForgetMemo(); // B4S B4S_SELECT_MEMO: the pipelines and programs it points to go
         graphics_pipelines.clear();
         compute_pipelines.clear();
         std::unordered_set<VkShaderModule> modules;

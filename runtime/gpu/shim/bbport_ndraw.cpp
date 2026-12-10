@@ -922,7 +922,7 @@ void Report(double frames, double seconds) {
                     miss[MissSlot] / frames, miss[MissVerify] / frames, sets_hit / frames,
                     (sets_hit + sets_missed) / frames, stream_reused.exchange(0) / frames,
                     stream_reused_bytes.exchange(0) / frames / 1024.0, stream_copied.exchange(0) / frames);
-        if (n[PathMemo]) { // B4S B4S_SELECT_MEMO (docs/research/native-engine-2026-12-10.md §7): only with the memo on
+        if (n[PathMemo]) { // B4S B4S_SELECT_MEMO (docs/research/native-engine-2026-12-10.md §6): only with the memo on
             std::printf("Native draw paths: of these draws, %.1f a frame had their pipeline from the selection memo "
                         "(B4S_SELECT_MEMO) at %.2f us/draw (not in identity, prepared or not prepared above)\n",
                         n[PathMemo] / frames, us(PathMemo));

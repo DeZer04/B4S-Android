@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// B4S, 2026-12-10 (agent NATIVE, docs/research/native-engine-2026-12-10.md §7): B4S_SELECT_MEMO, the graphics
+// B4S, 2026-12-10 (agent NATIVE, docs/research/native-engine-2026-12-10.md §6): B4S_SELECT_MEMO, the graphics
 // pipeline chosen by the identity of everything the selection reads, instead of deriving it again from the
 // registers on every draw the draw-preparation workers did not prepare.
 //

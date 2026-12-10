@@ -164,7 +164,7 @@ public:
     [[nodiscard]] bool UsedTrustedFlat() const noexcept {
         return used_trusted_flat;
     }
-    /// B4S B4S_SELECT_MEMO (docs/research/native-engine-2026-12-10.md §7): whether the last GetGraphicsPipeline's
+    /// B4S B4S_SELECT_MEMO (docs/research/native-engine-2026-12-10.md §6): whether the last GetGraphicsPipeline's
     /// pipeline came from the selection memo (no prepared draw, no regular selection).
     [[nodiscard]] bool UsedMemo() const noexcept {
         return used_memo;
@@ -197,7 +197,7 @@ private:
     /// GetGraphicsPipeline's selection after the prepared draw: the key from the registers, the programs and their
     /// permutations, the pipeline found, compiled in the background or created (the path before B4S_SELECT_MEMO).
     const GraphicsPipeline* SelectGraphicsPipeline(const DrawIndirectParams params, bool indirect);
-    /// B4S B4S_SELECT_MEMO (shim/bbport_select_memo.h, docs/research/native-engine-2026-12-10.md §7): the pipeline
+    /// B4S B4S_SELECT_MEMO (shim/bbport_select_memo.h, docs/research/native-engine-2026-12-10.md §6): the pipeline
     /// by the identity of what the selection reads; null when off (unset or 0).
     struct SelectMemo;
     struct MemoProbe;
@@ -205,6 +205,9 @@ private:
     const GraphicsPipeline* SelectWithMemo(const DrawIndirectParams params);
     bool MemoKey(MemoProbe& probe);
     bool MemoFetch(BbSelectMemo::Hasher& hasher, const Shader::Info& info);
+    /// Empties the memo: called wherever pipelines or programs are destroyed (the recipe prebuild, a damaged cache,
+    /// a replaced shader), so no entry outlives what it points to.
+    void ForgetMemo();
     void ReportMemo();
     bool RefreshGraphicsKey(PipelineSelection& sel);
     bool RefreshGraphicsStages(PipelineSelection& sel);

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// B4S, 2026-12-10 (agent NATIVE, docs/research/native-engine-2026-12-10.md §7): B4S_SELECT_MEMO's per-stage part of
+// B4S, 2026-12-10 (agent NATIVE, docs/research/native-engine-2026-12-10.md §6): B4S_SELECT_MEMO's per-stage part of
 // the key, the sharps exactly as the pipeline selection reads them. Shared by PipelineCache::MemoKey and the host test
 // tools/shader/shaderc/test_select_memo_spec.cpp, which checks it against the real Shader::StageSpecialization: equal
 // hashes must mean equal specializations (the memo never answers what the selection would not), and a sharp whose
