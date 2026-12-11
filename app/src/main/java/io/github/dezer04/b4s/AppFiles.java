@@ -1447,9 +1447,43 @@ final class AppFiles {
         return Lang.indonesian(TEX_MEM_NAMES[choice]) + " (B4S_TEX_MEM=" + TEX_MEM_KEYS[choice] + (forced >= 0 ? " from env.txt)" : ")");
     }
 
-    /** b4s/perf_android.c: lower the frame cap as the phone nears throttling. */
+    /**
+     * b4s/perf_android.c: lower the frame cap as the phone nears throttling ("Turunkan FPS saat HP panas"). B4S, 2026-12-11
+     * (tester, POCO F4 Adreno 650, 1.1.1-dev14): the runtime has it on by default on an Adreno 6xx (a6xx-13min-2026-12-08.md),
+     * and the launcher only ever passed B4S_THERMAL_GOV=1, so the switch showed off there while the cap stepped 30 -> 24 -> 20,
+     * and turning it off did nothing. Until the player touches it, the switch now shows the runtime's default
+     * (thermalGovernorDefault), and GameActivity passes 1 or 0. env.txt's B4S_THERMAL_GOV still wins.
+     */
     static boolean thermalGovernor(Context c) {
-        return prefs(c).getBoolean("thermal_gov", false);
+        final SharedPreferences p = prefs(c);
+        return p.getBoolean("thermal_gov", thermalGovernorDefault(p.getString("gpu_name", "")));
+    }
+
+    /** The runtime's own default (perf_android.c monitor_main: KGSL chip 6.x.x.x): on with an Adreno 600-699, off elsewhere. */
+    static boolean thermalGovernorDefault(String gpu) {
+        final int model = DeviceInfo.adrenoModel(gpu);
+        return model >= 600 && model < 700;
+    }
+
+    /**
+     * env.txt's B4S_THERMAL_GOV as the runtime reads it (perf_android.c env_on): 1 when it starts with 1, 0 for any other
+     * value, the runtime's own default for an empty one (thermalGovernorDefault); -1 when env.txt has no such line.
+     */
+    static int thermalGovernorFromEnv(Context c) {
+        final String value = readEnvFile().get("B4S_THERMAL_GOV");
+        if (value == null) return -1;
+        if (value.isEmpty()) return thermalGovernorDefault(prefs(c).getString("gpu_name", "")) ? 1 : 0;
+        return value.startsWith("1") ? 1 : 0;
+    }
+
+    /** For the logs (device.txt, game.log's device line): the governor in force and who decided. */
+    static String thermalGovernorDescription(Context c) {
+        final boolean on = thermalGovernor(c);
+        final String who = prefs(c).contains("thermal_gov") ? "player" : on ? "default on an Adreno 6xx" : "default off on this GPU";
+        final int forced = thermalGovernorFromEnv(c);
+        if (forced < 0) return (on ? "on" : "off") + " (" + who + "; B4S_THERMAL_GOV=" + (on ? "1" : "0") + ")";
+        return (forced == 1 ? "on" : "off") + " (env.txt B4S_THERMAL_GOV=" + readEnvFile().get("B4S_THERMAL_GOV")
+                + " wins; the launcher's switch: " + (on ? "on" : "off") + ", " + who + ")";
     }
 
     /** Mode aman: no recompiled code (B4S_RECOMP=none): every function runs under FEX. Slower; for phones it crashes on. */

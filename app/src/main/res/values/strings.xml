@@ -756,6 +756,7 @@
     <string name="set_perf_thermal_title">Turunkan FPS saat HP panas</string>
     <string name="set_perf_thermal_about">Thermal governor: membatasi frame rate sebelum HP mulai throttle, bertahap dan tetap rata di layar ini. Naik lagi saat HP dingin, tidak pernah di atas Batas FPS.</string>
     <string name="set_perf_thermal_about_steps">Thermal governor: membatasi frame rate sebelum HP mulai throttle, bertahap dan tetap rata di layar ini (layar %1$d Hz: %2$s FPS). Naik lagi saat HP dingin, tidak pernah di atas Batas FPS.</string>
+    <string name="set_perf_thermal_default_a6xx">Di Adreno 6xx nyala secara bawaan: GPU ini sering berhenti (device hilang) saat HP sangat panas.</string>
     <string name="set_perf_memory_warn_title">Peringatan memori sebelum main</string>
     <string name="set_perf_memory_warn_about">Ingatkan kalau RAM tersedia kurang dari 3 GB: aplikasi lain yang terbuka bikin battle patah-patah.</string>
     <string name="set_perf_env_sustained">env.txt (B4S_SUSTAINED=1): mode performa berkelanjutan sistem diminta saat game mulai.</string>

@@ -420,6 +420,8 @@ final class DeviceInfo {
         }
         final File recomp = new File(c.getApplicationInfo().nativeLibraryDir, "librecomp.so");
         s.append("frame rate: ").append(AppFiles.frameRateDescription(c)).append('\n');
+        // B4S, 2026-12-11 (tester, POCO F4 Adreno 650): "Turunkan FPS saat HP panas" in force and who decided.
+        s.append("thermal governor: ").append(AppFiles.thermalGovernorDescription(c)).append('\n');
         s.append("graphics preset: ").append(AppFiles.presetDescription(c)).append('\n');
         s.append("1080p/2K presets: ").append(AppFiles.highResDescription(c)).append('\n'); // B4S, 2026-12-10 (agent RES2K)
         // B4S, 2026-12-09 (docs/research/fit-stretch-2026-12-09.md): Resolusi layar and Isi layar.

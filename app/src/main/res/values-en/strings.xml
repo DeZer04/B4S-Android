@@ -736,6 +736,7 @@
     <string name="set_perf_thermal_title">Lower FPS when the phone is hot</string>
     <string name="set_perf_thermal_about">Thermal governor: limits the frame rate before the phone starts to throttle, step by step and still even on this screen. Goes back up when the phone cools down, never above the FPS limit.</string>
     <string name="set_perf_thermal_about_steps">Thermal governor: limits the frame rate before the phone starts to throttle, step by step and still even on this screen (%1$d Hz screen: %2$s FPS). Goes back up when the phone cools down, never above the FPS limit.</string>
+    <string name="set_perf_thermal_default_a6xx">On by default on an Adreno 6xx: this GPU often stops (device lost) when the phone is very hot.</string>
     <string name="set_perf_memory_warn_title">Memory warning before playing</string>
     <string name="set_perf_memory_warn_about">Warns when less than 3 GB of RAM is free: other open apps make battles stutter.</string>
     <string name="set_perf_env_sustained">env.txt (B4S_SUSTAINED=1): the system\'s sustained performance mode is requested when the game starts.</string>

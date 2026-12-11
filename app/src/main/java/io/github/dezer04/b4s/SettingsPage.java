@@ -148,7 +148,14 @@ final class SettingsPage {
         card.addView(toggle(Lang.t(R.string.set_perf_overlay_title), Lang.t(R.string.set_perf_overlay_about), "hud", AppFiles.hud(a)));
         group(Lang.t(R.string.set_perf_group_heat));
         // B4S, 2026-12-09 (custom FPS lock): the steps are whole refresh periods (b4s/perf_android.c gov_down, FpsLock mirror).
-        card.addView(toggle(Lang.t(R.string.set_perf_thermal_title), governorAbout(), "thermal_gov", AppFiles.thermalGovernor(a)));
+        // B4S, 2026-12-11 (tester, POCO F4 Adreno 650): on by default on an Adreno 6xx, as in the runtime (AppFiles.thermalGovernor),
+        // and the row says so; env.txt's B4S_THERMAL_GOV wins, and the row says that too.
+        final int governorEnv = AppFiles.thermalGovernorFromEnv(a);
+        final String thermalAbout = governorAbout()
+                + (AppFiles.thermalGovernorDefault(AppFiles.prefs(a).getString("gpu_name", ""))
+                        ? "\n" + Lang.t(R.string.set_perf_thermal_default_a6xx) : "")
+                + (governorEnv >= 0 ? envText("B4S_THERMAL_GOV", Lang.t(governorEnv == 1 ? R.string.set_on : R.string.set_off)) : "");
+        card.addView(toggle(Lang.t(R.string.set_perf_thermal_title), thermalAbout, "thermal_gov", AppFiles.thermalGovernor(a)));
         card.addView(toggle(Lang.t(R.string.set_perf_memory_warn_title), Lang.t(R.string.set_perf_memory_warn_about), "memory_warn",
                 AppFiles.memoryWarning(a)));
         // The system's sustained performance mode is an env.txt test only (B4S_SUSTAINED=1, GameActivity.onCreate).

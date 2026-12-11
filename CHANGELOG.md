@@ -54,6 +54,11 @@ controls, an Auto FPS limit and a lighter CPU load; the background music no long
 - **FPS no longer bounces 30 ↔ 20 on a warm phone** ("stuck at 20" on the POCO X3 NFC and others): the heat governor
   steps down only when the CPU is held back in 2 of 3 ten-second windows, and waits twice as long before stepping
   up again after a quick step back down.
+- **"Lower FPS when the phone is hot" turned off is off on an Adreno 6xx:** the runtime has the heat governor on by
+  default there (since 1.0), but the launcher only ever passed `B4S_THERMAL_GOV=1`, so the switch showed off while
+  the cap still stepped 30 -> 24 -> 20 (a POCO F4, Adreno 650, 1.1.1-dev14), and turning it off did nothing. The switch
+  now shows the runtime's default until the player touches it (on for an Adreno 600-699, off elsewhere), the launcher
+  always passes `1` or `0` (env.txt still wins), and device.txt and game.log's device line say which and who decided.
 - **Adreno 8xx with Turnip** (8 Elite, 8 Gen 5, 8s Gen 4): the GPU no longer stops (code 23) a few minutes in, for
   example on the POCO F7. Sparse buffers are off by default for Turnip on an Adreno 8xx; the POCO F7 then ran 35
   minutes without a stop (`B4S_NO_SPARSE=0` brings the old behaviour back;

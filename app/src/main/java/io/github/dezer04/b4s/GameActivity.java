@@ -284,7 +284,9 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         final String modes = FpsLock.modesValue(rates);
         if (!modes.isEmpty()) setenv("B4S_PANEL_MODES", modes);
         fpsAuto = autoCeiling > 0 || "1".equals(envFile.get("B4S_FPS_AUTO"));
-        if (AppFiles.thermalGovernor(this)) setenv("B4S_THERMAL_GOV", "1");
+        // B4S, 2026-12-11 (tester, POCO F4 Adreno 650, 1.1.1-dev14): "Turunkan FPS saat HP panas" always as 1 or 0. Only 1 was
+        // passed, so on an Adreno 6xx (the runtime's default: on) the switch turned off did nothing. env.txt's line wins.
+        setenv("B4S_THERMAL_GOV", AppFiles.thermalGovernor(this) ? "1" : "0");
         // B4S FRAMEGEN (FrameGenSetting, docs/research/frame-generation.md): the player's Lossless.dll and the switch;
         // libbloodframe.so is loaded only then (runtime/gpu/shim/b4s_framegen.cpp). The surface asks for 60 Hz
         // (or a multiple): the generated frames need refreshes between the real ones (a "30 fps" panel mode would
@@ -469,6 +471,7 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
                 .append(BuildConfig.CPU_V80 ? ", ARMv8.0 build" : "") // B4S, 2026-12-10 (docs/research/armv80-2026-12-10.md)
                 .append("; GPU driver: ").append(AppFiles.driverDescription(this))
                 .append("; frame rate: ").append(AppFiles.frameRateDescription(this))
+                .append("; thermal governor: ").append(AppFiles.thermalGovernorDescription(this)) // B4S, 2026-12-11
                 .append("; graphics preset: ").append(AppFiles.presetDescription(this))
                 .append("; cheats: ").append(AppFiles.cheatDescription(this))
                 .append("; HUD minimal: ").append(AppFiles.liteHud(this) ? "on" : "off")
