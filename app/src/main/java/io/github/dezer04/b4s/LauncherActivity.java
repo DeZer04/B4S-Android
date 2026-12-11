@@ -582,7 +582,8 @@ public final class LauncherActivity extends Activity {
         final String gpu = AppFiles.prefs(this).getString("gpu_name", null);
         if (gpu == null || gpu.isEmpty()) return;
         final Recommendation rec = Recommendation.forGpu(gpu);
-        if (rec.preset >= 0 && !AppFiles.recommendedApplied(this, gpu) || !rec.driverInUse(this)) home.apply(gpu, rec);
+        // B4S, 2026-12-11 (table 3): the driver differs only when it is neither the first entry nor one tested here.
+        if (rec.preset >= 0 && !AppFiles.recommendedApplied(this, gpu) || !rec.driverAcceptable(this)) home.apply(gpu, rec);
     }
 
     /** Where a gamepad's focus starts: Main on Beranda, the page's first control elsewhere. */

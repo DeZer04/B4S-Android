@@ -536,7 +536,8 @@ final class SettingsPage {
         final String gpu = AppFiles.prefs(a).getString("gpu_name", "");
         final Recommendation rec = Recommendation.forGpu(gpu);
         final LinearLayout driver = row(Lang.t(R.string.nav_section_driver), HomePage.driverShortName(a), gpu.isEmpty() ? null
-                : rec.driverInUse(a) ? Lang.t(R.string.home_chip_settings_ok) : Lang.t(R.string.set_basic_driver_rec, rec.driver().name));
+                : rec.driverAcceptable(a) ? Lang.t(R.string.home_chip_settings_ok) // B4S, 2026-12-11: as Beranda's chip
+                : Lang.t(R.string.set_basic_driver_rec, rec.driver().name));
         driver.setOnClickListener(v -> a.openDriverPage());
         card.addView(driver);
         card.addView(button(Lang.t(R.string.set_basic_data_title), Lang.t(R.string.set_basic_data_about), Ui.PLAIN,

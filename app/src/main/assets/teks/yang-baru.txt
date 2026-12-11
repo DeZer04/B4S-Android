@@ -11,7 +11,7 @@
 * FPS tidak lagi naik-turun 30 ↔ 20 saat HP agak panas (penyebab "terkunci 20" di POCO X3 NFC dan HP lain). Turunkan FPS saat HP panas sekarang baru turun kalau CPU tertahan di 2 dari 3 jendela 10 detik, dan kalau harus turun lagi tak lama setelah naik, waktu tunggu sebelum naik lagi digandakan.
 * Adreno 8xx dengan driver Turnip (8 Elite, 8 Gen 5, 8s Gen 4): GPU berhenti (kode 23) beberapa menit setelah mulai di sebagian HP, misalnya POCO F7. Sparse buffer sekarang mati secara bawaan untuk Turnip di Adreno 8xx; di POCO F7 game jalan 35 menit tanpa berhenti. Baris B4S_NO_SPARSE=0 di env.txt mengembalikan cara lama.
 * Pesan ".pkg rusak" setelah game tertutup sekarang menunjuk ke Pengaturan › Data game.
-* Musik latar (BGM) tidak lagi hilang setelah lagu berganti, misalnya selesai battle lalu kembali ke menu utama atau menu awal; sebelumnya musik diam dan hanya efek suara yang terdengar sampai game ditutup. Saat sebuah lagu diputar di jalur suara yang pernah dipakai, emulator masih melaporkan posisi lagu sebelumnya, sehingga game mengira musiknya sudah habis diputar dan berhenti mengisinya. Sekarang jalur suara itu mulai dari nol seperti jalur baru. Baris B4S_NGS2_SETUP_RESET=off di env.txt mengembalikan cara lama.
+* Musik latar (BGM) tidak lagi hilang setelah lagu berganti, misalnya selesai battle lalu kembali ke menu utama atau menu awal; sebelumnya musik diam dan hanya efek suara yang terdengar sampai game ditutup. Saat sebuah lagu diputar di jalur suara yang pernah dipakai, emulator masih melaporkan posisi lagu sebelumnya, sehingga game mengira musiknya sudah habis diputar dan berhenti mengisinya. Sekarang jalur suara itu mulai dari nol seperti jalur baru. Dicoba di Infinix GT 20 Pro (Mali-G610), HP yang mengalaminya: 73 menit tanpa musik hilang. Baris B4S_NGS2_SETUP_RESET=off di env.txt mengembalikan cara lama.
 * Resolusi layar "Sama dengan game": gambar game sekarang selalu di tengah layar dengan bar hitam sama lebar di kiri dan kanan. Sebelumnya area gambar diatur sendiri di tengah jendela, dan di sebagian HP (misalnya POCO X6 dengan Basara 4 Sumeragi Lite, game dimulai dari launcher posisi portrait) gambar bisa mojok. Sekarang area gambar selalu memenuhi layar seperti resolusi lain, dan bar hitamnya digambar di dalam gambar itu sendiri.
 * Layar lebar: menu (judul, menu utama, pilih karakter, persiapan, pengaturan, hasil, galeri) sekarang di tengah layar, tidak lagi menempel di kiri. Latar menu tetap selebar layar; HUD battle (gauge, minimap, kill) tetap di pojok seperti sebelumnya.
 
@@ -37,8 +37,6 @@
 ## Lebih cepat
 * Kode game sekarang memakai instruksi baca memori ARMv8.2 yang lebih ringan (LDAPR). Di POCO X6: CPU thread utama game 3–5 % dan thread job game 6–9 % lebih ringan, FPS battle naik 2–5 %. Samsung dengan Exynos 9820, 9825 atau 990 (Galaxy S10, Note10, S20) tidak punya instruksi ini: launcher menyarankan APK ARMv8.0 untuk HP itu. APK ARMv8.0 tetap memakai kode lama.
 * Mesin emulator dibangun ulang dengan ThinLTO dan PGO: compiler menyusun kodenya dari data main lima tester (Adreno 618 dan 710, Mali-G57, PowerVR, Xclipse), sehingga bagian yang paling sering jalan saat battle lebih cepat.
-
-! Belum dicoba di HP yang mengalaminya (Infinix GT 20 Pro, Mali-G610). Kalau musik masih hilang, kirim log dengan baris B4S_NGS2_LOG=1 di env.txt.
 
 # 1.1.0
 > Samsung Xclipse: tekstur dan cutscene diperbaiki. Mali: layar tidak lagi banjir biru/magenta saat serangan spesial.

@@ -127,17 +127,66 @@ final class Recommendation {
      * an installed driver whose label holds the entry's word for REMOTE / IMPORT. Reads /sdcard (DriverManager.find).
      */
     boolean driverInUse(Context c) {
-        final Driver d = driver();
         final String used = AppFiles.effectiveDriver(c);
+        return inForce(driver(), used, usedLabel(used));
+    }
+
+    /**
+     * B4S, 2026-12-11 (table 3, owner): the table's entry the driver in force counts as, when it is fine for this GPU: the
+     * first entry (driverInUse), or else any entry tested here (JimVulkan r10 on a G720 or G615 MC2, faux123 on a G610,
+     * now that malisx2 is first there); null when neither. Beranda's driver chip and its card, Terapkan and Pengaturan's
+     * Dasar row ask for a change only without one; Terapkan still installs the first entry then. Reads /sdcard.
+     */
+    Driver acceptedDriver(Context c) {
+        final String used = AppFiles.effectiveDriver(c);
+        return accepted(used, usedLabel(used));
+    }
+
+    /** acceptedDriver(c) != null: the driver in force is the first entry or one tested on this GPU. */
+    boolean driverAcceptable(Context c) {
+        return acceptedDriver(c) != null;
+    }
+
+    /** acceptedDriver for `used` (AppFiles.effectiveDriver's value) and `label` (its installed driver's label, or null). */
+    Driver accepted(String used, String label) {
+        if (inForce(driver(), used, label)) return driver();
+        for (Driver d : drivers) if (d.status == TESTED && inForce(d, used, label)) return d;
+        return null;
+    }
+
+    /** The first of the table's entries `used` / `label` is, whatever its status, or null (device.txt). */
+    Driver entryInForce(String used, String label) {
+        for (Driver d : drivers) if (inForce(d, used, label)) return d;
+        return null;
+    }
+
+    /** For device.txt: "JimVulkan mali-panvk r10 tested, an alternative (accepted)", or "none of the table's (not accepted)". */
+    String inForceDescription(Context c) {
+        final String used = AppFiles.effectiveDriver(c);
+        final String label = usedLabel(used);
+        final Driver e = entryInForce(used, label);
+        if (e == null) return "none of the table's (not accepted)";
+        return logName(e) + " " + STATUS_LOG[e.status] + (e == driver() ? ", the first" : ", an alternative")
+                + (accepted(used, label) != null ? " (accepted)" : " (not accepted)");
+    }
+
+    /** Whether `d` is the driver in force: AUTO the bundled Turnip, SYSTEM the phone's, else an installed one it matches. */
+    private static boolean inForce(Driver d, String used, String label) {
         switch (d.kind) {
             case Driver.AUTO:
                 return AppFiles.DRIVER_BUNDLED.equals(used);
             case Driver.SYSTEM:
                 return AppFiles.DRIVER_SYSTEM.equals(used);
             default:
-                final DriverManager.Installed i = AppFiles.hasFileAccess() ? DriverManager.find(used) : null;
-                return i != null && d.matches(i.label());
+                return label != null && d.matches(label);
         }
+    }
+
+    /** The label of the installed driver `used` names, or null (the bundled Turnip, the phone's, none, no file access). */
+    private static String usedLabel(String used) {
+        if (AppFiles.DRIVER_BUNDLED.equals(used) || AppFiles.DRIVER_SYSTEM.equals(used) || !AppFiles.hasFileAccess()) return null;
+        final DriverManager.Installed i = DriverManager.find(used);
+        return i != null ? i.label() : null;
     }
 
     /**

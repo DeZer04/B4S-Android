@@ -410,7 +410,11 @@ final class DeviceInfo {
         final int[] vk = systemVulkan(c);
         s.append("gpu: ").append(gpu).append(", system vulkan ").append(vk[0]).append('.').append(vk[1]).append('\n');
         s.append("gpu driver: ").append(AppFiles.driverChoice(c)).append(" -> ").append(AppFiles.driverDescription(c)).append('\n');
-        s.append("recommendation: ").append(Recommendation.forGpu(gpu).describe()).append('\n'); // B4S, 2026-12-10 (dev14)
+        final Recommendation rec = Recommendation.forGpu(gpu);
+        s.append("recommendation: ").append(rec.describe()).append('\n'); // B4S, 2026-12-10 (dev14)
+        // B4S, 2026-12-11 (table 3): which of the row's entries the driver in force is, and whether Beranda counts it as fine
+        // (the first entry, or another one tested on this GPU: Recommendation.driverAcceptable).
+        s.append("recommendation in force: ").append(rec.inForceDescription(c)).append('\n');
         if (AppFiles.hasFileAccess()) {
             for (DriverManager.Installed i : DriverManager.list()) s.append("installed driver: ").append(i.logLabel()).append('\n');
         }

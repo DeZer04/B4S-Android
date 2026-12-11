@@ -261,7 +261,8 @@ final class HomePage {
             else a.openSettings(SettingsMenu.DATA);
         });
         final boolean known = gpu != null && !gpu.isEmpty();
-        final boolean driverOk = known && rec.driverInUse(a);
+        // B4S, 2026-12-11 (table 3): green on the first entry or one the table lists as tested here (r10 on a G720).
+        final boolean driverOk = known && rec.driverAcceptable(a);
         addChip(Lang.t(R.string.home_chip_driver), driverShortName(a), !known ? -1 : driverOk ? 1 : 0, a::openDriverPage);
         final boolean hasRec = rec != null && rec.preset >= 0;
         final boolean applied = hasRec && AppFiles.recommendedApplied(a, gpu);
@@ -395,14 +396,16 @@ final class HomePage {
     }
 
     /**
-     * The normal edition's card: shown while the settings (AppFiles.recommendedApplied) or the driver
-     * (Recommendation.driverInUse, a tested first choice only) differ from the table's, unless hidden for this GPU.
+     * The normal edition's card: shown while the settings (AppFiles.recommendedApplied) or the driver (a tested first
+     * choice only, and only when the driver in force is not one the table lists as tested here either:
+     * Recommendation.driverAcceptable, B4S, 2026-12-11) differ from the table's, unless hidden for this GPU.
      */
     private void recommendationCard(String gpu, Recommendation rec) {
         if (rec == null || gpu.isEmpty() || dismissed(gpu)) return;
         final boolean settingsOff = rec.preset >= 0 && !AppFiles.recommendedApplied(a, gpu);
         final Recommendation.Driver drv = rec.driver();
-        final boolean driverOff = drv.kind != Recommendation.Driver.SYSTEM && drv.status == Recommendation.TESTED && !rec.driverInUse(a);
+        final boolean driverOff = drv.kind != Recommendation.Driver.SYSTEM && drv.status == Recommendation.TESTED
+                && !rec.driverAcceptable(a);
         if (!settingsOff && !driverOff) return;
         final LinearLayout card = cardBox();
         card.addView(cardTitle(Lang.t(R.string.home_rec_title, gpu), () -> {
@@ -444,13 +447,15 @@ final class HomePage {
     /**
      * Terapkan (the card, the chip's sheet, the gamepad's Y; FirstRunWizard): the settings (AppFiles.applyRecommended) and,
      * when the table's first driver is tested and not in use, the driver: an installed one it names is chosen; else its
-     * download (DriverManager's, one more tap to use it) or the import picker (faux123 has no download).
+     * download (DriverManager's, one more tap to use it) or the import picker (faux123 has no download). B4S, 2026-12-11
+     * (table 3): not when the driver in force is another one tested on this GPU (Recommendation.driverAcceptable: r10 on
+     * a G720, faux123 on a G610); the card does not name the driver then, so Terapkan changes the settings only.
      */
     void apply(String gpu, Recommendation rec) {
         if (rec.preset >= 0 && !AppFiles.recommendedApplied(a, gpu)) AppFiles.applyRecommended(a, gpu);
         final Recommendation.Driver drv = rec.driver();
         Runnable then = null;
-        if (drv.status == Recommendation.TESTED && !rec.driverInUse(a)) {
+        if (drv.status == Recommendation.TESTED && !rec.driverAcceptable(a)) {
             if (drv.kind == Recommendation.Driver.AUTO) {
                 AppFiles.prefs(a).edit().putString("driver", AppFiles.DRIVER_AUTO).apply();
             } else if (drv.kind == Recommendation.Driver.REMOTE || drv.kind == Recommendation.Driver.IMPORT) {
@@ -521,7 +526,12 @@ final class HomePage {
             s.paragraph(items.toString());
         }
         final Recommendation.Driver drv = rec.driver();
-        s.step(rec.driverInUse(a) ? "✓" : "›", Lang.t(R.string.home_rec_driver, drv.name, Recommendation.statusName(drv.status)), drv.note);
+        final Recommendation.Driver ok = rec.acceptedDriver(a); // B4S, 2026-12-11: or another one tested on this GPU
+        if (ok != null && ok != drv) {
+            s.step("✓", Lang.t(R.string.home_rec_driver_in_use, ok.name, Recommendation.statusName(ok.status)), ok.note);
+        } else {
+            s.step(ok != null ? "✓" : "›", Lang.t(R.string.home_rec_driver, drv.name, Recommendation.statusName(drv.status)), drv.note);
+        }
         if (rec.warning != null) s.warning(Lang.t(R.string.home_chip_driver), rec.warning);
         s.paragraph(Lang.t(R.string.home_recommended_before_play));
         s.action(Lang.t(R.string.common_apply), null, true, false, () -> apply(gpu, rec));
@@ -548,8 +558,10 @@ final class HomePage {
                     }));
         }
         if (rec != null && gpu != null && !gpu.isEmpty()) {
-            final Recommendation.Driver drv = rec.driver();
-            final boolean inUse = rec.driverInUse(a);
+            // B4S, 2026-12-11 (table 3): "sesuai saran" on the first entry or another one tested on this GPU, named as it is.
+            final Recommendation.Driver ok = rec.acceptedDriver(a);
+            final boolean inUse = ok != null;
+            final Recommendation.Driver drv = inUse ? ok : rec.driver();
             tip(card, R.drawable.ic_gpu, Lang.t(inUse ? R.string.home_rec_driver_in_use : R.string.home_rec_driver, drv.name,
                     Recommendation.statusName(drv.status)) + (drv.note != null && !inUse ? "\n" + drv.note : ""),
                     inUse ? Ui.SUCCESS : Ui.SECONDARY, inUse ? null : Ui.chip(a, Lang.t(R.string.lite_tip_driver_download), false,

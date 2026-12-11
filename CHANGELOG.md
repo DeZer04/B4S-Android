@@ -59,7 +59,9 @@ controls, an Auto FPS limit and a lighter CPU load; the background music no long
   minutes without a stop (`B4S_NO_SPARSE=0` brings the old behaviour back;
   [turnip-gen8-sparse-2026-12-10.md](docs/research/turnip-gen8-sparse-2026-12-10.md)).
 - **Background music (BGM) no longer disappears** after the track changes (a battle ends, back to the menu): a reused
-  sound channel now starts from zero (`B4S_NGS2_SETUP_RESET=off` brings the old behaviour back;
+  sound channel now starts from zero. Tried on the phone that had the problem (Infinix GT 20 Pro, Mali-G610, 1.1.1-dev14
+  with `B4S_NGS2_LOG=1`): a 73-minute session, the reset fired 136 times, no music lost (`B4S_NGS2_SETUP_RESET=off`
+  brings the old behaviour back;
   [bgm-restart-2026-12-09.md](docs/research/bgm-restart-2026-12-09.md)).
 - **Display resolution "Same as game":** the picture is always centred, with black bars of equal width.
 - **Widescreen:** the menus (title, main menu, character select, preparation, settings, results, gallery) are
@@ -108,11 +110,6 @@ controls, an Auto FPS limit and a lighter CPU load; the background music no long
 - **ThinLTO and PGO:** `libmain.so` is built again with ThinLTO and a profile from five testers' play (Adreno 618 and
   710, Mali-G57, PowerVR, Xclipse), so the code that runs most in battle is laid out for it
   ([pgo-thinlto-2026-12-10.md](docs/research/pgo-thinlto-2026-12-10.md)).
-
-### Known problems
-
-- The BGM fix has not been tried yet on the phone that had the problem (Infinix GT 20 Pro, Mali-G610). If the music
-  still disappears, send a log with `B4S_NGS2_LOG=1` in `env.txt`.
 
 ## 1.1.0 (versionCode 112), 2026-12-09
 
