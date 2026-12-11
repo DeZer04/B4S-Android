@@ -9,8 +9,7 @@ JDK (no Gradle, no android.jar): ArtCodec and ArtSource are compiled with the pk
 --dump (or B4S_TEST_DUMP) also runs the extractor's checks and decodes on a local copy of the player's own game: a dump's
 uroot folder or the base game's .pkg (--update / B4S_TEST_UPDATE: an update .pkg over it). Only numbers are printed; no pixel
 is written anywhere, and nothing of it may enter the repository. Without it that part is skipped (CI never has a dump).
---report (B4S_TEST_REPORT=1): the dump is another region or version, or has a fan update: fallbacks are listed, not failed
-(a dedup Lite copy, with b4s-dedup/, is always report-only).
+--report (B4S_TEST_REPORT=1): the dump is another region or version, or has a fan update: fallbacks are listed, not failed.
 Exit status 1 when the sources do not compile or a check fails.
 """
 import argparse

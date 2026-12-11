@@ -567,11 +567,6 @@ public final class ArtCodecTest {
             official = u == null || new File(updatePkg).getName().matches(".*Update-v1\\.02-\\(.*");
         }
         System.out.println("dump test: " + src.describe() + (updatePkg != null ? " + " + updatePkg : ""));
-        // Our dedup Lite data keeps the big archives in b4s-dedup packs (no Java reader, by decision): they fall back.
-        if (src.size("b4s-dedup/index.b4sd") >= 0) {
-            System.out.println("  b4s-dedup: a dedup Lite copy, its archive art is expected to fall back");
-            official = false;
-        }
         // B4S_TEST_REPORT=1: another region, version or a fan update: fallbacks are reported, not failures.
         if ("1".equals(System.getenv("B4S_TEST_REPORT"))) official = false;
         if (!official) System.out.println("  (report only: fallbacks are not failures)");

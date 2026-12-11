@@ -25,3 +25,6 @@ third_party/ext/
 *.jks
 *.keystore
 signing*.properties
+
+# Kept on the owner's PC only, never committed (B4S, 2026-12-11): local notes, raw logs, tester notes and drafts.
+/local/

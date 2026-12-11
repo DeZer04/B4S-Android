@@ -4,7 +4,6 @@
  * B4S_MOVIE_MISSING=skip (the default; B4S, 2026-12-09: not empty, the game's loader fails a 0-byte file, and an
  * empty movie file gets the stand-in too) and is not found with =off; nothing else changes. No game data. */
 #include "runtime_file.c"
-#include "dedupfs.c" /* B4S_DEDUP, which runtime_file.c calls (no index in this test's folder) */
 
 void runtime_memory_note_write(uintptr_t address, uint64_t size) {
     (void)address;
