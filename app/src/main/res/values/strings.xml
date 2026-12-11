@@ -679,7 +679,7 @@
     <string name="rec_note_jim_g610">Tidak bisa membuat device di Mali-G610 (Infinix GT 20 Pro 2 dari 2, Xiaomi 12T 2 dari 2).</string>
     <string name="rec_note_jim_surface">Gambar ke layar dibatasi 1080 baris dengan driver ini. Mali-G720 (3 HP): 298 menit, 30 fps; Mali-G615 MC2 (Dimensity 7300): 30 fps di build 0.1.3.</string>
     <string name="rec_note_malisx2_g615">Dimensity 8300 (Mali-G615 MC6): 17 menit tanpa crash, 29 fps. Baru satu sesi: kirim log setelah main. Sesi pertama tersendat (shader disusun ulang).</string>
-    <string name="rec_note_jim_g615_mc6">Dimensity 8300 (Infinix): kehilangan device di 2 dari 3 sesi dengan 1.0, sebelum perbaikan 1.1.0; belum dicoba lagi.</string>
+    <string name="rec_note_jim_g615_mc6">Dimensity 8300 (Infinix): di 1.1.0 28 menit tanpa kehilangan device, battle 46-49 fps di batas 60 (Ringan). Di 1.0, sebelum perbaikan 1.1.0, device hilang di 2 dari 3 sesi.</string>
     <string name="rec_note_malisx2_g720">Baru: satu sesi 6 menit di 30 fps di POCO X7 Pro (Mali-G720). JimVulkan r10 di bawahnya yang teruji lama (298 menit di 3 HP). Sesi pertama tersendat (shader disusun ulang).</string>
     <string name="rec_note_malisx2_try">Didukung malisx2, belum ada log Basara 4 Sumeragi di GPU ini: kirim log setelah main; kalau bermasalah, pakai driver di bawahnya. Sesi pertama tersendat (shader disusun ulang).</string>
     <string name="rec_warn_unknown">GPU ini belum diuji tester. Setelah main, kirim log supaya bisa direkomendasikan.</string>

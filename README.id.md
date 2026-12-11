@@ -235,7 +235,7 @@ Adreno.
 | Mali-G925 (Dimensity 9500) | PanVK G925 v0.003 (teruji) | JimVulkan mali-panvk r10 (tidak disarankan: GPU berhenti dalam hitungan detik) | Seimbang, bayangan aktif |
 | Mali-G57, G68, G77, G78 | malisx2 0.7.0 (teruji di G57 dan G68, bisa dicoba di G77 dan G78) | PanVK faux123 v1.1.9 (cadangan) | G57 MC1/MC2: Kentang; 3 core atau kurang: Super Ringan; selain itu Ringan; bayangan mati |
 | Mali-G610 | malisx2 0.7.0 (teruji) | PanVK faux123 v1.1.9 (teruji); JimVulkan r10 (tidak disarankan: tidak bisa mulai) | Ringan, bayangan mati |
-| Mali-G615, G720 | malisx2 0.7.0 (bisa dicoba) | JimVulkan mali-panvk r10 (teruji di G720 dan G615 MC2, bisa dicoba di G615 MC6); G615: PanVK faux123 v1.1.9 (cadangan) | G720 dengan 6+ core: Seimbang, bayangan aktif; selain itu Ringan (Super Ringan dengan 2 core), bayangan mati |
+| Mali-G615, G720 | malisx2 0.7.0 (bisa dicoba) | JimVulkan mali-panvk r10 (teruji di G720 serta G615 MC2 dan MC6); G615: PanVK faux123 v1.1.9 (cadangan) | G720 dengan 6+ core: Seimbang, bayangan aktif; selain itu Ringan (Super Ringan dengan 2 core), bayangan mati |
 | Mali-G310, G510, G620, G710, G715 | malisx2 0.7.0 (bisa dicoba) | JimVulkan r10 (bisa dicoba) | Ringan (Super Ringan dengan 2 core), bayangan mati |
 | Mali-G610 / G710 di Dimensity 8000, 8100 dan 9000 | PanVK faux123 v1.1.9 (bisa dicoba) | malisx2 (tidak bisa: driver kernel Mali chip ini terlalu lama untuknya); JimVulkan r10 (G610: tidak disarankan; G710: bisa dicoba) | Ringan, bayangan mati |
 | Mali-G6xx/G7xx lain (G725, ...) | JimVulkan r10 (bisa dicoba) | | Ringan, bayangan mati (Seimbang dengan bayangan kalau 6+ core) |

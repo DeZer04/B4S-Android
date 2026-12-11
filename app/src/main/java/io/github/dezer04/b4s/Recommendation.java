@@ -468,20 +468,22 @@ final class Recommendation {
                 // losts all on dev36-41 in the first 1.5 min; no 1.x session; malisx2 never tried on an MC2.
                 // M: G615 MC6 (Dimensity 8300 / MT6897): Xiaomi duchamp malisx2 0.7.0 on 1.1.0 17.2 min clean, 29 (p10 22) at
                 // Ringan, cap 30; Infinix X6873 r10 on 1.0 lost the device in 2 of 3 sessions (9.3 min; 19.4 min kbase 0x88 at
-                // a 720p surface), before 1.1.0's kbase import fix: unknown on 1.1.x.
+                // a 720p surface), before 1.1.0's kbase import fix. On 1.1.0 (2026-12-11, kbase import on) the X6873 r10 ran
+                // 10.1 + 17.8 min, battle 49 (p10 30) and 46 (p10 40) at Ringan, cap 60, 0 device lost (the second ended by
+                // lmkd, low memory): tested.
                 // M: G720 (POCO X7 Pro and Infinix X6891: MC7; Xiaomi klee: MC8) r10: 26 sessions, 298 min (171 on 1.x),
                 // battle 30 (p10 25) at 30 (Seimbang + shadows), 41 (p10 30) at 60 on the MC8; 2 kbase 0x88 device losts on
                 // the X7 Pro on 1.1 build 108 (a screen-size surface), 0 in 4 sessions on 1.1.0+. malisx2: one 6.3-min 1.1.0
                 // session on the X7 Pro, 30 (p10 25). The system driver (r49p1): SIGSEGV in libGLES_mali at the first frame,
                 // 5 of 5 on the three phones. G310/G510/G710/G715/G620: no log (I).
-                final int jimStatus = model == 720 || (model == 615 && !mc6) ? TESTED : TRY;
+                final int jimStatus = model == 720 || model == 615 ? TESTED : TRY;
                 d.add(remote(JIM, jim(Lang.t(jimStatus == TESTED ? R.string.driver_rec_tested : R.string.driver_rec_try, g)), "devel-r10",
                         jimStatus, Lang.t(mc6 ? R.string.rec_note_jim_g615_mc6 : R.string.rec_note_jim_surface)));
                 if (model == 615) d.add(remote(FAUX, faux123(why(FALLBACK, g)), "faux123", FALLBACK, Lang.t(R.string.rec_note_faux_import)));
                 d.add(system(CANNOT, noSystem));
                 return new Recommendation(g, v12 ? "mali-v12" : v11 ? (mc6 ? "mali-v11-mc6" : "mali-v11") : "mali-v10", d, null,
                         model == 720 ? "M: G720 malisx2 one 6-min session; r10 298 min 3 phones, 0 lost on 1.1.0+"
-                                : mc6 ? "M: D8300 malisx2 17 min 29 (p10 22); r10 2/3 device lost on 1.0"
+                                : mc6 ? "M: D8300 malisx2 17 min 29 (p10 22); r10 1.1.0 28 min battle 46-49 at 60, 0 lost (1.0: 2/3 lost)"
                                 : model == 615 ? "M: D7300 r10 133 min on 0.1.3, battle 30 (p10 23); malisx2 I" : "I");
             }
             if (model >= 600) { // a newer Mali that is not v9-v12 (malisx2 does not know it) and not the G925

@@ -231,7 +231,7 @@ Adreno only.
 | Mali-G925 (Dimensity 9500) | PanVK G925 v0.003 (tested) | JimVulkan mali-panvk r10 (not advised: lost the GPU within seconds) | Balanced, shadows on |
 | Mali-G57, G68, G77, G78 | malisx2 0.7.0 (tested on the G57 and G68, worth trying on the G77 and G78) | PanVK faux123 v1.1.9 (fallback) | G57 MC1/MC2: Potato; 3 cores or fewer: Super Light; otherwise Light; shadows off |
 | Mali-G610 | malisx2 0.7.0 (tested) | PanVK faux123 v1.1.9 (tested); JimVulkan r10 (not advised: it could not start) | Light, shadows off |
-| Mali-G615, G720 | malisx2 0.7.0 (worth trying) | JimVulkan mali-panvk r10 (tested on the G720 and the G615 MC2, worth trying on the G615 MC6); G615: PanVK faux123 v1.1.9 (fallback) | G720 with 6+ cores: Balanced, shadows on; otherwise Light (Super Light with 2 cores), shadows off |
+| Mali-G615, G720 | malisx2 0.7.0 (worth trying) | JimVulkan mali-panvk r10 (tested on the G720 and the G615 MC2 and MC6); G615: PanVK faux123 v1.1.9 (fallback) | G720 with 6+ cores: Balanced, shadows on; otherwise Light (Super Light with 2 cores), shadows off |
 | Mali-G310, G510, G620, G710, G715 | malisx2 0.7.0 (worth trying) | JimVulkan r10 (worth trying) | Light (Super Light with 2 cores), shadows off |
 | Mali-G610 / G710 of the Dimensity 8000, 8100 and 9000 | PanVK faux123 v1.1.9 (worth trying) | malisx2 (won't work: the chip's Mali kernel driver is too old for it); JimVulkan r10 (G610: not advised; G710: worth trying) | Light, shadows off |
 | Other Mali-G6xx/G7xx (G725, ...) | JimVulkan r10 (worth trying) | | Light, shadows off (Balanced with shadows with 6+ cores) |

@@ -659,7 +659,7 @@
     <string name="rec_note_jim_g610">Could not create the device on the Mali-G610 (Infinix GT 20 Pro 2 times out of 2, Xiaomi 12T 2 out of 2).</string>
     <string name="rec_note_jim_surface">The picture sent to the screen is capped at 1080 lines with this driver. Mali-G720 (3 phones): 298 minutes, 30 fps; Mali-G615 MC2 (Dimensity 7300): 30 fps on 0.1.3 builds.</string>
     <string name="rec_note_malisx2_g615">Dimensity 8300 (Mali-G615 MC6): 17 minutes without a crash, 29 fps. Only one session so far: send a log after playing. The first session stutters (shaders are rebuilt).</string>
-    <string name="rec_note_jim_g615_mc6">Dimensity 8300 (Infinix): lost the device in 2 of 3 sessions on 1.0, before the 1.1.0 fix; not tried again yet.</string>
+    <string name="rec_note_jim_g615_mc6">Dimensity 8300 (Infinix): 28 minutes on 1.1.0 without losing the device, battle 46-49 fps at a 60 limit (Ringan). On 1.0, before the 1.1.0 fix, the device was lost in 2 of 3 sessions.</string>
     <string name="rec_note_malisx2_g720">New: one 6-minute session at 30 fps on a POCO X7 Pro (Mali-G720). JimVulkan r10 below is the long-tested one (298 minutes on 3 phones). The first session stutters (shaders are rebuilt).</string>
     <string name="rec_note_malisx2_try">Supported by malisx2, no Basara 4 Sumeragi log on this GPU yet: send a log after playing; if it has problems, use a driver below. The first session stutters (shaders are rebuilt).</string>
     <string name="rec_warn_unknown">No tester has run this GPU yet. After playing, send a log so it can be recommended.</string>
