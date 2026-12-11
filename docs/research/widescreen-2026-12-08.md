@@ -591,8 +591,8 @@ Perlu APK dengan modul baru (dan layer baru di Java). Dengan modul lama menu tet
 **Belum diketahui:** layar 2 pemain (persegi setengah layar: LeftTop di tengah tiap setengah), GUI yang digambar ke
 target di luar layar lebih lebar dari 16:9 (tidak ditemukan), `stage_sel*`/`titlmotif` (Alignment 0).
 **Update 2026-12-11:** di layar 2 pemain gauge dan nama musuh tergambar di x/2 karena lebar desain proyeksi HUD
-(`0x1063e4c`, `1080 × W / H`) hanya benar untuk layar penuh; perbaikan `--hud-proj-viewport` (butuh varian modul
-`0x1d8bc0`): [splitscreen-gauges-2026-12-11.md](splitscreen-gauges-2026-12-11.md).
+(`0x1063e4c`, `1080 × W / H`) hanya benar untuk layar penuh; perbaikan `--hud-proj-viewport` (layer 13 tulisan, varian
+`g_1d8bc0_p91579c9b` di modul v8.2 `16c8326d` dan ARMv8.0 `29c84551`): [splitscreen-gauges-2026-12-11.md](splitscreen-gauges-2026-12-11.md).
 
 ### 14.6 File
 

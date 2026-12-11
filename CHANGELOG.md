@@ -66,6 +66,10 @@ controls, an Auto FPS limit and a lighter CPU load; the background music no long
 - **Display resolution "Same as game":** the picture is always centred, with black bars of equal width.
 - **Widescreen:** the menus (title, main menu, character select, preparation, settings, results, gallery) are
   centred instead of stuck to the left; the battle HUD stays in the corners.
+- **Widescreen, 2-player split screen:** enemy HP bars and name plates sit over their owners, no longer at half their
+  x in each half (the HUD projection fitted to each viewport, `make_patches.py --hud-proj-viewport`, in the wide layer;
+  modules v8.2 `16c8326d` and ARMv8.0 `29c84551` run it natively;
+  [splitscreen-gauges-2026-12-11.md](docs/research/splitscreen-gauges-2026-12-11.md)).
 - The "damaged .pkg" message after the game closes points at Settings › Game data.
 
 ### Added

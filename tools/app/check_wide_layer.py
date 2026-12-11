@@ -5,9 +5,10 @@ AppFiles.patchLayers / layerPatches). This script:
 
   1. compares AppFiles.widePatch with tools/bbprobe/make_patches.py --wide-layer, byte for byte, for every size given
      (the Java method is cut out of AppFiles.java and run with the JDK's javac/java; --java-home or JAVA_HOME);
-  2. checks that only the render size writes (the three sRender setup functions, run once at start) and the HUD design
-     width float (a data slot) differ between the sizes: the code bytes of the per-frame functions are the same for
-     every W x H, so one module variant each serves every phone;
+  2. checks that only the render size writes (the three sRender setup functions, run once at start) differ between the
+     sizes: the code bytes of the per-frame functions are the same for every W x H, so one module variant each serves
+     every phone (B4S, 2026-12-11: since --hud-proj-viewport the layer has no HUD design width float any more, 13 writes;
+     docs/research/splitscreen-gauges-2026-12-11.md);
   3. with --layered DIR: writes the files the app would load (preset [+ patches-noshadow.bin] + wide layer +
      patches-cheats.bin + patches-litehud.bin, for each preset of the size's height) and, with --module, runs
      tools/bbprobe/check_patches.py on them and on the bundled files, and requires the three per-frame functions the layer changes (0x1d8bc0,
@@ -44,11 +45,13 @@ APPFILES = REPO / 'app/src/main/java/io/github/dezer04/b4s/AppFiles.java'
 BOOT_ASSETS = REPO / 'app/src/main/assets/boot'
 MAKE_PATCHES = REPO / 'tools/bbprobe/make_patches.py'
 CHECK_PATCHES = REPO / 'tools/bbprobe/check_patches.py'
-# The size writes and the design width slot: everything else in the layer must be the same bytes for every size.
-SIZE_DEPENDENT = {0xdbc322, 0xdbc32d, 0xdbc362, 0xdbcbeb, 0xdbd21d, 0xdbd227, 0xdbd28a, 0xdbd294, 0x1063e4c}
-RENDER_SIZE_WRITES = SIZE_DEPENDENT - {0x1063e4c}
+# The size writes: everything else in the layer must be the same bytes for every size (B4S, 2026-12-11: the design width
+# slot 0x1063e4c of 1.1.1-dev is gone, --hud-proj-viewport's block reads the viewport's region instead).
+SIZE_DEPENDENT = {0xdbc322, 0xdbc32d, 0xdbc362, 0xdbcbeb, 0xdbd21d, 0xdbd227, 0xdbd28a, 0xdbd294}
+RENDER_SIZE_WRITES = SIZE_DEPENDENT
 # The functions the layer's code writes land in, run every frame: the GUI scale, the HUD projection, uMotionCamera's
-# projection. With --module each layered file must have all three native.
+# projection. With --module each layered file must have all three native (the HUD projection's block since 2026-12-11:
+# g_1d8bc0_p91579c9b, modules 16c8326d v8.2 / 29c84551 ARMv8.0).
 PER_FRAME = (0x1d8bc0, 0xaea780, 0xb394e0)
 # B4S, 2026-12-09 (--gui-center, docs/research/widescreen-2026-12-08.md section 14): cGUI's anchor points, run only when a
 # layout's screen rect changes, but called straight from the GUI scale's lifts (3 B/BL in the module): a module without its

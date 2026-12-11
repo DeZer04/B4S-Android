@@ -1007,28 +1007,33 @@ final class AppFiles {
     }
 
     /**
-     * B4S, 2026-12-08: the "Layar lebar" layer (G3PATCH2, 14 writes since 2026-12-09; make_patches.py --resolution WxH
-     * --gui-uniform --gui-center --hor-plus-motion-camera, minus what every preset file already has), laid over the
-     * preset's file:
+     * B4S, 2026-12-08: the "Layar lebar" layer (G3PATCH2, 13 writes since 2026-12-11; make_patches.py --resolution WxH
+     * --gui-uniform --hud-proj-viewport --gui-center --hor-plus-motion-camera, minus what every preset file already has),
+     * laid over the preset's file:
      * - the render size: the 8 writes of krixsan's resolution patch (sRender +0xb8/+0xbc, +0xc0/+0xc4 and the two
      *   (H << 32) | W immediates);
      * - --gui-uniform: GUI modes 3/4 at min(sx, sy) in place of krixsan's unclamp (HUD shapes kept, anchored to the
-     *   corners), and the world-to-HUD projection 1080 * W / H wide (enemy names and HP bars over their owners);
+     *   corners);
+     * - --hud-proj-viewport (2026-12-11, splitscreen-gauges-2026-12-11.md): the world-to-HUD projection 0x1d8bc0 in each
+     *   viewport's own design space at that uniform scale (enemy names and HP bars over their owners, in 2-player split
+     *   screen too; until then a 1080 * W / H float at 0x1063e4c, right for the full screen only, put them at half their
+     *   x in each half);
      * - --hor-plus-motion-camera: uMotionCamera's horizontal-FOV mode keeps the 16:9 vertical field (cutscenes not cut);
      * - --gui-center (2026-12-09, widescreen-2026-12-08.md §14): the menus (title, main menu, character select,
      *   preparation...), 16:9 layouts anchored LeftTop, in the middle of the screen instead of its left 16:9 part.
      * Bytes from tools/bbprobe/make_patches.py --wide-layer on v1.02 (the same bytes for every size:
-     * tools/app/check_wide_layer.py). Only the 8 render size writes and the design width float depend on W x H; the code
-     * bytes of the per-frame GUI scale, HUD projection and motion camera functions and of the anchor points do not, so one
-     * module variant each runs them natively on every phone: the module of 2026-12-08 (build/recomp-wide,
-     * widescreen-fex-2026-12-08.md) has the first three, the anchor points need the module of 2026-12-09 (build/recomp-
-     * widemenu): with an older module its native lift keeps the old anchors (menus at the left, nothing breaks). The 1.0
-     * module has none and runs them under FEX. The three sRender setup functions with the size writes run once at start,
-     * under FEX (no module can hold every size).
+     * tools/app/check_wide_layer.py). Only the 8 render size writes depend on W x H; the code bytes of the per-frame GUI
+     * scale, HUD projection and motion camera functions and of the anchor points do not, so one module variant each runs
+     * them natively on every phone. The HUD projection's variant g_1d8bc0_p91579c9b is in the modules of 2026-12-11
+     * (v8.2 LDAPR 16c8326d, ARMv8.0 29c84551; splitscreen-gauges-2026-12-11.md section 10): with an older module that
+     * function runs under FEX for every gauge every frame (right, slower), so the APK carries these modules. The GUI scale
+     * and motion camera variants came with the module of 2026-12-08 (widescreen-fex-2026-12-08.md), the anchor points with
+     * 2026-12-09's (build/recomp-widemenu; an older module keeps the old anchors there). The three sRender setup functions
+     * with the size writes run once at start, under FEX (no module can hold every size).
      */
     static byte[] widePatch(int w, int h) {
         final java.nio.ByteBuffer b = java.nio.ByteBuffer.allocate(1024).order(java.nio.ByteOrder.LITTLE_ENDIAN);
-        b.put("G3PATCH2".getBytes(StandardCharsets.US_ASCII)).putLong(0x400000L).putLong(14);
+        b.put("G3PATCH2".getBytes(StandardCharsets.US_ASCII)).putLong(0x400000L).putLong(13);
         final java.util.function.BiConsumer<Long, byte[]> put = (off, data) -> b.putLong(off).putLong(data.length).put(data);
         final byte[] wb = java.nio.ByteBuffer.allocate(4).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(w).array();
         final byte[] hb = java.nio.ByteBuffer.allocate(4).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(h).array();
@@ -1042,9 +1047,12 @@ final class AppFiles {
         put.accept(0xdbd28aL, wb);
         put.accept(0xdbd294L, hb);
         put.accept(0xaea909L, hex("c57828c4c5f828ecc57828cac57828d2c57828dac57828e2c5f828fac5f828da0f1f840000000000"));
-        put.accept(0x1d8f5bL, hex("edaee800"));
-        put.accept(0x1063e4cL, java.nio.ByteBuffer.allocate(4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-                .putFloat(1080f * w / h).array());
+        // B4S, 2026-12-11 (--hud-proj-viewport, splitscreen-gauges-2026-12-11.md): 0x1d8f35..0x1d8f6f of the HUD projection,
+        // the design space Wv/s x Hv/s of the viewport's own region at s = max(min(Wv/1920, Hv/1080), FLT_EPSILON), in
+        // place of krixsan's 1920x1080 clamp and 1.1.1-dev's 1080 * W / H slot (no slot, no size: the projection's own
+        // constants at 0x10b4c98).
+        put.accept(0x1d8f35L, hex("c5f970e344c5e1fae4c5f85be4c5d85e2d4ebded00c5f970f5b4c5d05df6c4e279183d3cbded00c5c85ff7" +
+                "c5d85ee6c5d812ccc5f970dcff6690"));
         put.accept(0xb3954cL, hex("c5fa1005f4a85200c4c17a590ec4c17a110ec4c17a594614c4c17a11461490909090909090909090909090"));
         put.accept(0x1063e48L, hex("398ee33f"));
         // B4S, 2026-12-09 (--gui-center, widescreen-2026-12-08.md section 14): cGUI's anchor points 0xaec2d0 rewritten in

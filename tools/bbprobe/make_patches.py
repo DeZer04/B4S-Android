@@ -39,9 +39,9 @@ generator (launcher/basara4_patches.py in the read-only PC port clone, GPL-2.0-o
     the menus' LeftTop-anchored 16:9 layouts centred on a wide screen (GUI anchor points 0xaec2d0 rewritten; the battle
     HUD units keep the left edge); part of --wide-layer
   - B4S (2026-12-11, agent SPLITGAUGE; docs/research/splitscreen-gauges-2026-12-11.md): --hud-proj-viewport (with
-    --gui-uniform, or with --wide-layer for the layer of a future AppFiles.widePatch): the enemy gauges and names in the
-    right place in 2-player split screen with "Layar lebar" (the HUD projection 0x1d8bc0 fitted to each viewport at the
-    uniform scale); opt-in until a module has its variant
+    --gui-uniform; part of --wide-layer, 13 writes, since the modules 16c8326d / 29c84551 have its variant): the enemy
+    gauges and names in the right place in 2-player split screen with "Layar lebar" (the HUD projection 0x1d8bc0 fitted
+    to each viewport at the uniform scale); --hud-proj-slot gives 1.1.1-dev's 14-write layer (the 1080 * W / H slot)
   - B4S (2026-12-09, "HUD minimal"; docs/research/lite-edition-2026-12-09.md part A): --lite-hud, only the layer
     patches-litehud.bin: the battle's dialog box, battle reports and notices not drawn while the loader's flag byte
     says so (vtable draw slots and a code cave, no game function changed; the in-game menu switches it live)
@@ -57,7 +57,7 @@ generator (launcher/basara4_patches.py in the read-only PC port clone, GPL-2.0-o
 The eboot image comes from game/eboot.bin through prepare.parse_self (fake-signed SELF or ELF).
 
     python tools/bbprobe/make_patches.py <game dir> <out patches.bin> [--resolution 540p|1060x480]
-        [--hor-plus-motion-camera] [--gui-uniform [--gui-center] [--hud-proj-viewport]] [--wide-layer [--hud-proj-viewport]]
+        [--hor-plus-motion-camera] [--gui-uniform [--gui-center] [--hud-proj-viewport]] [--wide-layer [--hud-proj-slot]]
         [--menu-res-layer] [--lite-hud [--against ...] [--list]]
         [--shadow-layer --shadow-size 512|1024|2048 [--shadow-bias-scale both]]
         [--scene-views] [--shadow-size 1024] [--shadow-bias-scale depth|both] [--no-shadow-cache]
@@ -757,8 +757,9 @@ def gui_uniform_patches(bp, image, game, w, h, viewport=False):
 #   vdivps xmm4,xmm4,xmm6; vmovhlps xmm1,xmm4,xmm4; vpshufd xmm3,xmm4,0xff      xmm1 = Dw, xmm3 = Dh (as the clamp left them)
 # The constants are the game's own (the clamp's 1920 and 1080 and the w test's epsilon), so no slot and the same bytes for
 # every size. Module: 0x1d8bc0 has variants (krixsan's clamp, --gui-uniform's g_1d8bc0_p9b09ed89), so a module without one
-# for these bytes runs it under FEX for every gauge every frame (right, slow; check_patches.py --module reports it): it is
-# not part of --wide-layer / AppFiles.widePatch until a module lifted with it ships (the docs' plan).
+# for these bytes runs it under FEX for every gauge every frame (right, slow; check_patches.py --module reports it). The
+# modules of 2026-12-11 (v8.2 LDAPR 16c8326d, ARMv8.0 29c84551; the docs' section 10) have g_1d8bc0_p91579c9b, and since
+# then the block is part of --wide-layer / AppFiles.widePatch (13 writes: the block in place of the rel32 and the slot).
 HUD_PROJ_REGION_PAT = ('c5 f9 6f 9d 50 ff ff ff c4 e3 79 16 d8 02 c5 f9 7e d9 29 c8 c5 fa 2a c8 '
                        'c4 e3 79 16 d8 03 c4 e3 79 16 d9 01 29 c8 c5 fa 2a d8')  # region load, r - l, b - t as floats
 HUD_PROJ_REGION_LOAD = 8   # vmovdqa xmm3, [rbp-0xb0] (l, t, r, b) stays
@@ -868,13 +869,14 @@ def gui_center_patch(bp, image, game):
 
 # B4S (2026-12-08, agent WIDEFEX; docs/research/widescreen-fex-2026-12-08.md): --wide-layer. The app makes the "Layar lebar"
 # layer itself for the phone's screen (AppFiles.widePatch, laid over the preset's file): krixsan's 8 render size writes, then
-# --gui-uniform's three and --hor-plus-motion-camera's two (B4S, 2026-12-09: then --gui-center's one, the anchor points). Only the render size writes and the design width float (a data
-# slot) depend on the size; the code bytes of the per-frame functions (the GUI scale 0xaea780, the HUD projection 0x1d8bc0
+# --gui-uniform's three and --hor-plus-motion-camera's two (B4S, 2026-12-09: then --gui-center's one, the anchor points;
+# B4S, 2026-12-11: --gui-uniform's HUD projection rel32 and design width slot replaced by --hud-proj-viewport's block, so
+# 13 writes). Only the render size writes (and with --hud-proj-slot the design width float, a data slot) depend on the size; the code bytes of the per-frame functions (the GUI scale 0xaea780, the HUD projection 0x1d8bc0
 # and uMotionCamera's projection 0xb394e0) are the same for every W x H, so one module variant each serves every phone. The
 # three sRender setup functions with the size writes run once at start (under FEX: no variant can hold every size).
-def wide_layer(bp, image, game, name, viewport=False):
-    """AppFiles.widePatch's 14 writes, in its order, for the render size RESOLUTION_SIZES[name]; with viewport (B4S,
-    2026-12-11: --hud-proj-viewport, not in AppFiles yet) 13: the HUD projection block in place of the slot's two."""
+def wide_layer(bp, image, game, name, viewport=True):
+    """AppFiles.widePatch's 13 writes, in its order, for the render size RESOLUTION_SIZES[name] (B4S, 2026-12-11: the HUD
+    projection block of --hud-proj-viewport); viewport=False: 1.1.1-dev's 14, the rel32 and the design width slot."""
     w, h = bp.RESOLUTION_SIZES[name]
     res = bp.resolution_patches(image, name)
     gui = one_site(bp, image, bp.GUI_SCALE_CLAMP_PAT, 'GUI scale clamp')
@@ -1293,8 +1295,8 @@ def lite_hud_layer(bp, image, game, against):
             pos += 16 + n
     bp.RESOLUTION_SIZES.setdefault('1060x480', render_size(1060, 480))
     spans += [(o, o + len(b), 'the "Layar lebar" layer') for o, b in wide_layer(bp, image, game, '1060x480')]
-    spans += [(o, o + len(b), 'the "Layar lebar" layer with --hud-proj-viewport')  # B4S, 2026-12-11: its next form
-              for o, b in wide_layer(bp, image, game, '1060x480', True)]
+    spans += [(o, o + len(b), 'the "Layar lebar" layer of 1.1.1-dev')  # B4S, 2026-12-11: the slot form before it
+              for o, b in wide_layer(bp, image, game, '1060x480', False)]
     for o, b in writes:
         for s, e, what in spans:
             if o < e and s < o + len(b):
@@ -1374,13 +1376,16 @@ def main():
                          '(the anchor points 0xaec2d0; the battle HUD units keep the left edge; needs a module variant; '
                          'docs/research/widescreen-2026-12-08.md section 14)')
     ap.add_argument('--hud-proj-viewport', action='store_true',
-                    help='with --gui-uniform (or --wide-layer): the world-to-HUD projection (enemy gauges and names) in '
-                         'the design space of each viewport, right in 2-player split screen too (needs a module variant '
-                         'of 0x1d8bc0, else under FEX; not in AppFiles.widePatch yet; '
-                         'docs/research/splitscreen-gauges-2026-12-11.md)')
+                    help='with --gui-uniform: the world-to-HUD projection (enemy gauges and names) in the design space of '
+                         'each viewport, right in 2-player split screen too (module variant g_1d8bc0_p91579c9b, modules '
+                         'of 2026-12-11; part of --wide-layer; docs/research/splitscreen-gauges-2026-12-11.md)')
+    ap.add_argument('--hud-proj-slot', action='store_true',
+                    help='with --wide-layer: the 14-write layer of 1.1.1-dev, the HUD projection 1080 * W / H wide through '
+                         'the slot 0x1063e4c (full screen only) instead of the block of --hud-proj-viewport')
     ap.add_argument('--wide-layer', action='store_true',
                     help='with --resolution WxH: only the "Layar lebar" layer the app makes (AppFiles.widePatch: the render '
-                         'size, --gui-uniform, --hor-plus-motion-camera and --gui-center; 14 writes), laid over a preset file')
+                         'size, --gui-uniform, --hud-proj-viewport, --hor-plus-motion-camera and --gui-center; 13 writes), '
+                         'laid over a preset file')
     ap.add_argument('--menu-res-layer', action='store_true',
                     help='only the --menu-res write as a layer (AppFiles.menuResPatch): the app lays it over the 2K preset '
                          'with "Layar lebar", whose file has no --menu-res (docs/research/res-2k-2026-12-10.md section 15)')
@@ -1442,10 +1447,10 @@ def main():
     if a.wide_layer:
         if a.resolution not in bp.RESOLUTION_SIZES or a.resolution == 'native':
             raise SystemExit('--wide-layer needs --resolution')
-        writes = wide_layer(bp, image, a.game, a.resolution, a.hud_proj_viewport)
+        writes = wide_layer(bp, image, a.game, a.resolution, not a.hud_proj_slot)
         bp.write_patches(a.out, writes)
         print(f'{a.out}: {len(writes)} writes: "Layar lebar" layer {"x".join(map(str, bp.RESOLUTION_SIZES[a.resolution]))}'
-              + (' with the per-viewport HUD projection (--hud-proj-viewport)' if a.hud_proj_viewport else ''))
+              + (' of 1.1.1-dev (the HUD projection slot, --hud-proj-slot)' if a.hud_proj_slot else ''))
         return
     if a.menu_res_layer:
         # B4S, 2026-12-10 (owner, docs/research/res-2k-2026-12-10.md section 15): 2K's file leaves the menus' 3D scene texture

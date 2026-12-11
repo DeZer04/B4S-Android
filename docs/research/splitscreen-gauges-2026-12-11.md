@@ -25,10 +25,12 @@ has no black bars and HUD pieces at the screen edges: "Layar lebar" was on. Sing
 - **Fix: `make_patches.py --hud-proj-viewport`.** A 56-byte block in `0x1d8bc0` makes the design space the viewport's own
   at the uniform scale. Native test on the v1.02 code: 49 of 49 cases right (8 sizes, full screen, both halves, left,
   right, quarter, empty region). The current layer fails the four half-screen cases.
-- **Not shipped yet, needs a lift.** `0x1d8bc0` has module variants. With the current module (`wt-rcpc`) the new bytes
-  run under FEX for every gauge every frame: correct, but slower. Shipping needs the variant `g_1d8bc0_p91579c9b` lifted
-  on rn4qsla, then the 13-write layer in `AppFiles.widePatch` (section 6). The app's layer and the bundled files are
-  unchanged in this commit.
+- **Shipped (section 10, same day).** `0x1d8bc0` has module variants, so the fix needed one more: `g_1d8bc0_p91579c9b`,
+  lifted on rn4qsla into both modules with nothing else changed (v8.2 LDAPR `16c8326d…`, ARMv8.0 `29c84551…`; the old
+  ones `ed167acf…` / `7f01dce1…` reproduce bit for bit). `AppFiles.widePatch` now writes the block: 13 writes.
+  - The lifted variant was run on the host and, as the module's own arm64 objects, under qemu-aarch64: 49 of 49 each.
+  - With these modules every wide stack runs `0x1d8bc0` natively. With an older module the layer still works, but that
+    function runs under FEX for every gauge every frame, so the APK must carry the new modules.
 
 **Marks.** **[V]** verified here: v1.02 image (disassembly), the .gui data, a native run of the game's function,
 `check_patches.py`. **[I]** inferred. **[S]** read from the owner's screenshot. Nothing ran on a phone.
@@ -191,9 +193,10 @@ vdivps  xmm4,xmm4,xmm6 ; vmovhlps xmm1,xmm4,xmm4 ; vpshufd xmm3,xmm4,0xff xmm1 =
 
 - the block takes the place of the rel32 + slot writes;
 - krixsan's two clamp writes are dropped from the same file (the block covers them).
-- `--wide-layer --hud-proj-viewport` gives the next layer: 13 writes. The size-dependent ones are the 8 render size
-  writes only (`0x1063e4c` is gone).
-- `--wide-layer` alone is unchanged: `check_wide_layer.py`, AppFiles.widePatch identical at 6 sizes.
+- `--wide-layer` gives 13 writes since section 10 (the block in it; `--hud-proj-slot` rebuilds 1.1.1-dev's 14). The
+  size-dependent ones are the 8 render size writes only (`0x1063e4c` is gone).
+- Before section 10, `--wide-layer` without the switch was unchanged (`check_wide_layer.py`: AppFiles.widePatch
+  identical at 6 sizes).
 - Old switches are byte-identical with HEAD's make_patches (Ringan's switches, `--gui-uniform --gui-center
   --hor-plus-motion-camera`, 540p); `--lite-hud` still equals `patches-litehud.bin`.
 
@@ -244,7 +247,7 @@ cc -O1 -ffp-contract=off -o hud_proj_test tools/bbprobe/hud_proj_test.c
 So any fix changes a function with module variants, and it needs one lift. The projection is the smallest such change,
 and a correct one: one function, every viewport shape.
 
-## 6. Plan to ship it (not done here: needs rn4qsla)
+## 6. Plan to ship it (done the same day: section 10)
 
 1. **Lift on rn4qsla**, as `widemenu_build.sh` did (`build/recomp-widemenu`):
    - `lift.py` src8 with all the current lift inputs + `build/splitgauge/lift-inputs/*+widecode-vp.bin`, `--loader-variants`;
@@ -296,8 +299,8 @@ and a correct one: one function, every viewport shape.
 
 | File | What |
 |---|---|
-| `splitgauge-A-now-ringan-1060x480.bin` | what the app builds today: Ringan + Layar lebar + cheats + litehud (byte-identical) |
-| `splitgauge-B-fix-ringan-1060x480.bin` | the same with `--hud-proj-viewport` |
+| `splitgauge-A-now-ringan-1060x480.bin` | what 1.1.1-dev14 builds: Ringan + Layar lebar + cheats + litehud (byte-identical) |
+| `splitgauge-B-fix-ringan-1060x480.bin` | the same with `--hud-proj-viewport`: what the app builds since section 10 (byte-identical) |
 | `splitgauge-C-nocenter-ringan-1060x480.bin` | A without `--gui-center` |
 | `splitgauge-D-fix-nocenter-ringan-1060x480.bin` | B without `--gui-center` |
 | `splitgauge-A-now-seimbang-1200x540.bin`, `splitgauge-B-fix-seimbang-1200x540.bin` | Seimbang |
@@ -333,7 +336,11 @@ Notes:
   are in it.
 - The file's size must be the one the app picks for the surface. With other phones or tiers, ask for files of that
   size.
-- With the current module R2/R4 run `0x1d8bc0` under FEX: do not judge fps or stutter from them.
+- With the 1.1.1-dev14 modules, R2/R4 run `0x1d8bc0` under FEX: do not judge fps or stutter from them.
+- **With an APK carrying the modules of section 10**, R1 (no `B4S_PATCH_FILE`) already has the fix, and both files run
+  `0x1d8bc0` natively: the old variant stays in the module. So the clean A/B, fps included, is R1 vs R1 +
+  `B4S_PATCH_FILE=/sdcard/B4S/boot/splitgauge-A-now-ringan-1060x480.bin`. Log: `recomp: 96 patched variants ...`, and
+  `0x1d8bc0 (g_1d8bc0_p91579c9b)` among the variants used without the file, `g_1d8bc0_p9b09ed89` with it.
 
 **Log check:**
 
@@ -356,8 +363,8 @@ Notes:
 ## 8. Open questions
 
 - Phone confirmation of R1/R2/R5 (none of this ran on a phone).
-- The lift (section 6). Does the lifter emit vpshufd 0xb4, the rip-relative `vbroadcastss` and the 16-byte unaligned
-  `vdivps` operand (`0x10b4c98`, 8-aligned) natively? Read the variant's C before shipping.
+- ~~The lift~~: done (section 10). The lifted C maps the block 1:1 onto the header's helpers, and it runs right on the
+  host and as arm64 under qemu.
 - Gauge size in 2-player mode (section 3): keep it, or add a mode-3 floor at the full-screen scale (would also change
   the 16:9 presets' 2P look).
 - Other world-anchored 2D not using `0x1d8bc0`: none was traced. The lock-on marker is listed as a user of this
@@ -373,4 +380,110 @@ Notes:
 - `tools/bbprobe/hud_proj_test.c`: the native test (needs the player's own image dump, not in git).
 - `build/splitgauge/` (not in git): `wide-*.bin` (layers now and `-vp`), `full-*.bin` (test files), `layered/` (14 app
   stacks), `lift-inputs/` (9), `phone/` (6), `check_patches_*.txt`, `hud_proj_test.txt`.
-- Unchanged: `AppFiles.java`, the bundled `patches-*.bin`, the module, libmain.
+- First commit: `AppFiles.java`, the bundled `patches-*.bin`, the module and libmain unchanged. Section 10 (second
+  commit): `AppFiles.widePatch`, `--wide-layer`'s default (`--hud-proj-slot` for the old layer), `check_wide_layer.py`,
+  the changelogs, and two new modules outside git. The bundled `patches-*.bin` and libmain stay unchanged.
+
+## 10. Shipped: the two modules and the 13-write layer (2026-12-11, the owner's go-ahead) [V]
+
+**Lift** (rn4qsla, `~/ag/splitgauge`, script `sg_build.sh`):
+
+- Stages: setup, lift, repro, module, verify, hosttest, export.
+- The build lock `~/ag/b4s-ps4.buildlock` was held for the lift (08:21-08:22) and the builds (08:23).
+- The lifter and inputs are af64190e's: a copy of widemenu's `src8`, the same command, the patch sets
+  base/sr/new/bundled/wide/wide2.
+- Added: 7 of the 9 `+widecode-vp` inputs (`wide3`).
+  - 2K's and Kentang's were left out on purpose. They would also add variants of `0xdbc2e0`/`0xdbcad0`/`0xdbd080`
+    (2K's sRender init) and `0x16b010` (Kentang's battle start block). Both run under FEX today, once, and were not asked
+    for.
+  - The block's bytes are the same over every preset, so 7 inputs give the same variant.
+- **Compared with `~/ag/widemenu/out`** (the lift every shipped module since af64190e was built from):
+  - 214 of 276 files identical, all 177 chunks among them;
+  - a new `var_037.c` (`g_1d8bc0_p91579c9b`); the old `var_037..094.c` are `var_038..095.c`, each byte-identical;
+  - `table.c`: one more variant entry and declaration. Otherwise only the label strings (they list the input file
+    names) and the order of a few declarations differ;
+  - `coverage.md`, `funcs.txt`, `manifest.jsonl` differ; none is compiled.
+
+**Builds.** The objects of the shipped builds were copied (`~/ag/rcpc/v82rcpc`, `~/ag/jobcrash/recomp/v80`), with their
+`flags.txt` paths rewritten. The script is this tree's `build_module.sh` (= rcpc's) with the same flags: `RELR=0`,
+`EXCLUDE="0xdbec30 0xdbed20"`, `NOINLINE="0x71bd0 0x179f90"`, NDK r28c, `-O2 -g0`.
+
+- **Repro of the old lift first: bit-identical**, v8.2 `ed167acf…` and v8.0 `7f01dce1…`.
+- **The new lift:** only `table.o` and `var_037..095.o` compile, plus v8.0's `zz_glue.o` (its old glue.c text; the
+  repro shows the bytes are the same).
+- `var_038..095.o` have the same code and data as the repro's `var_037..094.o` (58 of 58). Only the file name differs.
+
+| Module | MARCH | Size | Unstripped | sha256 |
+|---|---|---:|---:|---|
+| shipped v8.2 | armv8.2-a+rcpc | 111,858,864 | 113,624,984 | `ed167acfa70f1c9dd24a552e4185591fdb5a2b86398e1fbf49bb35618605d621` |
+| **new v8.2** | armv8.2-a+rcpc | 111,904,208 | 113,670,328 | `16c8326d6e407bc7a926521b76bb7d43b1e3816cfe53eff65b76c7d1acf93cdf` |
+| shipped v8.0 | armv8-a | 111,875,856 | 113,643,856 | `7f01dce1040effc70ce0e7f32a43831b7a5d5d548eba54161387858725e6e43a` |
+| **new v8.0** | armv8-a | 111,921,232 | 113,689,456 | `29c845519a7628d6afb2c1d74c17f6db00cc32c67e964c49096e3eb298b44ef4` |
+
+Both against the shipped one (`check_patches.module_tables`, `llvm-nm`):
+
+- table functions 51,345 → 51,345; the originals' sizes and hashes are equal;
+- variants **95 → 96**, over the same 44 offsets. Only `0x1d8bc0` gains one: (0x408, `0x91579c9b`) next to
+  `0x328f49c1` and `0x9b09ed89`;
+- exports and imports unchanged (v8.2 still declares `b4s_recomp_needs_lrcpc`);
+- **unstripped symbols:**
+  - added: `g_1d8bc0_p91579c9b`, and `b4s_nan32` (the header's cold x86-NaN helper behind `b4s_divps`, local to
+    `var_037.o`, used by no other variant before);
+  - the linker's `__CortexA53843419_*` erratum veneers change names with the layout.
+
+**The lifted C of the variant** (read on rn4qsla; generated code, never in git). The block is a 1:1 mapping onto the
+header's helpers:
+
+| x86 | lifted C |
+|---|---|
+| vpshufd (0x44 / 0xb4 / 0xff) | `b4s_pshufd`, generic immediate |
+| vpsubd | `b4s_psubd` |
+| vcvtdq2ps | `b4s_cvtdq2ps` |
+| vdivps with the rip operand | `b4s_divps(x4, b4s_ldv128(B4S_IMG(0x10b4c98)))`: a memcpy load, alignment does not matter |
+| vminps / vmaxps | `b4s_minps` / `b4s_maxps`, `x < y ? x : y` (x86: the second operand when unordered) |
+| vbroadcastss | `b4s_bcast32(b4s_ldu32(B4S_IMG(0x10b4c98)))` |
+| vmovhlps | `b4s_v_2u64(x4.u64[1], x4.u64[1])` |
+
+- There is no `b4s_recomp_call` and no escape in the block. The constants are read from the image at run time.
+- The rest of the function is the same lift as the two other variants: escape checks on the aligned stack stores, and
+  the camera's vtable call through `b4s_recomp_call`.
+- arm64 object: 8 `ldapr` (v8.2) / 8 `ldar` (v8.0) TSO loads, 7 `fdiv`.
+- Nothing odd found.
+
+**Tests of the lifted code** (`sg_lifted_test.c`: the boot image mapped at `0x800000000` with the patch file, a fake
+sCamera, the variant called through a `B4SRecompCtx` the way a recompiled caller does, rsp/rax checked on return; the
+same cases as `hud_proj_test.c`):
+
+| Test | Result |
+|---|---|
+| host x86-64, clang 18, the variant's C: `g_1d8bc0_p91579c9b` | 49 of 49 |
+| host x86-64: `g_1d8bc0_p9b09ed89` (1.1.1-dev) with its slot | 3 of 7 (the same 4 half-screen failures as the game's own x86 code, section 4) |
+| the arm64 `var_037.o` of each module build, linked static with the harness, qemu-aarch64 on rn4qsla | 49 of 49 (v8.2 and v8.0) |
+
+**check_patches --module**, both new modules:
+
+- widemenu's 70 lift inputs + `wide3`: OK;
+- this note's 20 layered stacks and phone files: OK, `0x1d8bc0` native in every one, the same 9 under FEX as before;
+- `check_wide_layer.py --layered --module` at 1060x480, 1200x540, 800x360, 1600x720, 620x280, 2400x1080 and
+  3200x1440, tiers same and lower, each module: OK.
+  - 18 stacks per run, with and without noshadow, Kentang and 2K included.
+  - The per-frame functions are native. The only FEX entries are the old ones (caves, sRender init, Kentang's
+    `0x16b010`).
+
+**App and tools** (this commit):
+
+- `AppFiles.widePatch`: 13 writes (753 B). The block at `0x1d8f35` replaces the `0x1d8f5b` rel32 and the `0x1063e4c`
+  float.
+- `make_patches.py --wide-layer`: the same bytes (`check_wide_layer.py`: identical at 10 sizes, 1060x480 to 3200x1440;
+  only the 8 size writes differ between sizes). `--hud-proj-slot` rebuilds the 1.1.1-dev layer.
+- `check_wide_layer.py`: `SIZE_DEPENDENT` without the slot.
+- `yang-baru` (both languages) and `CHANGELOG.md`: a line under 1.1.1 › Diperbaiki / Fixed.
+- `check_strings.py`: OK. Java compiles for both editions (Gradle 9.1 offline, `compileNormalReleaseJavaWithJavac`,
+  `compileLiteReleaseJavaWithJavac`).
+
+**Files** (not in git):
+
+- `build/out-splitgauge/{arm64,armv80}/librecomp.so` (stripped), with `SHA256SUMS`, the build logs, the check outputs,
+  `lift.out`, and the scripts in `build/out-splitgauge/scripts/`.
+- Build trees, the unstripped modules and the lift: `~/ag/splitgauge` on rn4qsla.
+- **The APK must take both modules:** `arm64` → the v8.2 APK, `armv80` → the ARMv8.0 one.
