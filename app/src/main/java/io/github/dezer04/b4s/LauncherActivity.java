@@ -1788,7 +1788,8 @@ public final class LauncherActivity extends Activity {
                         final String l = d.label().toLowerCase(java.util.Locale.ROOT);
                         if (l.contains("panvk") || l.contains("mali")) panvk = d;
                     }
-                    final java.util.List<DriverManager.Remote> rec = DriverManager.recommended(gpu);
+                    // B4S, 2026-12-11 (table 3): the first download not advised against (Bifrost: r10 is not; faux123 by import).
+                    final DriverManager.Remote first = Recommendation.forGpu(gpu).firstDownload();
                     final Sheet need = new Sheet(this, Lang.t(R.string.launch_mali_panvk_title), Lang.t(panvk != null
                             ? R.string.launch_mali_panvk_text_installed : R.string.launch_mali_panvk_text));
                     if (panvk != null) {
@@ -1798,8 +1799,7 @@ public final class LauncherActivity extends Activity {
                             refresh();
                             launchChecked();
                         });
-                    } else if (!rec.isEmpty()) {
-                        final DriverManager.Remote first = rec.get(0);
+                    } else if (first != null) {
                         need.action(Lang.t(R.string.launch_download_recommended, first.file.replace(".zip", "")), first.release, true,
                                 false, () -> settingsPage.downloadRecommended(first));
                     } else {
@@ -2041,14 +2041,15 @@ public final class LauncherActivity extends Activity {
         // B4S, 2026-12-08: a device lost on the bundled Turnip of an Adreno 6xx/740/8xx: the driver that held there first.
         // The bundled Turnip hung on the same shaders on a POCO F4 (650) and a realme GT Master (642L, in Ultimate),
         // and TurnipZ v0.5.0 ran the F4 44 minutes without one (DriverManager.recommended). The other 7xx (TurnipZ in the
-        // download list since 1.0, untried there) keep this notice without the offer.
+        // download list since 1.0, untried there) keep this notice without the offer. B4S, 2026-12-11 (table 3): the first
+        // download not advised against (Recommendation.firstDownload), so the 642L gets no offer: TurnipZ lost the device
+        // there 2 of 2 times, and the bundled Turnip is its row's first choice.
         final int adreno = DeviceInfo.adrenoModel(gpu);
-        final java.util.List<DriverManager.Remote> better = DeviceInfo.isAdreno(gpu) && r.what != null
+        final DriverManager.Remote first = DeviceInfo.isAdreno(gpu) && r.what != null
                 && (adreno < 700 || adreno == 740 || adreno >= 800)
                 && r.deviceLost && AppFiles.DRIVER_BUNDLED.equals(AppFiles.effectiveDriver(this))
-                ? DriverManager.recommended(gpu) : java.util.Collections.emptyList();
-        if (!better.isEmpty()) {
-            final DriverManager.Remote first = better.get(0);
+                ? Recommendation.forGpu(gpu).firstDownload() : null;
+        if (first != null) {
             s.action(Lang.t(R.string.launch_download_recommended, first.file.replace(".zip", "")), first.release, true, false,
                     () -> settingsPage.downloadRecommended(first));
         }

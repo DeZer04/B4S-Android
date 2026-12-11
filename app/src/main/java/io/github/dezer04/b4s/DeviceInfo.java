@@ -372,7 +372,7 @@ final class DeviceInfo {
         // B4S, 2026-12-07: which PanVK build the testers' Malis showed a picture with.
         if (isMali(gpu)) {
             final int m = maliModel(gpu);
-            // B4S, 2026-12-10 (dev14): the first driver of Recommendation's table (malisx2 0.7.0 on the G57/G68/G77/G78).
+            // B4S, 2026-12-10 (dev14): the first driver of Recommendation's table (malisx2 0.7.0 on the G57-G720 since table 3).
             final String driver = m == 925 ? "PanVK G925 v0.003 (adesyaefull)" : Recommendation.forGpu(gpu).driver().name;
             return Lang.t(bifrostMali(gpu) ? R.string.device_gpu_mali_bifrost : R.string.device_gpu_mali, gpu, driver) + " "
                     + Lang.t(R.string.device_gpu_mali_no_system);

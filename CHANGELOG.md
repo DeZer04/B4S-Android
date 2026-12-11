@@ -31,6 +31,12 @@ controls, an Auto FPS limit and a lighter CPU load; the background music no long
   (Mainline Turnip v32 among them for the Adreno 618, 730 and 8xx), no longer every release of
   whitebelyash/AdrenoToolsDrivers from GitHub's API (no more loading, reload or rate-limit errors). Other versions can
   still be downloaded from that repo's GitHub page and added with Import driver (.zip).
+- **Driver recommendations rebuilt from every tester log** (about 560 sessions on 46 phones; table 3): malisx2 0.7.0
+  first on the Mali-G57 to G720 (tested on the G57, G68 and G610; to try on the others, with JimVulkan r10 or faux123
+  still listed as tested where the logs show it), Mainline Turnip v32 first on the Adreno 730 (its "sync" zip, which the
+  launcher now recognises as v32 too), the bundled Turnip on the Adreno 642L with TurnipZ not advised (it lost the device
+  there 2 of 2 times), JimVulkan r10 not advised on the Mali-G52/G76 (killed by Android for low memory) and the G610,
+  Turnip Gen8 V39 last on the Adreno 8xx.
 
 ### Fixed
 
