@@ -31,8 +31,8 @@
 > **Tidak ada file game di sini.** Kamu butuh salinan game milikmu sendiri (PS4, Jepang, CUSA01159) beserta update
 > 01.02-nya. Jangan pernah mengunggah atau membagikan file game di issue, pull request, atau di mana pun di proyek ini.
 
-**Isi:** [Unduh](#unduh-dan-pasang) · [Yang baru](#yang-baru-di-111) · [Fitur](#fitur) ·
-[Tangkapan layar](#tangkapan-layar) · [HP](#hp-yang-didukung-dan-perkiraan-performa) · [Preset](#preset-grafis) ·
+**Isi:** [Unduh](#unduh-dan-pasang) · [Yang baru](#yang-baru-di-120) · [Fitur](#fitur) ·
+[HP](#hp-yang-didukung-dan-perkiraan-performa) · [Preset](#preset-grafis) ·
 [Driver GPU](#driver-gpu) · [Mulai cepat](#mulai-cepat) · [FAQ](#masalah-dan-faq) · [Save](#save) ·
 [Cara kerja](#cara-kerja) · [Build](#build-dari-source) · [Dokumentasi](#dokumentasi) ·
 [Kredit](#kredit-dukungan-dan-lisensi)
@@ -40,48 +40,51 @@
 ## Unduh dan pasang
 
 APK ada di **[halaman Releases](https://github.com/PotatoRecomp/B4S-Android/releases/latest)**, masing-masing dengan
-SHA-256-nya.
-
-**Halaman unduh:** [dezer04.github.io/B4S-Android](https://dezer04.github.io/B4S-Android/), dibuka di HP yang akan
-dipakai main, memilih APK yang cocok sendiri (GPU dan CPU) dan menautkannya dari rilis terbaru; aktif setelah GitHub
-Pages dinyalakan (Settings › Pages › Source: GitHub Actions; halamannya `site/`, dipasang oleh
-`.github/workflows/pages.yml`).
+SHA-256-nya. **Halaman unduh, [dezer04.github.io/B4S-Android](https://dezer04.github.io/B4S-Android/)**, dibuka di HP
+yang akan dipakai main, memilih sendiri satu dari empat APK yang cocok (edisinya dari GPU HP, ARMv8.0 dari CPU-nya)
+dan menautkannya dari rilis terbaru.
 
 | APK | Apa itu |
 |---|---|
 | `b4s-<versi>-android-arm64.apk` | **Basara 4 Sumeragi**, aplikasi biasa. Pilih ini kecuali salah satu baris di bawah lebih cocok untuk HP-mu. |
 | `b4slite-<versi>-android-arm64.apk` | **Basara 4 Sumeragi Lite**, aplikasi terpisah yang lebih ringan untuk HP lemah: folder datanya sendiri (`/sdcard/B4S-Lite`), HUD minimal menyala, setelan saran yang lebih ringan dan hanya preset ringan. Terpasang di samping aplikasi biasa. |
-| `b4s-<versi>-android-armv8.0.apk` | **Edisi ARMv8.0** dari aplikasi biasa (mulai 1.1.1), untuk CPU tanpa instruksi baru yang dipakai APK biasa: CPU ARMv8.0 seperti Snapdragon 460/662/665/680/685 dan Helio G35/G37, serta Exynos 9820/9825/990 milik Samsung (Galaxy S10, Note10, S20). Launcher memberi tahu kalau HP-mu butuh edisi ini. Bisa dipasang di atas aplikasi biasa, dan sebaliknya. |
+| `b4s-<versi>-android-armv8.0.apk` | **Edisi ARMv8.0** dari aplikasi biasa (mulai 1.2.0), untuk CPU tanpa instruksi baru yang dipakai APK biasa: CPU ARMv8.0 seperti Snapdragon 460/662/665/680/685 dan Helio G35/G37, serta Exynos 9820/9825/990 milik Samsung (Galaxy S10, Note10, S20). Launcher memberi tahu kalau HP-mu butuh edisi ini. Bisa dipasang di atas aplikasi biasa, dan sebaliknya. |
+| `b4slite-<versi>-android-armv8.0.apk` | **Edisi ARMv8.0 dari Lite** (mulai 1.2.0), untuk CPU yang sama. Bisa dipasang di atas Lite, dan sebaliknya. |
 
 - **Syarat:** Android 11 atau lebih baru, HP arm64, dan GPU dengan driver Vulkan 1.3 (untuk sebagian besar GPU
   launcher bisa mengunduhnya, lihat [Driver GPU](#driver-gpu)).
 - **Update** dipasang langsung di atas versi yang ada, sejak 1.0, dan save serta setelan tetap aman. Aplikasi
   mengecek rilis baru di GitHub sendiri (Tentang › Cek Update). Masih pakai build uji 0.1.x? Uninstall dulu (1.0
   mengganti kunci tanda tangan); save di `/sdcard/B4S` tetap ada.
-- **Nama baru:** mulai 1.1.1 aplikasinya bernama **Basara 4 Sumeragi**, bukan lagi B4S (Lite: Basara 4 Sumeragi
+- **Nama baru:** mulai 1.2.0 aplikasinya bernama **Basara 4 Sumeragi**, bukan lagi B4S (Lite: Basara 4 Sumeragi
   Lite). Package, folder data (`/sdcard/B4S`, `/sdcard/B4S-Lite`), nama file APK, save dan setelan tidak berubah.
 
-## Yang baru di 1.1.1
+## Yang baru di 1.2.0
 
-1.1.1 belum dirilis; build uji terbaru adalah 1.1.1-dev14 (versionCode 126). Daftar lengkapnya ada di
-[CHANGELOG.md](CHANGELOG.md) (bahasa Inggris) dan di halaman "Yang baru" di launcher.
+1.2.0 (versionCode 131) adalah rilis sesudah 1.1.0; build uji 1.1.1-devN mengarah ke rilis ini, dan 1.1.1-dev18 adalah
+kandidat rilisnya. Daftar lengkapnya ada di [CHANGELOG.md](CHANGELOG.md) (bahasa Inggris) dan di halaman "Yang baru" di
+launcher.
 
+- **Nama dan logo baru:** Basara 4 Sumeragi (Lite: Basara 4 Sumeragi Lite). Package, folder dan save tidak berubah.
 - **Tampilan launcher baru**, dalam Bahasa Indonesia atau English: gambar dari file game milikmu sendiri di Beranda,
   kartu **Rekomendasi untuk** GPU-mu yang memasang driver dan preset teruji dengan satu ketukan, Pengaturan dua
-  tingkat (Dasar dan Lanjutan), dan **panduan awal 7 langkah**.
-- **Gamepad USB/OTG** dengan tombol bernomor sekarang bisa dipakai, otomatis dipetakan seperti gamepad PS; launcher
-  sendiri juga bisa dipakai dengan gamepad.
+  tingkat (Dasar dan Lanjutan), halaman Driver GPU dan Diagnostik, dan **panduan awal 7 langkah**; launcher bisa
+  dipakai dengan gamepad.
+- **Gamepad USB/OTG** dengan tombol bernomor sekarang bisa dipakai, otomatis dipetakan seperti gamepad PS, dan
+  **2 pemain** bisa main dengan layar sentuh + gamepad (layar terbagi).
 - **Kontrol lebih responsif:** mode latensi rendah di semua GPU, geseran stik dan layar sentuh langsung dikirim.
-- **Batas FPS Otomatis (maks 30 / maks 60)** yang turun ke angka yang tetap rata untuk layarmu, dan Batas FPS kustom
-  dari 15 sampai 60.
-- **Preset baru:** 1080p dan 2K (eksperimen) untuk HP flagship, Kentang untuk HP paling lemah; setelan Kualitas
-  bayangan, Resolusi layar lebar dan Isi layar.
-- **Perbaikan:** kode 139 setelah main lama (dua titik crash JobThread), musik latar yang hilang setelah lagu
-  berganti, kode 23 dengan Turnip di Adreno 8xx, FPS naik-turun 30 ↔ 20 saat HP agak panas, menu Layar lebar
-  sekarang di tengah.
+- **Batas FPS Otomatis (maks 30 / maks 60)** dan Batas FPS kustom dari 15 sampai 60; preset **Kentang**, **1080p** dan
+  **2K** (eksperimen); setelan Kualitas bayangan, Resolusi layar lebar dan Isi layar.
+- **Cheat Kebal**; semua cheat sekarang hanya aktif saat battle.
 - **Lebih cepat:** kode game hasil rekompilasi memakai LDAPR (POCO X6: FPS battle naik 2-5 %), dan `libmain.so`
-  dibangun dengan ThinLTO dan PGO dari data main lima tester.
-- **APK ARMv8.0 baru** untuk CPU lama, dan nama aplikasi yang baru.
+  dibangun dengan ThinLTO dan PGO dari data main tester.
+- **Perbaikan:** kode 139 setelah main lama; musik latar yang hilang setelah lagu berganti; suara yang telat setelah
+  pindah aplikasi atau membuka ≡ MENU, atau makin telat saat main lama; tombol sentuh yang membeku setelah pindah
+  aplikasi; kode 23 dengan Turnip di Adreno 8xx; "tidak merespons" saat GPU macet (PowerVR, Mali-G52); 1-2 fps di
+  beberapa battle di Galaxy S26; bayangan 512/1024 yang berbintik.
+- **Driver:** rekomendasi disusun ulang dari sekitar 560 sesi tester di 46 HP, per GPU dan chip (lihat
+  [Driver GPU](#driver-gpu)).
+- **APK ARMv8.0** untuk kedua edisi, untuk CPU lama.
 
 ## Fitur
 
@@ -112,15 +115,17 @@ Pages dinyalakan (Settings › Pages › Source: GitHub Actions; halamannya `sit
 - **Frame generation** (eksperimen, tidak ada di Lite): 30 fps asli ditampilkan sebagai 60, memakai `Lossless.dll`
   dari salinan Lossless Scaling milikmu sendiri; file itu tidak pernah disertakan atau diunduh.
 
-## Tangkapan layar
+<!-- Tangkapan layar, disembunyikan sampai filenya ada: owner menambahkan docs/img/home.png, settings.png, driver.png
+     dan wizard.png (hanya tangkapan layar launcher, diambil dengan Pengaturan › Lanjutan › Gambar dari game dimatikan,
+     supaya tidak ada gambar game di dalamnya; tools/app/check_no_game_art.py butuh entri ALLOW untuk masing-masing),
+     lalu menghapus komentar ini dan memasang lagi "[Tangkapan layar](#tangkapan-layar) ·" di baris Isi.
 
-<!-- File-file ini ditambahkan owner. Hanya tangkapan layar launcher: ambil dengan Pengaturan › Lanjutan › Gambar dari
-     game dimatikan, supaya tidak ada gambar game di dalamnya. tools/app/check_no_game_art.py butuh entri ALLOW untuk
-     masing-masing. -->
+## Tangkapan layar
 
 | Beranda | Pengaturan | Driver GPU | Panduan awal |
 |:---:|:---:|:---:|:---:|
 | <img src="docs/img/home.png" alt="Beranda" width="200"> | <img src="docs/img/settings.png" alt="Pengaturan" width="200"> | <img src="docs/img/driver.png" alt="Halaman Driver GPU" width="200"> | <img src="docs/img/wizard.png" alt="Panduan awal" width="200"> |
+-->
 
 ## HP yang didukung dan perkiraan performa
 
@@ -129,8 +134,8 @@ drivernya. Kira-kira, dari tabel di bawah: GPU flagship dan menengah atas bertah
 Adreno 610/618 dan Mali-G57 MC2 sekitar 20-25 fps di preset paling ringan, dan GPU Mali Bifrost (G52, G76) serta
 PowerVR BXM-8-256 tetap di sekitar atau di bawah 10 fps.
 
-**Diukur sampai 2026-12-09 (rilis 1.1.0).** FPS battle dari log tester dan uji kami sendiri, mulai 0.1.3-dev45, hanya
-sesi yang sampai battle dan tidak crash. Battle = median fps selama 45+ detik dengan 600+ draw per frame; Low = 10 %
+**Diukur dengan build 0.1.3-dev45 sampai 1.1.0 (sampai 2026-12-09).** FPS battle dari log tester dan uji kami
+sendiri, hanya sesi yang sampai battle dan tidak crash. Battle = median fps selama 45+ detik dengan 600+ draw per frame; Low = 10 %
 paling lambat. Batas 30 fps kecuali disebut lain.
 
 | HP (GPU) | Driver | Preset | Battle | Low |
@@ -146,13 +151,13 @@ paling lambat. Batas 30 fps kecuali disebut lain.
 | Infinix X6882 (Mali-G57, Helio G99) | PanVK faux123 | Super Ringan | 12-14 | 10 |
 | Galaxy S10+ (Mali-G76, Exynos 9820) | PanVK faux123 | Ultra Ringan | 4.5 | 4 |
 
-**Hasil tester yang lebih baru (1.1.0 dan build uji 1.1.1, 2026-12-10).** Median battle dan 10 % paling lambat (Low)
+**Hasil tester yang lebih baru (1.1.0 dan build uji 1.1.1 sebelum kandidat rilis, sampai 2026-12-10).** Median battle dan 10 % paling lambat (Low)
 kalau lognya mencatat, dari [lowend-2026-12-10.md](docs/research/lowend-2026-12-10.md) dan
 [turnip-gen8-sparse-2026-12-10.md](docs/research/turnip-gen8-sparse-2026-12-10.md).
 
 | HP (GPU) | Driver | Preset | Battle | Low | Catatan |
 |---|---|---|---|---|---|
-| POCO F7 (Adreno 825, 8s Gen 4) | Turnip Gen8 V37, sparse buffer mati | Tinggi + bayangan, batas 60 fps | 42 | 34 | 35,7 menit tanpa GPU berhenti (sparse mati adalah bawaan 1.1.1) |
+| POCO F7 (Adreno 825, 8s Gen 4) | Turnip Gen8 V37, sparse buffer mati | Tinggi + bayangan, batas 60 fps | 42 | 34 | 35,7 menit tanpa GPU berhenti (sparse mati adalah bawaan mulai 1.2.0) |
 | OPPO CPH2631 (Adreno 610, Snapdragon 680) | TurnipZ v0.5.0 | Super Ringan | 24.9 | 19 | dengan memo pemilihan pipeline, sekarang bagian dari Kentang |
 | realme RMX3999 (Mali-G57 MC2, Dimensity 6300) | PanVK faux123 | Ultra Ringan (Lite) | 21 | 16 | |
 | Infinix X6853 (Mali-G57 MC2, Helio G99) | malisx2 0.7.0 | Super Ringan | 20.6 | | 8,9 fps dengan PanVK faux123, setelan sama |
@@ -160,16 +165,17 @@ kalau lognya mencatat, dari [lowend-2026-12-10.md](docs/research/lowend-2026-12-
 | Xiaomi, Helio G81 Ultra (Mali-G52 MC2) | PanVK faux123 | Ultra Ringan (Lite) | 8 | 2 | terlalu lemah untuk battle |
 | Xiaomi, MT6855 (PowerVR BXM-8-256) | driver bawaan HP | Super Ringan + bayangan | 11 | 5 | GPU macet, "tidak merespons" |
 
-**Masalah yang diketahui (1.1.1):**
+**Masalah yang diketahui (1.2.0):**
 
 - GPU Mali Bifrost (G52, G76) dan PowerVR terlalu lambat untuk battle, bahkan di Kentang.
+- Snapdragon 778G (Adreno 642L) masih bisa kehilangan GPU di beberapa adegan, terutama saat panas: belum ada driver
+  yang bersih di sana, dan Turnip bawaan (rekomendasinya) yang paling sedikit masalahnya.
+- GPU PowerVR belum punya driver alternatif; driver bawaan HP bisa macet.
 - Snapdragon 8 Gen 1 (Adreno 730) cepat panas dan turun ke sekitar 1 GHz: kalau fps turun, dinginkan HP sebentar.
-- Adreno 642L/650 dengan Turnip bawaan kehilangan GPU setelah 6-30 menit, terutama saat panas: pakai TurnipZ v0.5.0,
-  rekomendasi untuk GPU ini.
+- Pembacaan tombol tepat waktu (`B4S_INPUT_JIT`) mati secara bawaan sampai terbukti di lebih banyak HP; baris
+  `B4S_INPUT_JIT=1` di `env.txt` menyalakannya.
 - Sesi pertama setelah ganti driver tersendat 1-2 menit selama shader disusun ulang.
 - Mode 30 fps bawaan game memperlambat game setiap kali HP turun di bawah 30 fps: pakai Batas FPS biasa.
-- Audio telat dilaporkan di beberapa HP dengan 1.1.0 (Snapdragon 8 Gen 5, Galaxy S26).
-- Perbaikan musik latar belum dicoba di HP yang mengalaminya (Infinix GT 20 Pro).
 
 ## Preset grafis
 
@@ -201,23 +207,24 @@ Lite menampilkan Seimbang, Ringan, Super Ringan, Ultra Ringan dan Kentang. Setia
 
 ## Driver GPU
 
-Tabel rekomendasi launcher (`Recommendation.java`, tabel v1, 2026-12-10) memilih driver untuk GPU-mu; driver pertama di
-setiap baris adalah yang disarankan. Pengaturan › Driver GPU mengunduhnya, atau mengimpor `.zip` driver yang kamu
-punya. Kata status sama dengan di launcher: *Teruji di HP tester*, *Bisa dicoba*, *Cadangan*, *Tidak disarankan*,
-*Tidak bisa*. Preset adalah saran aplikasi biasa; Lite menyarankan satu tingkat lebih ringan dan tanpa bayangan.
-Saran Batas FPS adalah 30 di semua GPU.
+Tabel rekomendasi launcher (`Recommendation.java`, tabel 4, 2026-12-11) memilih driver untuk GPU-mu, dan untuk chip-mu
+kalau sebuah driver gagal di sebagian chip dengan GPU yang sama; driver pertama di setiap baris adalah yang disarankan.
+Pengaturan › Driver GPU mengunduhnya, atau mengimpor `.zip` driver yang kamu punya. Kata status sama dengan di launcher:
+*Teruji di HP tester*, *Bisa dicoba*, *Cadangan*, *Tidak disarankan*, *Tidak bisa*. Preset adalah saran aplikasi
+biasa; Lite menyarankan satu tingkat lebih ringan dan tanpa bayangan. Saran Batas FPS adalah 30 di semua GPU.
 
 **Adreno (Qualcomm)**
 
 | GPU | Driver yang disarankan | Pilihan lain | Preset |
 |---|---|---|---|
-| Adreno 8xx (8 Elite, 8 Gen 5, 8s Gen 4) | Turnip Gen8 V37 (teruji) | TurnipZ v0.5.0 di 810/829/830/840 (bisa dicoba); driver Qualcomm bawaan HP (bisa dicoba); Turnip Gen8 V39 (tidak disarankan: GPU berhenti di 825, 829 dan 830) | Kualitas, bayangan aktif |
+| Adreno 8xx (8 Elite, 8 Gen 5, 8s Gen 4) | Turnip Gen8 V37 (teruji) | Mainline Turnip v32 (bisa dicoba); driver Qualcomm bawaan HP (bisa dicoba); TurnipZ v0.5.0 di 810/829/830/840 (bisa dicoba); Turnip Gen8 V39 (tidak disarankan: GPU berhenti di 825 dan 830) | Kualitas, bayangan aktif |
 | Adreno 740 ke atas (7xx) | Turnip bawaan, "Otomatis" (teruji) | TurnipZ v0.5.0 (bisa dicoba) | Kualitas, bayangan aktif |
-| Adreno 730-739 (8 Gen 1) | Turnip bawaan (teruji) | TurnipZ v0.5.0 (bisa dicoba) | Seimbang, bayangan aktif; ada peringatan chip cepat panas |
-| Adreno 650, 642L | TurnipZ v0.5.0 (teruji) | Turnip bawaan (cadangan) | Ringan, bayangan aktif |
+| Adreno 730-739 (8 Gen 1, 8s Gen 3) | Mainline Turnip v32 (teruji di 730, bisa dicoba di 735) | Turnip bawaan (bisa dicoba); TurnipZ v0.5.0 (bisa dicoba) | Seimbang, bayangan aktif; ada peringatan chip cepat panas |
+| Adreno 650 | TurnipZ v0.5.0 (teruji) | Turnip bawaan (cadangan) | Ringan, bayangan aktif |
+| Adreno 642L (778G) | Turnip bawaan, "Otomatis" (bisa dicoba: belum ada driver yang bersih di sana, ini yang paling sedikit masalahnya) | TurnipZ v0.5.0 (tidak disarankan: GPU berhenti dua kali dalam semenit) | Ringan, bayangan aktif; ada peringatan soal panas |
 | Adreno 630-729, model lain (710, 720, ...) | Turnip bawaan (teruji) | TurnipZ v0.5.0 kalau GPU-nya ada di daftarnya (bisa dicoba) | Ringan, bayangan aktif |
 | Adreno 620-629 | Turnip bawaan (teruji) | TurnipZ v0.5.0 (bisa dicoba) | Kentang |
-| Adreno 610-619 (Snapdragon 680, 720G, 732G) | TurnipZ v0.5.0 (teruji) | Turnip bawaan (cadangan) | Kentang |
+| Adreno 610-619 (Snapdragon 680, 720G, 732G) | TurnipZ v0.5.0 (teruji) | Mainline Turnip v32 di 618 (teruji); Turnip bawaan (cadangan) | Kentang |
 | Adreno di bawah 600 | | tidak ada driver Vulkan 1.3: tidak bisa | |
 
 **Mali (Arm).** Driver Mali bawaan HP *tidak bisa* dipakai di Mali mana pun: crash di frame pertama. Turnip hanya untuk
@@ -225,15 +232,18 @@ Adreno.
 
 | GPU | Driver yang disarankan | Pilihan lain | Preset |
 |---|---|---|---|
-| Mali-G925 (Dimensity 9500) | PanVK G925 v0.003 (teruji) | JimVulkan mali-panvk r10 (tidak disarankan: GPU berhenti dalam 12 detik) | Seimbang, bayangan aktif |
-| Mali-G615, G720 | JimVulkan mali-panvk r10 (teruji) | malisx2 0.7.0 (teruji di G720, bisa dicoba di G615); G615: PanVK faux123 v1.1.9 (impor; cadangan) | G720 dengan 6+ core: Seimbang, bayangan aktif; selain itu Ringan (Super Ringan dengan 2 core), bayangan mati |
-| Mali-G610 | PanVK faux123 v1.1.9 (impor; teruji) | JimVulkan r10, malisx2 0.7.0 (bisa dicoba) | Ringan, bayangan mati |
-| Mali-G6xx/G7xx lain (G620, G710, G715, G725, ...) | JimVulkan r10 (bisa dicoba) | malisx2 0.7.0 di G620, G710 dan G715 (bisa dicoba) | Ringan, bayangan mati (Seimbang dengan bayangan di G725 dengan 6+ core) |
-| Mali-G57, G68, G77, G78 | malisx2 0.7.0 (teruji di G57 dan G68, bisa dicoba di G77 dan G78) | PanVK faux123 v1.1.9 (impor; cadangan) | G57 MC1/MC2: Kentang; 3 core atau kurang: Super Ringan; selain itu Ringan; bayangan mati |
-| Mali Bifrost (G31, G51, G52, G71, G72, G76) | PanVK faux123 v1.1.9 (impor; teruji) | JimVulkan r10 (bisa dicoba); malisx2 (tidak bisa: di sini hanya Vulkan 1.1) | Kentang; ada peringatan GPU terlalu lemah untuk battle (3-8 fps) |
-| Mali lain | PanVK faux123 v1.1.9 (impor; bisa dicoba) | | ada peringatan belum ada tester yang mencoba GPU ini |
+| Mali-G925 (Dimensity 9500) | PanVK G925 v0.003 (teruji) | JimVulkan mali-panvk r10 (tidak disarankan: GPU berhenti dalam hitungan detik) | Seimbang, bayangan aktif |
+| Mali-G57, G68, G77, G78 | malisx2 0.7.0 (teruji di G57 dan G68, bisa dicoba di G77 dan G78) | PanVK faux123 v1.1.9 (cadangan) | G57 MC1/MC2: Kentang; 3 core atau kurang: Super Ringan; selain itu Ringan; bayangan mati |
+| Mali-G610 | malisx2 0.7.0 (teruji) | PanVK faux123 v1.1.9 (teruji); JimVulkan r10 (tidak disarankan: tidak bisa mulai) | Ringan, bayangan mati |
+| Mali-G615, G720 | malisx2 0.7.0 (bisa dicoba) | JimVulkan mali-panvk r10 (teruji di G720 dan G615 MC2, bisa dicoba di G615 MC6); G615: PanVK faux123 v1.1.9 (cadangan) | G720 dengan 6+ core: Seimbang, bayangan aktif; selain itu Ringan (Super Ringan dengan 2 core), bayangan mati |
+| Mali-G310, G510, G620, G710, G715 | malisx2 0.7.0 (bisa dicoba) | JimVulkan r10 (bisa dicoba) | Ringan (Super Ringan dengan 2 core), bayangan mati |
+| Mali-G610 / G710 di Dimensity 8000, 8100 dan 9000 | PanVK faux123 v1.1.9 (bisa dicoba) | malisx2 (tidak bisa: driver kernel Mali chip ini terlalu lama untuknya); JimVulkan r10 (G610: tidak disarankan; G710: bisa dicoba) | Ringan, bayangan mati |
+| Mali-G6xx/G7xx lain (G725, ...) | JimVulkan r10 (bisa dicoba) | | Ringan, bayangan mati (Seimbang dengan bayangan kalau 6+ core) |
+| Mali Bifrost (G31, G51, G52, G71, G72, G76) | PanVK faux123 v1.1.9 (teruji) | JimVulkan r10 (tidak disarankan: Android menutup game karena memori kurang); malisx2 (tidak bisa: di sini hanya Vulkan 1.1) | Kentang; ada peringatan GPU terlalu lemah untuk battle (3-8 fps) |
+| Mali lain | PanVK faux123 v1.1.9 (bisa dicoba) | | ada peringatan belum ada tester yang mencoba GPU ini |
 
-PanVK faux123 tidak punya unduhan resmi: impor file `.zip`-nya di Pengaturan › Driver GPU.
+PanVK faux123 v1.1.9 diunduh dari rilis faux123 sendiri; `.zip` yang sudah kamu punya tetap bisa diimpor di
+Pengaturan › Driver GPU.
 
 **Xclipse (Samsung) dan lainnya**
 
@@ -270,10 +280,10 @@ PanVK faux123 tidak punya unduhan resmi: impor file `.zip`-nya di Pengaturan ›
 **"Renderer atau game berhenti karena error (kode 23)"**: GPU berhenti merespons (Vulkan device lost) atau driver
 menolak sesuatu. Pakai driver yang disarankan untuk GPU-mu (Pengaturan › Driver GPU) dan dinginkan HP yang panas.
 Turnip hanya untuk Adreno: kalau dipilih di Mali atau Xclipse, game langsung berhenti. Mode aman tidak membantu di
-sini. Penyebab yang sudah diperbaiki: Turnip di Adreno 8xx (1.1.1), JimVulkan r10 di Mali saat panel notifikasi
+sini. Penyebab yang sudah diperbaiki: Turnip di Adreno 8xx (1.2.0), JimVulkan r10 di Mali saat panel notifikasi
 ditarik (1.1.0).
 
-**Game tertutup sendiri setelah main lama (kode 139)**: crash di kode game. 1.1.1 memperbaiki dua titik crash
+**Game tertutup sendiri setelah main lama (kode 139)**: crash di kode game. 1.2.0 memperbaiki dua titik crash
 JobThread yang terlihat di 1.1.0. Kalau masih terjadi, kirim log.
 
 **"Game dihentikan paksa oleh sistem (sinyal 9)" atau "Android menutup game karena memori HP penuh"**: Android
@@ -289,8 +299,8 @@ Pengaturan › Data game. Langkah Siapkan di panduan awal bisa memeriksa seluruh
 menit pertama tersendat, setelah itu normal. Jangan tutup game saat loading pertama. Kalau game crash saat mulai atau
 gambar rusak setelah update, Pengaturan › Data game › Reset & Bersihkan menghapus cache shader.
 
-**"CPU HP ini butuh APK ARMv8.0"**: pasang `b4s-<versi>-android-armv8.0.apk` dari halaman Releases. Bisa dipasang di
-atas aplikasi biasa; save dan setelan tetap.
+**"CPU HP ini butuh APK ARMv8.0"**: pasang `b4s-<versi>-android-armv8.0.apk` dari halaman Releases (untuk Lite:
+`b4slite-<versi>-android-armv8.0.apk`). Bisa dipasang di atas aplikasi yang sudah ada; save dan setelan tetap.
 
 ## Save
 
@@ -319,7 +329,7 @@ Kirim Log. Detail (bahasa Inggris): [savedata-backup-import.md](docs/research/sa
 ## Cara kerja
 
 - **Kode game:** kode x86-64 game direkompilasi lebih dulu (ahead of time) ke arm64 (`librecomp.so`,
-  `tools/recomp`). Mulai 1.1.1, baca memorinya memakai instruksi ARMv8.2 LDAPR yang lebih ringan (APK ARMv8.0 tetap
+  `tools/recomp`). Mulai 1.2.0, baca memorinya memakai instruksi ARMv8.2 LDAPR yang lebih ringan (APK ARMv8.0 tetap
   memakai modul lama). **FEXCore** (FEX-Emu) menjalankan apa pun yang tidak ada di modul, dan semuanya saat Mode aman.
 - **Library sistem:** library sistem PS4 ditulis ulang per fungsi (`runtime/pcport`, dari Basara-4-Sumeragi-Native-PC
   karya krixsan).

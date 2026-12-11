@@ -1,11 +1,12 @@
 # Development guide
 
 How to build B4S-Android, prepare the game from your own copy, test on a phone and contribute.
-Updated 2026-12-07 for 0.1.4 (branch `static-recomp`, the default branch). What changed per release:
+Updated 2026-12-11 for 1.2.0 (branch `static-recomp`, the default branch). What changed per release:
 [CHANGELOG.md](../CHANGELOG.md); how a release is cut: [release/CHECKLIST.md](release/CHECKLIST.md).
 
-B4S-Android runs Sengoku Basara 4 Sumeragi (PS4, Japan, CUSA01159, update 01.02) on Android arm64. The
-repository holds no game data: every developer and player uses a dump of their own copy.
+Basara 4 Sumeragi (and Basara 4 Sumeragi Lite), the app this repository builds, runs Sengoku Basara 4 Sumeragi (PS4,
+Japan, CUSA01159, update 01.02) on Android arm64. The repository holds no game data: every developer and player uses
+a dump of their own copy.
 
 ## 1. Architecture
 
@@ -150,8 +151,8 @@ This builds FEXCore and libmain.so into `$WS/build` and writes the stripped libr
    (`third_party/drivers/vauzi-710-v4.6/libvulkan_freedreno.so`) into `build/app-native/assets/gpu_driver/`.
 2. On Windows: `build_apk.ps1 -Mode apk ...` (packages whatever is in `build\app-native`). On Linux: Gradle 9.1
    from the repository root, `gradle assembleNormalRelease -Pb4sVersionCode=<versionCode> -Pb4sVersionName=<version>`, with
-   `sdk.dir` in `local.properties`; the APK is in `app/build/outputs/apk/normal/release/`. B4S Lite (the `lite`
-   flavor, a second app with its own data folder `/sdcard/B4S-Lite`): `assembleLiteRelease`, in
+   `sdk.dir` in `local.properties`; the APK is in `app/build/outputs/apk/normal/release/`. Basara 4 Sumeragi
+   Lite (the `lite` flavor, a second app with its own data folder `/sdcard/B4S-Lite`): `assembleLiteRelease`, in
    `app/build/outputs/apk/lite/release/` (`build_apk.ps1 -Edition lite|both` on Windows).
 
 The owner's heavy builds run this script on a second PC over SSH: [tools/remote/README.md](../tools/remote/README.md).
@@ -336,9 +337,9 @@ Set them in `/sdcard/B4S/env.txt`. Defaults are as on `static-recomp` today. The
 The launcher sets some flags itself (log file, working folders, `BB_UPSCALER=none`, `BB_RCAS=0`, the GPU driver,
 frame caps from its settings): `GameActivity.prepareEnvironment`. env.txt overrides them all.
 
-### Flags added since 0.1.3-dev18 (in 0.1.4)
+### Flags added since 0.1.3-dev18 (0.1.4 to 1.2.0)
 
-Defaults are as in the code for 0.1.4. "Launcher" means the app sets the flag from a setting; env.txt still wins.
+Defaults are as in the code. "Launcher" means the app sets the flag from a setting; env.txt still wins.
 "Under test" means off by default until phone runs decide. Research docs are in `docs/research/`.
 
 | Flag | Default | Values and effect | Doc |

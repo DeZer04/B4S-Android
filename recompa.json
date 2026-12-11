@@ -1,7 +1,7 @@
 {
   "$schema": "https://recompa.app/schema/recompa.json",
   "format": 1,
-  "name": "B4S-Android",
+  "name": "Basara 4 Sumeragi",
   "game": "Sengoku Basara 4 Sumeragi",
   "original_platform": "ps4",
   "type": "recomp",
@@ -12,7 +12,7 @@
     "action"
   ],
   "dual_screen": false,
-  "asset_pattern": "(?i)^b4s-.*\\.apk$",
+  "asset_pattern": "(?i)^b4s-.*-android-arm64\\.apk$",
   "assets": [
     {
       "id": "game",
@@ -23,7 +23,7 @@
       "delivery": {
         "mode": "in_app_picker"
       },
-      "instructions_md": "Use your own PS4 dump of **CUSA01159** (Japan) as two `.pkg` files: the base game and update **01.02**.\n\n1. Open B4S-Android and allow **All files access**.\n2. **Settings > Game data > Choose .pkg files**: pick the base game and the 01.02 update, then **Prepare game**.\n3. Already unpacked (a `CUSA01159` folder with `eboot.bin`, `sce_sys`, `nativePS4`)? Use **Choose game folder** instead.\n\nNo game files are included or provided."
+      "instructions_md": "Use your own PS4 dump of **CUSA01159** (Japan) as two `.pkg` files: the base game and update **01.02**.\n\n1. Open Basara 4 Sumeragi and allow **All files access**.\n2. **Settings > Game data > Choose .pkg files**: pick the base game and the 01.02 update, then **Prepare game**.\n3. Already unpacked (a complete `CUSA01159` folder with `eboot.bin` and `sce_sys`)? Use **Choose game folder** instead.\n\nNo game files are included or provided."
     }
   ]
 }

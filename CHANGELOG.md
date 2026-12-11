@@ -13,19 +13,20 @@ noted they are for the Osaka free battle. The runs behind them are in
 [docs/research/poco-runs-2026-12-07.md](docs/research/poco-runs-2026-12-07.md), the notes in
 [docs/research/](docs/research/) and the commit messages.
 
-## 1.1.1 (versionCode 126), not released yet
+## 1.2.0 (versionCode 131), not released yet
 
-The current test build is 1.1.1-dev14. A new launcher (also in English), USB/OTG gamepads, more responsive
-controls, an Auto FPS limit and a lighter CPU load; the background music no longer disappears.
+The release candidate is 1.1.1-dev18 (versionCode 130). A new launcher (also in English), USB/OTG gamepads, more
+responsive controls, an Auto FPS limit and a lighter CPU load; the background music no longer disappears.
 
 ### Changed
 
 - **The app is now called Basara 4 Sumeragi** (the Lite edition: Basara 4 Sumeragi Lite). The package, the folders
   (`/sdcard/B4S`, Lite: `/sdcard/B4S-Lite`), the saves and the settings stay the same, and it installs over 1.1.0.
-- **A third APK, ARMv8.0** (`b4s-<version>-android-armv8.0.apk`), for CPUs without the ARMv8.1/8.2 instructions the
-  normal APK needs: ARMv8.0 CPUs such as the Snapdragon 460/662/665/680/685 and Helio G35/G37, and Samsung's
-  Exynos 9820/9825/990 (Galaxy S10, Note10, S20), which lack LDAPR (see Faster). The launcher tells such phones to
-  install it. Same package and key as the normal APK, so either installs over the other
+- **ARMv8.0 APKs** (`b4s-<version>-android-armv8.0.apk`, and `b4slite-<version>-android-armv8.0.apk` for Lite), for
+  CPUs without the ARMv8.1/8.2 instructions the normal APK needs: ARMv8.0 CPUs such as the Snapdragon
+  460/662/665/680/685 and Helio G35/G37, and Samsung's Exynos 9820/9825/990 (Galaxy S10, Note10, S20), which lack
+  LDAPR (see Faster). The launcher tells such phones to install it. Same package and key as the normal APK of the same
+  edition, so either installs over the other
   ([armv80-2026-12-10.md](docs/research/armv80-2026-12-10.md)).
 - **Download drivers (Adreno) lists only drivers tested in the testers' logs**, the recommendation table's downloads
   (Mainline Turnip v32 among them for the Adreno 618, 730 and 8xx), no longer every release of

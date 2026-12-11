@@ -45,11 +45,11 @@ versionCode (below), so a name never decides an update; the names are for player
 | Release | `MAJOR.MINOR.PATCH` | `1.1.0`, then `1.1.1`, `1.1.2`; `1.2.0` for a large step |
 | Hotfix of a release | a fourth number | `1.1.1.1` |
 | Test build for testers | `<next release>-devN` | `1.1.1-dev1` |
-| B4S Lite | the same name plus `-lite` (gradle `versionNameSuffix`) | `1.1.0-lite` |
+| Basara 4 Sumeragi Lite | the same name plus `-lite` (gradle `versionNameSuffix`) | `1.1.0-lite` |
 | GitHub tag | `v<name>` | `v1.1.0` |
 | Release assets | `b4s-<name>-android-arm64.apk`, `b4slite-<name>-android-arm64.apk`, each with `.sha256` | `b4s-1.1.0-android-arm64.apk` |
-| ARMv8.0 build (2026-12-10) | the same name and versionCode; asset `b4s-<name>-android-armv8.0.apk` with `.sha256` | `b4s-1.2.0-android-armv8.0.apk` |
-| Title | `B4S <name> (build <code>)` | `B4S 1.1.0 (build 112)` |
+| ARMv8.0 build (2026-12-10) | the same name and versionCode; asset `b4s-<name>-android-armv8.0.apk` (Lite: `b4slite-<name>-android-armv8.0.apk`) with `.sha256` | `b4s-1.2.0-android-armv8.0.apk` |
+| Title | `Basara 4 Sumeragi <name> (build <code>)` | `Basara 4 Sumeragi 1.2.0 (build 131)` |
 
 The changelog headings in `app/src/main/assets/teks/yang-baru.txt` use the same names (`# 1.1.0`). Builds before 1.1.0
 used two-number names (`1.0`, `1.0.3`, `1.1`).
@@ -81,7 +81,7 @@ used two-number names (`1.0`, `1.0.3`, `1.1`).
    - A release with no SHA-256 at all still works, but the app warns and asks first.
 4. **Declare the versionCode** in the release text: `<!-- b4s-version-code: 71 -->`. GitHub does not show HTML
    comments.
-5. **Tag and title.** Any tag works (`v0.1.4`, `dev-0.1.3-dev45`). Title example: `B4S 0.1.3-dev45 (build 71)`.
+5. **Tag and title.** Any tag works (`v0.1.4`, `dev-0.1.3-dev45`). Title example: `Basara 4 Sumeragi 0.1.3-dev45 (build 71)`.
 6. **Pre-release or full release.** Both are offered to everyone who has the auto check on. Drafts are never offered. To
    publish a build that the app must not offer, leave out the versionCode marker.
 7. **Write the release text for players.** The app shows the text as is:
@@ -93,7 +93,7 @@ used two-number names (`1.0`, `1.0.3`, `1.1`).
 
 ```sh
 sha256sum b4s-0.1.3-dev45.apk > b4s-0.1.3-dev45.apk.sha256
-gh release create dev-0.1.3-dev45 -R PotatoRecomp/B4S-Android --prerelease --title "B4S 0.1.3-dev45 (build 71)" \
+gh release create dev-0.1.3-dev45 -R PotatoRecomp/B4S-Android --prerelease --title "Basara 4 Sumeragi 0.1.3-dev45 (build 71)" \
     --notes-file notes.md b4s-0.1.3-dev45.apk b4s-0.1.3-dev45.apk.sha256 recompa.json
 # notes.md contains the line:  <!-- b4s-version-code: 71 -->
 # recompa.json (repository root): the Recompa catalog entry, read from the latest release (docs/release/CHECKLIST.md §8)

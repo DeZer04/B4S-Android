@@ -1,8 +1,8 @@
 // B4S, 2026-12-08: "Yang baru" (TextPage, Tentang; once per versionCode after an update). Newest build first. Marks: TextPage's
 // class comment (# heading, > dim line, ## group, + added, * fixed/faster, ! known problem, - plain).
 
-# 1.1.1
-> Tampilan launcher baru (bisa bahasa Inggris), gamepad USB/OTG, kontrol lebih responsif, Batas FPS Otomatis, game lebih ringan di CPU. Musik latar tidak lagi hilang.
+# 1.2.0
+> Tampilan launcher baru (bisa bahasa Inggris), gamepad USB/OTG, kontrol lebih responsif, Batas FPS Otomatis, game lebih ringan di CPU. Musik latar tidak lagi hilang, dan suara tidak lagi telat setelah pindah aplikasi atau saat main lama.
 
 ## Diperbaiki
 * Game tidak lagi tertutup sendiri (kode 139) setelah main lama karena dua titik crash di JobThread (terlihat di realme RMX3867 dan Xiaomi 2511FPC34G dengan 1.1.0): game membaca data karakter yang sedang dalam keadaan tak terduga. Bacaan itu sekarang dianggap "tidak ada objek", jawaban yang memang ditangani game. Baris B4S_JOB_GUARD=0 di env.txt mematikannya.

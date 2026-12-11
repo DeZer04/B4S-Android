@@ -1,8 +1,8 @@
 // B4S, 2026-12-10 (agent I18N): "What's new" in English (assets/teks/yang-baru.txt translated, line for line; TextPage reads
 // this file when the launcher is in English). Newest build first. Marks: TextPage's class comment.
 
-# 1.1.1
-> A new launcher (also in English), USB/OTG gamepads, more responsive controls, an Auto FPS limit, a lighter CPU load. Background music no longer disappears.
+# 1.2.0
+> A new launcher (also in English), USB/OTG gamepads, more responsive controls, an Auto FPS limit, a lighter CPU load. Background music no longer disappears, and the sound no longer lags behind after switching apps or during long play.
 
 ## Fixed
 * The game no longer closes by itself (code 139) after playing for a long time because of two crash sites in JobThread (seen on a realme RMX3867 and a Xiaomi 2511FPC34G with 1.1.0): the game read the data of a character in an unexpected state. Those reads now count as "no object", an answer the game does handle. The line B4S_JOB_GUARD=0 in env.txt turns this off.

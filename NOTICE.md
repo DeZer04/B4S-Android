@@ -15,12 +15,12 @@ Files that carry their own license header, or sit in a folder with its own licen
 tools under another license (MIT, for example) and the third-party code, fonts and icons listed below.
 
 It is built on other people's work. Files taken from them keep their original headers; where
-B4S-Android changed them, the change is marked `B4S:` in the file, with the date and, for code
+Basara 4 Sumeragi changed them, the change is marked `B4S:` in the file, with the date and, for code
 taken from another tree, its source commit.
 
 ## The work it is built on
 
-| Work | Author | License | What B4S-Android uses |
+| Work | Author | License | What Basara 4 Sumeragi uses |
 |---|---|---|---|
 | **Basara-4-Sumeragi-Native-PC** (commit `9fa72fd`, v2.1.2) | krixsan | GPL-2.0-or-later | the base: the runtime in `runtime/pcport/`, the renderer in `runtime/gpu/`, the game patch generator (`launcher/basara4_patches.py`, used by `tools/bbprobe/make_patches.py`) |
 | **SpartanPort** (formerly `gow3_pc`), the PC runtime krixsan's port descends from | Felipe Prado | GPL-2.0-or-later | through krixsan's tree (loader, runtime, CPU checks) |
@@ -119,7 +119,7 @@ POSSIBILITY OF SUCH DAMAGE.
 ```
 
 The shader file itself carries "Copyright (c) 2025, Qualcomm Innovation Center, Inc." under the same
-license (SPDX BSD-3-Clause). B4S-Android is not endorsed by Qualcomm; "Snapdragon GSR" in the launcher
+license (SPDX BSD-3-Clause). Basara 4 Sumeragi is not endorsed by Qualcomm; "Snapdragon GSR" in the launcher
 names the technique.
 
 ### Frame generation (Bloodframe) and Lossless Scaling
@@ -128,7 +128,7 @@ names the technique.
 `Lossless.dll`. **Lossless Scaling and its `Lossless.dll` are not included and never redistributed**: the
 player supplies the file from their own copy of Lossless Scaling (Steam app 993090); the launcher copies it
 into the app's private storage after checking its headers, and the library reads the frame generation shaders
-out of it as data, never running it. B4S-Android is not affiliated with Lossless Scaling (THS) or with lsfg-vk;
+out of it as data, never running it. Basara 4 Sumeragi is not affiliated with Lossless Scaling (THS) or with lsfg-vk;
 "Lossless Scaling" names the product the feature is compatible with. Licenses of what is in the library:
 
 ```
@@ -192,12 +192,13 @@ freely, subject to the following restrictions:
 The launcher's theme (direction B "Zirah Emas", 2026-12-10) is drawn for this project: the B4S crest
 (`app/src/main/res/drawable/b4s_crest.xml`), the armour-scale (kozane) band, the lace and the cut-corner plates
 (`Shapes.java`) and the globe icon. The app's logo, the kabuto with the mitsudomoe crest (the launcher icon and the
-emblem in the launcher; B4S Lite's with its "lite" banner), is the project's own, made by the owner (2026-12-11).
+emblem in the launcher; Basara 4 Sumeragi Lite's with its "lite" banner), is the project's own, made by the owner
+(2026-12-11).
 **No Capcom artwork, logo or character art is in the APK or in this repository.**
 Pictures of the game (its key art, logo, warlords' faces, menu movie frames) are decoded at run time **from the
 player's own game files** into the app's private storage and shown only on that phone; `tools/app/check_no_game_art.py`
 keeps raster images and game containers out of `app/src/*/res` and `assets`, the logo's files (by sha256) aside. Sengoku Basara and its art are Capcom's;
-B4S-Android is not affiliated with Capcom.
+Basara 4 Sumeragi is not affiliated with Capcom.
 
 The two typefaces are under the SIL Open Font License 1.1, with no Reserved Font Name; the files in the APK are
 subsets (the characters the launcher shows) of the families as published in google/fonts. Copyright 2021 The

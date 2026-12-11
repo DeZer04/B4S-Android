@@ -1,6 +1,11 @@
-# Release checklist: 0.1.4
+# Release checklist: 1.2.0
 
-How to cut B4S-Android 0.1.4 (versionCode 62) from the `static-recomp` branch. Commands run from the repository
+The current release is **1.2.0 (versionCode 131)**: four APKs (Basara 4 Sumeragi and Basara 4 Sumeragi Lite, each
+arm64 and ARMv8.0: `build_apk.ps1 -Edition both`, and `-Cpu v80`), signed with the release key; its own steps and
+release text are in [1.2.0.md](1.2.0.md). The sections below were written for 0.1.4 and keep its numbers as the worked
+example; their checks apply to 1.2.0 with its version, versionCode and file names.
+
+How to cut Basara 4 Sumeragi 0.1.4 (versionCode 62) from the `static-recomp` branch. Commands run from the repository
 root on the owner's PC: Git Bash for `.sh` and `.py`, PowerShell for `build_apk.ps1`. `G` is your own v1.02 game
 folder with `eboot.bin`, outside the repository; never commit it or anything made from it.
 
@@ -33,8 +38,8 @@ State on 2026-12-07:
    - A release key would make every tester uninstall once. The app's private files (settings, shader cache,
      `.pkg` index) go; `/sdcard/B4S`, saves included, stays. So switch now or not at all for this line of builds.
    - If a release key is chosen:
-     - keep the keystore and its properties file out of git (`.gitignore` has no `*.jks` / `*.keystore` /
-       signing-properties pattern yet);
+     - keep the keystore and its properties file out of git (`.gitignore` has `*.jks`, `*.keystore` and
+       `signing*.properties` since 1.0);
      - `app/build.gradle` uses `b4s.keystorePassword` as the key password too, so the key needs the same password
        as the store.
    - A debug key is per PC: an APK built and signed on another PC does not install over this one.
@@ -201,12 +206,12 @@ Expected:
 
 ```sh
 C=<release commit>
-git tag -a v0.1.4 -m "B4S-Android 0.1.4" $C
+git tag -a v0.1.4 -m "Basara 4 Sumeragi 0.1.4" $C
 git push origin v0.1.4
 cp build/apk/b4s-0.1.4-android-arm64.apk build/release/b4s-0.1.4.apk
 (cd build/release && sha256sum b4s-0.1.4.apk > b4s-0.1.4.apk.sha256)
 # part B of docs/release/0.1.4.md, placeholders filled, saved as build/release/notes-0.1.4.md
-gh release create v0.1.4 -R PotatoRecomp/B4S-Android --title "B4S 0.1.4" \
+gh release create v0.1.4 -R PotatoRecomp/B4S-Android --title "Basara 4 Sumeragi 0.1.4 (build 62)" \
     --notes-file build/release/notes-0.1.4.md [--prerelease] build/release/b4s-0.1.4.apk build/release/b4s-0.1.4.apk.sha256 \
     recompa.json
 ```

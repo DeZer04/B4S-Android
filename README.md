@@ -31,8 +31,8 @@
 > **No game files are included.** You need your own copy of the game (PS4, Japan, CUSA01159) and its 01.02 update.
 > Never upload or share game files in issues, pull requests or anywhere else in this project.
 
-**Contents:** [Download](#download-and-install) · [What's new](#whats-new-in-111) · [Features](#features) ·
-[Screenshots](#screenshots) · [Phones](#supported-phones-and-expected-performance) · [Presets](#graphics-presets) ·
+**Contents:** [Download](#download-and-install) · [What's new](#whats-new-in-120) · [Features](#features) ·
+[Phones](#supported-phones-and-expected-performance) · [Presets](#graphics-presets) ·
 [GPU drivers](#gpu-drivers) · [Quick start](#quick-start) · [FAQ](#troubleshooting-and-faq) · [Saves](#saves) ·
 [How it works](#how-it-works) · [Building](#building-from-source) · [Documentation](#documentation) ·
 [Credits](#credits-support-and-license)
@@ -40,48 +40,51 @@
 ## Download and install
 
 The APKs are on the **[Releases page](https://github.com/PotatoRecomp/B4S-Android/releases/latest)**, each with its
-SHA-256.
-
-**Download page:** [dezer04.github.io/B4S-Android](https://dezer04.github.io/B4S-Android/), opened on the phone you
-will play on, picks the right APK by itself (GPU and CPU) and links it from the latest release; it goes live once
-GitHub Pages is enabled (Settings › Pages › Source: GitHub Actions; the page is `site/`, deployed by
-`.github/workflows/pages.yml`).
+SHA-256. The **download page, [dezer04.github.io/B4S-Android](https://dezer04.github.io/B4S-Android/)**, opened on the
+phone you will play on, picks the right one of the four by itself (the edition from the phone's GPU, ARMv8.0 from its
+CPU) and links it from the latest release.
 
 | APK | What it is |
 |---|---|
 | `b4s-<version>-android-arm64.apk` | **Basara 4 Sumeragi**, the normal app. Pick this one unless one of the rows below fits your phone better. |
 | `b4slite-<version>-android-arm64.apk` | **Basara 4 Sumeragi Lite**, a separate, lighter app for weak phones: its own data folder (`/sdcard/B4S-Lite`), the minimal HUD on, lighter suggested settings and only the light presets. It installs next to the normal app. |
-| `b4s-<version>-android-armv8.0.apk` | **The ARMv8.0 edition** of the normal app (from 1.1.1), for CPUs without the newer instructions the normal APK uses: ARMv8.0 CPUs such as the Snapdragon 460/662/665/680/685 and Helio G35/G37, and Samsung's Exynos 9820/9825/990 (Galaxy S10, Note10, S20). The launcher tells you when your phone needs it. It installs over the normal app and the other way round. |
+| `b4s-<version>-android-armv8.0.apk` | **The ARMv8.0 edition** of the normal app (from 1.2.0), for CPUs without the newer instructions the normal APK uses: ARMv8.0 CPUs such as the Snapdragon 460/662/665/680/685 and Helio G35/G37, and Samsung's Exynos 9820/9825/990 (Galaxy S10, Note10, S20). The launcher tells you when your phone needs it. It installs over the normal app and the other way round. |
+| `b4slite-<version>-android-armv8.0.apk` | **The ARMv8.0 edition of Lite** (from 1.2.0), for the same CPUs. It installs over Lite and the other way round. |
 
 - **Requirements:** Android 11 or newer, an arm64 phone, and a GPU with a Vulkan 1.3 driver (the launcher can
   download one for most GPUs, see [GPU drivers](#gpu-drivers)).
 - **Updates** install over the version you have, since 1.0, and keep your saves and settings. The app checks GitHub
   for a new release by itself (About › Check for Updates). Coming from a 0.1.x test build? Uninstall it first (1.0
   changed the signing key); the saves in `/sdcard/B4S` stay.
-- **New name:** from 1.1.1 the app is called **Basara 4 Sumeragi** instead of B4S (Lite: Basara 4 Sumeragi Lite).
+- **New name:** from 1.2.0 the app is called **Basara 4 Sumeragi** instead of B4S (Lite: Basara 4 Sumeragi Lite).
   The package, the data folders (`/sdcard/B4S`, `/sdcard/B4S-Lite`), the APK file names, the saves and the settings
   are unchanged.
 
-## What's new in 1.1.1
+## What's new in 1.2.0
 
-1.1.1 is not released yet; the current test build is 1.1.1-dev14 (versionCode 126). The full list is in
-[CHANGELOG.md](CHANGELOG.md) and on the launcher's "What's new" page.
+1.2.0 (versionCode 131) is the release after 1.1.0; the 1.1.1-devN test builds led up to it, and 1.1.1-dev18 was its
+release candidate. The full list is in [CHANGELOG.md](CHANGELOG.md) and on the launcher's "What's new" page.
 
+- **New name and logo:** Basara 4 Sumeragi (Lite: Basara 4 Sumeragi Lite). The package, the folders and the saves
+  are unchanged.
 - **A new launcher**, in Bahasa Indonesia or English: art from your own game files on Home, a **Recommended for**
-  card that sets the tested driver and preset for your GPU in one tap, Settings in Basic and Advanced levels, and a
-  **7-step first-run guide**.
-- **USB/OTG gamepads** with numbered buttons now work, mapped like a PS pad by themselves; the launcher itself can be
-  used with a gamepad.
+  card that sets the tested driver and preset for your GPU in one tap, Settings in Basic and Advanced levels, the GPU
+  driver and Diagnostics pages, and a **7-step first-run guide**; it can be used with a gamepad.
+- **USB/OTG gamepads** with numbered buttons now work, mapped like a PS pad by themselves, and **2 players** can play
+  with touch + gamepad (split screen).
 - **More responsive controls:** low latency mode on every GPU, stick and touch moves sent at once.
-- **FPS limit Auto (max 30 / max 60)** that steps down to rates that stay even on your screen, and a custom FPS
-  limit from 15 to 60.
-- **New presets:** 1080p and 2K (experimental) for flagships, Potato for the weakest phones; shadow quality,
-  widescreen resolution and screen fill settings.
-- **Fixes:** code 139 after long play (two JobThread crash sites), background music that went silent after a track
-  change, code 23 with Turnip on the Adreno 8xx, FPS bouncing 30 ↔ 20 on a warm phone, widescreen menus now centred.
+- **FPS limit Auto (max 30 / max 60)** and a custom FPS limit from 15 to 60; the presets **Potato**, **1080p** and
+  **2K** (experimental); shadow quality, widescreen resolution and screen fill settings.
+- **The Invincible cheat**; every cheat now works only in battle.
 - **Faster:** the recompiled game code uses LDAPR (POCO X6: 2-5 % more battle FPS), and `libmain.so` is built with
-  ThinLTO and PGO from five testers' play.
-- **New ARMv8.0 APK** for older CPUs, and the new app name.
+  ThinLTO and PGO from testers' play.
+- **Fixes:** code 139 after long play; background music that went silent after a track change; sound that stayed late
+  after switching apps or opening ≡ MENU, or drifted late during long play; on-screen controls that froze after
+  switching apps; code 23 with Turnip on the Adreno 8xx; "not responding" during GPU stalls (PowerVR, Mali-G52);
+  1-2 fps in some battles on the Galaxy S26; shadows speckling at 512/1024.
+- **Drivers:** the recommendations were rebuilt from about 560 tester sessions on 46 phones, per GPU and chip (see
+  [GPU drivers](#gpu-drivers)).
+- **ARMv8.0 APKs** for both editions, for older CPUs.
 
 ## Features
 
@@ -109,14 +112,17 @@ GitHub Pages is enabled (Settings › Pages › Source: GitHub Actions; the page
 - **Frame generation** (experimental, not in Lite): 30 real fps shown as 60, using the `Lossless.dll` from your own
   copy of Lossless Scaling; it is never included or downloaded.
 
-## Screenshots
+<!-- Screenshots, hidden until the files exist: the owner adds docs/img/home.png, settings.png, driver.png and
+     wizard.png (launcher screenshots only, taken with Settings › Advanced › Pictures from the game turned off, so no
+     game art is in them; tools/app/check_no_game_art.py needs an ALLOW entry for each), then takes this comment away
+     and puts "[Screenshots](#screenshots) ·" back into the Contents line.
 
-<!-- The owner adds these files. Launcher screenshots only: take them with Settings › Advanced › Pictures from the
-     game turned off, so no game art is in them. tools/app/check_no_game_art.py needs an ALLOW entry for each. -->
+## Screenshots
 
 | Home | Settings | GPU driver | First-run guide |
 |:---:|:---:|:---:|:---:|
 | <img src="docs/img/home.png" alt="Home" width="200"> | <img src="docs/img/settings.png" alt="Settings" width="200"> | <img src="docs/img/driver.png" alt="GPU driver page" width="200"> | <img src="docs/img/wizard.png" alt="First-run guide" width="200"> |
+-->
 
 ## Supported phones and expected performance
 
@@ -125,8 +131,8 @@ the driver. Roughly, from the tables below: flagship and upper mid-range GPUs ho
 Adreno 610/618 and the Mali-G57 MC2 reach about 20-25 fps on the lightest presets, and the Mali Bifrost GPUs (G52,
 G76) and the PowerVR BXM-8-256 stay around or under 10 fps.
 
-**Measured up to 2026-12-09 (release 1.1.0).** Battle frame rate from testers' logs and our own runs, from
-0.1.3-dev45 on, only sessions that reached a battle and did not crash. Battle = median fps over 45+ seconds of 600+
+**Measured with the builds from 0.1.3-dev45 to 1.1.0 (up to 2026-12-09).** Battle frame rate from testers' logs and
+our own runs, only sessions that reached a battle and did not crash. Battle = median fps over 45+ seconds of 600+
 draws a frame; Low = the slowest 10 %. 30 fps limit unless noted.
 
 | Phone (GPU) | Driver | Preset | Battle | Low |
@@ -142,13 +148,13 @@ draws a frame; Low = the slowest 10 %. 30 fps limit unless noted.
 | Infinix X6882 (Mali-G57, Helio G99) | PanVK faux123 | Super Light | 12-14 | 10 |
 | Galaxy S10+ (Mali-G76, Exynos 9820) | PanVK faux123 | Ultra Light | 4.5 | 4 |
 
-**Newer tester results (1.1.0 and the 1.1.1 test builds, 2026-12-10).** Battle median and the slowest 10 % (Low)
+**Newer tester results (1.1.0 and the 1.1.1 test builds before the release candidate, up to 2026-12-10).** Battle median and the slowest 10 % (Low)
 where the log has it, from [lowend-2026-12-10.md](docs/research/lowend-2026-12-10.md) and
 [turnip-gen8-sparse-2026-12-10.md](docs/research/turnip-gen8-sparse-2026-12-10.md).
 
 | Phone (GPU) | Driver | Preset | Battle | Low | Note |
 |---|---|---|---|---|---|
-| POCO F7 (Adreno 825, 8s Gen 4) | Turnip Gen8 V37, sparse buffers off | High + shadows, 60 fps limit | 42 | 34 | 35.7 min without a GPU stop (sparse off is the 1.1.1 default) |
+| POCO F7 (Adreno 825, 8s Gen 4) | Turnip Gen8 V37, sparse buffers off | High + shadows, 60 fps limit | 42 | 34 | 35.7 min without a GPU stop (sparse off is the default from 1.2.0) |
 | OPPO CPH2631 (Adreno 610, Snapdragon 680) | TurnipZ v0.5.0 | Super Light | 24.9 | 19 | with the selection memo, now part of Potato |
 | realme RMX3999 (Mali-G57 MC2, Dimensity 6300) | PanVK faux123 | Ultra Light (Lite) | 21 | 16 | |
 | Infinix X6853 (Mali-G57 MC2, Helio G99) | malisx2 0.7.0 | Super Light | 20.6 | | 8.9 fps with PanVK faux123, same settings |
@@ -156,16 +162,17 @@ where the log has it, from [lowend-2026-12-10.md](docs/research/lowend-2026-12-1
 | Xiaomi, Helio G81 Ultra (Mali-G52 MC2) | PanVK faux123 | Ultra Light (Lite) | 8 | 2 | too weak for battles |
 | Xiaomi, MT6855 (PowerVR BXM-8-256) | the phone's driver | Super Light + shadows | 11 | 5 | GPU stalls, "not responding" |
 
-**Known problems (1.1.1):**
+**Known problems (1.2.0):**
 
 - Mali Bifrost (G52, G76) and PowerVR GPUs are too slow for battles, even on Potato.
+- The Snapdragon 778G (Adreno 642L) can still lose the GPU in some scenes, mostly when hot: no driver is clean there
+  yet, and the bundled Turnip (the recommendation) is the least bad.
+- PowerVR GPUs have no alternative driver yet; the phone's own driver can stall.
 - The Snapdragon 8 Gen 1 (Adreno 730) heats up fast and drops to about 1 GHz: when the fps falls, let the phone cool.
-- Adreno 642L/650 with the bundled Turnip lost the GPU after 6-30 minutes, mostly when hot: use TurnipZ v0.5.0, the
-  recommendation for these GPUs.
+- The timed button read (`B4S_INPUT_JIT`) is off by default until it is proven on more phones; the line
+  `B4S_INPUT_JIT=1` in `env.txt` turns it on.
 - The first session after a driver change stutters for 1-2 minutes while the shaders are built again.
 - The game's own 30 fps mode slows the game down whenever the phone drops below 30 fps: use the normal FPS limit.
-- Audio delay was reported on a few phones with 1.1.0 (Snapdragon 8 Gen 5, Galaxy S26).
-- The background music fix has not been tried yet on the phone that had the problem (Infinix GT 20 Pro).
 
 ## Graphics presets
 
@@ -196,23 +203,24 @@ Lite shows Balanced, Light, Super Light, Ultra Light and Potato. Every preset al
 
 ## GPU drivers
 
-The launcher's recommendation table (`Recommendation.java`, table v1, 2026-12-10) picks the driver for your GPU; the
-first driver in each row is the recommended one. Settings › GPU driver downloads it, or imports a driver `.zip` you
-have. Status words are the launcher's: *tested* on testers' phones, *worth trying*, *fallback*, *not advised*,
-*won't work*. The preset is the normal app's suggestion; Lite suggests one step lighter and no shadows. The FPS limit
-suggestion is 30 everywhere.
+The launcher's recommendation table (`Recommendation.java`, table 4, 2026-12-11) picks the driver for your GPU, and
+for your chip where a driver fails on some chips with the same GPU; the first driver in each row is the recommended
+one. Settings › GPU driver downloads it, or imports a driver `.zip` you have. Status words are the launcher's:
+*tested* on testers' phones, *worth trying*, *fallback*, *not advised*, *won't work*. The preset is the normal app's
+suggestion; Lite suggests one step lighter and no shadows. The FPS limit suggestion is 30 everywhere.
 
 **Adreno (Qualcomm)**
 
 | GPU | Recommended driver | Other choices | Preset |
 |---|---|---|---|
-| Adreno 8xx (8 Elite, 8 Gen 5, 8s Gen 4) | Turnip Gen8 V37 (tested) | TurnipZ v0.5.0 on the 810/829/830/840 (worth trying); the phone's own Qualcomm driver (worth trying); Turnip Gen8 V39 (not advised: lost the GPU on the 825, 829 and 830) | Quality, shadows on |
+| Adreno 8xx (8 Elite, 8 Gen 5, 8s Gen 4) | Turnip Gen8 V37 (tested) | Mainline Turnip v32 (worth trying); the phone's own Qualcomm driver (worth trying); TurnipZ v0.5.0 on the 810/829/830/840 (worth trying); Turnip Gen8 V39 (not advised: lost the GPU on the 825 and 830) | Quality, shadows on |
 | Adreno 740 and up (7xx) | bundled Turnip, "Automatic" (tested) | TurnipZ v0.5.0 (worth trying) | Quality, shadows on |
-| Adreno 730-739 (8 Gen 1) | bundled Turnip (tested) | TurnipZ v0.5.0 (worth trying) | Balanced, shadows on; warns that the chip heats up fast |
-| Adreno 650, 642L | TurnipZ v0.5.0 (tested) | bundled Turnip (fallback) | Light, shadows on |
+| Adreno 730-739 (8 Gen 1, 8s Gen 3) | Mainline Turnip v32 (tested on the 730, worth trying on the 735) | bundled Turnip (worth trying); TurnipZ v0.5.0 (worth trying) | Balanced, shadows on; warns that the chip heats up fast |
+| Adreno 650 | TurnipZ v0.5.0 (tested) | bundled Turnip (fallback) | Light, shadows on |
+| Adreno 642L (778G) | bundled Turnip, "Automatic" (worth trying: no driver is clean there, this one is the least bad) | TurnipZ v0.5.0 (not advised: lost the GPU twice within a minute) | Light, shadows on; warns about heat |
 | Adreno 630-729, other models (710, 720, ...) | bundled Turnip (tested) | TurnipZ v0.5.0 where it lists the GPU (worth trying) | Light, shadows on |
 | Adreno 620-629 | bundled Turnip (tested) | TurnipZ v0.5.0 (worth trying) | Potato |
-| Adreno 610-619 (Snapdragon 680, 720G, 732G) | TurnipZ v0.5.0 (tested) | bundled Turnip (fallback) | Potato |
+| Adreno 610-619 (Snapdragon 680, 720G, 732G) | TurnipZ v0.5.0 (tested) | Mainline Turnip v32 on the 618 (tested); bundled Turnip (fallback) | Potato |
 | Adreno below the 600 | | no Vulkan 1.3 driver: won't work | |
 
 **Mali (Arm).** The phone's own Mali driver *won't work* on any Mali: it crashes at the first frame. Turnip is for
@@ -220,15 +228,18 @@ Adreno only.
 
 | GPU | Recommended driver | Other choices | Preset |
 |---|---|---|---|
-| Mali-G925 (Dimensity 9500) | PanVK G925 v0.003 (tested) | JimVulkan mali-panvk r10 (not advised: lost the GPU in 12 s) | Balanced, shadows on |
-| Mali-G615, G720 | JimVulkan mali-panvk r10 (tested) | malisx2 0.7.0 (tested on the G720, worth trying on the G615); G615: PanVK faux123 v1.1.9 (import; fallback) | G720 with 6+ cores: Balanced, shadows on; otherwise Light (Super Light with 2 cores), shadows off |
-| Mali-G610 | PanVK faux123 v1.1.9 (import; tested) | JimVulkan r10, malisx2 0.7.0 (worth trying) | Light, shadows off |
-| Other Mali-G6xx/G7xx (G620, G710, G715, G725, ...) | JimVulkan r10 (worth trying) | malisx2 0.7.0 on the G620, G710 and G715 (worth trying) | Light, shadows off (Balanced with shadows on a G725 with 6+ cores) |
-| Mali-G57, G68, G77, G78 | malisx2 0.7.0 (tested on the G57 and G68, worth trying on the G77 and G78) | PanVK faux123 v1.1.9 (import; fallback) | G57 MC1/MC2: Potato; 3 cores or fewer: Super Light; otherwise Light; shadows off |
-| Mali Bifrost (G31, G51, G52, G71, G72, G76) | PanVK faux123 v1.1.9 (import; tested) | JimVulkan r10 (worth trying); malisx2 (won't work: only Vulkan 1.1 there) | Potato; warns that the GPU is too weak for battles (3-8 fps) |
-| Other Mali | PanVK faux123 v1.1.9 (import; worth trying) | | warns that no tester has run this GPU yet |
+| Mali-G925 (Dimensity 9500) | PanVK G925 v0.003 (tested) | JimVulkan mali-panvk r10 (not advised: lost the GPU within seconds) | Balanced, shadows on |
+| Mali-G57, G68, G77, G78 | malisx2 0.7.0 (tested on the G57 and G68, worth trying on the G77 and G78) | PanVK faux123 v1.1.9 (fallback) | G57 MC1/MC2: Potato; 3 cores or fewer: Super Light; otherwise Light; shadows off |
+| Mali-G610 | malisx2 0.7.0 (tested) | PanVK faux123 v1.1.9 (tested); JimVulkan r10 (not advised: it could not start) | Light, shadows off |
+| Mali-G615, G720 | malisx2 0.7.0 (worth trying) | JimVulkan mali-panvk r10 (tested on the G720 and the G615 MC2, worth trying on the G615 MC6); G615: PanVK faux123 v1.1.9 (fallback) | G720 with 6+ cores: Balanced, shadows on; otherwise Light (Super Light with 2 cores), shadows off |
+| Mali-G310, G510, G620, G710, G715 | malisx2 0.7.0 (worth trying) | JimVulkan r10 (worth trying) | Light (Super Light with 2 cores), shadows off |
+| Mali-G610 / G710 of the Dimensity 8000, 8100 and 9000 | PanVK faux123 v1.1.9 (worth trying) | malisx2 (won't work: the chip's Mali kernel driver is too old for it); JimVulkan r10 (G610: not advised; G710: worth trying) | Light, shadows off |
+| Other Mali-G6xx/G7xx (G725, ...) | JimVulkan r10 (worth trying) | | Light, shadows off (Balanced with shadows with 6+ cores) |
+| Mali Bifrost (G31, G51, G52, G71, G72, G76) | PanVK faux123 v1.1.9 (tested) | JimVulkan r10 (not advised: Android closed the game for low memory); malisx2 (won't work: only Vulkan 1.1 there) | Potato; warns that the GPU is too weak for battles (3-8 fps) |
+| Other Mali | PanVK faux123 v1.1.9 (worth trying) | | warns that no tester has run this GPU yet |
 
-PanVK faux123 has no official download: import its `.zip` in Settings › GPU driver.
+PanVK faux123 v1.1.9 is downloaded from faux123's own release; a `.zip` you already have can still be imported in
+Settings › GPU driver.
 
 **Xclipse (Samsung) and others**
 
@@ -266,10 +277,10 @@ PanVK faux123 has no official download: import its `.zip` in Settings › GPU dr
 **"The renderer or the game stopped because of an error (code 23)"**: the GPU stopped responding (Vulkan device
 lost) or the driver refused something. Use the driver recommended for your GPU (Settings › GPU driver) and let a hot
 phone cool down. Turnip is for Adreno only: picked on a Mali or Xclipse it stops at once. Safe mode does not help
-here. Fixed causes: Turnip on the Adreno 8xx (1.1.1), JimVulkan r10 on Mali when the notification panel is pulled
+here. Fixed causes: Turnip on the Adreno 8xx (1.2.0), JimVulkan r10 on Mali when the notification panel is pulled
 down (1.1.0).
 
-**The game closes by itself after a long session (code 139)**: a crash in the game's code. 1.1.1 fixes the two
+**The game closes by itself after a long session (code 139)**: a crash in the game's code. 1.2.0 fixes the two
 JobThread crash sites seen with 1.1.0. If it still happens, send the log.
 
 **"The system force-stopped the game (signal 9)" or "Android closed the game because the phone's memory was
@@ -286,8 +297,8 @@ the new driver; the first 1-2 minutes stutter, then it is normal. Do not close t
 the game crashes at start or the picture looks broken after an update, Settings › Game data › Reset & Clean deletes
 the shader cache.
 
-**"This phone's CPU needs the ARMv8.0 APK"**: install `b4s-<version>-android-armv8.0.apk` from the Releases page. It
-installs over the normal app; saves and settings stay.
+**"This phone's CPU needs the ARMv8.0 APK"**: install `b4s-<version>-android-armv8.0.apk` from the Releases page
+(for Lite: `b4slite-<version>-android-armv8.0.apk`). It installs over the app you have; saves and settings stay.
 
 ## Saves
 
@@ -316,7 +327,7 @@ while the game runs. Each action writes a line to `/sdcard/B4S/logs/savedata.log
 ## How it works
 
 - **Game code:** the game's x86-64 code is recompiled ahead of time to arm64 (`librecomp.so`, `tools/recomp`). From
-  1.1.1 its memory reads use the lighter ARMv8.2 LDAPR instruction (the ARMv8.0 APK keeps the older module).
+  1.2.0 its memory reads use the lighter ARMv8.2 LDAPR instruction (the ARMv8.0 APK keeps the older module).
   **FEXCore** (FEX-Emu) runs whatever the module leaves out, and everything in Safe mode.
 - **System libraries:** the PS4 system libraries are re-implemented per function (`runtime/pcport`, from krixsan's
   Basara-4-Sumeragi-Native-PC).
