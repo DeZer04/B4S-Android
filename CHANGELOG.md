@@ -60,6 +60,13 @@ controls, an Auto FPS limit and a lighter CPU load; the background music no long
 - **FPS no longer bounces 30 ↔ 20 on a warm phone** ("stuck at 20" on the POCO X3 NFC and others): the heat governor
   steps down only when the CPU is held back in 2 of 3 ten-second windows, and waits twice as long before stepping
   up again after a quick step back down.
+- **FPS limit Automatic no longer stays at 20 where the screen keeps 60 Hz** (a POCO X3 NFC with MIUI, panel modes
+  30/50/60/90/120, 1.1.1-dev14): the ladder 30 > 24 > 20 at 120 Hz tried 24 from 20, the display stayed at 60 Hz, the try
+  failed (its back-off doubled) and, a step up being one rung, 30 was never tried again: 20 for the last ~14 minutes with
+  the big cores free. The display's own refresh is now checked 5 s after each request; a mode the system does not grant
+  is left out for the session (24 there), so the steps are 30 → 20 and back to 30 at a loading screen after a clean
+  battle. Log: `fps auto: ... the system did not grant it ... ladder in use 30 > 20 fps`
+  ([fps-rata-2026-12-10.md](docs/research/fps-rata-2026-12-10.md) §14).
 - **"Lower FPS when the phone is hot" turned off is off on an Adreno 6xx:** the runtime has the heat governor on by
   default there (since 1.0), but the launcher only ever passed `B4S_THERMAL_GOV=1`, so the switch showed off while
   the cap still stepped 30 -> 24 -> 20 (a POCO F4, Adreno 650, 1.1.1-dev14), and turning it off did nothing. The switch

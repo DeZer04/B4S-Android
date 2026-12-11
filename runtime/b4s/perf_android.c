@@ -1076,7 +1076,17 @@ static void gov_ladder(double hz, unsigned user, unsigned floor, char *out, size
  * Game speed stays 100 % at every rung (the battle's variable time step; B4S_DELTA_LIMIT's 6 frames is 3 at 20 fps). Off
  * with B4S_FPS30 (the game's own 30 fps mode keeps 30) and with frame generation. The in-game menu turns it on or off
  * (b4s_perf_set_fps_auto). Until this date B4S_FPS_AUTO=1 only stepped a 60 lock down to 40/45/30 and back to 60 at every
- * loading screen (fps-auto-2026-12-10.md); this is that controller generalised. */
+ * loading screen (fps-auto-2026-12-10.md); this is that controller generalised.
+ * B4S, 2026-12-11 (owner; docs/research/fps-rata-2026-12-10.md §14): a panel mode the system did not grant. A POCO X3 NFC
+ * (MIUI, modes 30/50/60/90/120) kept 60 Hz although the surface asked for 120: its ladder 30 > 24 > 20 at 120 Hz then
+ * tried 24 from 20 (uneven at 60 Hz, back to 20 after 10 battle s, the back-off doubled), and 30 was never tried again
+ * because a step up is one rung: 20 for the last ~14 minutes of the session with the big cores free. Now the display's
+ * own refresh (VK_GOOGLE_display_timing) is checked at the first measured battle second at least AUTO_GRANT_S after
+ * each request (the start's B4S_FRAME_RATE, a step's surface rate): when it is not the mode asked for and a rung of that
+ * mode does not last whole periods at the refresh it kept, the mode is refused for the session (auto_refuse), its
+ * uneven rungs are left out of every later step (auto_rung_usable: 30 > 20 at 60 Hz there; up from 20 is 30), and a
+ * rung in force that the display does not show evenly steps down at once. The 10 s uneven rule refuses the mode too.
+ * The step-up line says again why it waits whenever the reason changes. */
 extern unsigned long long bbgpu_draws_total(void) __attribute__((weak));    /* gpu/.../videoout/driver.cpp */
 extern void bbgpu_set_surface_frame_rate(float fps) __attribute__((weak)); /* gpu/shim/window.cpp */
 #define AUTO_WINDOW 10       /* battle seconds the down rule reads */
@@ -1087,6 +1097,7 @@ extern void bbgpu_set_surface_frame_rate(float fps) __attribute__((weak)); /* gp
 #define AUTO_RUNGS 16
 #define AUTO_MARGIN 1.15     /* measured work per frame against the rung above's period */
 #define AUTO_OFF 1000u       /* auto_request: off */
+#define AUTO_GRANT_S 5       /* B4S, 2026-12-11: seconds after a surface request before the display's refresh is checked */
 /* A battle second: 300 draws a frame or more in the game's 60 fps mode; a loading screen: 3 s in a row under 120. Tester
  * logs (Frame stats' draws/frame): menus 10-170, loading 40-100, battle 300-800 on Super Ringan (Adreno 610, Mali-G57)
  * and 700-1,800 on Seimbang (Poco X6). The 600 of fps-auto-2026-12-10.md missed most battle seconds on the light
@@ -1105,7 +1116,7 @@ static _Atomic unsigned auto_request;         /* the in-game menu: ceiling + 1 (
 static _Atomic uint32_t auto_request_surface; /* float bits: the surface rate the menu asked for with it */
 
 static struct {
-    int on, mode_count, rungs, at, trial, up_ready, up_noted;
+    int on, mode_count, rungs, at, trial, up_ready;
     double modes[8]; /* ascending */
     double home;     /* the ladder's own panel mode */
     AutoRung rung[AUTO_RUNGS]; /* descending: rung[0] the ceiling's, rung[rungs - 1] the floor's */
@@ -1119,6 +1130,13 @@ static struct {
     unsigned long_s, long_gpu_n;
     uint64_t long_frames, long_late, long_cpu_ns, long_cpu_frames;
     double long_gpu;
+    /* B4S, 2026-12-11: panel modes the system did not grant this session; the mode last asked for and not yet checked
+     * (0: none) and when; why the step up waits, as last logged (0: not said; auto_long_window) */
+    double refused[8];
+    int refused_n;
+    double asked_hz;
+    unsigned asked_tick;
+    int up_why;
 } fps_auto;
 
 static int cmp_float(const void *a, const void *b) {
@@ -1210,6 +1228,74 @@ static void auto_ladder_text(char *out, size_t size) {
     if (used < size) snprintf(out + used, size - used, " fps at %.0f Hz", fps_auto.home);
 }
 
+/* B4S, 2026-12-11: a panel mode the system did not grant this session (auto_refuse). */
+static int auto_mode_refused(double hz) {
+    for (int i = 0; i < fps_auto.refused_n; ++i)
+        if (fabs(fps_auto.refused[i] - hz) < 0.5) return 1;
+    return 0;
+}
+
+/* Rung j can be shown evenly: its mode was not refused, or the display's refresh now (`hz`, read from the display itself
+ * when `display`) lasts it whole periods (30 of a refused 120 Hz at 60 Hz). */
+static int auto_rung_usable(int j, double hz, int display) {
+    const AutoRung *r = &fps_auto.rung[j];
+    return !auto_mode_refused(r->hz) || (display && whole_periods(hz, r->fps));
+}
+
+/* The next step up from rung `at`: the nearest usable rung above it, -1 none. */
+static int auto_rung_above(int at, double hz, int display) {
+    for (int j = at - 1; j >= 0; --j)
+        if (auto_rung_usable(j, hz, display)) return j;
+    return -1;
+}
+
+/* The ladder in use: "30 > 20 fps at 60.00 Hz". */
+static void auto_usable_text(char *out, size_t size, double hz, int display) {
+    size_t used = 0;
+    out[0] = 0;
+    for (int j = 0; j < fps_auto.rungs && used < size; ++j) {
+        if (!auto_rung_usable(j, hz, display)) continue;
+        const int w = snprintf(out + used, size - used, "%s%u", used ? " > " : "", fps_auto.rung[j].fps);
+        if (w < 0) return;
+        used += (size_t)w;
+    }
+    if (used < size) snprintf(out + used, size - used, " fps at %.2f Hz", hz);
+}
+
+/* The surface was asked for panel mode `hz` (the start, auto_step): fps_auto_tick checks what the display runs at the first
+ * measured battle second AUTO_GRANT_S or more later. */
+static void auto_asked(double hz) {
+    fps_auto.asked_hz = hz;
+    fps_auto.asked_tick = fps_auto.tick;
+}
+
+/* The display kept `hz` where mode `mode` was asked for: when a rung of `mode` does not last whole refresh periods at `hz`,
+ * the mode is refused for the session (left out of every later step) and the line says which rungs went and the ladder
+ * in use. 1 when the mode is refused (now or before), 0 when nothing is lost (the display is in it, or divides its rungs
+ * too: 120 Hz kept where 60 was asked). */
+static int auto_refuse(double mode, double hz, const char *how) {
+    if (fabs(mode - hz) < 0.5) return 0;
+    char left[64] = "";
+    size_t used = 0;
+    for (int j = 0; j < fps_auto.rungs; ++j) {
+        const AutoRung *r = &fps_auto.rung[j];
+        if (fabs(r->hz - mode) >= 0.5 || whole_periods(hz, r->fps)) continue;
+        const int w = snprintf(left + used, sizeof left - used, "%s%u", used ? ", " : "", r->fps);
+        if (w < 0 || (size_t)w >= sizeof left - used) break;
+        used += (size_t)w;
+    }
+    if (!used) return 0;
+    if (auto_mode_refused(mode)) return 1;
+    if (fps_auto.refused_n < (int)(sizeof fps_auto.refused / sizeof fps_auto.refused[0]))
+        fps_auto.refused[fps_auto.refused_n++] = mode;
+    char ladder[128];
+    auto_usable_text(ladder, sizeof ladder, hz, 1);
+    LOG_INFO("perf", "fps auto: %s: the display kept %.2f Hz, not the %.0f Hz asked for (the system did not grant it): %s fps "
+             "left out for this session (not whole refresh periods at %.2f Hz); ladder in use %s", how, hz, mode, left, hz,
+             ladder);
+    return 1;
+}
+
 /* Frames in `bins` that showed one refresh or more longer than rate r's period: over 1/r + half a refresh period. */
 static uint64_t auto_late(const uint32_t *bins, unsigned r, double refresh_ms) {
     const double limit = 1000.0 / r + refresh_ms / 2.0;
@@ -1284,15 +1370,16 @@ static void auto_step(int to, const char *why) {
             if (fabs(lowest - r->hz) < 0.5) ask = (float)r->fps;
         }
         bbgpu_set_surface_frame_rate(ask);
-        snprintf(how, sizeof how, "%u refresh periods at %.0f Hz: the surface asks for %.0f (display %.2f Hz now)",
-                 whole_periods(r->hz, r->fps), r->hz, (double)ask, hz);
+        auto_asked(r->hz); /* B4S, 2026-12-11: what the display then runs is checked (fps_auto_tick) */
+        snprintf(how, sizeof how, "%u refresh periods at %.0f Hz: the surface asks for %.0f (display %.2f Hz now; checked "
+                 "after %u s)", whole_periods(r->hz, r->fps), r->hz, (double)ask, hz, AUTO_GRANT_S);
     } else {
         snprintf(how, sizeof how, "not a whole number of refresh periods at %.2f Hz: paced at 1/fps", hz);
     }
     bbgpu_set_frame_cap(r->fps);
     fps_auto.at = to;
     fps_auto.last_step = fps_auto.tick;
-    fps_auto.up_ready = fps_auto.up_noted = 0;
+    fps_auto.up_ready = fps_auto.up_why = 0;
     auto_reset_windows();
     LOG_INFO("perf", "fps auto: %s: frame cap %u -> %u fps, %s", why, from, r->fps, how);
 }
@@ -1322,9 +1409,13 @@ static void fps_auto_start(unsigned ceiling, float surface, const char *why) {
     fps_auto.on = 1;
     fps_auto.at = 0;
     fps_auto.trial = -1;
-    fps_auto.up_ready = fps_auto.up_noted = 0;
+    fps_auto.up_ready = fps_auto.up_why = 0;
     fps_auto.battle_run = fps_auto.loading_run = 0;
     fps_auto.last_step = fps_auto.tick;
+    fps_auto.asked_hz = 0.0;
+    /* B4S, 2026-12-11: the surface was asked for the ladder's mode with this start (the menu's switch here, the launcher's
+     * B4S_FRAME_RATE in fps_auto_init): checked as a step's request is. A mode refused before stays refused. */
+    if (surface > 0.0f) auto_asked(fps_auto.home);
     auto_reset_windows();
     auto_counting = 1;
     char ladder[128];
@@ -1371,6 +1462,8 @@ static void fps_auto_init(unsigned user_cap) {
         LOG_INFO("perf", "fps auto: off (B4S_FPS_AUTO=1; the game's own 30 fps mode, B4S_FPS30, keeps 30 fps)");
     } else {
         fps_auto_start(user_cap, 0.0f, "B4S_FPS_AUTO=1");
+        /* B4S, 2026-12-11: the launcher asked the surface for the ladder's mode (FpsLock.autoSurfaceRate) */
+        if (fps_auto.on && fps_auto.surface_start > 0.0f) auto_asked(fps_auto.home);
     }
 }
 
@@ -1386,10 +1479,17 @@ void b4s_perf_set_fps_auto(unsigned ceiling, float surface) {
 /* A loading screen (3 s in a row under 120 draws a frame): the step up the battle earned, if any. */
 static void auto_loading_screen(void) {
     if (!fps_auto.up_ready || fps_auto.at <= 0 || bbgpu_frame_cap() != fps_auto.rung[fps_auto.at].fps) return;
-    const int to = fps_auto.at - 1;
-    char why[160];
-    snprintf(why, sizeof why, "loading screen (3 s under 120 draws a frame): a try of %u fps, kept after %u clean battle s",
-             fps_auto.rung[to].fps, AUTO_LONG);
+    /* B4S, 2026-12-11: the nearest rung the display can show evenly (over the rungs of a mode it was not granted) */
+    const char *source;
+    const double hz = gov_refresh_hz(&source);
+    const int to = auto_rung_above(fps_auto.at, hz, !strcmp(source, "display"));
+    if (to < 0) return;
+    char why[224], skipped[64] = "";
+    if (to < fps_auto.at - 1)
+        snprintf(skipped, sizeof skipped, " (over %u fps: %.0f Hz not granted)", fps_auto.rung[fps_auto.at - 1].fps,
+                 fps_auto.rung[fps_auto.at - 1].hz);
+    snprintf(why, sizeof why, "loading screen (3 s under 120 draws a frame): a try of %u fps%s, kept after %u clean battle s",
+             fps_auto.rung[to].fps, skipped, AUTO_LONG);
     auto_step(to, why);
     fps_auto.trial = to;
 }
@@ -1404,13 +1504,13 @@ static void auto_long_window(void) {
         fps_auto.rung[fps_auto.at].backoff = AUTO_BACKOFF;
         LOG_INFO("perf", "fps auto: %u fps held for %u battle s (%.1f %% of frames late): kept", mine, AUTO_LONG, late_pct);
     }
+    const char *source;
+    const double hz = gov_refresh_hz(&source);
+    const int display = !strcmp(source, "display");
     if (fps_auto.long_late * 100 > fps_auto.long_frames * 8) { /* a steady judder: one rung down */
-        const char *source;
-        const double hz = gov_refresh_hz(&source);
-        const int display = !strcmp(source, "display");
         int to = -1;
         for (int j = fps_auto.at + 1; j < fps_auto.rungs && to < 0; ++j)
-            if (!display || whole_periods(hz, fps_auto.rung[j].fps)) to = j;
+            if ((!display || whole_periods(hz, fps_auto.rung[j].fps)) && auto_rung_usable(j, hz, display)) to = j;
         if (to < 0) return; /* the floor */
         AutoRung *left = &fps_auto.rung[fps_auto.at];
         const int failed_try = fps_auto.trial == fps_auto.at;
@@ -1424,33 +1524,51 @@ static void auto_long_window(void) {
         return;
     }
     if (!clean || fps_auto.at == 0 || fps_auto.up_ready) return;
-    const AutoRung *above = &fps_auto.rung[fps_auto.at - 1];
+    /* B4S, 2026-12-11: the next step up is the nearest rung the display can show evenly: over the rungs of a mode the
+     * system did not grant (20 -> 30 where 120 Hz was refused, not 20 -> 24 again and again). Why it waits is logged
+     * whenever the reason changes (dwell, back-off, CPU, GPU, nothing above). */
+    const int up = auto_rung_above(fps_auto.at, hz, display);
+    const AutoRung *above = &fps_auto.rung[up >= 0 ? up : fps_auto.at - 1];
     const double period = 1000.0 / above->fps;
     const double cpu = fps_auto.long_cpu_frames ? (double)fps_auto.long_cpu_ns / (double)fps_auto.long_cpu_frames / 1e6 : -1.0;
     const double gpu = fps_auto.long_gpu_n ? fps_auto.long_gpu / fps_auto.long_gpu_n * 1000.0 / mine : -1.0;
-    char c[24] = "n/a", g[24] = "n/a", work[80], wait[96] = "";
+    char c[24] = "n/a", g[24] = "n/a", work[80], wait[128] = "", skipped[64] = "";
     if (cpu >= 0.0) snprintf(c, sizeof c, "%.1f ms", cpu);
     if (gpu >= 0.0) snprintf(g, sizeof g, "%.1f ms", gpu);
     snprintf(work, sizeof work, "CPU %s, GPU %s a frame", c, g);
-    if (fps_auto.tick - fps_auto.last_step < AUTO_DWELL)
+    if (up >= 0 && up < fps_auto.at - 1)
+        snprintf(skipped, sizeof skipped, " (over %u fps: %.0f Hz not granted)", fps_auto.rung[fps_auto.at - 1].fps,
+                 fps_auto.rung[fps_auto.at - 1].hz);
+    int why = 0;
+    if (up < 0) {
+        why = 5;
+        snprintf(wait, sizeof wait, "no rate above it the display shows evenly at %.2f Hz (%.0f Hz not granted)", hz,
+                 fps_auto.rung[fps_auto.at - 1].hz);
+    } else if (fps_auto.tick - fps_auto.last_step < AUTO_DWELL) {
+        why = 1;
         snprintf(wait, sizeof wait, "%u s since the last step (%u needed)", fps_auto.tick - fps_auto.last_step, AUTO_DWELL);
-    else if (fps_auto.tick < above->retry_at)
+    } else if (fps_auto.tick < above->retry_at) {
+        why = 2;
         snprintf(wait, sizeof wait, "%u fps was not held %u s ago (tried again after %u s)", above->fps,
                  fps_auto.tick - (above->retry_at - above->backoff), above->backoff);
-    else if (cpu >= 0.0 && cpu * AUTO_MARGIN > period)
+    } else if (cpu >= 0.0 && cpu * AUTO_MARGIN > period) {
+        why = 3;
         snprintf(wait, sizeof wait, "the CPU's %.1f ms + 15 %% is over %u fps's %.1f ms", cpu, above->fps, period);
-    else if (gpu >= 0.0 && gpu * AUTO_MARGIN > period)
+    } else if (gpu >= 0.0 && gpu * AUTO_MARGIN > period) {
+        why = 4;
         snprintf(wait, sizeof wait, "the GPU's %.1f ms + 15 %% is over %u fps's %.1f ms", gpu, above->fps, period);
-    if (wait[0]) {
-        if (!fps_auto.up_noted)
-            LOG_INFO("perf", "fps auto: %u fps held for %u battle s (%.1f %% late; %s); %u fps not tried yet: %s", mine,
-                     AUTO_LONG, late_pct, work, above->fps, wait);
-        fps_auto.up_noted = 1;
+    }
+    if (why) {
+        if (fps_auto.up_why != why)
+            LOG_INFO("perf", "fps auto: %u fps held for %u battle s (%.1f %% late; %s); %u fps%s not tried yet: %s", mine,
+                     AUTO_LONG, late_pct, work, above->fps, skipped, wait);
+        fps_auto.up_why = why;
         return;
     }
     fps_auto.up_ready = 1;
-    LOG_INFO("perf", "fps auto: %u fps held for %u battle s (%.1f %% late; %s): %u fps is tried at the next loading screen",
-             mine, AUTO_LONG, late_pct, work, above->fps);
+    fps_auto.up_why = 0;
+    LOG_INFO("perf", "fps auto: %u fps held for %u battle s (%.1f %% late; %s): %u fps%s is tried at the next loading screen",
+             mine, AUTO_LONG, late_pct, work, above->fps, skipped);
 }
 
 /* One monitor second: `n` frames presented, `mode60` the game's 60 fps mode (or no game clock), `gpu` auto_gpu_load. */
@@ -1491,6 +1609,31 @@ static void fps_auto_tick(unsigned tick, uint64_t n, int mode60, double gpu) {
     const char *source;
     const double hz = gov_refresh_hz(&source);
     const double refresh_ms = 1000.0 / hz;
+    /* B4S, 2026-12-11: the mode last asked for, checked at the first measured battle second AUTO_GRANT_S or more after
+     * the request, on the display's own refresh. Refused, with the rung in force uneven at the refresh kept: down at once
+     * to the nearest rung it shows evenly (the 10 s window below would take 10 battle s of judder for it). */
+    if (fps_auto.asked_hz > 0.0 && tick - fps_auto.asked_tick >= AUTO_GRANT_S && !strcmp(source, "display")) {
+        const double asked = fps_auto.asked_hz;
+        char how[96];
+        snprintf(how, sizeof how, "%u s after the surface asked for %.0f Hz", tick - fps_auto.asked_tick, asked);
+        fps_auto.asked_hz = 0.0;
+        if (auto_refuse(asked, hz, how) && !whole_periods(hz, mine)) {
+            int to = -1;
+            for (int j = cur + 1; j < fps_auto.rungs && to < 0; ++j)
+                if (whole_periods(hz, fps_auto.rung[j].fps)) to = j;
+            if (to >= 0) {
+                AutoRung *left = &fps_auto.rung[cur];
+                const int failed_try = fps_auto.trial == cur;
+                left->retry_at = tick + left->backoff;
+                fps_auto.trial = -1;
+                char why[160];
+                snprintf(why, sizeof why, "%u fps is not even at the %.2f Hz the display kept%s", mine, hz,
+                         failed_try ? "; the try failed" : "");
+                auto_step(to, why);
+                return;
+            }
+        }
+    }
     const int slot = (int)(fps_auto.filled++ % AUTO_WINDOW);
     fps_auto.fps[slot] = (float)n;
     for (int b = 0; b < AUTO_BINS; ++b) fps_auto.bins[slot][b] = (uint16_t)(sec[b] > 65535 ? 65535 : sec[b]);
@@ -1519,10 +1662,13 @@ static void fps_auto_tick(unsigned tick, uint64_t n, int mode60, double gpu) {
         const int display = !strcmp(source, "display");
         const int uneven = display && !whole_periods(hz, mine);
         if (frames && (late * 5 > frames * 2 || median < mine - slack || uneven)) {
+            /* B4S, 2026-12-11: the display kept a mode the rung's does not divide: that mode is refused for the session */
+            if (uneven) auto_refuse(fps_auto.rung[cur].hz, hz, "10 battle s at a rung the display does not show evenly");
             int to = -1, last_even = -1;
             for (int j = cur + 1; j < fps_auto.rungs; ++j) {
                 const AutoRung *r = &fps_auto.rung[j];
                 if (uneven && !whole_periods(hz, r->fps)) continue; /* only what the display shows evenly */
+                if (!auto_rung_usable(j, hz, display)) continue;   /* B4S, 2026-12-11: nor a refused mode's rung */
                 last_even = j;
                 const double ms = 1000.0 / (display && whole_periods(hz, r->fps) ? hz : r->hz);
                 if (to < 0 && auto_late(sum, r->fps, ms) * 20 <= frames) to = j;
