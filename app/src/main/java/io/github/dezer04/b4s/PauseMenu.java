@@ -482,6 +482,11 @@ final class PauseMenu {
             a.setTouchCamera(on);
             return on;
         });
+        // B4S, 2026-12-11 (docs/research/next-features-2026-12-11.md, feature 1): "Stik kiri mengambang", at once.
+        toggleRow(Lang.t(R.string.set_ctrl_float_title), Lang.t(R.string.set_ctrl_float_about), TouchLayout.floatStick(a), on -> {
+            a.setTouchFloat(on);
+            return on;
+        });
     }
 
     /**

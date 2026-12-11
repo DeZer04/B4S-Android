@@ -44,6 +44,17 @@ final class TouchLayout {
         return AppFiles.prefs(c).getBoolean(CAMERA_KEY, true);
     }
 
+    /**
+     * B4S, 2026-12-11 (docs/research/next-features-2026-12-11.md, feature 1): "Stik kiri mengambang"
+     * (TouchControlsView.setFloatStick): the left stick goes where the thumb lands on the empty lower left. Off unless the
+     * player turns it on.
+     */
+    static final String FLOAT_KEY = "touch_float_stick";
+
+    static boolean floatStick(Context c) {
+        return AppFiles.prefs(c).getBoolean(FLOAT_KEY, false);
+    }
+
     static int scale(Context c) {
         return Math.max(SCALE_MIN, Math.min(SCALE_MAX, AppFiles.prefs(c).getInt(SCALE_KEY, SCALE_DEFAULT)));
     }

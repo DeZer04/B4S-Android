@@ -781,6 +781,25 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         touch.setScale(TouchLayout.scale(this) / 100f);
         touch.setHaptics(TouchLayout.haptics(this));
         touch.setCameraSwipe(TouchLayout.cameraSwipe(this));
+        setTouchFloatNow(TouchLayout.floatStick(this));
+    }
+
+    /** B4S, 2026-12-11: "Stik kiri mengambang" in force, -1 before the first: game.log says when it changes. */
+    private int floatLogged = -1;
+
+    private void setTouchFloatNow(boolean on) {
+        if (touch == null) return;
+        touch.setFloatStick(on);
+        if (floatLogged != (on ? 1 : 0)) {
+            floatLogged = on ? 1 : 0;
+            org.libsdl.app.SDLSurface.b4sLog("touch: floating left stick " + (on ? "on" : "off"));
+        }
+    }
+
+    /** B4S, 2026-12-11: "Stik kiri mengambang" from the in-game menu's Kontrol, at once and for the next start. */
+    void setTouchFloat(boolean on) {
+        setTouchFloatNow(on);
+        AppFiles.freshPrefs(this).edit().putBoolean(TouchLayout.FLOAT_KEY, on).commit();
     }
 
     /** The in-game menu's Kontrol, while a slider moves: the controls follow; `save`: written for the next start too. */

@@ -831,6 +831,8 @@
     <string name="set_ctrl_haptics_about">Getaran kecil setiap tombol di layar ditekan.</string>
     <string name="set_ctrl_camera_title">Geser layar untuk kamera</string>
     <string name="set_ctrl_camera_about">Geser jari di area kosong sisi kanan layar untuk memutar kamera, seperti stik kanan. Jari berhenti, kamera berhenti.</string>
+    <string name="set_ctrl_float_title">Stik kiri mengambang</string>
+    <string name="set_ctrl_float_about">Sentuh area kosong di kiri bawah layar: stik kiri muncul di bawah ibu jari, jadi tidak perlu tepat mengenai lingkarannya. Angkat jari, stik kembali ke tempatnya. Tombol dan D-pad tetap seperti biasa.</string>
     <string name="set_ctrl_layout_title">Edit layout tombol</string>
     <string name="set_ctrl_layout_about">Pindahkan, ubah ukuran atau sembunyikan tombol sentuh.</string>
     <string name="set_ctrl_layout_changed">%1$d tombol sudah diubah.</string>

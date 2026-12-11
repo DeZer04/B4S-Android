@@ -811,6 +811,8 @@
     <string name="set_ctrl_haptics_about">A short vibration each time an on-screen button is pressed.</string>
     <string name="set_ctrl_camera_title">Swipe screen for camera</string>
     <string name="set_ctrl_camera_about">Swipe a finger over the empty right side of the screen to turn the camera, like the right stick. When the finger stops, the camera stops.</string>
+    <string name="set_ctrl_float_title">Floating left stick</string>
+    <string name="set_ctrl_float_about">Touch any empty spot on the lower left of the screen: the left stick appears under your thumb, so you do not have to hit its circle. Lift the finger and the stick goes back to its place. The buttons and the D-pad work as before.</string>
     <string name="set_ctrl_layout_title">Edit button layout</string>
     <string name="set_ctrl_layout_about">Move, resize or hide the touch buttons.</string>
     <string name="set_ctrl_layout_changed">Buttons changed: %1$d.</string>

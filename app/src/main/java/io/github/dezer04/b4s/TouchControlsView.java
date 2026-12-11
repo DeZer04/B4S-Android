@@ -171,6 +171,15 @@ final class TouchControlsView extends View {
         }
     };
 
+    // B4S, 2026-12-11 (docs/research/next-features-2026-12-11.md, feature 1; TouchLayout.FLOAT_KEY, "Stik kiri mengambang"):
+    // a finger that lands on empty screen in the lower left (left of FLOAT_RIGHT_EDGE of the width, below FLOAT_TOP of the
+    // height, not on a button or the d-pad) takes the left stick there: the stick's base moves under the thumb, so the
+    // deflection starts at zero wherever the thumb lands, and the base goes back to its own place (lsHomeX, lsHomeY) when
+    // the finger lifts. A touch on the stick's own circle floats too. Off: the stick stays where the layout puts it.
+    private static final float FLOAT_RIGHT_EDGE = 0.4f, FLOAT_TOP = 0.3f;
+    private boolean floatStick, floatHeld;
+    private float lsHomeX, lsHomeY;
+
     TouchControlsView(Context context, Listener listener) {
         this(context, listener, null);
     }
@@ -251,6 +260,16 @@ final class TouchControlsView extends View {
         }
     }
 
+    /** B4S, 2026-12-11: "Stik kiri mengambang" (floatStick); turned off while a thumb floats the stick, it lets go. */
+    void setFloatStick(boolean on) {
+        floatStick = on;
+        if (!on && floatHeld) {
+            for (int i = 0; i < MAX_POINTERS; ++i) if (owner[i] == STICK_L) releaseSlot(i);
+            send();
+            redraw();
+        }
+    }
+
     /** B4S, 2026-12-08: every control's size times `scale` ("Ukuran semua tombol", 0.5..1.5), placed again at once. */
     void setScale(float scale) {
         this.scale = TouchLayout.clamp(scale, TouchLayout.SCALE_MIN / 100f, TouchLayout.SCALE_MAX / 100f);
@@ -274,6 +293,11 @@ final class TouchControlsView extends View {
         }
         leftHeld = rightHeld = false;
         lkx = lky = rkx = rky = 0;
+        if (floatHeld) { // B4S, 2026-12-11: a floating stick back to its own place
+            floatHeld = false;
+            lsx = lsHomeX;
+            lsy = lsHomeY;
+        }
         cameraHeld = false;
         ckx = cky = 0;
         send();
@@ -306,8 +330,12 @@ final class TouchControlsView extends View {
         }
         TouchLayout.Place p = layout.get(ID_LSTICK);
         lsr = STICK_R * unit * (p != null ? p.size : 1f) * scale;
-        lsx = at(p, true, LSTICK_X * unit, lsr, w);
-        lsy = at(p, false, LSTICK_Y * h, lsr, h);
+        lsHomeX = at(p, true, LSTICK_X * unit, lsr, w);
+        lsHomeY = at(p, false, LSTICK_Y * h, lsr, h);
+        if (!floatHeld) { // B4S, 2026-12-11: a floating stick stays under the thumb until it lifts
+            lsx = lsHomeX;
+            lsy = lsHomeY;
+        }
         lsHidden = p != null && p.hidden;
         p = layout.get(ID_RSTICK);
         rsr = STICK_R * unit * (p != null ? p.size : 1f) * scale;
@@ -394,6 +422,16 @@ final class TouchControlsView extends View {
     }
 
     private void claim(int slot, float x, float y) {
+        if (floatStick && !lsHidden && !leftHeld && floatZone(x, y)) { // B4S, 2026-12-11: "Stik kiri mengambang"
+            final int w = getWidth(), h = getHeight();
+            owner[slot] = STICK_L;
+            leftHeld = true;
+            floatHeld = true;
+            lsx = Math.max(lsr, Math.min(w - lsr, x));
+            lsy = Math.max(lsr, Math.min(h - lsr, y));
+            moveStick(slot, x, y);
+            return;
+        }
         if (!lsHidden && dist(x, y, lsx, lsy) < lsr * 1.6f && !leftHeld) {
             owner[slot] = STICK_L;
             leftHeld = true;
@@ -431,6 +469,18 @@ final class TouchControlsView extends View {
             if (haptics) performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
             listener.onMenuButton();
         }
+    }
+
+    /**
+     * B4S, 2026-12-11: where a finger floats the left stick: the lower left of the screen, or the stick's own circle (it may
+     * have been moved elsewhere), but never a button or the d-pad, which keep their touches.
+     */
+    private boolean floatZone(float x, float y) {
+        final boolean area = x < getWidth() * FLOAT_RIGHT_EDGE && y > getHeight() * FLOAT_TOP;
+        if (!area && dist(x, y, lsHomeX, lsHomeY) >= lsr * 1.6f) return false;
+        if (!dpadHidden && dist(x, y, dpx, dpy) < dpadR * 1.25f) return false;
+        if (!rsHidden && dist(x, y, rsx, rsy) < rsr * 1.6f) return false; // a right stick the player moved to the left
+        return buttonAt(x, y) == NONE;
     }
 
     private void moveStick(int slot, float x, float y) {
@@ -502,6 +552,11 @@ final class TouchControlsView extends View {
         if (owner[slot] == STICK_L) {
             leftHeld = false;
             lkx = lky = 0;
+            if (floatHeld) { // B4S, 2026-12-11: the floating stick goes back to its own place
+                floatHeld = false;
+                lsx = lsHomeX;
+                lsy = lsHomeY;
+            }
         } else if (owner[slot] == STICK_RIGHT) {
             rightHeld = false;
             rkx = rky = 0;

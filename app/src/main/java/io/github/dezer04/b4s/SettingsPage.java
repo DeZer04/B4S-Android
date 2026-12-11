@@ -180,6 +180,9 @@ final class SettingsPage {
                 TouchLayout.haptics(a)));
         card.addView(toggle(Lang.t(R.string.set_ctrl_camera_title), Lang.t(R.string.set_ctrl_camera_about), TouchLayout.CAMERA_KEY,
                 TouchLayout.cameraSwipe(a)));
+        // B4S, 2026-12-11 (docs/research/next-features-2026-12-11.md, feature 1): the left stick under the thumb.
+        card.addView(toggle(Lang.t(R.string.set_ctrl_float_title), Lang.t(R.string.set_ctrl_float_about), TouchLayout.FLOAT_KEY,
+                TouchLayout.floatStick(a)));
         // B4S, 2026-12-07: LayoutEditorActivity, the saved layout in TouchLayout.KEY.
         final int changed = TouchLayout.load(a).changed();
         card.addView(button(Lang.t(R.string.set_ctrl_layout_title), Lang.t(R.string.set_ctrl_layout_about) + " " + (changed > 0
