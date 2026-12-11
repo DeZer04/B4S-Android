@@ -38,6 +38,10 @@ generator (launcher/basara4_patches.py in the read-only PC port clone, GPL-2.0-o
   - B4S (2026-12-09, agent WIDEMENU; docs/research/widescreen-2026-12-08.md section 14): --gui-center (with --gui-uniform),
     the menus' LeftTop-anchored 16:9 layouts centred on a wide screen (GUI anchor points 0xaec2d0 rewritten; the battle
     HUD units keep the left edge); part of --wide-layer
+  - B4S (2026-12-11, agent SPLITGAUGE; docs/research/splitscreen-gauges-2026-12-11.md): --hud-proj-viewport (with
+    --gui-uniform, or with --wide-layer for the layer of a future AppFiles.widePatch): the enemy gauges and names in the
+    right place in 2-player split screen with "Layar lebar" (the HUD projection 0x1d8bc0 fitted to each viewport at the
+    uniform scale); opt-in until a module has its variant
   - B4S (2026-12-09, "HUD minimal"; docs/research/lite-edition-2026-12-09.md part A): --lite-hud, only the layer
     patches-litehud.bin: the battle's dialog box, battle reports and notices not drawn while the loader's flag byte
     says so (vtable draw slots and a code cave, no game function changed; the in-game menu switches it live)
@@ -53,7 +57,8 @@ generator (launcher/basara4_patches.py in the read-only PC port clone, GPL-2.0-o
 The eboot image comes from game/eboot.bin through prepare.parse_self (fake-signed SELF or ELF).
 
     python tools/bbprobe/make_patches.py <game dir> <out patches.bin> [--resolution 540p|1060x480]
-        [--hor-plus-motion-camera] [--gui-uniform [--gui-center]] [--wide-layer] [--menu-res-layer] [--lite-hud [--against ...] [--list]]
+        [--hor-plus-motion-camera] [--gui-uniform [--gui-center] [--hud-proj-viewport]] [--wide-layer [--hud-proj-viewport]]
+        [--menu-res-layer] [--lite-hud [--against ...] [--list]]
         [--shadow-layer --shadow-size 512|1024|2048 [--shadow-bias-scale both]]
         [--scene-views] [--shadow-size 1024] [--shadow-bias-scale depth|both] [--no-shadow-cache]
         [--no-shadows] [--menu-res] [--no-canary] [--no-e2d] [--unlimited-fps] [--garlic-heap]
@@ -710,11 +715,15 @@ GUI_SCALE_UNIFORM = (bytes.fromhex('c5 78 28 c4 c5 f8 28 ec') +                #
 WIDE_DESIGN_W_SLOT = 0x1063e4c  # after WIDE_ASPECT_SLOT
 
 
-def gui_uniform_patches(bp, image, game, w, h):
-    """[(image offset, bytes)] and a note: --gui-uniform (above)."""
+def gui_uniform_patches(bp, image, game, w, h, viewport=False):
+    """[(image offset, bytes)] and a note: --gui-uniform (above); with viewport, --hud-proj-viewport's block (below) in
+    place of the design width slot."""
     if len(GUI_SCALE_UNIFORM) != len(bp.GUI_SCALE_UNCLAMP):
         raise SystemExit('GUI uniform scale: not the length of the unclamp')
     gui = one_site(bp, image, bp.GUI_SCALE_CLAMP_PAT, 'GUI scale clamp')
+    if viewport:
+        vw, vn = hud_proj_viewport_patch(bp, image)
+        return [(gui, GUI_SCALE_UNIFORM)] + vw, f'GUI modes 3/4 uniform (code {gui:#x}), {vn}'
     proj = one_site(bp, image, bp.HUD_PROJ_CLAMP_PAT, 'HUD projection clamp')
     if any(image[WIDE_DESIGN_W_SLOT:WIDE_DESIGN_W_SLOT + 4]) or any(
             WIDE_DESIGN_W_SLOT - 8 < s < WIDE_DESIGN_W_SLOT + 4 for s in pointer_slots(game)):
@@ -725,6 +734,60 @@ def gui_uniform_patches(bp, image, game, w, h):
              (WIDE_DESIGN_W_SLOT, struct.pack('<f', width))],
             f'GUI modes 3/4 uniform (code {gui:#x}), HUD projection {width:g} wide (code {proj:#x}, '
             f'slot {WIDE_DESIGN_W_SLOT:#x})')
+
+
+# B4S (2026-12-11, agent SPLITGAUGE; docs/research/splitscreen-gauges-2026-12-11.md): --hud-proj-viewport, with --gui-uniform.
+# The world-to-HUD projection 0x1d8bc0 (rdi the result, rdx the world point, ecx the sCamera viewport: the overhead gauges'
+# uGUILifeGauge 0x4764b0 -> 0x477420/0x47a3c0/0x47aa70/0x47b5d0, uGUICannonGauge 0x40ff40, a uGUIMultiGauge 0x49e6a0)
+# returns the point in a design space Dw x Dh over the viewport, x = Dw * (ndc x + 1) / 2, y = Dh * (1 - ndc y) / 2, without
+# the viewport's offset: the GUI unit draws inside the viewport, its layout rect is the viewport's region (cDraw +0x134,
+# 0xaea650 -> 0xaea780) and cGUI scales the gauge roots (ResolutionAdjust 3) by that rect / 1920x1080. --gui-uniform makes
+# that scale min(sx, sy) and Dw the full screen's 1080 * W / H (the slot): right for the full screen, but a 2-player
+# viewport (sCamera mMode 2/3: the top or bottom half, W x H/2) is twice as wide for its height, so its scale is sy of the
+# half and every gauge lands at half its x (towards the viewport's left edge; y right): the owner's screenshot of
+# 2026-12-11. This block makes the design space the viewport's own at the uniform scale, Dw = Wv / s, Dh = Hv / s with
+# s = max(min(Wv / 1920, Hv / 1080), FLT_EPSILON) from the region it reads anyway: the slot's 1080 * W / H for the full
+# screen, 1080 * W / (H / 2) for a half, and also right for a viewport narrower than 16:9. It replaces the region's
+# conversion and krixsan's clamp (0x1d8f35..0x1d8f6f, 58 bytes; the region load before it and everything after stay):
+#   vpshufd xmm4,xmm3,0x44; vpsubd xmm4,xmm3,xmm4; vcvtdq2ps xmm4,xmm4          (0, 0, Wv, Hv)
+#   vdivps xmm5,xmm4,[rip+K]                                                    K = (FLT_EPSILON, 1, 1920, 1080) at 0x10b4c98:
+#                                                                               (0, 0, sx, sy), no lane divides by zero
+#   vpshufd xmm6,xmm5,0xb4; vminps xmm6,xmm5,xmm6                               s in lanes 2 and 3
+#   vbroadcastss xmm7,[rip+FLT_EPSILON]; vmaxps xmm6,xmm6,xmm7                  an empty region gives 0, not NaN
+#   vdivps xmm4,xmm4,xmm6; vmovhlps xmm1,xmm4,xmm4; vpshufd xmm3,xmm4,0xff      xmm1 = Dw, xmm3 = Dh (as the clamp left them)
+# The constants are the game's own (the clamp's 1920 and 1080 and the w test's epsilon), so no slot and the same bytes for
+# every size. Module: 0x1d8bc0 has variants (krixsan's clamp, --gui-uniform's g_1d8bc0_p9b09ed89), so a module without one
+# for these bytes runs it under FEX for every gauge every frame (right, slow; check_patches.py --module reports it): it is
+# not part of --wide-layer / AppFiles.widePatch until a module lifted with it ships (the docs' plan).
+HUD_PROJ_REGION_PAT = ('c5 f9 6f 9d 50 ff ff ff c4 e3 79 16 d8 02 c5 f9 7e d9 29 c8 c5 fa 2a c8 '
+                       'c4 e3 79 16 d8 03 c4 e3 79 16 d9 01 29 c8 c5 fa 2a d8')  # region load, r - l, b - t as floats
+HUD_PROJ_REGION_LOAD = 8   # vmovdqa xmm3, [rbp-0xb0] (l, t, r, b) stays
+HUD_PROJ_CONSTS = 0x10b4c98  # FLT_EPSILON, 1.0, 1920.0, 1080.0 (rodata of the projection)
+
+
+def hud_proj_viewport_patch(bp, image):
+    """[(image offset, bytes)] and a note: --hud-proj-viewport (above)."""
+    proj = one_site(bp, image, bp.HUD_PROJ_CLAMP_PAT, 'HUD projection clamp')
+    region = proj - len(bytes.fromhex(HUD_PROJ_REGION_PAT.replace(' ', '')))
+    if image[region:proj] != bytes.fromhex(HUD_PROJ_REGION_PAT):
+        raise SystemExit(f'HUD projection at {proj:#x}: not after its region conversion')
+    end = proj + len(bytes.fromhex(bp.HUD_PROJ_CLAMP_PAT.replace(' ', '')))
+    if struct.unpack_from('<4f', image, HUD_PROJ_CONSTS) != (struct.unpack('<f', b'\0\0\0\x34')[0], 1.0, 1920.0, 1080.0):
+        raise SystemExit(f'HUD projection constants at {HUD_PROJ_CONSTS:#x}: not epsilon, 1, 1920, 1080')
+    at = region + HUD_PROJ_REGION_LOAD
+    a = _LiteAsm(at)
+    a.raw('c5 f9 70 e3 44 c5 e1 fa e4 c5 f8 5b e4')   # vpshufd xmm4,xmm3,0x44; vpsubd xmm4,xmm3,xmm4; vcvtdq2ps xmm4,xmm4
+    a.rip('c5 d8 5e 2d', HUD_PROJ_CONSTS)             # vdivps xmm5,xmm4,[rip+K]
+    a.raw('c5 f9 70 f5 b4 c5 d0 5d f6')               # vpshufd xmm6,xmm5,0xb4; vminps xmm6,xmm5,xmm6
+    a.rip('c4 e2 79 18 3d', HUD_PROJ_CONSTS)          # vbroadcastss xmm7,[rip+FLT_EPSILON]
+    a.raw('c5 c8 5f f7 c5 d8 5e e6')                  # vmaxps xmm6,xmm6,xmm7; vdivps xmm4,xmm4,xmm6
+    a.raw('c5 d8 12 cc c5 f9 70 dc ff')               # vmovhlps xmm1,xmm4,xmm4; vpshufd xmm3,xmm4,0xff
+    code = a.done()
+    if len(code) > end - at:
+        raise SystemExit(f'HUD projection block: {len(code)} B, more than {end - at}')
+    pad = end - at - len(code)
+    code += bytes.fromhex('66 90') if pad == 2 else b'\x90' * pad  # one 2-byte nop (56 + 2 bytes in v1.02)
+    return ([(at, code)], f'HUD projection in the viewport\'s own design space (code {at:#x}..{end:#x})')
 
 
 # B4S (2026-12-09, agent WIDEMENU; docs/research/widescreen-2026-12-08.md section 14): --gui-center, with --gui-uniform on
@@ -809,15 +872,16 @@ def gui_center_patch(bp, image, game):
 # slot) depend on the size; the code bytes of the per-frame functions (the GUI scale 0xaea780, the HUD projection 0x1d8bc0
 # and uMotionCamera's projection 0xb394e0) are the same for every W x H, so one module variant each serves every phone. The
 # three sRender setup functions with the size writes run once at start (under FEX: no variant can hold every size).
-def wide_layer(bp, image, game, name):
-    """AppFiles.widePatch's 14 writes, in its order, for the render size RESOLUTION_SIZES[name]."""
+def wide_layer(bp, image, game, name, viewport=False):
+    """AppFiles.widePatch's 14 writes, in its order, for the render size RESOLUTION_SIZES[name]; with viewport (B4S,
+    2026-12-11: --hud-proj-viewport, not in AppFiles yet) 13: the HUD projection block in place of the slot's two."""
     w, h = bp.RESOLUTION_SIZES[name]
     res = bp.resolution_patches(image, name)
     gui = one_site(bp, image, bp.GUI_SCALE_CLAMP_PAT, 'GUI scale clamp')
     size = res[:next((k for k, (off, _) in enumerate(res) if off == gui), len(res))]  # krixsan's groups 1-5
     if len(size) != 8:
         raise SystemExit(f'render size writes: {len(size)} (need 8)')
-    gw, _ = gui_uniform_patches(bp, image, game, w, h)
+    gw, _ = gui_uniform_patches(bp, image, game, w, h, viewport)
     hw, _ = motion_camera_hor_plus(bp, image, game)
     cw, _ = gui_center_patch(bp, image, game)
     return size + gw + hw + cw
@@ -1229,6 +1293,8 @@ def lite_hud_layer(bp, image, game, against):
             pos += 16 + n
     bp.RESOLUTION_SIZES.setdefault('1060x480', render_size(1060, 480))
     spans += [(o, o + len(b), 'the "Layar lebar" layer') for o, b in wide_layer(bp, image, game, '1060x480')]
+    spans += [(o, o + len(b), 'the "Layar lebar" layer with --hud-proj-viewport')  # B4S, 2026-12-11: its next form
+              for o, b in wide_layer(bp, image, game, '1060x480', True)]
     for o, b in writes:
         for s, e, what in spans:
             if o < e and s < o + len(b):
@@ -1307,6 +1373,11 @@ def main():
                     help='with --gui-uniform: the menus\' LeftTop-anchored 16:9 layouts in the middle of a wide screen '
                          '(the anchor points 0xaec2d0; the battle HUD units keep the left edge; needs a module variant; '
                          'docs/research/widescreen-2026-12-08.md section 14)')
+    ap.add_argument('--hud-proj-viewport', action='store_true',
+                    help='with --gui-uniform (or --wide-layer): the world-to-HUD projection (enemy gauges and names) in '
+                         'the design space of each viewport, right in 2-player split screen too (needs a module variant '
+                         'of 0x1d8bc0, else under FEX; not in AppFiles.widePatch yet; '
+                         'docs/research/splitscreen-gauges-2026-12-11.md)')
     ap.add_argument('--wide-layer', action='store_true',
                     help='with --resolution WxH: only the "Layar lebar" layer the app makes (AppFiles.widePatch: the render '
                          'size, --gui-uniform, --hor-plus-motion-camera and --gui-center; 14 writes), laid over a preset file')
@@ -1371,9 +1442,10 @@ def main():
     if a.wide_layer:
         if a.resolution not in bp.RESOLUTION_SIZES or a.resolution == 'native':
             raise SystemExit('--wide-layer needs --resolution')
-        writes = wide_layer(bp, image, a.game, a.resolution)
+        writes = wide_layer(bp, image, a.game, a.resolution, a.hud_proj_viewport)
         bp.write_patches(a.out, writes)
-        print(f'{a.out}: {len(writes)} writes: "Layar lebar" layer {"x".join(map(str, bp.RESOLUTION_SIZES[a.resolution]))}')
+        print(f'{a.out}: {len(writes)} writes: "Layar lebar" layer {"x".join(map(str, bp.RESOLUTION_SIZES[a.resolution]))}'
+              + (' with the per-viewport HUD projection (--hud-proj-viewport)' if a.hud_proj_viewport else ''))
         return
     if a.menu_res_layer:
         # B4S, 2026-12-10 (owner, docs/research/res-2k-2026-12-10.md section 15): 2K's file leaves the menus' 3D scene texture
@@ -1426,17 +1498,22 @@ def main():
             writes += mw
             notes.append(mn)
         if a.gui_uniform:
-            gw, gn = gui_uniform_patches(bp, image, a.game, *bp.RESOLUTION_SIZES[a.resolution])
+            gw, gn = gui_uniform_patches(bp, image, a.game, *bp.RESOLUTION_SIZES[a.resolution], a.hud_proj_viewport)
             writes = [wr for wr in writes if wr[0] != gw[0][0]] + gw  # in place of krixsan's unclamp
+            if a.hud_proj_viewport:  # B4S, 2026-12-11: the block covers krixsan's two HUD clamp writes
+                lo, hi = gw[1][0], gw[1][0] + len(gw[1][1])
+                writes = [wr for wr in writes if wr is gw[1] or not lo <= wr[0] < hi]
             notes.append(gn)
+        elif a.hud_proj_viewport:
+            raise SystemExit('--hud-proj-viewport needs --gui-uniform (it assumes the uniform GUI scale)')
         if a.gui_center:
             if not a.gui_uniform:
                 raise SystemExit('--gui-center needs --gui-uniform (it centres the layout at the uniform scale)')
             cw, cn = gui_center_patch(bp, image, a.game)
             writes += cw
             notes.append(cn)
-    elif a.gui_uniform or a.gui_center or a.garlic_heap:
-        raise SystemExit('--gui-uniform, --gui-center and --garlic-heap need --resolution')
+    elif a.gui_uniform or a.gui_center or a.garlic_heap or a.hud_proj_viewport:
+        raise SystemExit('--gui-uniform, --gui-center, --hud-proj-viewport and --garlic-heap need --resolution')
     elif a.menu_res:
         raise SystemExit('--menu-res needs --resolution (the scene texture follows the render size it sets)')
     if a.shadow_size != 2048:
