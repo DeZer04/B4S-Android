@@ -71,9 +71,11 @@ native work, and it copies files for nothing. The folder layer covers all three 
   layers. Extract mode is not offered for a mixed source (a folder side is already a folder). `prepare()` (packages)
   is refactored into the same helpers with the same steps, texts and log lines.
 - **Play**: a package side is checked as before; a folder side must still have sce_sys/param.sfo.
-- **Logs**: prepare.log `game source: folder base 01.00 + update .pkg 01.02, layered` (and the launcher's view in every
-  mode); game.log `B4S: game source: ...` (B4S_GAME_SOURCE, printed by `b4s_pkgfs_init_from_env`), plus the pkgfs
-  layer lines. device.txt: `mixed, layered (...)`.
+- **Logs**: one line naming the source layout, in every mode (`GameSource.layoutForLog`): prepare.log
+  `game source: folder base 01.00 (<folder>) + update .pkg 01.02, layered` (packages: `base .pkg 01.00 + update .pkg
+  01.02, read in place`; a folder: `folder 01.02 (<folder>)`), and the same in game.log as `B4S: game source: ...`
+  (B4S_GAME_SOURCE, printed by `b4s_pkgfs_init_from_env`), plus the pkgfs layer lines. The preparation adds
+  `layers: ...` (the sides as opened). device.txt: `mixed, layered (...)`.
 - **DLC**: unchanged in every mode; a layered game keeps its DLC packages as the .pkg mode does (unpacked when it is
   prepared); `.zip` and folder imports as before.
 

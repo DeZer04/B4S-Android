@@ -87,8 +87,20 @@ final class GameArt {
                 for (String p : FOLDER_SIGNED) sb.append('|').append(new File(s.folder, p).length());
                 return sb.toString();
             }
-            case MIXED: // B4S, 2026-12-11 (mixed source): the layered game's sides (packages and folders)
-                return "mixed|" + s.signature();
+            case MIXED: { // B4S, 2026-12-11 (mixed source): the layered game's two sides (a package, or a folder and its files' sizes)
+                final GameSource.Pkg b = s.base(), u = s.update();
+                final StringBuilder sb = new StringBuilder("mixed|");
+                if (b != null) {
+                    sb.append(b.uri).append(':').append(b.size);
+                } else {
+                    sb.append(s.folder.getPath());
+                    for (String p : FOLDER_SIGNED) sb.append(':').append(new File(s.folder, p).length());
+                }
+                sb.append('|');
+                if (u != null) sb.append(u.uri).append(':').append(u.size);
+                else sb.append(s.updateFolder.getPath()).append(':').append(new File(s.updateFolder, "sce_sys/param.sfo").length());
+                return sb.toString();
+            }
             default:
                 return null;
         }

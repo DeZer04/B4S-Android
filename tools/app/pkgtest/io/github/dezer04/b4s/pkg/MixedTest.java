@@ -302,7 +302,7 @@ public final class MixedTest {
         check(e != null && e.kind != GamePreparer.Problem.Kind.WRONG_TYPE && e.kind != GamePreparer.Problem.Kind.WRONG_VERSION
                 && e.kind != GamePreparer.Problem.Kind.WRONG_GAME, "prepareLayered: two right folders reach boot-linked.bin: " + e);
         boolean named = false;
-        for (String s : log) named |= s.startsWith("game source: folder base 01.00 + update folder 01.02, layered");
+        for (String s : log) named |= s.startsWith("layers: folder base 01.00 + update folder 01.02, layered");
         check(named, "prepareLayered: prepare.log names the source layout " + log);
         check(!new File(p.tempDir, "boot-input").exists(), "prepareLayered: its scratch copy removed");
         System.out.println("  prepareLayered: " + (e != null ? e.getMessage() : "no problem reported"));

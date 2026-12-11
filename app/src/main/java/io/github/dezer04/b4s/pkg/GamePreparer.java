@@ -396,7 +396,7 @@ public final class GamePreparer {
         try {
             b = openSide(base, ROLE_BASE, l);
             u = openSide(update, ROLE_UPDATE, l);
-            l.log("game source: " + side(base, b, ROLE_BASE) + " + " + side(update, u, ROLE_UPDATE) + ", layered");
+            l.log("layers: " + side(base, b, ROLE_BASE) + " + " + side(update, u, ROLE_UPDATE) + ", layered"); // as opened
             final OverlayFs game = new OverlayFs(b, u, false);
             cancelled(stop);
             final File linked = new File(p.bootDir, BootLinker.OUTPUT_NAME);
