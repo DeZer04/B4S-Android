@@ -29,6 +29,12 @@ uint32_t b4s_lat_take_flip(void);
 /* GPU path (SubmitFlipInternal): frame `seq` prepared (`ready_ns`, after PrepareFrame) and queued for the cap
  * (`queued_ns`, after the B4S_LOW_LATENCY hold). */
 void b4s_lat_note_flip(uint32_t seq, int64_t ready_ns, int64_t queued_ns);
+/* B4S, 2026-12-11 (b): frame `seq` prepared, noted at once (before the hold: the JIT's lead needs it when the GPU watch,
+ * handed the frame here, sees its work done during the hold). */
+void b4s_lat_note_ready(uint32_t seq, int64_t ready_ns);
+/* B4S, 2026-12-11 (b): a guest thread waited `ns` for the GPU queue (gnmdriver.cpp WaitPreviousFrame and WaitGpuIdle,
+ * label_wait.c): taken out of the JIT's lead where it fell between a pass's read and its SubmitAndFlip. */
+void b4s_lat_note_guest_wait(int64_t ns);
 /* VideoOut PresentThread: frame `seq` released at `release_ns`; `late`: it was queued after its slot. */
 void b4s_lat_note_release(uint32_t seq, int64_t release_ns, int late);
 /* VideoOut PresentThread: the cap's next release slot and its period (0: no cap). */

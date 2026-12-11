@@ -34,6 +34,7 @@
 #include "b4s_cpu.h"
 #include "gpu_stall.h"
 #include "log.h"
+#include "input_latency.h" /* B4S, 2026-12-11 (b): b4s_lat_note_guest_wait */
 
 static _Atomic int enabled;                      /* set once the stub exists, before the guest runs */
 static uint64_t spin_ns = 20000, timeout_ns = 1000000;
@@ -160,6 +161,7 @@ uint64_t b4s_label_wait(const volatile uint32_t *label, uint32_t expected) {
     }
     const uint64_t now = now_ns(), waited = now - start;
     atomic_fetch_add_explicit(&st_wait_ns, waited, memory_order_relaxed);
+    b4s_lat_note_guest_wait((int64_t)waited); /* B4S, 2026-12-11 (b): a wait for the GPU, out of B4S_INPUT_JIT's lead */
     uint64_t max = atomic_load_explicit(&st_max_ns, memory_order_relaxed);
     while (waited > max && !atomic_compare_exchange_weak(&st_max_ns, &max, waited)) {
     }

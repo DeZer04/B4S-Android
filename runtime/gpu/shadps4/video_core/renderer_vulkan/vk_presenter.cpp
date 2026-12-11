@@ -1007,6 +1007,9 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     SubmitInfo info{};
     draw_scheduler.Flush(info);
     BbTimeline::Note(BbTimeline::PipeTask, 5, frame->ready_tick);
+#ifdef B4S_ANDROID
+    B4sPacing::SetWatchDevice(static_cast<VkDevice>(instance.GetDevice())); // B4S, 2026-12-11 (b): the JIT's GPU watch
+#endif
 
     // engine: the GPU command thread runs at most BB_FRAMES_AHEAD (default 1) guest frames
     // ahead of the GPU: it waits here for the frame that many flips back. When the GPU is the
@@ -1554,10 +1557,8 @@ void Presenter::Present(Frame* frame, bool is_reusing_frame, bool is_game_frame)
     const u64 latency_id = !is_reusing_frame && is_game_frame ? frame->latency_id : 0;
     LowLatency::WatchGpu(latency_id, frame->ready_semaphore, frame->ready_tick);
 #ifdef B4S_ANDROID
-    // B4S, 2026-12-10: B4S_INPUT_JIT only: when the game frame's own GPU work ends (b4s_pacing.h WatchGpu).
-    B4sPacing::WatchGpu(static_cast<VkDevice>(instance.GetDevice()),
-                        reinterpret_cast<uint64_t>(static_cast<VkSemaphore>(frame->ready_semaphore)), frame->ready_tick,
-                        !is_reusing_frame && is_game_frame);
+    // B4S, 2026-12-10: B4S_INPUT_JIT's GPU watch. B4S, 2026-12-11 (b): handed the frame at PrepareFrame
+    // (driver.cpp SubmitFlipInternal), not here after the cap released it; the presenter gives it the device.
     ReadDisplayRefresh(instance.GetDevice(), swapchain.GetHandle()); // B4S_PACE_VSYNC only
 #endif
     // B4S (BB_PRESENT_UNLOCKED=1): vkQueuePresentKHR took 13 ms in menus and 30-50 ms in battle on

@@ -543,11 +543,10 @@ void VideoOutDriver::Flip(const Request& req) {
     RunPresenter([this, frame = req.frame, hdr = req.port->is_hdr, flip_ns = g_taken_flip_ns,
                   release_ns = g_taken_release_ns, seq = g_taken_seq] {
         presenter->SetHDR(hdr);
-        // B4S, 2026-12-10: the game frame being presented (B4S_INPUT_JIT's GPU watch), and when (b4s/input_latency.c).
-        B4sPacing::SetPresenting(seq);
+        // B4S, 2026-12-10: when the game frame was presented (b4s/input_latency.c). B4S, 2026-12-11 (b): the GPU watch
+        // gets the frame at PrepareFrame now (SubmitFlipInternal), not here.
         const int64_t present_start = seq ? B4sPacing::NowNs() : 0;
         presenter->Present(frame);
-        B4sPacing::SetPresenting(0);
         if (seq) {
             b4s_lat_note_present(seq, present_start, B4sPacing::NowNs());
         }
@@ -1031,6 +1030,13 @@ void VideoOutDriver::SubmitFlipInternal(VideoOutPort* port, s32 index, s64 flip_
     // B4S_LOW_LATENCY_OFF=hold leaves it out); the frame's ready and queued times go to the "Input latency:" line.
     const int64_t ready_ns = B4sPacing::NowNs();
     int64_t queued_ns = ready_ns;
+    // B4S, 2026-12-11 (b, docs/research/input-latency-2026-12-11b.md): the frame prepared, noted now, and its GPU work
+    // handed to B4S_INPUT_JIT's watch now, before the hold and the cap: the lead it measures is the work alone.
+    if (seq && frame) {
+        b4s_lat_note_ready(seq, ready_ns);
+        B4sPacing::WatchGpu(seq, reinterpret_cast<uint64_t>(static_cast<VkSemaphore>(frame->ready_semaphore)),
+                            frame->ready_tick);
+    }
     if (TrackFlips()) {
         std::unique_lock lock{g_inflight_mutex};
         if (B4sPacing::LowLatencyHold()) {

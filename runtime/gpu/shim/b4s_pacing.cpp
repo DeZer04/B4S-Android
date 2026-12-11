@@ -548,7 +548,7 @@ void OnPresent() {
 
 // B4S, 2026-12-10 (agent INPUTLAT): B4S_INPUT_JIT's GPU watch (b4s_pacing.h).
 namespace {
-std::atomic<uint32_t> g_presenting{0};
+std::atomic<void*> g_watch_device{nullptr}; // B4S, 2026-12-11 (b): set by the presenter
 struct GpuWatch {
     struct Item {
         uint32_t seq;
@@ -589,14 +589,15 @@ struct GpuWatch {
 GpuWatch g_watch;
 } // namespace
 
-void SetPresenting(uint32_t seq) {
-    g_presenting.store(seq, std::memory_order_relaxed);
+void SetWatchDevice(void* device) {
+    g_watch_device.store(device, std::memory_order_relaxed);
 }
 
-void WatchGpu(void* device, uint64_t semaphore, uint64_t tick, bool game_frame) {
-    const uint32_t seq = g_presenting.load(std::memory_order_relaxed);
-    // B4S, 2026-12-11: only while the cap binds (b4s_lat_jit_watch_gpu): a phone slower than its cap never starts it
-    if (!game_frame || !seq || !device || !semaphore || !b4s_lat_jit_watch_gpu()) {
+void WatchGpu(uint32_t seq, uint64_t semaphore, uint64_t tick) {
+    void* const device = g_watch_device.load(std::memory_order_relaxed);
+    // B4S, 2026-12-11: only while the cap binds (b4s_lat_jit_watch_gpu): a phone slower than its cap never starts it.
+    // (b): only game frames (a sequence number), handed over at PrepareFrame.
+    if (!seq || !device || !semaphore || !b4s_lat_jit_watch_gpu()) {
         return;
     }
     {

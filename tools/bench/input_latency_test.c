@@ -148,6 +148,36 @@ int main(int argc, char **argv) {
         const int64_t r = b4s_lat_read_begin();
         check(r - now < 2 * MS, "frames late at the cap: no wait");
     }
+    /* B4S, 2026-12-11 (b, docs/research/input-latency-2026-12-11b.md): the lead is the work alone. 9 ms pass between the
+     * read and the submit of which 8 ms the guest waited for the GPU queue (b4s_lat_note_guest_wait): the pass counts
+     * ~1 ms. The frame is ready 3 ms after its submit (noted before the hold, b4s_lat_note_ready), its GPU work seen done
+     * at +5 ms while the hold still runs, queued at +6: the GPU path counts 5 ms (1.1.1-dev17: no lead at all before the
+     * hold ended, then the whole 9 ms pass and the hold). */
+    {
+        report(5.0); /* empties the window */
+        for (int i = 0; i < 12; ++i) {
+            const int64_t r = b4s_lat_read_begin();
+            b4s_lat_note_read(r, NULL, 0);
+            sleep_ms(9);
+            b4s_lat_note_guest_wait(8 * MS);
+            const uint32_t seq = b4s_lat_note_submit();
+            const int64_t s = b4s_lat_now();
+            b4s_lat_note_ready(seq, s + 3 * MS);
+            b4s_lat_note_gpu_done(seq, s + 5 * MS); /* during the hold */
+            b4s_lat_note_flip(seq, s + 3 * MS, s + 6 * MS);
+            b4s_lat_note_release(seq, s + 7 * MS, 0);
+            b4s_lat_note_present(seq, s + 8 * MS, s + 9 * MS);
+        }
+        report(5.0);
+        printf("%s", line);
+        const double pass = field("the work alone: the pass "), path = field("+ the GPU path "),
+                     blocked = field("blocked on the GPU queue ");
+        printf("lead parts: the pass %.2f ms, the GPU path %.2f ms, blocked %.2f ms\n", pass, path, blocked);
+        check(pass > 0.3 && pass < 2.5, "the lead's pass: the guest's queue wait taken out (~1 of 9 ms)");
+        check(path > 4.5 && path < 5.5, "the lead's GPU path: ready or GPU done, not the hold (5 ms)");
+        check(blocked > 7.5 && blocked < 8.5, "the game blocked on the GPU queue: 8 ms a pass");
+        check(strstr(line, "Input JIT (") != NULL, "the JIT's numbers on a line of their own");
+    }
     /* B4S, 2026-12-11: the guard (input_jit.h B4sJitGuard, docs/research/input-latency-2026-12-11.md). The cap binds again
      * (frames on time, fresh leads), then frames reach the cap late after reads that waited: the 5 s window trips the
      * guard, the waits rest. Frames late after a read that did not wait (the cap no longer binding) do not count. */

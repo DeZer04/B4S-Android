@@ -10,7 +10,15 @@
  * B4S, 2026-12-11 (docs/research/input-latency-2026-12-11.md): B4S_INPUT_JIT is on by default as a part of low latency
  * mode (B4S_LOW_LATENCY; B4S_INPUT_JIT=0 or B4S_LOW_LATENCY_OFF=jit leaves it out), behind a guard (input_jit.h
  * B4sJitGuard): 5 s windows with over 5 % of the frames late after a read that waited pause the waits for 30 s, the
- * third such window within 10 minutes turns the JIT off for the session. B4S_INPUT_JIT_GUARD=0: no guard (A/B). */
+ * third such window within 10 minutes turns the JIT off for the session. B4S_INPUT_JIT_GUARD=0: no guard (A/B).
+ *
+ * B4S, 2026-12-11 (docs/research/input-latency-2026-12-11b.md): 1.1.1-dev17 never waited on a phone (POCO F4 at its
+ * 30 cap: "waited 0.0 ms a read" in 212 of 212 windows, lead 96-114 ms): the lead held the queue it was meant to drain.
+ * Now the lead is the work alone (input_jit.h b4s_jit_lead): the guest's waits for the GPU queue between a pass's read
+ * and its SubmitAndFlip are taken out (b4s_lat_note_guest_wait from gnmdriver.cpp WaitPreviousFrame / WaitGpuIdle and
+ * label_wait.c), the low-latency hold is left out (the frame's ready time, b4s_lat_note_ready, not its queued time), and
+ * the GPU watch gets the frame at PrepareFrame, before the hold and the cap (driver.cpp), not at its present. The JIT's
+ * numbers have a line of their own ("Input JIT:"), the "Input latency:" line keeps the wait. */
 #define _GNU_SOURCE
 #include "input_latency.h"
 #include "input_jit.h"
@@ -34,6 +42,9 @@ typedef struct {
     _Atomic int32_t late;
     _Atomic int32_t noted; /* bit 0: the JIT's margin saw it */
     _Atomic int32_t pass_waited; /* B4S, 2026-12-11: the read of the pass that submits it waited (the JIT's guard) */
+    /* B4S, 2026-12-11 (b): the guest's queue waits (b4s_lat_note_guest_wait) up to its pass's read, then those between
+     * that read and its SubmitAndFlip */
+    _Atomic int64_t pass_wait0, blocked;
 } FrameRec;
 
 static FrameRec ring[RING];
@@ -70,6 +81,8 @@ static FrameRec *claim(uint32_t seq) {
     ST(r->late, 0);
     ST(r->noted, 0);
     ST(r->pass_waited, 0);
+    ST(r->pass_wait0, 0);
+    ST(r->blocked, 0);
     atomic_store_explicit(&r->seq, seq, memory_order_release);
     return r;
 }
@@ -112,6 +125,10 @@ static Acc a_press_read, a_press_present, a_press_shown;
 static Acc a_wait;
 static _Atomic uint32_t c_reads, c_late, c_frames_jit;
 static _Atomic uint32_t c_late_waited; /* B4S, 2026-12-11: late frames whose pass's read waited (the guard) */
+/* B4S, 2026-12-11 (b): the guest's waits for the GPU queue, all threads (ns), and per frame: blocked between the read and
+ * the SubmitAndFlip, and the lead's two parts */
+static _Atomic int64_t guest_wait_total;
+static Acc a_blocked, a_lead_main, a_lead_path;
 
 static _Atomic uint32_t submits, released, presented, last_presented;
 static _Atomic int64_t next_slot, slot_period;
@@ -244,6 +261,13 @@ uint32_t b4s_lat_note_submit(void) {
     FrameRec *r = claim(seq);
     const int64_t now = b4s_lat_now();
     ST(r->submit, now);
+    if (LD(r->pass_read)) { /* B4S, 2026-12-11 (b): the guest's queue waits since the pass's read */
+        int64_t blocked = LD(guest_wait_total) - LD(r->pass_wait0);
+        if (blocked < 0) blocked = 0;
+        if (blocked > now - LD(r->pass_read)) blocked = now - LD(r->pass_read);
+        ST(r->blocked, blocked);
+        acc_add(&a_blocked, blocked);
+    }
     const int64_t read = LD(r->read);
     if (read) acc_add(&a_read_submit, now - read);
     if (submit_thread[0] == '?') {
@@ -261,6 +285,15 @@ uint32_t b4s_lat_take_flip(void) {
     const uint32_t seq = t_flip;
     t_flip = 0;
     return seq;
+}
+
+void b4s_lat_note_ready(uint32_t seq, int64_t ready_ns) {
+    FrameRec *r = rec(seq);
+    if (r) ST(r->ready, ready_ns);
+}
+
+void b4s_lat_note_guest_wait(int64_t ns) {
+    if (ns > 0) atomic_fetch_add_explicit(&guest_wait_total, ns, memory_order_relaxed);
 }
 
 void b4s_lat_note_flip(uint32_t seq, int64_t ready_ns, int64_t queued_ns) {
@@ -320,16 +353,16 @@ void b4s_lat_note_gpu_done(uint32_t seq, int64_t ns) {
     FrameRec *r = rec(seq);
     if (!r) return;
     ST(r->gpu_done, ns);
-    /* The JIT's lead: the pass's read -> its submit, then submit (or the GPU path free) -> queued and GPU done. */
-    const int64_t pass_read = LD(r->pass_read), submit = LD(r->submit), queued = LD(r->queued);
-    if (pass_read && submit && queued) {
-        int64_t free_at = submit;
+    /* The JIT's lead, the work alone (input_jit.h b4s_jit_lead; B4S, 2026-12-11 (b)): the pass's read -> its submit less
+     * the guest's queue waits in it, then the GPU path's turn (the submit, or the previous frame queued) -> ready (before
+     * the hold) or its GPU work done. */
+    const int64_t pass_read = LD(r->pass_read), submit = LD(r->submit), ready = LD(r->ready);
+    if (pass_read && submit && ready) {
         FrameRec *p = rec(seq - 1);
-        if (p && LD(p->queued) > free_at) free_at = LD(p->queued);
-        const int64_t done = queued > ns ? queued : ns;
-        int64_t w2 = done - free_at;
-        if (w2 < 0) w2 = 0;
-        const int64_t lead = (submit - pass_read) + w2;
+        const int64_t prev_queued = p ? LD(p->queued) : 0, blocked = LD(r->blocked);
+        const int64_t lead = b4s_jit_lead(pass_read, submit, blocked, prev_queued, ready, ns);
+        acc_add(&a_lead_main, submit - pass_read - blocked);
+        acc_add(&a_lead_path, lead - (submit - pass_read - blocked > 0 ? submit - pass_read - blocked : 0));
         if (lead > 0 && lead < 500000000) {
             const uint32_t i = atomic_fetch_add_explicit(&jit_lead_n, 1, memory_order_relaxed);
             ST(jit_lead[i % B4S_JIT_WINDOW], lead);
@@ -388,6 +421,7 @@ void b4s_lat_note_read(int64_t read_ns, const int64_t *press_event_ns, int press
     FrameRec *pass = claim(c + 1); /* submitted at the end of this pass: the previous pass's read */
     ST(pass->pass_read, read_ns);
     ST(pass->pass_waited, t_waited); /* B4S, 2026-12-11: this read's wait is what can make that frame late */
+    ST(pass->pass_wait0, LD(guest_wait_total)); /* B4S, 2026-12-11 (b): the queue waits from here count as blocked */
     t_waited = 0;
     FrameRec *own = claim(c + 2); /* this read's frame */
     if (!LD(own->read)) ST(own->read, read_ns);
@@ -421,7 +455,8 @@ void b4s_lat_report(double seconds) {
                 qr = acc_take(&a_queued_release), rp = acc_take(&a_release_present), ps = acc_take(&a_present_shown),
                 tp = acc_take(&a_read_present), ts = acc_take(&a_read_shown), ah = acc_take(&a_ahead),
                 pr = acc_take(&a_press_read), pp = acc_take(&a_press_present), pz = acc_take(&a_press_shown),
-                wt = acc_take(&a_wait);
+                wt = acc_take(&a_wait), bl = acc_take(&a_blocked), lm = acc_take(&a_lead_main),
+                lp = acc_take(&a_lead_path);
     const uint32_t reads = atomic_exchange_explicit(&c_reads, 0, memory_order_relaxed);
     const uint32_t late = atomic_exchange_explicit(&c_late, 0, memory_order_relaxed);
     const uint32_t jit_frames = atomic_exchange_explicit(&c_frames_jit, 0, memory_order_relaxed);
@@ -457,7 +492,7 @@ void b4s_lat_report(double seconds) {
     }
     const double period_ms = (double)LD(slot_period) / 1e6;
     const double frame_ms = period_ms > 0 ? period_ms : seconds * 1000.0 / tp.n;
-    char shown[200], total[160], presses[220] = "", jit[360];
+    char shown[200], total[160], presses[220] = "", jit[80], line[1024];
     if (ps.n) {
         snprintf(shown, sizeof shown, "%.1f (max %.1f; display timing, %u frames)", ps.mean, ps.max, ps.n);
         snprintf(total, sizeof total, "read -> shown %.1f ms (max %.1f) = %.2f frames of %.1f ms", ts.mean, ts.max,
@@ -470,19 +505,30 @@ void b4s_lat_report(double seconds) {
     if (pr.n)
         snprintf(presses, sizeof presses, "; presses %u: event -> read %.1f ms (max %.1f), event -> %s %.1f ms (max %.1f)",
                  pr.n, pr.mean, pr.max, pz.n ? "shown" : "present", pz.n ? pz.mean : pp.mean, pz.n ? pz.max : pp.max);
+    /* B4S, 2026-12-11 (b): the JIT's numbers on a line of their own ("Input JIT:"); both lines written at once (stdout is
+     * unbuffered: one write each, never mixed with another thread's output) and under 1 KiB. */
     if (b4s_lat_jit_enabled())
-        snprintf(jit, sizeof jit, "B4S_INPUT_JIT on: waited %.1f ms a read (max %.1f, %u reads), lead %.1f ms, margin %.1f "
-                 "ms, %u frames late (cap slot or GPU), %u after a read that waited%s", wt.mean, wt.max, jit_frames,
-                 (double)LD(jit_last_lead) / 1e6, (double)LD(jit_last_margin) / 1e6, late, late_waited, guard);
+        snprintf(jit, sizeof jit, "B4S_INPUT_JIT on: waited %.1f ms a read (the \"Input JIT:\" line)", wt.mean);
     else
         snprintf(jit, sizeof jit, "B4S_INPUT_JIT off");
-    printf("Input latency (%.1f s, %u frames): read -> game's submit %.1f ms (max %.1f) -> GPU path %.1f (max %.1f) -> "
-           "low-latency hold %.1f (max %.1f) -> cap release %.1f (max %.1f) -> present returned %.1f (max %.1f) -> shown "
-           "%s; %s; at a read %.1f frames submitted and not presented (max %.0f); a read's frame is the 2nd "
-           "SubmitAndFlip after it; reads %.1f/s on %s, submits on %s%s%s; %s\n",
-           seconds, tp.n, rs.mean, rs.max, sr.mean, sr.max, rq.mean, rq.max, qr.mean, qr.max, rp.mean, rp.max, shown,
-           total, ah.mean, ah.max, reads / seconds, read_thread, submit_thread,
-           LD(thread_names_differ) ? " (different threads)" : "", presses, jit);
+    snprintf(line, sizeof line,
+             "Input latency (%.1f s, %u frames): read -> game's submit %.1f ms (max %.1f) -> GPU path %.1f (max %.1f) -> "
+             "low-latency hold %.1f (max %.1f) -> cap release %.1f (max %.1f) -> present returned %.1f (max %.1f) -> shown "
+             "%s; %s; at a read %.1f frames submitted and not presented (max %.0f); a read's frame is the 2nd "
+             "SubmitAndFlip after it; reads %.1f/s on %s, submits on %s%s%s; %s\n",
+             seconds, tp.n, rs.mean, rs.max, sr.mean, sr.max, rq.mean, rq.max, qr.mean, qr.max, rp.mean, rp.max, shown,
+             total, ah.mean, ah.max, reads / seconds, read_thread, submit_thread,
+             LD(thread_names_differ) ? " (different threads)" : "", presses, jit);
+    fputs(line, stdout);
+    if (b4s_lat_jit_enabled()) {
+        snprintf(line, sizeof line,
+                 "Input JIT (%.1f s): waited %.1f ms a read (max %.1f, %u reads); lead %.1f ms (the work alone: the pass "
+                 "%.1f + the GPU path %.1f, mean; the game blocked on the GPU queue %.1f ms a pass); margin %.1f ms; %u "
+                 "frames late (cap slot or GPU), %u after a read that waited%s\n",
+                 seconds, wt.mean, wt.max, jit_frames, (double)LD(jit_last_lead) / 1e6, lm.mean, lp.mean, bl.mean,
+                 (double)LD(jit_last_margin) / 1e6, late, late_waited, guard);
+        fputs(line, stdout);
+    }
 }
 
 void b4s_lat_exit_report(void) {

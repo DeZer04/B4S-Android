@@ -29,6 +29,9 @@
 #include "video_core/renderer_vulkan/vk_low_latency.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
+#ifdef B4S_ANDROID
+#include "../../../../../b4s/input_latency.h" // B4S, 2026-12-11 (b): the guest's queue waits, out of B4S_INPUT_JIT's lead
+#endif
 
 extern Frontend::WindowSDL* g_window;
 std::unique_ptr<Vulkan::Presenter> presenter;
@@ -197,10 +200,12 @@ static void WaitPreviousFrame() {
         std::fflush(stderr);
     }
     BbStats::gnm_frame_waits.fetch_add(1, std::memory_order_relaxed);
-    BbStats::gnm_frame_wait_ns.fetch_add(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start)
-            .count(),
-        std::memory_order_relaxed);
+    const auto waited_ns =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
+    BbStats::gnm_frame_wait_ns.fetch_add(waited_ns, std::memory_order_relaxed);
+#ifdef B4S_ANDROID
+    b4s_lat_note_guest_wait(int64_t(waited_ns)); // B4S, 2026-12-11 (b): docs/research/input-latency-2026-12-11b.md
+#endif
     BbTimeline::Note(BbTimeline::GuestWaitEnd, u64(frames_submitted));
 }
 
@@ -220,10 +225,12 @@ static void WaitGpuIdle() {
     }
     cv_lock.wait(lock, [] { return submission_lock == 0; });
     BbStats::gnm_frame_waits.fetch_add(1, std::memory_order_relaxed);
-    BbStats::gnm_frame_wait_ns.fetch_add(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start)
-            .count(),
-        std::memory_order_relaxed);
+    const auto waited_ns =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
+    BbStats::gnm_frame_wait_ns.fetch_add(waited_ns, std::memory_order_relaxed);
+#ifdef B4S_ANDROID
+    b4s_lat_note_guest_wait(int64_t(waited_ns)); // B4S, 2026-12-11 (b): docs/research/input-latency-2026-12-11b.md
+#endif
 }
 
 // Write a special ending NOP packet with N DWs data block

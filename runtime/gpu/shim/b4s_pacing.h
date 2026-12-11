@@ -52,8 +52,12 @@ bool InputStats();
 /// it); the presenter hands over that frame's GPU work (its ready semaphore and tick, vk_presenter.cpp), and a thread of
 /// its own waits for it and notes when it finished (b4s_lat_note_gpu_done). Nothing runs without B4S_INPUT_JIT; B4S,
 /// 2026-12-11: and only while the cap binds (b4s_lat_jit_watch_gpu).
-void SetPresenting(uint32_t seq);
-void WatchGpu(void* device, uint64_t semaphore, uint64_t tick, bool game_frame);
+/// B4S, 2026-12-11 (b, docs/research/input-latency-2026-12-11b.md): the frame is handed over at PrepareFrame (driver.cpp
+/// SubmitFlipInternal, `seq` the game frame), before the hold and the cap: handed over at its present (1.1.1-dev17), the
+/// watch noted "done" after the cap released it, and the JIT's lead held the cap's wait. The device comes from the
+/// presenter (SetWatchDevice, at each game frame's PrepareFrame).
+void SetWatchDevice(void* device);
+void WatchGpu(uint32_t seq, uint64_t semaphore, uint64_t tick);
 /// The "Latency:" line: BB_FRAME_STATS=1, B4S_LOW_LATENCY=1 or B4S_PACE_VSYNC=1.
 bool LatencyStats();
 /// vk_swapchain.cpp: the desired present time is the present itself (no hold) with B4S_LOW_LATENCY or

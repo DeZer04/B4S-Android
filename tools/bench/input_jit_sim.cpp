@@ -55,6 +55,11 @@ struct Scenario {
     int kick_every = 0;
     double kick_ms = 0, lead_bias_ms = 0;
     bool expect_off = false;
+    // B4S, 2026-12-11 (b, docs/research/input-latency-2026-12-11b.md): BB_SUBMIT_LOCK=frame as the runtime has it: the
+    // pass's third submission and later ones wait for the frame submitted in the pass before to retire (its flip past the
+    // hold, its GPU work done), `gate_after_read_ms` after the pad read (-1: only sceGnmSubmitDone at the pass start, the
+    // 2026-12-10 model). The phone traces need it: their read -> SubmitAndFlip held ~25 ms of this wait.
+    double gate_after_read_ms = -1;
 };
 
 struct Rng {
@@ -72,6 +77,7 @@ struct Rng {
 struct Frame { // one guest frame (command buffers CB_j)
     int64_t saf = 0, start = 0, rec_end = 0, ready = 0, queued = 0, gpu_done = 0, release = 0, next_after = 0;
     int64_t present = 0, shown = 0;
+    int64_t present_start = 0; // B4S, 2026-12-11 (b): the swap thread starts its present (1.1.1-dev17's watch hand-off)
     bool late = false, lead_noted = false, release_noted = false, gpu_noted = false;
 };
 
@@ -79,6 +85,7 @@ struct Result {
     double latency_ms = 0, latency_p95 = 0, fps = 0, hitches_per_min = 0, wait_ms = 0, max_gap_ratio = 0;
     double flip_to_cap = 0, held = 0, gate_wait = 0, late_pct = 0;
     int trips = 0, off = 0; // B4S, 2026-12-11: the guard
+    double lead_ms = 0, ahead = 0, blocked_ms = 0; // B4S, 2026-12-11 (b): the lead at the reads, frames ahead, the in-pass wait
 };
 
 struct Durations { // drawn once per scenario so the off and on runs see the same work
@@ -106,7 +113,9 @@ Durations Draw(const Scenario& s, int n, uint64_t seed) {
     return d;
 }
 
-Result Run(const Scenario& s, const Durations& d, bool jit, int n) {
+// legacy: 1.1.1-dev17's lead (read -> SubmitAndFlip whole, the hold in, the GPU watch handed the frame at its present);
+// else the runtime's now (input_jit.h b4s_jit_lead, the watch from PrepareFrame).
+Result Run(const Scenario& s, const Durations& d, bool jit, int n, bool legacy = false) {
     const int64_t period = s.cap_fps > 0 ? int64_t(1e9 / s.cap_fps) : 0;
     const int64_t refresh = int64_t(1e9 / s.refresh_hz);
     const int64_t phase = int64_t(0.5 * MS);
@@ -118,7 +127,9 @@ Result Run(const Scenario& s, const Durations& d, bool jit, int n) {
         return phase + k * refresh;
     };
     std::vector<Frame> f(n + 2);
-    std::vector<int64_t> A(n + 2, 0), R(n + 2, 0), B(n + 2, 0), waits;
+    std::vector<int64_t> A(n + 2, 0), R(n + 2, 0), B(n + 2, 0), BL(n + 2, 0), waits;
+    double lead_sum = 0, ahead_sum = 0, blocked_sum = 0;
+    int lead_cnt = 0, blocked_cnt = 0, ahead_cnt = 0;
     int64_t next = 0; // the PresentThread's next slot (0: none yet)
     B4sJitMargin margin{b4s_jit_margin_floor(cap_period), 0};
     B4sJitBinding binding{};
@@ -133,7 +144,8 @@ Result Run(const Scenario& s, const Durations& d, bool jit, int n) {
     int gate_n = 0, held_n = 0, ftc_n = 0, late_n = 0, rel_n = 0;
     int jit_from_frame = 0; // decisions on the frames already in the model
     for (int i = 0; i < n; ++i) {
-        // Pass i starts once sceGnmSubmitDone of pass i-1 returned: frame i-2 (CB_{i-3}) retired.
+        // Pass i starts once sceGnmSubmitDone of pass i-1 returned: frame i-2 (CB_{i-3}) retired. (Its own submissions'
+        // wait for CB_{i-2}: gate_after_read_ms, below.)
         int64_t b = i ? A[i - 1] + int64_t(0.05 * MS) : 0;
         if (i >= 3) {
             const Frame& r = f[i - 3];
@@ -169,16 +181,25 @@ Result Run(const Scenario& s, const Durations& d, bool jit, int n) {
             if (bind_now && !watching) lead = B4sJitWindow{};
             watching = bind_now;
             for (int j = 0; j <= i - 2; ++j) {
-                // The runtime's GPU watch: the frame's GPU work done (and its release known): the lead and the margin.
-                if (!f[j].gpu_noted && f[j].gpu_done <= t0 && f[j].release <= t0 && j + 1 < n) {
+                // The runtime's GPU watch: the frame's GPU work seen done (and its release known): the lead and the margin.
+                // B4S, 2026-12-11 (b): it sees the work done when it waits for it: from the frame's present on in
+                // 1.1.1-dev17 (after the cap released it), from PrepareFrame on now; plus its wake-up.
+                const int64_t seen = std::max(f[j].gpu_done, legacy ? f[j].present_start : f[j].ready) +
+                                     int64_t(0.2 * MS);
+                if (!f[j].gpu_noted && seen <= t0 && f[j].release <= t0 && j + 1 < n) {
                     f[j].gpu_noted = true;
                     if (!watching) continue; // not watched: never measured
                     const int64_t prev_free = j ? f[j - 1].queued : 0;
-                    const int64_t w1 = A[j + 1] - R[j + 1];
-                    const int64_t w2 = std::max(f[j].queued, f[j].gpu_done) - std::max(A[j + 1], prev_free);
-                    b4s_jit_window_add(&lead, std::max<int64_t>(0, w1 + std::max<int64_t>(0, w2) +
-                                                                     int64_t(s.lead_bias_ms * MS)));
-                    const bool late = f[j].late || f[j].gpu_done > f[j].release + int64_t(0.5 * MS);
+                    int64_t one;
+                    if (legacy) {
+                        const int64_t w1 = A[j + 1] - R[j + 1];
+                        const int64_t w2 = std::max(f[j].queued, seen) - std::max(A[j + 1], prev_free);
+                        one = w1 + std::max<int64_t>(0, w2);
+                    } else {
+                        one = b4s_jit_lead(R[j + 1], A[j + 1], BL[j + 1], prev_free, f[j].ready, seen);
+                    }
+                    b4s_jit_window_add(&lead, std::max<int64_t>(0, one + int64_t(s.lead_bias_ms * MS)));
+                    const bool late = f[j].late || seen > f[j].release + int64_t(0.5 * MS);
                     b4s_jit_margin_note(&margin, late, cap_period);
                 }
             }
@@ -196,6 +217,10 @@ Result Run(const Scenario& s, const Durations& d, bool jit, int n) {
             in.max_wait = std::min<int64_t>(2 * cap_period, int64_t(50 * MS));
             if (i >= jit_from_frame && in.lead > 0 && lead.n >= 16 && b4s_jit_guard_allows(&guard, t0))
                 wait = b4s_jit_wait_ns(&in);
+            if (i >= 300 && in.lead > 0) {
+                lead_sum += double(in.lead) / MS;
+                ++lead_cnt;
+            }
             if (t0 >= win_end) { // a report window closed: the guard looks at it
                 const int r = b4s_jit_guard_window(&guard, t0, win_frames, win_late,
                                                    win_reads ? win_wait / win_reads : 0);
@@ -209,7 +234,26 @@ Result Run(const Scenario& s, const Durations& d, bool jit, int n) {
         }
         waits.push_back(wait);
         R[i] = t0 + wait;
-        A[i] = std::max(R[i] + d.m2[i], b + d.render[i]);
+        if (i >= 300) { // frames submitted and not presented at the read (the line's "at a read")
+            int queued_n = 0;
+            for (int j = std::max(0, i - 8); j <= i - 2; ++j) queued_n += f[j].present > R[i];
+            ahead_sum += queued_n;
+            ++ahead_cnt;
+        }
+        if (s.gate_after_read_ms >= 0 && i >= 2) {
+            // B4S, 2026-12-11 (b): the pass's later submissions wait for CB_{i-2} to retire (gnmdriver.cpp
+            // WaitPreviousFrameAtSubmit); the runtime counts that wait (b4s_lat_note_guest_wait) and takes it out.
+            const int64_t at = R[i] + int64_t(s.gate_after_read_ms * MS);
+            const int64_t retired = std::max(f[i - 2].queued, f[i - 2].gpu_done);
+            BL[i] = std::max<int64_t>(0, retired - at);
+            A[i] = std::max(R[i] + d.m2[i] + BL[i], b + d.render[i]);
+            if (i >= 300) {
+                blocked_sum += double(BL[i]) / MS;
+                ++blocked_cnt;
+            }
+        } else {
+            A[i] = std::max(R[i] + d.m2[i], b + d.render[i]);
+        }
         if (i == 0) continue;
         // CB_{j} with j = i - 1, submitted now.
         const int j = i - 1;
@@ -257,7 +301,8 @@ Result Run(const Scenario& s, const Durations& d, bool jit, int n) {
         ++ftc_n;
         late_n += c.late;
         ++rel_n;
-        c.present = std::max(c.release, j ? f[j - 1].present : 0) + d.present[j];
+        c.present_start = std::max(c.release, j ? f[j - 1].present : 0);
+        c.present = c.present_start + d.present[j];
         const int64_t visible = std::max(c.present, c.gpu_done) + int64_t(0.5 * MS);
         int64_t v = ((visible + refresh - 1) / refresh) * refresh + refresh;
         if (j && v < f[j - 1].shown + refresh) v = f[j - 1].shown + refresh;
@@ -293,6 +338,9 @@ Result Run(const Scenario& s, const Durations& d, bool jit, int n) {
     out.late_pct = rel_n ? 100.0 * late_n / rel_n : 0;
     out.trips = trips;
     out.off = guard.off;
+    out.lead_ms = lead_cnt ? lead_sum / lead_cnt : 0;
+    out.ahead = ahead_cnt ? ahead_sum / ahead_cnt : 0;
+    out.blocked_ms = blocked_cnt ? blocked_sum / blocked_cnt : 0;
     return out;
 }
 
@@ -382,6 +430,74 @@ int main() {
         if (s.expect_off) check(on.off == 1, "the guard turns the JIT off for the session");
         else check(on.off == 0, "the guard leaves a JIT that works on");
         check(off.trips == 0, "no trip without the JIT");
+    }
+    // B4S, 2026-12-11 (b, docs/research/input-latency-2026-12-11b.md): the phone traces of 1.1.1-dev17. Each scenario is
+    // fitted to a tester log's "Input latency:" / "Latency:" / JIT lines (stage means over its windows at the cap); the
+    // model runs three times: without the JIT, with 1.1.1-dev17's JIT ("legacy": its lead held the queue, so on these
+    // phones it never waited) and with the runtime's own code now (input_jit.h b4s_jit_lead). The legacy run must
+    // reproduce the log (the regression: today's code waited 0 ms with a lead of ~100 ms); the current one must wait and
+    // drain the queue where the cap binds, and stay out where it does not.
+    struct Trace {
+        Scenario s;
+        const char* log;
+        double read_shown, lead_lo, lead_hi; // the log's read -> shown (ms), its "lead" range
+        bool binds;
+    };
+    std::vector<Trace> traces;
+    {
+        // POCO F4 (Adreno 650, TurnipZ, Tinggi 720p + wide, 30 cap at 121 Hz), b4s-log-1.1.1-dev17-20261211-154857.zip,
+        // 211 windows at the cap: read -> submit 61.3, GPU path 11.3, hold 20.0, cap release 30.1, present 2.7, shown
+        // 17.8, read -> shown 143.7 ms, 2.0 frames queued at a read; JIT "waited 0.0 ms" in 212 of 212, lead 96-114 ms.
+        Trace tr{{"POCO F4 trace (dev17 log), battle at its 30 cap @ 121 Hz", 30, 121.03, true, true, 1,
+                  {2.0, .3}, {5.0, .3, .03, 8}, {10.0, .3}, {9.0, .3, .05, 6}, {13.0, .2}, {2.7, .3}, true},
+                 "b4s-log-1.1.1-dev17-20261211-154857.zip", 143.7, 96.0, 114.0, true};
+        tr.s.gate_after_read_ms = 1.0;
+        traces.push_back(tr);
+        // POCO X3 NFC (Adreno 618, TurnipZ, 30 cap at 60 Hz), b4s-log-1.1.1-dev17-20261211-154921.zip: mostly under
+        // its cap (23.8-24 fps: read -> submit 79.5, GPU path 20.7, hold 0, cap release 0.1, shown 38), lead 99-119 ms.
+        Trace x3{{"POCO X3 NFC trace (dev17 log), below its 30 cap @ 60 Hz", 30, 60.0, true, true, 1,
+                  {3.0, .2}, {6.0, .25, .05, 10}, {12.0, .3}, {10.0, .3}, {25.0, .15}, {2.7, .3}, false},
+                 "b4s-log-1.1.1-dev17-20261211-154921.zip", 142.0, 99.0, 119.0, false};
+        x3.s.gate_after_read_ms = 1.0;
+        traces.push_back(x3);
+    }
+    for (const Trace& tr : traces) {
+        const Scenario& s = tr.s;
+        const Durations d = Draw(s, n + 2, seed++);
+        const Result off = Run(s, d, false, n), legacy = Run(s, d, true, n, true), on = Run(s, d, true, n);
+        std::printf("%s (%s: read -> shown %.0f ms, lead %.0f-%.0f ms, no wait)\n", s.name, tr.log, tr.read_shown,
+                    tr.lead_lo, tr.lead_hi);
+        Print("off", off);
+        Print("dev17", legacy);
+        Print("now", on);
+        std::printf("       lead at the reads: dev17 %.1f ms, now %.1f ms; frames queued at a read: off %.2f, dev17 %.2f, "
+                    "now %.2f; the game blocked in its pass %.1f ms (off) -> %.1f (now)\n",
+                    legacy.lead_ms, on.lead_ms, off.ahead, legacy.ahead, on.ahead, off.blocked_ms, on.blocked_ms);
+        auto check = [&](bool ok, const char* what) {
+            ++checks;
+            if (!ok) {
+                ++failed;
+                std::printf("  FAILED: %s\n", what);
+            }
+        };
+        // The model against the log, with the code the log ran.
+        check(std::fabs(off.latency_ms - tr.read_shown) <= 0.12 * tr.read_shown, "model: read -> shown within 12 % of the log");
+        check(legacy.wait_ms < 0.5, "model: 1.1.1-dev17's JIT does not wait (as on the phone)");
+        if (tr.binds) {
+            check(legacy.lead_ms >= tr.lead_lo - 15 && legacy.lead_ms <= tr.lead_hi + 15,
+                  "model: 1.1.1-dev17's lead as the log's (within 15 ms)");
+            check(off.ahead >= 1.5, "model: two frames queued at a read, as the log");
+            // The fix.
+            check(on.wait_ms >= 10.0, "now: the reads wait where the cap binds");
+            check(on.ahead <= 1.2, "now: the queue drains to a frame or less");
+            check(on.latency_ms <= off.latency_ms - 25.0, "now: read -> shown 25 ms lower or more");
+        } else {
+            check(on.wait_ms < 0.5, "now: no wait below the cap");
+            check(on.latency_ms <= off.latency_ms + 2.0, "now: no latency added below the cap");
+        }
+        check(on.fps >= off.fps * 0.98, "now: the frame rate stays within 2 %");
+        check(on.hitches_per_min <= off.hitches_per_min + 6.0, "now: at most 6 hitches a minute more");
+        check(on.off == 0, "now: the guard leaves it on");
     }
     // The decision function on its own.
     {

@@ -65,7 +65,12 @@ controls, an Auto FPS limit and a lighter CPU load; the background music no long
   it off for the session the third time; the GPU watch runs only while the cap binds. Gamepad sticks, triggers and the
   D-pad (hat) are no longer batched to the next display frame (up to 16.7 ms at 60 Hz). Frame generation's text says
   it adds about a frame of input lag. `B4S_INPUT_JIT=0`, `B4S_PAD_UNBUFFERED=0` give the old behaviour
-  ([input-latency-2026-12-11.md](docs/research/input-latency-2026-12-11.md)).
+  ([input-latency-2026-12-11.md](docs/research/input-latency-2026-12-11.md)). In 1.1.1-dev17 it never waited on a
+  phone (POCO F4 at its 30 cap: "waited 0.0 ms a read" in 212 of 212 windows, read -> shown 144 ms as in dev14): its
+  GPU watch was handed each frame at its present, after the cap released it, so the lead it measured held the very
+  queue it was to drain (96-114 ms against a slot ~80 ms away). The watch now gets the frame at PrepareFrame, and the
+  lead leaves out the game's wait for the GPU queue and the flip hold; model of that log: 139 -> 91 ms, the same fps
+  ([input-latency-2026-12-11b.md](docs/research/input-latency-2026-12-11b.md)).
 - **FPS no longer bounces 30 ↔ 20 on a warm phone** ("stuck at 20" on the POCO X3 NFC and others): the heat governor
   steps down only when the CPU is held back in 2 of 3 ten-second windows, and waits twice as long before stepping
   up again after a quick step back down.

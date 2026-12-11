@@ -50,6 +50,27 @@ static inline int64_t b4s_jit_wait_ns(const B4sJitIn *in) {
     return wait > 0 ? wait : 0;
 }
 
+/* B4S, 2026-12-11 (docs/research/input-latency-2026-12-11b.md): one frame's lead, the work alone. 1.1.1-dev17 measured
+ * the lead as read -> SubmitAndFlip plus SubmitAndFlip -> max(queued, GPU work seen done), on phones (POCO F4, POCO X3
+ * NFC) 96-119 ms against a slot ~80 ms away, so no read ever waited. Three queue waits were inside it:
+ *  - the game's own wait for the frame before to retire (gnmdriver.cpp WaitPreviousFrame: its third submission of a pass
+ *    and later ones wait, BB_SUBMIT_AHEAD 2), between its pad read and its SubmitAndFlip: ~25-30 ms of the ~30;
+ *  - the B4S_LOW_LATENCY hold (queued - ready);
+ *  - the cap's wait: the GPU watch was handed the frame at its present, after the cap released it, and noted "done" when
+ *    it woke there (every frame looked late on the GPU, the margin went to its ceiling).
+ * Each wait shrinks as the reads wait, but a lead holding them never lets a read wait. Now: the main thread's part less
+ * the guest's queue waits in it (`blocked`), then the GPU path from its turn (the SubmitAndFlip, or the previous frame
+ * queued) to the frame ready (PrepareFrame, before the hold) or its GPU work done (watched from PrepareFrame on). */
+static inline int64_t b4s_jit_lead(int64_t pass_read, int64_t submit, int64_t blocked, int64_t prev_queued, int64_t ready,
+                                   int64_t gpu_done) {
+    int64_t main_part = submit - pass_read - blocked;
+    if (main_part < 0) main_part = 0;
+    const int64_t free_at = prev_queued > submit ? prev_queued : submit;
+    const int64_t done = gpu_done > ready ? gpu_done : ready;
+    const int64_t path = done > free_at ? done - free_at : 0;
+    return main_part + path;
+}
+
 /* The margin: +2 ms when a flip missed its slot (at most half a period), -0.25 ms after 64 flips in a row on time
  * (not below the floor: 2 ms or a tenth of the period). */
 typedef struct {
