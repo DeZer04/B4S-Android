@@ -37,6 +37,14 @@ final class TouchControlsView extends View {
          * over the game, so the touches go to it while it is open, not to these controls.
          */
         void onMenuButton();
+
+        /**
+         * B4S, 2026-12-11 (FrameGate): the game window's gate, which holds a redraw while the GPU has not finished the
+         * last frame (a draw then waited for it on the UI thread: ANR); null: invalidate at once.
+         */
+        default FrameGate frameGate() {
+            return null;
+        }
     }
 
     /** B4S, 2026-12-07: the layout editor: the selection or the layout changed; `moving`: a drag or a pinch goes on. */
@@ -194,7 +202,18 @@ final class TouchControlsView extends View {
     /** B4S, 2026-12-08: 0..1; at 0 nothing is drawn and the controls still answer (screen recordings). */
     void setOpacity(float opacity) {
         this.opacity = Math.max(0f, Math.min(1f, opacity));
-        invalidate();
+        redraw();
+    }
+
+    /** B4S, 2026-12-11: the game's controls through its FrameGate (held while the GPU is behind); the editor's at once. */
+    private void redraw() {
+        final FrameGate gate = gate();
+        if (gate != null) gate.redraw(this);
+        else invalidate();
+    }
+
+    private FrameGate gate() {
+        return listener != null ? listener.frameGate() : null;
     }
 
     /**
@@ -224,14 +243,14 @@ final class TouchControlsView extends View {
     void setScale(float scale) {
         this.scale = TouchLayout.clamp(scale, TouchLayout.SCALE_MIN / 100f, TouchLayout.SCALE_MAX / 100f);
         place(getWidth(), getHeight());
-        invalidate();
+        redraw();
     }
 
     /** B4S, 2026-12-07: the player's layout (TouchLayout.load), placed at once when the view has its size. */
     void setLayout(TouchLayout layout) {
         this.layout = layout;
         place(getWidth(), getHeight());
-        invalidate();
+        redraw();
     }
 
     /** Lets go of everything (the view is hidden, or a gamepad took over). */
@@ -246,7 +265,7 @@ final class TouchControlsView extends View {
         cameraHeld = false;
         ckx = cky = 0;
         send();
-        invalidate();
+        redraw();
     }
 
     @Override
@@ -526,7 +545,7 @@ final class TouchControlsView extends View {
         }
         send();
         eventNs = 0;
-        if (visualState() != drawnState) invalidate();
+        if (visualState() != drawnState) redraw(); // B4S, 2026-12-11: held while the GPU is behind (FrameGate)
         return true; // the game takes no screen touches: everything stays here
     }
 
@@ -552,6 +571,8 @@ final class TouchControlsView extends View {
         drawnState = visualState();
         final int alpha = Math.round(255 * opacity);
         if (alpha <= 0) return; // B4S, 2026-12-08: opacity 0 %: nothing to draw, the touches still count
+        final FrameGate gate = gate();
+        if (gate != null) gate.drawn(this); // B4S, 2026-12-11: this frame goes to HWUI now
         final int held = heldButtons();
         // Sticks: the base, and the knob where the thumb is.
         if (!lsHidden) drawStick(canvas, lsx, lsy, lsr, leftHeld, lkx, lky, alpha);

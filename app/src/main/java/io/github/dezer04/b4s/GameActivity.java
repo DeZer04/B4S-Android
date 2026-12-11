@@ -956,6 +956,20 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         openMenu(false);
     }
 
+    /**
+     * B4S, 2026-12-11 (FrameGate; tester ANRs on a PowerVR BXM-8-256 and a Mali-G52 MC2 while the GPU stalled 7-15 s): the
+     * game window's draws wait while HWUI has not finished its last frame: the controls' redraws (TouchControlsView), the
+     * in-game menu and the leave question (openMenu, confirmLeave), the controls hidden or shown (gamepadUsed,
+     * dispatchTouchEvent). The touches still go to the game at once.
+     */
+    private FrameGate frameGate;
+
+    @Override
+    public FrameGate frameGate() {
+        if (frameGate == null) frameGate = new FrameGate(getWindow());
+        return frameGate;
+    }
+
     // --- B4S, 2026-12-07: the in-game menu (PauseMenu) -----------------------------------------------------------------
 
     /**
@@ -964,6 +978,9 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
      */
     private void openMenu(boolean fromKeys) {
         if (leaving || isFinishing() || editingLayout || (pauseMenu != null && pauseMenu.isShowing())) return;
+        // B4S, 2026-12-11 (FrameGate): a new window waits on HWUI's RenderThread as it is made and drawn; while the GPU has not
+        // finished the last frame the menu opens once it has (the UI thread would wait for the GPU: ANR).
+        if (frameGate().defer(() -> openMenu(fromKeys))) return;
         if (touch != null) touch.releaseAll(); // nothing the thumbs held stays pressed in the game
         setMenuPause(true);
         pauseMenu = new PauseMenu(this);
@@ -1306,6 +1323,7 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
     private void gamepadUsed() {
         if (touchPort > 0) return;
         if (touch != null && touch.getVisibility() == View.VISIBLE) {
+            if (frameGate().busy()) return; // B4S, 2026-12-11 (FrameGate): hidden at a later press, not while the GPU is behind
             touch.releaseAll();
             touch.setVisibility(View.INVISIBLE);
         }
@@ -1350,7 +1368,8 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
     @Override
     public boolean dispatchTouchEvent(MotionEvent event) {
         if (touch != null && touch.getVisibility() != View.VISIBLE && event.getActionMasked() == MotionEvent.ACTION_DOWN) {
-            touch.setVisibility(View.VISIBLE);
+            // B4S, 2026-12-11 (FrameGate): not while the GPU is behind (showing them draws); a touch after it does.
+            if (!frameGate().busy()) touch.setVisibility(View.VISIBLE);
         }
         return super.dispatchTouchEvent(event);
     }
@@ -1366,6 +1385,7 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
      */
     void confirmLeave(boolean fromMenu) {
         if (leaving) return;
+        if (frameGate().defer(() -> confirmLeave(fromMenu))) return; // B4S, 2026-12-11: as openMenu (FrameGate)
         new Sheet(this, Lang.t(R.string.game_leave_title), Lang.t(R.string.game_leave_about))
                 .action(Lang.t(R.string.game_leave_quit), null, true, false, () -> {
                     leaving = true;

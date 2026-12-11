@@ -89,6 +89,14 @@ controls, an Auto FPS limit and a lighter CPU load; the background music no long
   game's bias back. The renderer also stops asking for linear filtering on depth-comparison samplers where the driver
   does not offer it (NEAREST there; `B4S_SHADOW_PCF=0` keeps the game's filter)
   ([shadow-smooth-2026-12-11.md](docs/research/shadow-smooth-2026-12-11.md)).
+- **No more "not responding" when the GPU stalls and the screen is touched** (a PowerVR BXM-8-256 and a Mali-G52 MC2,
+  1.1.1-dev14: "GPU macet" 7-15 s, then `Input dispatching timed out ... MotionEvent(action=MOVE)`): a touch redrew the
+  on-screen controls, and the UI thread waited in `syncAndDrawFrame` for HWUI's RenderThread, stuck behind the GPU.
+  `FrameGate` holds the controls' redraw while the RenderThread has not finished their last frame (frame commit
+  callback) or the window's frames are not on screen (FrameMetrics: two not shown, or one not shown after 100 ms), and
+  does it once when they are; ≡ MENU, L3+R3 and Back open their window then, and the controls are not hidden or shown
+  meanwhile. Input still reaches the game at once; normal play is unchanged (a frame is through in a few ms). game.log:
+  `B4S UI: overlay redraw held for N ms (the GPU did not finish the previous frame)` for a hold of 500 ms or more.
 - The "damaged .pkg" message after the game closes points at Settings › Game data.
 
 ### Added
