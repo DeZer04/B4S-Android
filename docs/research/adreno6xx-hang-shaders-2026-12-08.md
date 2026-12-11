@@ -82,7 +82,7 @@ tester run below decides it.
 
 ## Evidence
 
-### The device-lost reports (tester zips, deduplicated)
+### The device-lost reports (tester zips, duplicates removed)
 
 `B4S_CRUMB_EVERY=16`: the STUCK draw is the first of a group of 16, and the culprit can be any of them (or a copy,
 clear or barrier between them).

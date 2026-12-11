@@ -1,12 +1,10 @@
-# Edisi Lite B4S: HUD minimal, APK terpisah, paket game kecil (riset 2026-12-09)
+# Edisi Lite B4S: HUD minimal dan APK terpisah (riset 2026-12-09)
 
 **Permintaan owner.** Edisi "lite" untuk HP lemah:
 
 1. Saat battle hanya **HUD pemain** (potret, nyawa, gauge Basara/spesial, penghitung kill/combo) dan **minimap**
    yang tampil. Kotak dialog berpotret, notifikasi, nama dan bar HP di atas kepala musuh disembunyikan.
 2. **APK terpisah** yang bisa dipasang di samping APK biasa.
-3. **Paket game yang diperkecil** ("file pkg yang sudah di-reduce"), supaya unduhan dan ruang simpan jauh lebih
-   kecil dari 29,9 GB.
 
 **Cara kerja dokumen ini:**
 
@@ -15,7 +13,7 @@
 - Data game dibaca di `F:\PS4\CUSA01159\uroot` (v1.02 gabungan), baca-saja. Tidak ada data game di repo atau di
   dokumen ini, selain nama pendek (nama kelas, nama file, nama node).
 - Tanpa HP, tanpa adb. Log HP lama (`build/phone-logs/`) dan zip tester (`F:\log sumeragi\tester\`) hanya dibaca.
-- Bagian B (APK) dan C (paket kecil) dikerjakan oleh dua sub-agen riset dan dicek ulang di beberapa titik.
+- Bagian B (APK) dikerjakan oleh sub-agen riset dan dicek ulang di beberapa titik.
 
 **Status tiap klaim:**
 
@@ -55,12 +53,6 @@
 3. **Bisa jadi switch di app dan di menu ≡ dalam game**, seperti cheat. Byte flag diubah langsung, tanpa restart.
 4. **APK Lite:** product flavor `lite` (`applicationIdSuffix ".lite"`), folder data `/sdcard/B4S-Lite`, nama aset
    rilis `b4slite-*.apk` (bagian B).
-5. **Paket kecil:** jangan menghapus `.arc`. Urutannya:
-   - ganti film dengan stub;
-   - lalu dedup arsip (lossless);
-   - lalu (opsional) buang mip teratas tekstur.
-   - Hasilnya ±22 GB → ±10 GB → ±7,7 GB (bagian C).
-   - Dibangun oleh **alat reduce dari dump milik pemain sendiri**. Kita tidak pernah mengirim data game.
 
 **Perkiraan usaha:**
 
@@ -68,10 +60,6 @@
 |---|---|---|
 | A. HUD minimal (generator, loader, menu, setelan, uji) | 2,5-3,5 | + ½-1 hari uji HP |
 | B. APK Lite terpisah | 2-3 | termasuk uji pasang berdampingan |
-| C1. Stub film + terima paket/folder kecil + alat reduce PC (film) | 4-6 | ±22 GB |
-| C2. Dedup arsip (berkas virtual, kode dibagi dengan Mode B patch Indo) | 3-5 | ±10 GB |
-| C3. Buang mip teratas tekstur | 2-3 + 1-2 uji HP | ±7,7 GB |
-| C4. Reducer di HP (Java) | 3-5 | opsional |
 
 **Performa HUD minimal (jujur):** kecil. Perkiraannya:
 
@@ -320,8 +308,7 @@ dalam 47 begin):
 | Biaya cave | ±5 µs | ±10 µs |
 
 **Kesimpulan jujur:** hematnya kecil, dan sering di bawah noise fps. Nilai utamanya layar yang bersih (terutama di
-layar HP yang kecil). Edisi Lite harus mendapat fps dari preset rendah (B6) dan dari paket kecil (memori, waktu muat),
-bukan dari HUD.
+layar HP yang kecil). Edisi Lite harus mendapat fps dari preset rendah (B6), bukan dari HUD.
 
 **Cara mengukur (A8.5):**
 
@@ -457,7 +444,7 @@ alamat stub di atas (`0x10641ee` tidak ada lagi).
 | Driver Turnip unduhan | Unduh lagi | Berbagi |
 | `boot-linked.bin`, file patch bawaan | Dibuat sendiri (murah) | **Bahaya:** `refreshBundled` memasang ulang `boot/patches-*.bin` hanya saat `lastUpdateTime` app itu sendiri berubah (`LauncherActivity.java:1171-1193`). Dua app beda versi bisa memakai file patch versi lain dengan `librecomp.so`-nya sendiri |
 | Log, env.txt | Terpisah | Reset & Bersihkan di satu app menghapus log app lain (`ResetClean.java:160-165`) |
-| Data game | "Pilih Folder Game" bisa tetap menunjuk folder biasa atau folder kecil | sama |
+| Data game | "Pilih Folder Game" tetap menunjuk folder game | sama |
 | Izin "akses semua file" | Diminta lagi (per app) | Diminta lagi juga |
 | Cache shader/pipeline | Selalu per app (folder privat) | sama |
 
@@ -508,7 +495,7 @@ alamat stub di atas (`0x10641ee` tidak ada lagi).
 | Frame generation | sudah mati bawaan (`FrameGenSetting.java:43-44`) | mati dan disembunyikan |
 | FPS | 30 | 30 |
 | HUD minimal | mati | **nyala** (`lite_hud` = `BuildConfig.LITE`) |
-| Env | | `B4S_EDITION=lite`; `BB_MODS_DIR` harus bisa daftar folder kalau Lite juga memakai stub (bagian C) |
+| Env | | `B4S_EDITION=lite` |
 
 **Usaha:** ±2-3 hari:
 
@@ -596,245 +583,9 @@ lama hanya dipakai bila folder privat app gagal dibuat.
 
 ---
 
-## Bagian C: Paket game yang diperkecil
+## Bagian C: Film
 
-### C1. Apa yang memakan ruang (terverifikasi, ukuran desimal)
-
-Total `uroot` = **30,02 GB**, cocok dengan angka "29,9 GB base + update".
-
-| Bagian | GB | Catatan |
-|---|---|---|
-| `nativePS4/movie` (153 mp4) | 8,56 | semua 1920x1080 H.264 ±10,5 Mbit/s, 107,6 menit |
-| `rom/st` (panggung) | 8,44 | 5,54 arsip misi + 2,90 varian `pNNN` |
-| `rom/pl` | 3,87 | |
-| `rom/em` | 2,99 | |
-| `sound` (1.248 `.sspr` + 119 `.stqr`) | 4,01 | BGM 2,16; suara 0,88; suara drama 0,54; event 0,42 |
-| `rom/ui` | 1,04 | |
-| `sa/PS4` (100 paket shader `SPK`) | 0,62 | wajib |
-| `rom/demo` | 0,39 | demo real-time |
-| lain-lain (eboot, modul, sce_sys…) | ±0,07 | |
-
-**Film per kelompok:**
-
-| Kelompok | File | GB | Isi |
-|---|---|---|---|
-| `evs` | 61 | 6,45 | cutscene cerita (81,6 menit) |
-| `evm` | 43 | 0,84 | |
-| `evp` | 40 | 0,56 | intro panggung |
-| `op_01`, `op_02` | 2 | 0,34 | |
-| `end_02` | 1 | 0,30 | |
-| latar menu | 3 | 0,06 | |
-
-**Isi `.arc`** (17,4 GB terkompresi):
-
-| Tipe | GB |
-|---|---|
-| tekstur (`0x241F5DEB`) | 15,19 |
-| shader | 0,62 |
-| model | 0,53 |
-| motion | 0,52 |
-| SE | 0,33 |
-| pesan GMD | 0,08 |
-
-**Temuan utama: ±11,5 GB isi arsip adalah duplikat.**
-
-- Entri dengan nama, tipe dan ukuran sama ada di arsip lain. Tiap arsip misi membawa salinan data panggung dan
-  karakter bersama.
-- Sampel 1.500 pasangan: semuanya identik byte per byte.
-
-### C2. Apa yang terjadi kalau file hilang
-
-**Lapisan file** (terverifikasi, `runtime/pcport/runtime_file.c`):
-
-- file yang tidak ada → log `Runtime: open(...) -> not found` (baris 516, 537) dan `ENOENT`;
-- `sceKernelOpen` mengembalikan kode Orbis `0x80020002`;
-- file di `BB_MODS_DIR` menang atas mode folder dan `.pkg`. Jadi file stub bisa dilapis tanpa kode baru.
-
-**Mesin game sudah tahan beberapa file hilang** (diukur, 613 log HP):
-
-- `sa/PS4/mNNN_ex.arc` (787 kali) dan `briefing_ex.arc` (533);
-- `.pmc`, `.lmt` dan `.tex` lepas;
-- `bgm_op_01.stqr`.
-- Di soak fake-GPU, `bgm_system.sspr` hilang dan game tetap jalan 60 fps.
-
-**Tapi `.arc` misi, model atau tekstur yang hilang** kemungkinan meninggalkan resource null → crash atau macet
-(dugaan). **Jangan hapus `.arc`; perkecil isinya di tempat.**
-
-**Film** (terverifikasi, `avplayer_android.cpp`):
-
-- `AddSource` (baris 1252) mengembalikan -1 untuk file yang hilang (1258-1261) dan tidak mengirim `StateReady`.
-- `op_01.mp4` **harus** ada. Tanpa frame-nya, layar kosong setelah logo Capcom (`phase3-renderer.md:30-34`).
-- Suara film selalu diberikan ke game sebagai stereo S16. Jadi film encode-ulang stereo aman.
-- **Stub:** mp4 milik kita sendiri, 1 frame hitam + ±0,1 s AAC hening, ±5 KB. Kita boleh mengirimnya di APK.
-  **Koreksi 2026-12-09:** stub sependek itu justru membuat game macet; yang dibangun adalah klip pengganti di runtime
-  (C6).
-  - Lebih rapi lagi: fallback runtime. Kalau `AddSource` gagal membuka film dan setelan Lite nyala, putar stub
-    bawaan.
-  - Usaha 0,5-1 hari. Alur "film dilewati" = dugaan, uji di mode cerita.
-
-**Suara:** ATRAC9 hanya bisa di-decode (LibAtrac9). Tidak ada encoder terbuka, jadi suara tidak bisa diperkecil.
-Hanya suara galeri (0,41 GB) yang mungkin dibuang, dan itu pun dugaan.
-
-### C3. Validasi launcher (terverifikasi dari kode)
-
-- **Klasifikasi `.pkg`** hanya dari `param.sfo` (`GamePreparer.check`, `PkgInfo.java:61-73`):
-  - `gd` = base, `gp` 01.02 = update;
-  - harus fake-signed;
-  - **tanpa cek daftar file atau ukuran**.
-- **`prepare()`:**
-  - butuh base **dan** update;
-  - menyalin `eboot.bin`, `libc.prx`, `libSceFios2.prx` dan `param.sfo`;
-  - `boot-linked.bin` harus sama dengan `BootLinker.EXPECTED_SHA256` (`f905f2f1…`, `BootLinker.java:51`). Itu
-    satu-satunya cek isi, jadi **eboot harus tetap resmi**.
-- **pkgfs saat start:** CRC-32 dari 3 file sampel per paket, yang dipilih dari paket yang sama. Jadi paket kecil
-  tetap konsisten dengan dirinya sendiri dan lolos.
-- **Mode folder:** hanya butuh eboot, dua modul, `param.sfo` dan hash boot.
-
-| Paket | Lolos sekarang? |
-|---|---|
-| base `.pkg` kecil + update 01.02 resmi | Ya |
-| folder kecil | Ya |
-| satu `.pkg` gabungan kecil (base dengan 01.02 di dalamnya) | **Tidak** ("update tidak ada") |
-
-**Perubahan yang perlu:**
-
-1. Terima `update == null` kalau eboot base menghasilkan boot file yang terverifikasi. 0,5-1 hari, termasuk pemilih
-   file.
-2. Daftar opsional "file penting" (hanya path, metadata kita sendiri). Ia memberi peringatan kalau paket kecil
-   kehilangan `.arc`, `sa` atau suara non-galeri, tapi mengizinkan film dan file galeri hilang.
-3. Fallback stub film.
-4. Pemilih folder data untuk Lite.
-
-**Paket "reduced" pihak ketiga:** tidak ada di PC ini. Desain di atas menerima paket atau folder apa pun yang
-kehilangan file yang memang ditoleransi game. Kita tidak mengirim, menunjuk atau memeriksa paket pihak ketiga.
-
-### C4. Ukuran setelah tiap langkah (perkiraan dari statistik header; awal 30,02 GB)
-
-| Langkah | Hasil (GB) | Risiko |
-|---|---|---|
-| A. Stub film `ev*`, `end`, `op_02`; `op_01`, latar menu dan route tetap | **21,7** | cutscene cerita hilang; rendah-sedang |
-| A'. Sebagai ganti A: encode-ulang semua film ke 854x480 ±1,2 Mbit/s + AAC stereo | 22,5 | rendah |
-| C. Dedup arsip (lossless) saja | 18,5 | rendah untuk game; kode baru di lapisan file |
-| A + C | **±10,2** | |
-| A + C + buang mip teratas tekstur unik ≥ 1024 px (di luar `ui\` dan `effect\`) | **±7,7** | sedang. Gambarnya sama dengan `B4S_TEX_MEM=low` (`mali-texture-memory.md`); tata letak tiling mip = dugaan |
-| + buang suara galeri | ±7,25 | mode Galeri bisa bisu atau macet |
-
-**Batas bawah ±7 GB.** Suara (4,0 GB, tidak bisa di-encode ulang) dan shader (0,62 GB) saja sudah 4,6 GB.
-
-**Tidak sepadan:**
-
-- kompresi ulang zlib-9 atau zopfli: beberapa persen saja;
-- bahasa lain: tidak ada, semua GMD bahasa 0;
-- konten trial: tidak ada folder-nya.
-
-### C5. Alat reduce (dari dump milik pemain sendiri)
-
-**Masukan:**
-
-- PC: Python `tools/reduce/`, membaca folder dump;
-- atau HP: Java lewat `PkgFileSystem`/`OverlayFs`, seperti mode ekstrak.
-
-**Keluaran:**
-
-- folder (misalnya `/sdcard/B4S-Lite/CUSA01159/`) + `lite.json` (profil, versi alat, SHA-256 eboot dan
-  `param.sfo`);
-- **bukan fPKG**: kita hanya punya pembaca, dan penulis PFS/PFSC/XTS adalah kerja besar. Mode folder sudah menerima
-  folder seperti ini.
-
-**Langkah:**
-
-1. Salin apa adanya: eboot, `sce_module`, `sce_sys`, `sa`, `sound`, `BasaraShader`, `system`.
-2. Film: encode-ulang (ffmpeg di PC), atau tinggalkan dan andalkan stub runtime.
-3. **Buang mip teratas** untuk tekstur yang punya mip, ≥ 1024 px, pangkat dua, satu layer, di luar `ui\` dan `effect\`:
-   - tulis ulang header TEX v0x9d: mip−1, w/2, h/2, tabel offset digeser;
-   - kompres ulang;
-   - bangun ulang arsip.
-   - **Buktikan dulu** dengan satu arsip panggung lewat `BB_MODS_DIR` dan tangkapan layar.
-4. **Dedup:**
-   - manifest per arsip (header asli) + paket blob beralamat isi;
-   - `runtime_file.c` melayani tiap `.arc` sebagai file virtual. Mekanismenya sama dengan Mode B di
-     `patch-indo-plan.md` §2.2, jadi kodenya bisa dibagi;
-   - uji PC: tiap arsip virtual harus punya hash yang sama dengan aslinya.
-
-**Di HP:** dedup + mip strip menyentuh ±4,6 GB terkompresi (±20 menit deflate, perkiraan). Paket 30 GB harus ada
-selama proses.
-
-### C6. Dibangun: tahap 1, film cutscene dibuang (2026-12-09)
-
-**Keputusan owner:** film cutscene dibuang (encode-ulang 480p nanti saja). Alat reduce hanya untuk pengembangan: di
-luar repo dan APK.
-
-**Cara game memutar film** (terverifikasi dari disassembly eboot v1.02, belum dari HP):
-
-| Langkah | Alamat | Kalau film hilang / rusak |
-|---|---|---|
-| Manajer film minta resource `rMovieOnDisk` (file dibuka, ukurannya diambil, hanya path-nya disimpan, ditutup; log HP: open + fstat + close, tanpa read) | 0x986f90, 0xdc830d, 0xd4d6e0 | file **hilang** atau **0 byte** (koreksi 2026-12-09: pemuat `0xdc8316`): resource gagal (flag 0x10), manajer menunggu di state 1 **selamanya** |
-| uMovie: `sceAvPlayerAddSource` | 0xb3add0 | gagal → state 9 → tutup → diam (0); sama dengan akhir film normal |
-| uMovie: prefill 17 gambar ke ring 20 slot (satu per update) atau voice film penuh, baru "siap" | 0xb3d6b0 | player berhenti sebelum itu → state 9 juga |
-| Manajer: tunggu uMovie "siap"/"main", tanpa batas waktu; tombol skip baru dibaca sesudahnya | 0x9879a0, 0x987b10 | uMovie diam → manajer menunggu di state 5 **selamanya** |
-
-Jadi tanpa bantuan runtime: file hilang = macet (resource), file 0 byte = macet (resource; dulu ditulis "AddSource
-gagal", salah: `lite-white-screen-2026-12-09.md` bagian 0), stub mp4 1 frame =
-macet (prefill tidak pernah penuh). Ini cocok dengan catatan lama: tanpa frame film, layar hitam setelah logo Capcom
-(`phase3-renderer.md`, juga di rilis PC). Stub yang aman tanpa runtime harus ≥ 17 frame (≥ 0,6 s).
-
-**Runtime, `B4S_MOVIE_MISSING=skip|off`** (bawaan `skip`):
-
-- `pcport/runtime_file.c`: `nativePS4/movie/<nama>.mp4` yang **tidak ada** (atau 0 byte) dibuka, di-stat dan lolos
-  `access()` sebagai file pengganti kecil baca-saja (`<user>/b4s-missing-movie.stand-in`, 94 byte teks). Resource game
-  jadi termuat. File lain yang hilang tetap `ENOENT`; tulis ke game tetap `EROFS`.
-  - **Koreksi 2026-12-09:** versi pertama memakai file **kosong**. Pemuat game menolak file 0 byte, jadi di HP mode
-    cerita macet di intro panggung `evp` pertama (layar putih/hitam) dan klip tidak pernah diputar. Lihat
-    `lite-white-screen-2026-12-09.md` bagian 0.
-- `gpu/compat/avplayer_android.cpp`: film yang hilang, 0 byte, tidak bisa dibuka MediaExtractor, tanpa gambar, atau
-  gambarnya < 1 s diputar sebagai **klip pengganti**: 18 gambar hitam 1920x1080 (jarak 1001/30 ms) + 600 ms senyap
-  stereo 48 kHz, lewat antrean dan event yang sama dengan film biasa. Game mem-prefill, memutar, lalu lanjut ±1,2-1,5 s
-  kemudian, seperti sesudah film pendek. Suara film lewat voice film game sendiri (senyap), jadi state suaranya sama
-  dengan film biasa; BGM film dan teks ikut berakhir lewat jalur "film selesai" manajer (dugaan, cek di HP). Menu yang
-  film latarnya hilang: klip diulang (latar hitam).
-- `off`: perilaku lama (untuk A/B). Data lengkap tidak terpengaruh: semua film game ≥ 4,8 MB dan beberapa detik.
-
-**Launcher:** tidak ada yang mendaftar atau memeriksa film. "Pilih Folder Game" hanya butuh `eboot.bin` +
-`sce_sys/param.sfo`; `BootStatus`/`canGenerate` hanya eboot, dua modul dan param.sfo; `prepareMenuTargetMod` hanya
-membaca `RenderTargetTexture_ps4.rtex` (bukan film, tetap dibawa). Diuji di PC (`BootTest build/status` pada folder
-kecil): boot-linked.bin terverifikasi (`f905f2f1…`), status "ready". `.pkg` base kecil + update 01.02 resmi diterima
-(C3); satu `.pkg` gabungan kecil belum (butuh "update == null").
-
-**Alat reduce** (dev, di luar repo: `F:\basara_work\b4s-devtools\reduce\reduce.py`): hard link semua file kecuali film
-profil; film dibuang (atau `--movies empty` = file 0 byte). Profil `cutscenes`: `ev*.mp4` (evs, evm, evp), `end_02`,
-`op_02`; tetap: `op_01`, `route_*`, latar menu `cs-bg_00`/`fr-bg_00`/`gl-bg_00`, `.rtex`. Hasil dari dump owner:
-
-| | File | GB |
-|---|---|---|
-| Asli (`uroot`) | 7.885 | 30,02 |
-| Dibuang (146 film) | | 8,35 |
-| **Folder kecil** (`F:\PS4\CUSA01159-lite`, lokal) | 7.739 | **21,68** (72,2 %) |
-
-**Uji tanpa HP:** `tools/app/movietest/run.sh` (Linux PC, gcc dan clang, ASan+UBSan, lulus): lapisan file + AvPlayer
-(NDK palsu) + model mesin state uMovie/manajer dari disassembly di atas. `skip`: film hilang / 0 byte / rusak /
-1 frame / 1 frame + 5 s suara selesai dalam 1,43-1,48 s, dengan dan tanpa suara (18 gambar, 4 potong senyap); klip
-menu berulang (68 gambar dalam 2,6 s) sampai ditutup; film normal tetap dengan stream-nya sendiri. `off`: model macet
-di state 1 (hilang) dan 5 (0 byte, 1 frame). Model = bacaan kita atas kode game, bukan game-nya. **Koreksi
-2026-12-09:** model itu belum punya cek ukuran pemuat. Model sekarang punya, dan `off` macet di state 1 juga untuk file
-0 byte.
-
-**Build:** libmain dari pohon 1.1 di rn4qsla (`~/ag/flood/src`, `runtime/` sama md5 dengan 6e133f4, 1.722 file) + 3 file
-ini, di `~/ag/reduce`: `build/reduce/libmain.so` (stripped, 21.125.120 byte, sha256 `0cd88b8b…ea7f94`), 280 warning
-seperti build flood/depth, tidak ada yang baru. Belum dipasang di APK.
-
-**Tidak diuji di PC:** rilis PC (krixsan, pemutar FFmpeg) bukan runtime kita, jadi tidak bisa menguji perubahan ini;
-build Windows dari pohon kita tidak disiapkan, dan menavigasi menu butuh input di desktop owner.
-
-**Cek di HP** (folder kecil, `B4S_MOVIE_MISSING` bawaan):
-
-1. Mode cerita: cutscene `evs`/`evm` terlewati (layar hitam ±1-2 s), game lanjut, tidak macet; suara/BGM sesudahnya
-   normal; tidak ada subtitle yatim.
-2. Free Battle: intro panggung `evp` terlewati, battle mulai.
-3. Ending (`end_02`) dan `op_02` (kalau muncul di judul/galeri): terlewati.
-4. Galeri/teater film: tiap film = ±1 s hitam lalu kembali ke daftar; status "terbuka" tetap.
-5. Menu (dengan profil `all-movies`): latar menu hitam statis, menu bisa dipakai, tidak crash.
-6. A/B: `B4S_MOVIE_MISSING=off` di env.txt harus macet di cutscene pertama (membuktikan jalurnya).
-7. Data lengkap: film tetap diputar normal (tidak ada baris "skip clip" di log).
+Bagian C kini hanya berisi C7 (decoder video HP).
 
 ### C7. Watchdog film: decoder video HP tidak memberi gambar (issue #1, 2026-12-09)
 
@@ -850,7 +601,7 @@ terus. Dua log: TurnipZ (36 s) dan Turnip bawaan (24 s).
   (`b4s-log-1.0-20261209-085518.zip`) baris itu langsung sesudah baris audio. Tidak ada baris "no decoder" atau
   "cannot start": decoder video dibuat, dikonfigurasi dan start tanpa error, lalu tidak memberi satu gambar pun.
 - Game tetap present 30 fps. uMovie menunggu prefill 17 gambar, manajer film menunggu di state 5 tanpa batas waktu
-  (C6), jadi layar hitam selamanya.
+  tanpa batas waktu, jadi layar hitam selamanya.
 - Kode lama mengabaikan error dari `dequeueInputBuffer`/`dequeueOutputBuffer`: kode negatif dianggap "coba lagi",
   dan `AMEDIACODEC_ERROR_INSUFFICIENT_RESOURCE` (1100) / `_RECLAIMED` (1101) yang bernilai positif dibaca sebagai indeks
   buffer. Error decoder yang datang sesudah start tidak tercatat di log dan tidak ditangani.
@@ -871,7 +622,8 @@ pemulihan, seperti dulu):
    waktu jalan diganti, berurutan:
    - decoder software menurut nama: `c2.android.avc.decoder`, lalu `OMX.google.h264.decoder`. Ada juga tabel untuk
      hevc, vp9, vp8, av1 dan mpeg4, untuk film mod;
-   - kalau itu juga gagal: klip pengganti C6 (18 gambar hitam + hening) lewat antrean dan event biasa, jadi game lanjut.
+   - kalau itu juga gagal: klip pengganti (18 gambar hitam + hening, sama dengan `B4S_MOVIE_MISSING`) lewat antrean dan
+     event biasa, jadi game lanjut.
 2. Satu baris log per langkah, dengan nama decoder dan alasannya:
    - `Runtime: AvPlayer <film>: video decoder <nama>: <alasan>; retrying with the software decoder <nama>
      (B4S_MOVIE_WATCHDOG)`;
@@ -941,154 +693,12 @@ dengan build combo (280), tidak ada di file yang disentuh. Belum dipasang di APK
    ada `AvPlayer: 1 movie(s) stopped as the game ends, 0 decoder(s) still open`.
 5. A/B: `B4S_MOVIE_WATCHDOG=off` mengembalikan perilaku lama.
 
-### C8. Dibangun: tahap 2, data kembar disimpan sekali (dedup tanpa kehilangan, 2026-12-09)
-
-**Hasil:** folder kecil tahap 1 (21,68 GB) jadi **9,36 GB** (8,72 GiB; 43 % dari tahap 1, 31,2 % dari dump asli
-30,02 GB). Byte yang dibaca game tidak berubah satu pun (diverifikasi di PC, lihat bawah). Belum diuji di HP.
-
-**Di mana data kembarnya** (diukur di folder tahap 1, semua file dibaca, ukuran desimal):
-
-| Jenis | GB | Keterangan |
-|---|---|---|
-| Arsip `.arc` | 17,40 | 6.324 arsip, 203.531 entri, semua ARC v7, tanpa celah/ekor |
-| Entri yang sama byte-per-byte dengan entri di arsip lain | **11,90** | 156.622 entri; tekstur 10,95 GB. Yang berbeda hanya 5,48 GB |
-| per folder: `rom/st` / `rom/em` / `rom/pl` / `rom/ui` / `rom/demo` | 6,83 / 2,55 / 1,86 / 0,52 / 0,15 | dari 8,43 / 2,98 / 3,87 / 1,04 / 0,39 |
-| per ukuran entri: < 4 KiB / 4-64 KiB / 64 KiB-1 MiB / ≥ 1 MiB | 0,09 / 0,90 / 6,25 / 4,67 | |
-| File utuh yang kembar | 1,45 | 616 salinan (`rom/pl` 0,58, `rom/em` 0,45, `sound` 0,42) |
-| Blok 4 KiB yang sama **di dalam** entri yang berbeda | 0,075 | tidak sepadan |
-| Shader `sa/PS4` | 0,62 | **tidak ada** yang kembar |
-
-Nama entri yang sama hampir selalu berarti isi yang sama (hanya 1 dari 52.637 nama punya dua isi). Jadi
-**satuan dedup = potongan file**: header + tabel entri arsip, tiap entri (byte tersimpan, sudah zlib), dan file non-arsip
-utuh. Potongan lebih kecil (blok) hanya menambah 0,075 GB.
-
-**Aturan alat:** file di `nativePS4/` (kecuali `movie/` dan `sa/`, yang dibaca app dan persiapan shader lewat path host)
-yang punya ≥ 64 KiB potongan kembar **dikeluarkan dari folder** dan disajikan dari pack. File lain tetap file biasa
-(hard link). Ambang 64 KiB vs 1 byte: 5.352 vs 5.859 file virtual, selisih ukuran hanya 9 MB.
-
-| | File | GB |
-|---|---|---|
-| Dump asli (`uroot`) | 7.885 | 30,02 |
-| Tahap 1 (tanpa 146 film) | 7.739 | 21,68 |
-| Tahap 2: file biasa (hard link) | 2.387 | 5,07 |
-| Tahap 2: `b4s-dedup/` (4 pack + index 1,63 MB) untuk 5.352 file (16,60 GB) | 5 | 4,29 |
-| **Folder tahap 2** (`F:\PS4\CUSA01159-lite2`, lokal) | 2.393 | **9,36** |
-
-**Format** (`runtime/b4s/dedupfs.h`; semua little-endian):
-
-- `<game>/b4s-dedup/index.b4sd`: header 96 byte (`B4SDEDUP`, versi 1, jumlah file/pack/segmen, set id 16 byte,
-  total byte, CRC-32 seluruh index), lalu tabel: ukuran tiap pack; file (path, ukuran, segmen pertama, jumlah segmen),
-  diurutkan menurut path dengan A-Z dilipat ke a-z; segmen 16 byte (offset di file, panjang, offset di pack | nomor
-  pack << 48), berurutan dan tanpa celah; SHA-256 tiap file asli; path.
-- `pack-000.b4sp` … `pack-003.b4sp` (masing-masing ≤ 1 GiB): header 64 byte (`B4SDPACK`, nomor, set id yang sama
-  dengan index), lalu data. Tiap potongan yang berbeda disimpan sekali, berurutan menurut file yang pertama memakainya,
-  jadi file yang dibaca dari awal ke akhir kebanyakan juga membaca pack berurutan.
-- Angka di folder ini: 69.056 segmen (12,9 per file, median 9); panjang segmen rata-rata 240 KB (median 62 KB);
-  saat file dibaca dari awal sampai akhir ada 11,9 lompatan per file (satu per ±261 KB).
-- Satu index pusat (bukan manifest di samping tiap file): lookup di memori, tanpa `open` gagal atau scan folder
-  `fix_case` untuk file virtual, dan satu titik cek (CRC, ukuran dan set id tiap pack) saat start.
-- Mode B patch Indo (`patch-indo-plan.md` §2.2) bisa memakai jalur baca yang sama nanti (file virtual = daftar
-  segmen); segmen yang menunjuk ke file game lain belum ada, jadi itu belum dibangun.
-
-**Runtime** (`pcport/runtime_file.c` + `b4s/dedupfs.c`, mode folder saja; mode `.pkg` tidak berubah):
-
-- `B4S_DEDUP=auto` (bawaan): index dibaca saat start kalau `b4s-dedup/index.b4sd` ada. Log:
-  `Runtime: dedup: 5352 files (16.60 GB) served from 4 packs (4.29 GB) in .../b4s-dedup (B4S_DEDUP=auto)`.
-- Path di index (`/app0`, `/hostapp` atau relatif; huruf besar/kecil, `//` dan `./` diabaikan) dilayani dari pack:
-  open, stat/fstat (ukuran asli, baca-saja), access, read, pread, lseek, dan daftar folder (Fios) yang menyertakan file
-  virtual. File `BB_MODS_DIR` tetap menang. File yang tidak ada di index berjalan persis seperti dulu.
-- Baca: binary search segmen, lalu `pread` langsung ke buffer game per segmen (tanpa salinan atau cache tambahan; page
-  cache kernel tetap bekerja). EFAULT dicoba ulang seperti `read_retrying`. Aman untuk banyak thread.
-- Tiap file yang dibuka membuka sendiri pack yang dibacanya saat dibaca pertama kali, jadi read-ahead kernel per file
-  sama seperti file aslinya. `B4S_DEDUP=shared`: satu descriptor per pack untuk semua (tanpa `open` tambahan; untuk
-  A/B di HP). `B4S_DEDUP=off`: index diabaikan (file virtual jadi "not found").
-- Index rusak, pack kurang byte, pack hilang atau pack dari index lain: seluruh dedup ditolak dengan satu baris log
-  `Runtime: dedup: ... cannot be used (...): ... copy the game folder again`.
-- Saat keluar: `Runtime: dedup: N opens, M reads (X MB, Y segments per read), P pack opens (0 failed), 0 read errors`.
-
-**Alat reduce** (dev, di luar repo, `F:\basara_work\b4s-devtools\reduce\reduce.py --dedup`, versi 2): pass 1 membaca
-dan meng-hash semua potongan, pass 2 menulis pack (tiap potongan di-hash ulang saat disalin) lalu index. Hanya menulis
-file baru dengan nama sementara lalu rename; dump tetap baca-saja. Hasil sama untuk masukan sama. 925 s di HDD ini.
-
-**Verifikasi di PC** (`tools/app/deduptest`, kode runtime yang sama dikompilasi untuk Linux/WSL, membaca `F:\PS4`
-langsung):
-
-- `run.sh` (gcc dan clang, ASan + UBSan): folder buatan (tanpa data game) ditulis oleh penulis format kedua di C, lalu
-  dibaca dengan semua cara di atas; `B4S_DEDUP` bawaan, `shared`, `off`, dan file mod di atas file virtual; index
-  rusak, index terpotong, pack kurang 1 byte, pack index lain, pack hilang: ditolak. Lulus. `movietest/run.sh` tetap
-  lulus.
-- `dedup_test verify` pada folder tahap 2 vs dump asli (`F:\PS4\CUSA01159\uroot`), semua file:
-  - **7.739 file diperiksa, 21,68 GB, 0 berbeda**: 5.352 file dari index (16,60 GB) dan 2.387 file biasa, dibaca lewat
-    `runtime_file.c` (open, fstat, read dengan langkah acak 1 B-3 MiB) dan dibandingkan SHA-256-nya dengan file asli.
-    146 film yang memang dibuang alat dilewati. SHA-256 yang dicatat index juga sama.
-  - 342.528 `pread` acak (64 per file, 4 thread pada satu descriptor; 1 B-4 MiB, seperempatnya melintasi batas
-    segmen, sebagian melewati akhir file) + 16 `lseek`+`read` per file: semua sama dengan byte asli.
-  - 736 daftar folder (getdents) sama dengan aslinya (selain film yang dibuang, dan `b4s-dedup`/`b4s-lite.json` di
-    akar).
-  - 781 s (baca file asli dari HDD 334 s, lewat lapisan 245 s, baca acak 139 s); 39.800 open pack, 0 gagal, 0 error.
-
-**Performa** (`dedup_test bench`: 300 file dari index, 1,00 GB, 12,8 segmen per file; pack dan file asli yang sama
-disalin sementara ke ext4 WSL lalu dihapus; i5-13400; lapisan file yang sama untuk kedua sisi):
-
-| Uji | dedup | file biasa |
-|---|---|---|
-| `pread` 4 KiB, 1 / 4 thread | 0,8 / 1,0 µs | 0,9 / 1,0 µs |
-| `pread` 64 KiB, 1 / 4 thread | 4,6 / 4,9 µs | 5,1 / 6,1 µs |
-| `pread` 1 MiB, 1 / 4 thread | 53 / 58 µs | 60 / 80 µs |
-| baca file utuh (1 MiB per read), cache hangat | 10,4 GB/s | 10,7 GB/s |
-| open + fstat + close | 0,6 µs | 1,6 µs |
-| open + `pread` 4 KiB + close (termasuk open pack) | 2,3 µs | 2,1 µs |
-| baca file utuh, cache dingin (`posix_fadvise` DONTNEED, 3 kali) | 34-47 MB/s | 44-74 MB/s |
-
-- **Cache hangat: tidak ada biaya yang terukur.** Binary search + satu `pread` tambahan bila satu baca melintasi batas
-  segmen (1,15 segmen per baca acak). `B4S_DEDUP=shared` sama.
-- **Cache dingin: lebih lambat di PC ini** (disk virtual WSL, tiap I/O mahal): file yang dibaca dari awal ke akhir
-  melompat ±12 kali (satu per ±260 KB), dan tiap lompatan = I/O baru. Tata letak tidak bisa menghapus lompatan itu tanpa
-  membuang hasilnya (simulasi: potongan bersama < 64 KiB disimpan ulang per file → lompatan 12 → 9,2 per file, pack
-  +1 GB; < 256 KiB → 1,7 lompatan tapi pack 9,2 GB).
-- **Perkiraan HP (dugaan, belum diukur).** Log Poco X6 mode ekstrak (`pkg-fast-read.md`): saat muat game membaca
-  13-29 MB/s, ±125 KB per baca; panggilan baca 2-3 ms per MB dan hanya 3-6 % dari waktu muat. Muat battle ±152 MB =
-  ±580 lompatan; kalau tiap lompatan = satu baca tambahan (±0,3 ms di `/sdcard`), tambahannya ±0,15-0,2 s saat cache
-  dingin, pada muat yang kerja loader-nya saja ≥ 1,5 s. Jadi paling banyak beberapa persen lebih lambat saat dingin,
-  sama saat hangat. Potongan yang dipakai banyak arsip (karakter, data panggung) cukup sekali di page cache, jadi muat
-  berikutnya bisa lebih cepat dan RAM untuk cache lebih hemat. Harus dicek di HP (langkah 4 di bawah).
-
-**Build:** libmain dari pohon 1.1 di rn4qsla (`~/ag/combo2/src`, `runtime/` sama md5 dengan HEAD 3e16efb, 1.724
-file) + 4 file ini, di `~/ag/dedup`: `build/dedup/libmain.so` (di worktree `wt-dedup`; stripped, 21.154.880 byte, sha256
-`e36c92f4…75b504`). 280 warning seperti build combo2, tidak ada yang baru; di file yang disentuh hanya `_GNU_SOURCE`
-yang sudah ada. Belum dipasang di APK.
-
-**Cek di HP:**
-
-1. Salin **seluruh** `CUSA01159-lite2` (9,36 GB, termasuk `b4s-dedup/`) ke HP, pilih lewat "Pilih Folder Game".
-2. Log start harus punya baris `Runtime: dedup: 5352 files ... (B4S_DEDUP=auto)`. Kalau ada `cannot be used`: salinan
-   belum lengkap (cek ukuran keempat pack).
-3. Judul, menu, Free Battle Osaka dan satu panggung cerita: tidak ada `open(...) -> not found` untuk `.arc`; tidak ada
-   crash atau tekstur aneh.
-4. Waktu muat: stopwatch dari 出陣 sampai battle mulai, folder tahap 1 vs tahap 2 (HP dingin, 2-3 kali). Harus hampir
-   sama; muat kedua di sesi yang sama bisa lebih cepat (potongan bersama sudah di page cache).
-5. Di battle: tidak ada stutter baru saat streaming; suara normal (98 file suara ikut virtual).
-6. Baris akhir `Runtime: dedup: ... 0 read errors`, `pack opens (0 failed)`.
-7. A/B: `B4S_DEDUP=shared` di env.txt (bandingkan waktu muat); `B4S_DEDUP=off` harus gagal memuat (membuktikan jalurnya).
-8. Persiapan shader (`sa/` tetap file biasa) dan menu RT mod (`movie/`) tetap jalan.
-
-**Hasil HP pertama (2026-12-09):** layar putih (auto) / hitam (shared) sesudah memilih karakter di mode cerita.
-Penyebabnya bukan dedup (VERIFY bersih), tapi pengganti film `evp` yang kosong (koreksi di C6). Diagnostik dan
-perbaikannya ada di `lite-white-screen-2026-12-09.md`.
-
----
-
 ## Bagian D: Urutan yang disarankan
 
 1. **HUD minimal** (A8 langkah 1-6) di APK biasa sebagai setelan.
    - Paling murah dan paling terlihat.
    - Tidak bergantung pada APK Lite.
 2. **APK Lite** (bagian B) dengan bawaan B6 dan HUD minimal nyala.
-3. **Paket kecil tahap 1:** stub film runtime, terima paket/folder kecil dengan peringatan file penting, alat reduce
-   PC untuk film. Hasil ±22 GB.
-4. **Tahap 2:** dedup arsip (±10 GB), bersama Mode B patch Indo. **Dibangun (C8): 9,36 GB**, belum diuji di HP.
-5. **Tahap 3:** buang mip teratas setelah uji satu arsip di HP (±7,7 GB).
-6. Reducer di HP hanya kalau owner ingin pemain tanpa PC.
 
 ## Pertanyaan untuk owner
 
@@ -1104,14 +714,7 @@ perbaikannya ada di `lite-white-screen-2026-12-09.md`.
    - Folder data terpisah `/sdcard/B4S-Lite` (saran), atau berbagi `/sdcard/B4S`?
    - Nama aset `b4slite-*.apk` (saran), atau `b4s-lite-*`, yang mengubah nama aset biasa?
    - Recompa satu listing atau dua (repo kedua)?
-5. **Paket kecil:**
-   - Cutscene tetap ada (encode-ulang 480p) atau dibuang (stub)?
-   - Mode Galeri boleh rusak?
-   - Reduce hanya di PC, atau juga di HP?
-   - Keluaran folder (bukan `.pkg`) bisa diterima?
-   - "pkg yang sudah di-reduce" yang dimaksud itu paket pihak ketiga yang beredar? Kita tidak bisa mengirim atau
-     menautkannya; app cukup menerima paket/folder yang kehilangan file yang ditoleransi.
-6. Bawaan Lite: Super Ringan + bayangan mati + 30 fps + frame generation disembunyikan. Setuju?
+5. Bawaan Lite: Super Ringan + bayangan mati + 30 fps + frame generation disembunyikan. Setuju?
 
 ## Lampiran: alat scratch (sementara, tidak di repo)
 
@@ -1123,6 +726,4 @@ Folder `C:\Users\DESAIN~1\AppData\Local\Temp\claude\F--\76c7fda0-65eb-43b3-b472-
 | `litetools\guilist.py`, `guiext.py`, `gstr.py`, `guiinst.py`, `guidump.py` | daftar `.gui` di semua arsip, ekstrak ke `litegui\` (data game, hanya scratch), nama simpul, pohon instance |
 | `litetools\guiprof.py` | baris profil GPU GUI dari `game.log` |
 | `litetools\make_lite_hud_proto.py`, `liteout\patches-litehud.bin` | prototipe A6 |
-| `litefork2tools\`, `litefork2\` | inventaris ukuran, statistik tekstur, duplikat, film (bagian C; statistik saja) |
-| `dedup\measure.py`, `analyze.py`, `indexstats.py`, `layout_sim.py` | C8: ukur duplikat (hash per entri, hanya di scratch), statistik index, simulasi tata letak |
 | `lite\g99a\`, `lite\garnet\` | dua zip tester yang diekstrak (data tidak tepercaya) |

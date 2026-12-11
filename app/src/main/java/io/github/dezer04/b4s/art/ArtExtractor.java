@@ -48,9 +48,8 @@ import java.util.zip.ZipException;
  *     MediaDataSource over the package), 1280x720.</li>
  * </ul>
  * Each texture's name, header and raw size are checked against v1.02's (the logo's stored bytes too): anything else (another
- * region or version, a fan update that replaced UI textures, our dedup Lite folder whose archives live in b4s-dedup packs,
- * a third-party "Lite" .pkg) leaves that slot to its fallback, with one line in the log, and is not tried again for the
- * same source. Of the textures used only the logo carries text.
+ * region or version, a fan update that replaced UI textures, a modified copy) leaves that slot to its fallback, with one
+ * line in the log, and is not tried again for the same source. Of the textures used only the logo carries text.
  * <p>
  * Cost: one texture at a time, halved while it is decoded (a 2048² texture: 4 MB of pixels, plus the scaled copy), the
  * PNGs once at full size (8 MB) and scaled; off the main thread; {@link #stop} (onTrimMemory, the game starting, a delete)

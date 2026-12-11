@@ -480,18 +480,18 @@ static int commit_file(const File *f) {
     sync_directory(f->commit);
     return 0;
 }
-/* B4S, 2026-12-09 (docs/research/lite-edition-2026-12-09.md, part C): a game without its cutscene movies
- * (nativePS4/movie/<name>.mp4 removed to save space). The game asks for a movie through its resource manager first:
+/* B4S, 2026-12-09: a game folder without some of its cutscene movies
+ * (a nativePS4/movie/<name>.mp4 missing). The game asks for a movie through its resource manager first:
  * an rMovieOnDisk resource opens the file and keeps only its path (eboot v1.02 0xd4d6e0; the logs show an open and
  * a close, no read), and a file that cannot be opened leaves the resource failed (flag 0x10, 0xdc8600), which the
  * movie manager (0x9874e0, state 1) waits on for ever: the game would hang. With B4S_MOVIE_MISSING=skip (the
  * default) a missing movie opens, stats and passes access() as a small read-only stand-in file (one file in the user
  * folder); the AvPlayer (gpu/compat/avplayer_android.cpp) then plays a short black, silent clip in its place.
  * B4S_MOVIE_MISSING=off: not found, as before. Files that are there are never touched, but for empty ones.
- * B4S, 2026-12-09 (docs/research/lite-white-screen-2026-12-09.md): the stand-in must not be empty. The resource
+ * B4S, 2026-12-09: the stand-in must not be empty. The resource
  * loader thread (0xdc7ea0) takes the opened file's size (0xdc830d, the fstat) and fails the resource when it is 0
  * (0xdc8316: flag 0x10, the same hang in state 1) before rMovieOnDisk sees it; the phone stopped there at every
- * removed stage intro (evp*) with the old empty stand-in, the AvPlayer never asked. Nothing reads the stand-in (the
+ * missing stage intro (evp*) with the old empty stand-in, the AvPlayer never asked. Nothing reads the stand-in (the
  * AvPlayer opens the movie's own path, which is missing), so its bytes only need to be there; an empty movie file in
  * the game folder gets the stand-in too. */
 static size_t movies_missing;

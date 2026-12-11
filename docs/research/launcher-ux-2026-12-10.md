@@ -79,7 +79,6 @@ is chosen only when something is already wrong, and settings never. Failures in 
 | Failure | Testers | Today |
 |---|---|---|
 | Base .pkg corrupt (size right, a block inflates to -1) | Xiaomi lake G52, Infinix X6739 G77, vivo I2218 + V2318 (SuperPSX copy), POCO F4 Lite | black screen or endless loading; since 1.1.0 a crash notice afterwards ("File game (.pkg) rusak", `CrashReport`) |
-| Third-party "Lite" .pkg (9,496,952,832 bytes, dedup inside) | Redmi Note 13 Pro, lake, Redmi Note 9, PowerVR citrine | read mode: missing `game_common.arc`, black screen; extract mode works |
 | .pkg moved after picking | itel P661N | `FileNotFoundException` at prepare |
 | Incomplete folder (no `sce_module`, boot mismatch) | vivo I2218, POCO F4 | "gagal siap" |
 | Phone driver only Vulkan 1.1 | itel P661N, Infinix X6815D, POCO F4 (Android 17) | message at start, after everything else |
@@ -159,7 +158,6 @@ Errors, each with one action:
 | PowerVR, unknown GPU | name | "Belum ada driver alternatif; game sangat berat di GPU ini (9 fps di tester)." | Tetap lanjut |
 | Wrong file (not CUSA01159, DLC as base, update ≠ 01.02) | `check().problem`, role | "Ini DLC, bukan game dasar." | Pilih lagi |
 | Update 01.02 missing | `update() == null` | "Update 01.02 wajib." | Pilih update |
-| Third-party "Lite" .pkg | size 9,496,952,832 or b4s-dedup inside | "Paket ini bukan dump lengkap; hanya jalan dengan Ekstrak." | Ekstrak / pilih lain |
 | Corrupt base .pkg | **new** verify pass (inflate every block; the reader already reports `inflates to -1`) | "File rusak di blok 422896 (±27,7 GB). Salin/unduh ulang." | Pilih lagi |
 | File in cloud / not persistable | `takePersistableUriPermission` fails | "Pindahkan ke memori HP (Download)." | Pilih lagi |
 | Low free space for Ekstrak | `getUsableSpace` | "Butuh 30,2 GB, tersedia 12,4 GB." | Baca langsung |
@@ -451,10 +449,6 @@ extract again; a missing file means the fallback.
 - Each entry's name, header (format, size) and raw size are checked against v1.02's; anything else → fallback.
 - Movie frames: `MediaMetadataRetriever` on the file (folder or extract mode), or on a `MediaDataSource` over
   `PkgFileSystem` (read mode).
-- Data made from our own dedup Lite folder (`lite2`): the big UI archives live in `b4s-dedup` packs and the Java side
-  has no dedup reader (only the runtime's C code); the `sce_sys` pictures work, the rest falls back unless a small
-  Java dedup reader is added. The third-party "Lite" .pkg (dedup inside, read mode) has the same gap; the game itself
-  does not run from it either.
 
 **Fallback**: every slot has a drawn fallback (crest, kozane band, lacquer gradient) and no layout depends on art being
 present. Text is never placed straight on art.
@@ -511,7 +505,7 @@ peak, portrait and landscape.
    player's last character (needs reading the save, not done today)?
 3. Header bands from the menu movies (cs-bg, fr-bg), or stills only (pic0/pic1, character art)?
 4. Lite: skip full-body art and movie frames (proposed), or the same set as the normal edition?
-5. Our own dedup Lite folder: accept the fallback for the archive art, or add a Java reader for `b4s-dedup` packs?
+5. A game copy whose UI archives cannot be read: accept the fallback for the archive art?
 6. Logo: our composition of title_000 + title_005 (as in the mockups), or the exact title-screen layout read from the
    rGUI file (more work)?
 7. A switch "Gambar dari game" (on by default) for players who want the plain theme or a shorter preparation?

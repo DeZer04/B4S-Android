@@ -81,7 +81,7 @@ session at 11:00 gave status `0x04f00488`, sideband `0x15fd217bf`. The fields co
 
 ## 3. The surface setting (verified from the logs)
 
-Survey of every tester zip, one row per session, deduplicated (`game.log` and `game-prev.log`, duration = the
+Survey of every tester zip, one row per session, duplicates removed (`game.log` and `game-prev.log`, duration = the
 per-second perf lines):
 
 | Driver | Surface | Sessions | Minutes | 0x88 logged | Device lost |

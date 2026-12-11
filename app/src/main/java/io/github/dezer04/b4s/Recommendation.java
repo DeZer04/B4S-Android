@@ -29,7 +29,7 @@ import java.util.Locale;
  * </ul>
  * The evidence column (M: measured in testers' logs, F:/log sumeragi/tester/_STATUS.txt; I: inferred from the family)
  * is in the comments below and in device.txt ("recommendation: ... table v1", describe()). Since table 3 the M numbers
- * come from the 2026-12-11 audit of every tester log (563 sessions on 46 phones, 1.0+ builds first, sessions on reduced
+ * come from the 2026-12-11 audit of every tester log (563 sessions on 46 phones, 1.0+ builds first, sessions on incomplete
  * or corrupt game data left out; minutes from the per-second perf lines, not _STATUS's durations). The table ages fast:
  * when a tester's log changes a row, change it here and raise TABLE.
  */
@@ -496,13 +496,13 @@ final class Recommendation {
         }
         // --- PowerVR and the rest -----------------------------------------------------------------------------------
         if (g.toLowerCase(Locale.ROOT).contains("powervr")) {
-            // M: Xiaomi citrine (BXM-8-256, MT6855): 8 sessions, all on reduced game data (the redistributed lite2 package):
+            // M: Xiaomi citrine (BXM-8-256, MT6855): 8 sessions, none on a full dump of the game:
             // 7 on the system driver, 166 min on 1.1.0..1.1.1-dev14 (an 84.5-min PGO session among them), 8-22 fps (Kentang
             // 22, p10 10; Super Ringan + shadows 12, p10 6), 25 GPU stalls (~9 an hour, up to 18 s), 2 ANRs during stalls;
             // faux123 (a Mali driver) could not create the instance.
             d.add(system(TRY, Lang.t(R.string.rec_note_powervr)));
             return new Recommendation(g, "powervr", d, Lang.t(R.string.rec_warn_powervr),
-                    "M: citrine 7 sessions 166 min, lite2 data only, 8-22 fps, ~9 stalls/h");
+                    "M: citrine 7 sessions 166 min, not a full dump, 8-22 fps, ~9 stalls/h");
         }
         d.add(auto(TRY, null));
         return new Recommendation(g, g.isEmpty() ? "unknown-name" : "other", d, g.isEmpty() ? null : Lang.t(R.string.rec_warn_unknown), "-");

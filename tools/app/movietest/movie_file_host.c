@@ -73,8 +73,7 @@ int movie_file_test(const char *app0, const char *user) {
         FCHECK(do_stat(gone, &st) == -ENOENT, "off: stat(missing movie)");
         FCHECK(do_access(gone, 4) == -ENOENT, "off: access(missing movie)");
     }
-    /* B4S, 2026-12-09: an empty movie file in the game folder (the reduce tool's --movies empty): the stand-in with
-     * skip, its own 0 bytes with off. */
+    /* B4S, 2026-12-09: an empty movie file in the game folder: the stand-in with skip, its own 0 bytes with off. */
     const char *empty = "/app0/nativePS4/movie/empty.mp4";
     fd = do_open(empty, 0, 0);
     FCHECK(fd >= 3, "open(empty movie) -> %lld", (long long)fd);

@@ -190,7 +190,7 @@ bool SyncOn() {
 }
 constexpr u64 kSyncLateMs = 34; // uMovie's 33 ms (a frame) + 1: a picture up to this late is kept
 
-// B4S, 2026-12-09 (docs/research/lite-edition-2026-12-09.md, part C): a game without its cutscene movies. The game
+// B4S, 2026-12-09: a game folder without some of its cutscene movies. The game
 // never learns that a movie failed: uMovie (v1.02) turns a failed sceAvPlayerAddSource, like a normal end, into its
 // state 9 (0xb3add0, 0xb3b160), closes and goes idle (0xb3ab00, state 10, then 0); its owner, the movie manager
 // (0x9874e0), waits in its state 5 for uMovie's "ready" (4) or "playing" (5) with no time limit and polls the skip

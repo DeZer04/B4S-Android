@@ -224,7 +224,7 @@ player's device, or on the player's own PC. It never goes into git or the APK.
 | `gcn_shaders.stamp` | archives' names and sizes plus the program list; nothing is rebuilt while it matches (flag 2 forces) |
 
 - Reads `nativePS4/sa/PS4/*.arc` through pkgfs when it is active, else from `game_root`.
-- 4 threads share one dedup table.
+- 4 threads share one table of the programs already seen (each program once).
 
 **JNI** (exported from libmain, checked with llvm-nm):
 

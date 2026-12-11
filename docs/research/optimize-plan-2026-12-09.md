@@ -6,7 +6,7 @@ dikerjakan nanti sebagai tugas terpisah dan diuji di HP oleh owner.
 Dasar rencana:
 - semua log tester di `F:\log sumeragi\tester\<GPU - HP>\*.zip`: 450 game.log unik;
 - run bench Poco X6 dan POCO X7 Pro di `build/phone-logs/*`: 308 log;
-- kode di commit `ce0b69d` (1.1.0 + BGM + Isi layar + menu lebar + diagnosa dedup);
+- kode di commit `ce0b69d` (1.1.0 + BGM + Isi layar + menu lebar + diagnosa lapisan file);
 - rencana sebelumnya: [opt-plan-final-2026-12-08.md](opt-plan-final-2026-12-08.md),
   [opt-plan-A-stutter.md](opt-plan-A-stutter.md), [compile-hitch-2026-12-08.md](compile-hitch-2026-12-08.md),
   [mali-lowend-2026-12-08.md](mali-lowend-2026-12-08.md), [shader-offline.md](shader-offline.md).

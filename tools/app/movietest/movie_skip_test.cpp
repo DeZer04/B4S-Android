@@ -7,7 +7,7 @@
 // for the rMovieOnDisk resource, 2 make uMovie 0x9873a0, 3 -> 5, 5 wait for uMovie ready/playing 0x9879a0, 6 wait
 // for its end 0x987b10, 7 done). B4S, 2026-12-09: the resource also fails when the opened file has 0 bytes (the
 // resource loader thread 0xdc7ea0 takes its size at 0xdc830d and gives up at 0xdc8316), as the phone showed at a
-// removed stage intro (docs/research/lite-white-screen-2026-12-09.md). The model is our reading of the code, not the
+// missing stage intro. The model is our reading of the code, not the
 // game; the phone has the last word.
 //
 //   tools/app/movietest/run.sh   (builds this, runs it with B4S_MOVIE_MISSING unset and =off, and with

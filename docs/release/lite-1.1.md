@@ -16,7 +16,7 @@ SHA-256: 7b6d2c6a68b310eb1be0718a490edcbd12b1daa018c402d1de5a6acb63adc9bc
 • Data sendiri di /sdcard/B4S-Lite (save, log, driver, setelan)
 • Langsung ringan: preset Super Ringan, tanpa bayangan, batas 30 fps
 • HUD minimal nyala: saat battle kotak dialog dan notifikasi disembunyikan, layar lebih bersih. Bar pemain, peta, nama dan nyawa di atas kepala tetap tampil. Bisa dimatikan di Pengaturan › Grafis atau menu ≡ › Umum
-• Cutscene otomatis dilewati kalau file filmnya tidak ada (untuk data game yang sudah dikecilkan)
+• Cutscene otomatis dilewati kalau file filmnya tidak ada
 
 🎮 File game (TIDAK disertakan)
 Pakai .pkg game dasar + update 01.02 milik sendiri, atau folder hasil ekstrak. File .pkg yang sama bisa dipakai bersama B4S biasa (tidak perlu disalin).
