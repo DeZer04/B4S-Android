@@ -57,8 +57,8 @@ controls, an Auto FPS limit and a lighter CPU load; the background music no long
 - **More responsive controls:** Low latency mode is on for every GPU (on a Mali older than the G720 MC6 without its
   swapchain part), and stick and touch moves reach the game at once
   ([input-latency-2026-12-10.md](docs/research/input-latency-2026-12-10.md)).
-- **Controls respond sooner where the phone has time to spare at its FPS limit:** `B4S_INPUT_JIT` is on by default as a
-  part of Low latency mode. The game's pad read waits until its frame can just make the cap's slot, so the ~2 frames
+- **Controls respond sooner where the phone has time to spare at its FPS limit:** `B4S_INPUT_JIT` (a part of Low latency mode;
+  off by default for now, `B4S_INPUT_JIT=1` turns it on, see below). The game's pad read waits until its frame can just make the cap's slot, so the ~2 frames
   that used to queue behind it (45-90 ms measured at a held 30 cap in the 1.1.1-dev13..dev16 tester logs) are gone:
   read -> shown 164 -> 82 ms at a 30 cap in the host model, 229 -> 149 ms at the heat governor's 20, the same fps; no
   change where the phone is below its cap. A guard rests it for 30 s when frames come late after its waits and turns
@@ -126,8 +126,7 @@ controls, an Auto FPS limit and a lighter CPU load; the background music no long
   30 s`, the menu with it) while the game ran at 29 fps. The on-screen rule now holds only while the metrics are seen to
   match the controls' own frames (counted again whenever the window is hidden or shown) and at most 2 s; the
   RenderThread rule, the one behind the PowerVR / Mali-G52 fix, is unchanged (host test:
-  `python -I tools/app/check_frame_gate.py`). The read timing (`B4S_INPUT_JIT`) is off by default again until its fix
-  in libmain: the launcher passes `B4S_INPUT_JIT=0` (env.txt wins; game.log's device line says which). On phones it
+  `python -I tools/app/check_frame_gate.py`). The read timing (`B4S_INPUT_JIT`, fixed in libmain above) is off by default until it is proven on phones: the launcher passes `B4S_INPUT_JIT=0` (env.txt wins; game.log's device line says which). On phones it
   never waited (0.0 ms a read all through the X3's session), and the tester saw the frozen controls only in the session
   with it on.
 - The "damaged .pkg" message after the game closes points at Settings › Game data.
