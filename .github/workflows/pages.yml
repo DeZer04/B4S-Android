@@ -1,17 +1,13 @@
 # The download page (site/) on GitHub Pages: https://dezer04.github.io/B4S-Android/
 # One-time setup by the owner: Settings › Pages › Source: GitHub Actions. Until then this workflow's deploy job fails.
 # The page is static (no build step): site/ is uploaded as it is. It reads the latest release from the GitHub API in
-# the visitor's browser, so a new release shows without a deploy; the release trigger below only refreshes the page.
-# A release run deploys from its tag: if the github-pages environment allows only static-recomp, add the tag pattern
-# v* under Settings › Environments › github-pages › Deployment branches and tags (or rerun from static-recomp).
+# the visitor's browser, so a new release shows without a deploy: it runs only when site/ changes, or by hand.
 name: Pages
 
 on:
   push:
     branches: [static-recomp]
     paths: ['site/**', '.github/workflows/pages.yml']
-  release:
-    types: [published]
   workflow_dispatch:
 
 permissions:
