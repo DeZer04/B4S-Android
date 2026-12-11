@@ -1056,6 +1056,7 @@ final class SettingsPage {
      * the preset at the next start and the three cheats show under it, each its own switch (AppFiles.CHEAT_KEYS: the flag
      * it starts with); the in-game menu (Insert or L3+R3) switches them while playing. Each change applies at the next start.
      * B4S, 2026-12-09: BASARA and Sengoku Drive are a row with a sheet, Mati / Unlimited / Trigger (AppFiles.cheatMode).
+     * B4S, 2026-12-11: Kebal (AppFiles.CHEAT_INVINCIBLE) is a switch, as 1 Hit Kill.
      */
     private void cheatRows() {
         group(Lang.t(R.string.set_adv_group_cheat));

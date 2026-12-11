@@ -228,6 +228,8 @@
     <string name="opt_cheat_drive_mode_off_about">Gauge Sengoku Drive seperti biasa.</string>
     <string name="opt_cheat_drive_mode_unlimited_about">Gauge Boost (Iki / Sengoku Drive) selalu penuh dan waktunya tidak habis.</string>
     <string name="opt_cheat_drive_mode_trigger_about">Gauge terpakai seperti biasa selama Sengoku Drive, lalu penuh lagi saat pemain memukul musuh atau terkena serangan musuh (tidak selama Sengoku Drive berjalan).</string>
+    <string name="opt_cheat_invincible_name">Kebal</string>
+    <string name="opt_cheat_invincible_about">HP pemain (1P dan 2P) tidak berkurang selama battle. Serangan tetap kena (terpental, terjatuh), hanya HP yang tetap. Sekutu dan musuh tidak terpengaruh. Battle tetap bisa kalah karena syarat lain, misalnya waktu habis atau sekutu yang harus selamat kalah.</string>
 
     <string name="opt_hud_minimal_about">Saat battle, kotak dialog berpotret, laporan battle, pesan \"tercapai\" dan notifikasi (naik level, jurus baru, item, uang, parameter naik, gerbang terbuka) tidak ditampilkan. Suara dialog tetap terdengar. Nama dan bar HP di atas kepala, bar jenderal, gauge pemain, kill, combo, minimap, misi dan tutorial tetap tampil.</string>
 

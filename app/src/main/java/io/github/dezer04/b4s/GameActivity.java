@@ -50,9 +50,9 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
     static native void nativeNoteInputTime(long eventNs);
     private boolean inputTimeReady = true;
     // B4S, 2026-12-07: the in-game menu (PauseMenu, b4s/app_android.c): whether L3+R3 or Insert asked for it, the game held
-    // at its flip while it is open, the cheats' flag bytes (two bits each, onehit, basara, drive: 0 off, 1 on / Unlimited,
-    // 2 Trigger; bit 8 when the file has Trigger; -1 without the cheat file; B4S, 2026-12-09: modes), the performance
-    // overlay, a controller rescan.
+    // at its flip while it is open, the cheats' flag bytes (two bits each, onehit, basara, drive, invincible: 0 off, 1 on /
+    // Unlimited, 2 Trigger; bit 8 when the file has Trigger, bit 9 when it has Kebal; -1 without the cheat file; B4S,
+    // 2026-12-09: modes; 2026-12-11: Kebal), the performance overlay, a controller rescan.
     static native boolean nativeTakeMenuRequest();
     static native void nativeSetMenuPause(boolean paused);
     static native int nativeCheats();
@@ -1021,7 +1021,8 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
 
     /**
      * The cheats' modes, two bits each in AppFiles.CHEAT_KEYS' order (cheatMode reads one), bit CHEATS_TRIGGER when the
-     * file has the Trigger mode, or -1 when their file is not in force.
+     * file has the Trigger mode, bit CHEATS_INVINCIBLE when it has Kebal (and libmain knows it), or -1 when their file is
+     * not in force.
      */
     int cheats() {
         if (!nativeReady) return -1;
@@ -1033,6 +1034,8 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
     }
 
     static final int CHEATS_TRIGGER = 1 << 8;
+    /** B4S, 2026-12-11: the session has Kebal (AppFiles.CHEAT_INVINCIBLE): this patches-cheats.bin and this libmain. */
+    static final int CHEATS_INVINCIBLE = 1 << 9;
 
     /** One cheat's mode in cheats()' value (AppFiles.CHEAT_OFF, CHEAT_UNLIMITED, CHEAT_TRIGGER). */
     static int cheatMode(int cheats, int which) {

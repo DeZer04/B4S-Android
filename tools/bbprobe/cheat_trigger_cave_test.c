@@ -39,9 +39,12 @@
 #define VOLT_BACK 0x74d89u     /* where the caves go back to */
 #define SET_BASARA 0x1b2ae0u
 #define SET_BASARA_BODY 0x1b2ae6u
+#define SGAME_CTRL 0x13fe178u /* B4S, 2026-12-11: sGameCtrl's instance pointer; +0x81 a mission is running */
+#define MISSION_ON 0x81
 enum { BASARA = 1, DRIVE = 2 };
 
 static unsigned char *image;
+static unsigned char game_ctrl[0x100];
 
 /* the fakes, with the fields the caves read and write */
 static unsigned char splctrl[0x800], player[2][0x2000], status[2][0x400];
@@ -390,6 +393,11 @@ static void basara_set_cave(void) {
         call_set_basara((uint64_t)(uintptr_t)(image + SET_BASARA), status[0], 17);
         const int32_t want = mode == 1 ? 300 : 17;
         CHECK(sb.calls == 1 && sb.value == want, "set cave, mode %d: value %d, want %d", mode, sb.value, want);
+        /* B4S, 2026-12-11 (the battle gate): no mission running, the game's value */
+        game_ctrl[MISSION_ON] = 0;
+        call_set_basara((uint64_t)(uintptr_t)(image + SET_BASARA), status[0], 17);
+        CHECK(sb.value == 17, "set cave, mode %d, no mission: the value became %d", mode, sb.value);
+        game_ctrl[MISSION_ON] = 1;
         AT(status[0], 0x148, uint8_t) = 0; /* not a player */
         call_set_basara((uint64_t)(uintptr_t)(image + SET_BASARA), status[0], 17);
         CHECK(sb.value == 17, "set cave, mode %d: a non-player's value became %d", mode, sb.value);
@@ -408,6 +416,9 @@ int main(int argc, char **argv) {
         return 2;
     }
     load(argv[1]);
+    /* B4S, 2026-12-11: the battle gate (make_cheats.py BATTLE_FACTS): sGameCtrl's instance with a mission running */
+    *(void **)(image + SGAME_CTRL) = game_ctrl;
+    game_ctrl[MISSION_ON] = 1;
     jump_stub(VOLT_BACK, cave_return);
     jump_stub(SET_BASARA_BODY, set_basara_tail);
     mode_off();

@@ -449,22 +449,35 @@ static void apply_patches(const char *path, Segment *segments, uint64_t ns, cons
  * Sengoku Drive). The trigger cave (make_cheats.py trigger_cave, which this file's drive gauge cave jumps to) keeps per
  * player slot what it saw at the last step in CHEAT_TRIGGER_STATE, on the same page; a 0 life maximum there makes it
  * take fresh values without an event, so b4s_cheat_set writes 0 there before it switches a cheat to Trigger.
- * B4S_CHEATS: basara_trigger and drive_trigger pick mode 2 (with a patches-cheats.bin older than the trigger: 1). */
+ * B4S_CHEATS: basara_trigger and drive_trigger pick mode 2 (with a patches-cheats.bin older than the trigger: 1).
+ * B4S, 2026-12-11 (docs/research/cheat-invincible-2026-12-11.md): +3 Kebal (invincible): hits and drains do not lower a
+ * human player's life (a cave behind a seventh hook, in the units' virtual SetLife 0x19fdc0, and the AddLife cave); the
+ * game's direct SetLife calls (scripts, rules) still do. Every cave that acts on a unit (1 Hit Kill, Kebal, BASARA
+ * Unlimited) acts only while the game's "mission running" byte (sGameCtrl +0x81) is set. CHEAT_LIFE_KEPT counts the lives
+ * Kebal kept (perf_android.c logs it). A file without that hook keeps the flag at 0. The five hooks counted below are
+ * those of the first file, so an older file still loads. */
 #define CHEAT_FLAGS 0x153df00u
-#define CHEAT_COUNT 3
+#define CHEAT_COUNT 4
+#define CHEAT_INVINCIBLE 3
+#define CHEAT_LIFE_KEPT 0x153df90u     /* one dword: the lives Kebal kept */
 #define CHEAT_TRIGGER_STATE 0x153dfa0u /* 2 slots of 16 bytes: life maximum, kills, combo hits, life */
 #define CHEAT_TRIGGER_SLOT 16u
 #define CHEAT_DRIVE_CAVE 0x1063ff0u    /* the drive gauge cave; its first instruction: cmp byte [rip+flags+2], mode */
 #define CHEAT_TRIGGER_CAVE 0x1063e58u  /* the trigger cave; its first: movzx ecx, word [rip+flags+1] */
+#define CHEAT_KEBAL_HOOK 0x19fdccu    /* Kebal's file: the units' virtual SetLife jumps to a cave that starts with
+                                        mov r8b, [rip+flags+3] */
 static unsigned char *cheat_flags;
-static int cheat_trigger;
+static int cheat_trigger, cheat_invincible;
 unsigned char *b4s_cheat_flags(void) { return cheat_flags; }
 /* 1 when this session's patches-cheats.bin has the trigger cave (modes 0..2 for BASARA and Drive), else 0. */
 int b4s_cheat_trigger(void) { return cheat_trigger; }
-/* Sets cheat `which` (0 onehit, 1 basara, 2 drive) to `mode`, clamped to what it has; returns the mode in force. */
+/* B4S, 2026-12-11: 1 when this session's patches-cheats.bin has Kebal (flag +3), else 0. */
+int b4s_cheat_invincible(void) { return cheat_invincible; }
+/* Sets cheat `which` (0 onehit, 1 basara, 2 drive, 3 invincible) to `mode`, clamped to what it has; returns the mode in
+ * force. */
 int b4s_cheat_set(int which, int mode) {
     if (!cheat_flags || which < 0 || which >= CHEAT_COUNT) return -1;
-    const int top = which == 0 ? 1 : cheat_trigger ? 2 : 1;
+    const int top = which == CHEAT_INVINCIBLE ? cheat_invincible : which == 0 ? 1 : cheat_trigger ? 2 : 1;
     if (mode < 0) mode = 0;
     if (mode > top) mode = top;
     if (mode == 2) /* re-arm: both slots take fresh values at their next step, so nothing older fires */
@@ -481,7 +494,7 @@ static uint64_t cheat_rip_target(uint64_t at, unsigned disp, unsigned len) {
 }
 static void setup_cheats(Segment *segments, uint64_t ns) {
     static const uint64_t hooks[] = {0x1b2280, 0x1b2ae0, 0x1b2b70, 0x74d81, 0x750fd};
-    static const char *names[CHEAT_COUNT] = {"onehit", "basara", "drive"};
+    static const char *names[CHEAT_COUNT] = {"onehit", "basara", "drive", "invincible"};
     unsigned found = 0;
     for (size_t k = 0; k < sizeof hooks / sizeof hooks[0]; ++k) {
         if (hooks[k] + 5 > image_size || image[hooks[k]] != 0xe9) continue;
@@ -517,24 +530,38 @@ static void setup_cheats(Segment *segments, uint64_t ns) {
                     image[CHEAT_DRIVE_CAVE + 6] == 1 && cheat_rip_target(CHEAT_DRIVE_CAVE, 2, 7) == CHEAT_FLAGS + 2 &&
                     image[CHEAT_TRIGGER_CAVE] == 0x0f && image[CHEAT_TRIGGER_CAVE + 1] == 0xb7 &&
                     image[CHEAT_TRIGGER_CAVE + 2] == 0x0d && cheat_rip_target(CHEAT_TRIGGER_CAVE, 3, 7) == CHEAT_FLAGS + 1;
+    /* B4S, 2026-12-11: Kebal: the hook in the units' virtual SetLife jumps into the caves' run, to mov r8b,
+     * [rip+flags+3] (44 8a 05 rel32); its counter on this page */
+    cheat_invincible = 0;
+    if (CHEAT_KEBAL_HOOK + 5 <= image_size && image[CHEAT_KEBAL_HOOK] == 0xe9 && CHEAT_LIFE_KEPT + 4 <= CHEAT_TRIGGER_STATE &&
+        !mapped(segments, ns, CHEAT_LIFE_KEPT, 4)) {
+        const uint64_t cave = cheat_rip_target(CHEAT_KEBAL_HOOK, 1, 5);
+        cheat_invincible = cave >= 0x1063e58 && cave + 7 <= 0x1064220 && image[cave] == 0x44 && image[cave + 1] == 0x8a &&
+                           image[cave + 2] == 0x05 && cheat_rip_target(cave, 3, 7) == CHEAT_FLAGS + CHEAT_INVINCIBLE;
+    }
     const char *env = getenv("B4S_CHEATS");
-    int modes[CHEAT_COUNT] = {0, 0, 0};
-    for (const char *p = env; p && *p;) { /* comma or space separated: onehit, basara, drive; basara_trigger, drive_trigger */
+    int modes[CHEAT_COUNT] = {0, 0, 0, 0};
+    for (const char *p = env; p && *p;) { /* comma or space separated: onehit, basara, drive, invincible; basara_trigger,
+                                             drive_trigger */
         const size_t n = strcspn(p, ", ");
         for (int k = 0; k < CHEAT_COUNT; ++k) {
             const size_t len = strlen(names[k]);
             if (n == len && !strncmp(p, names[k], n)) modes[k] = 1;
-            else if (k && n == len + 8 && !strncmp(p, names[k], len) && !strncmp(p + len, "_trigger", 8)) modes[k] = 2;
+            else if (k && k != CHEAT_INVINCIBLE && n == len + 8 && !strncmp(p, names[k], len) &&
+                     !strncmp(p + len, "_trigger", 8))
+                modes[k] = 2;
         }
         p += n;
         p += strspn(p, ", ");
     }
     for (int k = 0; k < CHEAT_COUNT; ++k) b4s_cheat_set(k, modes[k]);
     static const char *const mode_names[3] = {"off", "unlimited", "trigger"};
-    printf("B4S: cheats (patches-cheats.bin): flags at image offset 0x%x: onehit %d, basara %d (%s), drive %d (%s); "
-           "trigger modes %s (B4S_CHEATS=%s; the in-game menu switches them)\n", CHEAT_FLAGS, cheat_flags[0],
-           cheat_flags[1], mode_names[cheat_flags[1]], cheat_flags[2], mode_names[cheat_flags[2]],
-           cheat_trigger ? "in this file" : "not in this file (trigger falls back to unlimited)", env ? env : "");
+    printf("B4S: cheats (patches-cheats.bin): flags at image offset 0x%x: onehit %d, basara %d (%s), drive %d (%s), "
+           "invincible %d (Kebal %s); trigger modes %s%s (B4S_CHEATS=%s; the in-game menu switches them)\n", CHEAT_FLAGS,
+           cheat_flags[0], cheat_flags[1], mode_names[cheat_flags[1]], cheat_flags[2], mode_names[cheat_flags[2]],
+           cheat_flags[CHEAT_INVINCIBLE], cheat_invincible ? "in this file" : "not in this file: off",
+           cheat_trigger ? "in this file" : "not in this file (trigger falls back to unlimited)",
+           cheat_invincible ? "; in battle only (sGameCtrl +0x81)" : "", env ? env : "");
 }
 
 /* B4S, 2026-12-09 ("HUD minimal", docs/research/lite-edition-2026-12-09.md part A): patches-litehud.bin

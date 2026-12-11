@@ -249,6 +249,7 @@ final class PauseMenu {
      * file over every preset since dev42). Not saved: the launcher's "Cheat saat game dimulai" decides at the next start.
      * B4S, 2026-12-09: BASARA and Sengoku Drive pick a mode, Mati / Unlimited / Trigger (AppFiles.CHEAT_MODES), when the
      * file has the Trigger mode; 1 Hit Kill stays a switch.
+     * B4S, 2026-12-11: Kebal, a switch, when the session has it (GameActivity.CHEATS_INVINCIBLE: the file and libmain).
      */
     private void cheatRows() {
         final int flags = a.cheats();
@@ -260,6 +261,7 @@ final class PauseMenu {
         final boolean modes = (flags & GameActivity.CHEATS_TRIGGER) != 0;
         for (int k = 0; k < AppFiles.CHEAT_NAMES.length; k++) {
             final int which = k;
+            if (k == AppFiles.CHEAT_INVINCIBLE && (flags & GameActivity.CHEATS_INVINCIBLE) == 0) continue;
             if (modes && AppFiles.CHEAT_HAS_MODES[k]) {
                 choiceRow(Lang.t(AppFiles.CHEAT_NAMES[k]), Lang.t(AppFiles.CHEAT_ABOUT[k]), Lang.texts(AppFiles.CHEAT_MODES),
                         GameActivity.cheatMode(flags, k), mode -> {

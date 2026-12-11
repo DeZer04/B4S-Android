@@ -282,24 +282,34 @@ final class AppFiles {
      * Poco X6 battle with and without the file ran at the same speed (26.2 vs 25.5 fps, within run-to-run noise).
      */
     static final String CHEAT_PATCH = "patches-cheats.bin";
-    static final String[] CHEAT_KEYS = {"onehit", "basara", "drive"};
+    /**
+     * B4S, 2026-12-11 (docs/research/cheat-invincible-2026-12-11.md): + "invincible", "Kebal": hits and drains do not lower
+     * the players' life in battle (the file's caves on the units' virtual SetLife and on AddLife, flag 3; a switch, as 1 Hit
+     * Kill); the game's own settings of a life (story, rules) still apply. Every cheat that acts on a unit acts in battle
+     * only (the game's own "mission running" byte).
+     */
+    static final String[] CHEAT_KEYS = {"onehit", "basara", "drive", "invincible"};
+    static final int CHEAT_INVINCIBLE = 3;
     /**
      * B4S, 2026-12-09 (docs/research/cheats.md "Trigger"): the BASARA and Sengoku Drive cheats take a mode, CHEAT_MODES:
      * Mati, Unlimited (the gauge always full, as before) or Trigger (the gauge drains as the game does and fills again on
      * an event: a defeated enemy for BASARA, a hit given or taken for Sengoku Drive). 1 Hit Kill stays one switch.
      */
-    static final int[] CHEAT_NAMES = {R.string.opt_cheat_onehit_name, R.string.opt_cheat_basara_name, R.string.opt_cheat_drive_name};
-    static final boolean[] CHEAT_HAS_MODES = {false, true, true};
+    static final int[] CHEAT_NAMES = {R.string.opt_cheat_onehit_name, R.string.opt_cheat_basara_name, R.string.opt_cheat_drive_name,
+            R.string.opt_cheat_invincible_name};
+    static final boolean[] CHEAT_HAS_MODES = {false, true, true, false};
     static final int CHEAT_OFF = 0, CHEAT_UNLIMITED = 1, CHEAT_TRIGGER = 2;
     static final int[] CHEAT_MODES = {R.string.opt_cheat_mode_off, R.string.opt_cheat_mode_unlimited, R.string.opt_cheat_mode_trigger};
-    static final int[] CHEAT_ABOUT = {R.string.opt_cheat_onehit_about, R.string.opt_cheat_basara_about, R.string.opt_cheat_drive_about};
+    static final int[] CHEAT_ABOUT = {R.string.opt_cheat_onehit_about, R.string.opt_cheat_basara_about, R.string.opt_cheat_drive_about,
+            R.string.opt_cheat_invincible_about};
     /** What each mode does (CHEAT_MODES' order), for the cheats with modes. */
     static final int[][] CHEAT_MODE_ABOUT = {
             null,
             {R.string.opt_cheat_basara_mode_off_about, R.string.opt_cheat_basara_mode_unlimited_about,
                     R.string.opt_cheat_basara_mode_trigger_about},
             {R.string.opt_cheat_drive_mode_off_about, R.string.opt_cheat_drive_mode_unlimited_about,
-                    R.string.opt_cheat_drive_mode_trigger_about}};
+                    R.string.opt_cheat_drive_mode_trigger_about},
+            null};
 
     /**
      * B4S, 2026-12-09 (docs/research/lite-edition-2026-12-09.md part A): "HUD minimal". This bundled file
@@ -1107,8 +1117,8 @@ final class AppFiles {
     }
 
     /**
-     * B4S_CHEATS: the cheats switched on, "onehit,basara,drive" in CHEAT_KEYS' order (B4S, 2026-12-09: "basara_trigger",
-     * "drive_trigger" for Trigger); "none" without one.
+     * B4S_CHEATS: the cheats switched on, "onehit,basara,drive,invincible" in CHEAT_KEYS' order (B4S, 2026-12-09:
+     * "basara_trigger", "drive_trigger" for Trigger); "none" without one.
      */
     static String cheatList(Context c) {
         final StringBuilder s = new StringBuilder();

@@ -213,6 +213,8 @@
     <string name="opt_cheat_drive_mode_off_about">The Sengoku Drive gauge as usual.</string>
     <string name="opt_cheat_drive_mode_unlimited_about">The Boost gauge (Iki / Sengoku Drive) is always full and its time never runs out.</string>
     <string name="opt_cheat_drive_mode_trigger_about">The gauge drains as usual during Sengoku Drive, then fills again when a player hits an enemy or is hit by one (not while Sengoku Drive is running).</string>
+    <string name="opt_cheat_invincible_name">Invincible</string>
+    <string name="opt_cheat_invincible_about">The players\' HP (1P and 2P) does not go down in battle. Attacks still land (knock-back, falls); only the HP stays. Allies and enemies are not affected. A battle can still be lost by its other conditions, such as time running out or an ally that must survive being defeated.</string>
 
     <string name="opt_hud_minimal_about">In battle, the dialogue box with portraits, battle reports, \"achieved\" messages and notices (level up, new art, item, money, stat up, gate opened) are not shown. Dialogue voices are still heard. Names and HP bars over heads, the general\'s bar, the players\' gauges, kills, combo, minimap, missions and tutorials stay on screen.</string>
 

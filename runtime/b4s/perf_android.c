@@ -851,6 +851,39 @@ static void cheat_trace(void) {
     LOG_INFO("cheat", "onehit trace (counters 0..31, see make_cheats.py TRACE or the profile's list):%s", line);
 }
 
+/* B4S, 2026-12-11 (docs/research/cheat-invincible-2026-12-11.md): "Kebal" kept a human player's life (the caves count
+ * each life they keep in the dword at the flags + 0x90, make_cheats.py LIFE_KEPT). Every 5 s, while Kebal is on (or
+ * B4S_CHEAT_TRACE=1): one line when the count went up, game.log's proof that a hit came and the life stayed. With
+ * B4S_CHEAT_TRACE=1 and a Trigger mode on (BASARA or Drive) a line every 5 s also gives each player slot's life and
+ * maximum as the trigger cave saw them in the last battle frame (flags + 0xa0 + 16 slot: +0 maximum, +12 life), so a
+ * scripted run can check that the life never drops (env.txt B4S_CHEATS=invincible,drive_trigger and B4S_CHEAT_TRACE=1;
+ * the control run without invincible). */
+static void cheat_kebal(void) {
+    static uint32_t last;
+    static int trace = -1;
+    if (trace < 0) trace = env_on("B4S_CHEAT_TRACE", 0);
+    unsigned char *flags = b4s_cheat_flags ? b4s_cheat_flags() : NULL;
+    if (!flags) return;
+    const uint32_t kept = __atomic_load_n((uint32_t *)(flags + 0x90), __ATOMIC_RELAXED), hits = kept - last;
+    last = kept;
+    const int on = __atomic_load_n(&flags[3], __ATOMIC_RELAXED) != 0;
+    if (!on && !trace) return;
+    char lives[96] = "";
+    const unsigned char basara = __atomic_load_n(&flags[1], __ATOMIC_RELAXED), drive = __atomic_load_n(&flags[2], __ATOMIC_RELAXED);
+    if (trace && (basara == 2 || drive == 2)) {
+        int n = 0;
+        for (int slot = 0; slot < 2 && n >= 0 && n < (int)sizeof lives; ++slot) {
+            int32_t top, life;
+            memcpy(&top, flags + 0xa0 + 16 * slot, sizeof top);
+            memcpy(&life, flags + 0xa0 + 16 * slot + 12, sizeof life);
+            if (top > 0) n += snprintf(lives + n, sizeof lives - (size_t)n, "; slot %d life %d of %d", slot, life, top);
+        }
+    }
+    if (hits || lives[0])
+        LOG_INFO("cheat", "Kebal %s: %u hits on the players left their life as it was in the last 5 s (%u since the start)%s",
+                 on ? "on" : "off", hits, kept, lives);
+}
+
 /* B4S, 2026-12-08 (docs/research/a6xx-13min-2026-12-08.md): the a6xx watch. The realme RMX3363 (Adreno 642L) lost the
  * Vulkan device after ~13 minutes; every loss with the bundled Turnip (v4.6 and v4.8, 8 of 8) came while Android
  * reported thermal status 3 (severe), none in ~33 minutes at status 0. On an Adreno 6xx (KGSL chip id 0x06xxxxxx;
@@ -1804,7 +1837,10 @@ static void *monitor_main(void *arg) {
             if (!hud_gpu_searched) { hud_gpu_searched = 1; hud_find_gpu(); } /* once, when the overlay first shows */
             hud_tick((double)n, mean_ms, speed, cur_path[0] ? read_long(cur_path) : -1, game_timer_object() != 0);
         }
-        if (tick % 5 == 0) cheat_trace();
+        if (tick % 5 == 0) {
+            cheat_trace();
+            cheat_kebal();
+        }
         /* Every 5 s: under the service's 10 s inactivity limit, so its skin samples (one a second, 30 kept) carry
          * over and the 10 s forecast is a forecast. */
         int fresh = 0;

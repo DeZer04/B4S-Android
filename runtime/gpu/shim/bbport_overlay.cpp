@@ -60,6 +60,8 @@ extern "C" __attribute__((weak)) unsigned char* b4s_cheat_flags(void);
 // B4S, 2026-12-09: a cheat's mode (0 off, 1 Unlimited, 2 Trigger) and whether the file has the trigger (b4s/loader.c).
 extern "C" __attribute__((weak)) int b4s_cheat_set(int which, int mode);
 extern "C" __attribute__((weak)) int b4s_cheat_trigger(void);
+// B4S, 2026-12-11 (docs/research/cheat-invincible-2026-12-11.md): whether the file has Kebal (flag 3, b4s/loader.c).
+extern "C" __attribute__((weak)) int b4s_cheat_invincible(void);
 
 namespace BbOverlay {
 
@@ -428,6 +430,16 @@ void CheatSection() {
             if (b4s_cheat_set) b4s_cheat_set(k, on ? 1 : 0);
             else __atomic_store_n(&cheat[k], static_cast<unsigned char>(on ? 1 : 0), __ATOMIC_RELAXED);
             std::printf("Menu: cheat %s = %d (live)\n", keys[k], int(on));
+        }
+    }
+    // B4S, 2026-12-11: Kebal (flag 3), only with a file that has it: the players' life does not go down in battle.
+    if (b4s_cheat_set && b4s_cheat_invincible && b4s_cheat_invincible()) {
+        bool on = __atomic_load_n(&cheat[3], __ATOMIC_RELAXED) != 0;
+        if (ImGui::Checkbox(BbSettings::MenuText("Invincible (the players' life does not go down in battle)",
+                                                 "Неуязвимость (здоровье игроков в бою не убывает)"),
+                            &on)) {
+            const int now = b4s_cheat_set(3, on ? 1 : 0);
+            std::printf("Menu: cheat invincible = %d (%s, live)\n", now, now ? "on" : "off");
         }
     }
     if (trigger)

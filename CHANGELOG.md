@@ -140,6 +140,9 @@ controls, an Auto FPS limit and a lighter CPU load; the background music no long
   mode. Player 2 joins in the game with TOUCHPAD (Back/Select on a gamepad) on character select or battle preparation.
   `B4S_TOUCH_PORT=0|1|2` in `env.txt` overrides it (`runtime/pcport/runtime_pad.c` `touch_port`; host test
   `tools/bench/pad_route_test.sh`).
+- **The Invincible cheat (Kebal):** the players' HP (1P and 2P) does not go down in battle (≡ MENU › Cheats, or
+  Settings › Advanced › Cheats at game start). Every cheat now acts only while a battle runs
+  ([cheat-invincible-2026-12-11.md](docs/research/cheat-invincible-2026-12-11.md)).
 
 ### Faster
 

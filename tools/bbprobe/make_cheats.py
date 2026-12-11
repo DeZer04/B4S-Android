@@ -28,6 +28,21 @@ Below mode 2 the drive gauge cave now goes through the trigger cave's flag test 
 replaced instruction. Every v1.02 fact the trigger reads is checked below (TRIGGER_FACTS). The caves keep their entries
 (the recompiled module's variants of the hooked functions jump to them); the trigger code lives in the zero run before
 CAVE_BASE, after the HUD minimal cave (patches-litehud.bin) and in the SetLife cave's padding.
+B4S, 2026-12-11 (the owner's "Kebal"; docs/research/cheat-invincible-2026-12-11.md):
+  - invincible (flag 3): "Kebal". A human player's life ([status+0x148] & 3: P1, P2, a unit a player owns) does not go
+    down where hits and drains land: the units' virtual SetLife (SET_LIFE_VIRTUAL, a new hook in a 6-instruction
+    wrapper that only vtables reach) and AddLife's negative deltas. The game's direct SetLife calls (a unit set up, a
+    script's "kill unit" or "set HP", a mode's rule) are left alone, so a story or rule that ends a player still does.
+    The hit itself (its reaction, knock-back, the combo) is the game's as before; only the life stays. A unit the game
+    keeps from dying ([+0x146] & 8: its own scripted rule) is left to the game, for 1 Hit Kill as before and for Kebal
+    too. Each life a cave keeps counts one in LIFE_KEPT (beside the flags; runtime/b4s/perf_android.c logs it).
+  - the battle gate: every cave that acts on a unit's status (1 Hit Kill, Kebal, the BASARA gauge's Unlimited) acts only
+    while the game's own "mission running" byte is set: sGameCtrl (the instance at SGAME_CTRL) +0x81 (MISSION_ON), set by
+    aMission's first state and cleared when the mission ends; the game's sPlCtrl update returns at once while it is clear
+    (BATTLE_FACTS), so the Sengoku Drive caves and the trigger, which run inside that update, already had it.
+  - to make room the three life caves share their tests (life_main, life_enemy: the 1 Hit Kill side test is the same
+    code as before; r8b says whether Kebal may act) and the BASARA caves one helper (player_in_battle); every hook and
+    cave entry of the older file is where it was.
 The flag bytes are guest data at FLAGS (0x153df00): the eboot's data segment (read/write, 0x12c0000 + 0x27de50) ends
 at 0x153de50, and FLAGS lies after that end on the same page, which the loader maps read/write with the segment and
 no code or data of the game reaches (the next module starts at 0x1540000). The runtime writes them once the image is
@@ -58,9 +73,29 @@ import prepare  # noqa: E402
 CAVE_BASE = 0x1063f00                 # code caves (zero run 0x1063e11..0x1064220 of the R+X segment)
 CAVE_RUN_END = 0x1064220
 LOD_SLOTS_END = make_patches.MODEL_LOD_SLOTS + 24  # what make_patches keeps zero after the LOD slots
-FLAGS = 0x153df00                      # three flag bytes after the eboot data segment's end, same page
-FLAG_ONEHIT, FLAG_BASARA, FLAG_DRIVE = 0, 1, 2
-CHEAT_NAMES = ('onehit', 'basara', 'drive')
+FLAGS = 0x153df00                      # four flag bytes after the eboot data segment's end, same page
+FLAG_ONEHIT, FLAG_BASARA, FLAG_DRIVE, FLAG_INVINCIBLE = 0, 1, 2, 3
+CHEAT_NAMES = ('onehit', 'basara', 'drive', 'invincible')
+# B4S, 2026-12-11: the life caves test 1 Hit Kill and Kebal in one dword (their flags are 0 / 1: bit 0 of bytes 0 and 3).
+LIFE_FLAGS_MASK = 1 << 8 * FLAG_ONEHIT | 1 << 8 * FLAG_INVINCIBLE
+# The battle gate: sGameCtrl's instance pointer (its constructor 0x4b490 stores `this` there) and its "mission running"
+# byte. Each fact is checked in the player's eboot before the file is written.
+SGAME_CTRL = 0x13fe178
+MISSION_ON = 0x81
+BATTLE_FACTS = (
+    (0x4b673, '488d05fe2a3b01 4c8928', 'sGameCtrl\'s constructor: lea rax, [rip+0x13fe178]; mov [rax], r13 (this)'),
+    (0x707e3, '4c8d258ed93801 498b0424 80b88100000000 741b',
+     'sPlCtrl update (0x706e0, the voltage update\'s only caller): returns while [sGameCtrl+0x81] is 0'),
+    (0x16c00a, '488d0567212901 488b38', 'aMission state 0 (0x16bdc0): rdi = sGameCtrl'),
+    (0x16c088, 'c6878100000001', 'aMission state 0: [sGameCtrl+0x81] = 1 (the mission starts loading)'),
+    (0x16bb0a, '498b0424 c6808100000000', 'aMission state 6: [sGameCtrl+0x81] = 0'),
+    (0x16b7c4, '498b07 c6808100000000', 'aMission +0x70 (leaving the mission): [sGameCtrl+0x81] = 0'),
+    (0x17926d, '488d05044f2801 488b00 80b88100000000 741b', 'a uPlayer method tests the same byte'),
+    (0x1b18c8, 'b801000000 4488e1 d3e0 0b8348010000 898348010000',
+     'the player status set-up (0x1b18a0): [+0x148] |= 1 << player number (P1 bit 0, P2 bit 1)'),
+)
+# Kebal's counter: one dword per life the caves kept (any human player), after the --trace counters, before TRIGGER_STATE.
+LIFE_KEPT = FLAGS + 0x90
 MODE_UNLIMITED, MODE_TRIGGER = 1, 2    # the basara and drive flags' values (onehit: 0 / 1)
 PAGE = 0x1000
 # B4S, 2026-12-09: the caves' entries, as in the file of 2026-12-08 (the module's variants of the hooked functions jump
@@ -91,6 +126,13 @@ VOLT_TIMER = 0x750fd       # the same function: vaddss xmm0, xmm0, [r15+0x5ec]
 # from a register, in a battle on the Poco X6 under FEX with soldiers and a general hit: SetLife's write ran 1,627
 # times, AddLife's 3 (scratchpad re1hit/make_lifeprof.py; docs/research/cheats.md).
 SET_LIFE = 0x1b2130        # cCharaStatus::SetLife(status rdi, life esi, dl, cl)
+# B4S, 2026-12-11 (Kebal): the units' virtual SetLife, slot +0x248 of uPlayer's and uEnemy's vtables (0x13aaa60,
+# 0x133f490) and of every class derived from them: mov rdi, [rdi+0x1c98] (the unit's status); test rdi, rdi; je ret;
+# movzx edx, dl; movzx ecx, cl; jmp SetLife. The hook takes the two zero-extensions (6 bytes). Hits land through it: the
+# unit's damage step 0x18afc0 calls [vtable+0x248] (0x18b3cf, 0x18b3df). Nothing calls it directly (vtables only), and
+# neither recompiled module has a variant of it or a direct B/BL to its lift: the bridge runs it under FEX.
+SET_LIFE_VIRTUAL = 0x19fdcc
+SET_LIFE_VIRTUAL_FN = 0x19fdc0
 HOOKS = {
     ADD_LIFE: (6, '8b87b0030000 84d2 7418 85c0 7814 89c1 01f1 790e 8b8fb4030000'),
     SET_BASARA: (6, '554889e54157 4156 53 50 89f3 4989fe 41f6864801000003'),
@@ -98,7 +140,15 @@ HOOKS = {
     VOLT_GAUGE: (8, '438b84b754060000 438b8cb7e4050000 01c1'),
     VOLT_TIMER: (9, 'c4c17a5887ec050000 c5f82e05f6bd0201 c4c17a1187ec050000'),
     SET_LIFE: (6, '8b87b4030000 39f0 7d08 8987c0030000'),
+    SET_LIFE_VIRTUAL: (6, '0fb6d2 0fb6c9 e959230100 c3'),
 }
+# The wrapper's first bytes and the damage step's two calls through the vtable slot (checked with BATTLE_FACTS).
+LIFE_FACTS = (
+    (SET_LIFE_VIRTUAL_FN, '488bbf981c0000 4885ff 740b', 'the virtual SetLife: rdi = [unit+0x1c98]; test; je ret'),
+    (0x18b3be, '498b4500 ba01000000 31c9 4c89ef 4489e6 ff9048020000',
+     'the damage step 0x18afc0: SetLife(unit, r12d, 1, 0) through [vtable+0x248]'),
+    (0x18b3a2, '498b4500 488b8048020000 31d2', 'the damage step: the same slot, called with dl 0 (the damage bar)'),
+)
 # The game's side relation, read by the onehit cave (v1.02, verified below):
 #   0x1b59a6: mov rax, [rip+...] after lea rax, [rip+X]: X = the relation manager's pointer (in .bss);
 #   IsFriend (0x5e00): a == b, else (a, b != 5 and a <= 4) [mgr + 0xdbf8 + 8a] -> (b <= 4) bit b of [+0x18].
@@ -178,6 +228,13 @@ class Asm:
 
     def jmp(self, target):
         self.b += b'\xe9' + struct.pack('<i', target - (self.here() + 5))
+
+    def call(self, target):
+        self.b += b'\xe8' + struct.pack('<i', target - (self.here() + 5))
+
+    def jcc(self, opcode, target):
+        """B4S, 2026-12-11: the rel32 jcc of a j8 opcode to an image offset (another cave)."""
+        self.b += bytes([0x0F, opcode + 0x10]) + struct.pack('<i', target - (self.here() + 6))
 
     def label(self, name):
         self.labels[name] = len(self.b)
@@ -301,63 +358,143 @@ def onehit_cave(at, mgr, table, mask, trace=False, any_side=False):
     return a.bytes()
 
 
-def set_life_cave(at, mgr, table, mask, trace=False):
-    """SetLife (SET_LIFE): a lower life esi for an enemy unit rdi becomes -1, so the hit kills it; SetLife's own HP
-    floor ([+0x3bc], applied after the cave) still holds, so story generals that must survive a phase do. The same
-    tests as the AddLife cave: no player, not kept from damage or from dying, a side 1..4 that neither counts side 0
-    a friend nor is counted one. dl and cl are SetLife's arguments: rcx and rdx are saved on the stack (no call in
-    between); eax is loaded by the replaced instruction anyway. trace (a test build only): TRACE+4 counts the lower
-    lives that reach the tests, TRACE+0x1c those made lethal."""
+def life_set_cave(at, main):
+    """B4S, 2026-12-11: SetLife (SET_LIFE; status rdi, new life esi), every caller: life_main with r8b = 0, so only 1 Hit
+    Kill acts here (Kebal acts on the hits, at the units' virtual SetLife: life_virtual_cave). The 53 direct callers are
+    the game's own settings of a life (a unit set up at its maximum, a script's "kill unit" or "set HP", a mode's rule),
+    which Kebal leaves alone. r8 is free (SetLife loads r8d itself after the cave); then the replaced instruction.
+    SetLife's own HP floor ([+0x3bc]) and death (below 0) apply after the cave."""
     a = Asm(at)
-    jj = a.j32 if trace else a.j8
-    flag_test(a, FLAG_ONEHIT, jj)
-    a.raw('3b b7 b0 03 00 00')           # cmp esi, [rdi+0x3b0]
-    jj(JGE, 'orig')                      # not lower: no damage
-    if trace:
-        count(a, 1)
-    a.raw('f6 87 48 01 00 00 03')        # test byte [rdi+0x148], 3: a player
-    jj(JNE, 'orig')
-    a.raw('f6 87 49 01 00 00 42')        # test byte [rdi+0x149], 0x42: kept from damage
-    jj(JNE, 'orig')
-    a.raw('f6 87 46 01 00 00 08')        # test byte [rdi+0x146], 8: kept from dying
-    jj(JNE, 'orig')
-    a.raw('51 52')                       # push rcx; push rdx
-    a.raw('8b 87' + struct.pack('<I', FAF).hex())  # mov eax, [rdi+0x3e0]: the unit's side
-    a.raw('8d 48 ff')                    # lea ecx, [rax-1]
-    a.raw('83 f9 03')                    # cmp ecx, 3
-    jj(JA, 'keep')                       # sides 1..4 only
-    a.rip('48 8b 0d', mgr)               # mov rcx, [rip+mgr]
-    a.raw('48 85 c9')                    # test rcx, rcx
-    jj(JE, 'keep')
-    a.raw('48 8b 94 c1' + struct.pack('<I', table).hex())  # mov rdx, [rcx+rax*8+table]
-    a.raw('48 85 d2')                    # test rdx, rdx
-    jj(JE, 'side0')
-    a.raw(f'f6 42 {mask:02x} 01')        # test byte [rdx+mask], 1: friend of side 0
-    jj(JNE, 'keep')
-    a.label('side0')
-    a.raw('48 8b 91' + struct.pack('<I', table).hex())  # mov rdx, [rcx+table]: side 0's entry
-    a.raw('48 85 d2')                    # test rdx, rdx
-    jj(JE, 'enemy')
-    a.raw(f'8b 52 {mask:02x}')           # mov edx, [rdx+mask]
-    a.raw('0f a3 c2')                    # bt edx, eax
-    jj(JC, 'keep')
-    a.label('enemy')
-    a.raw('be ff ff ff ff')              # mov esi, -1: dead
-    if trace:
-        count(a, 7)
-    a.label('keep')
-    a.raw('5a 59')                       # pop rdx; pop rcx
-    a.label('orig')
+    a.raw('45 31 c0')                    # xor r8d, r8d: no Kebal on this path
+    a.call(main)
     a.raw('8b 87 b4 03 00 00')           # mov eax, [rdi+0x3b4] (replaced)
     a.jmp(SET_LIFE + 6)
     return a.bytes()
 
 
-def basara_set_cave(at):
-    """SetBasaraGauge: value esi = max ([+0x3dc]) for a player (krixsan's 7a). Mode 1 only."""
+def life_virtual_cave(at, main):
+    """B4S, 2026-12-11: the units' virtual SetLife (SET_LIFE_VIRTUAL, uPlayer and uEnemy vtable +0x248: rdi the unit's
+    status [unit+0x1c98], esi, dl, cl), the way a hit lands (the damage step 0x18afc0 calls it, the lethal "kill" hits
+    with -1 too) and the player's per-frame life drains: life_main with r8b = the Kebal flag. Then the replaced
+    zero-extensions and on to SetLife (whose cave runs 1 Hit Kill as for any caller)."""
+    a = Asm(at)
+    a.rip('44 8a 05', FLAGS + FLAG_INVINCIBLE)  # mov r8b, [rip+invincible]
+    a.call(main)
+    a.raw('0f b6 d2')                    # movzx edx, dl (replaced)
+    a.raw('0f b6 c9')                    # movzx ecx, cl (replaced)
+    a.jmp(SET_LIFE)                      # the wrapper's own tail jump
+    return a.bytes()
+
+
+def life_add_cave(at, main):
+    """B4S, 2026-12-11: AddLife (ADD_LIFE; status rdi, delta esi, clamp-at-0 dl): a negative delta (an HP cost or drain,
+    a burn, a hit on the unit's mount) goes to life_main, with r8b = the Kebal flag, as the life it would leave
+    (life + delta) and comes back as the delta to that decision (unchanged, 0 for Kebal, -(life + 1) for 1 Hit Kill: the
+    old AddLife cave's result). eax and r8 are free (the replaced instruction loads eax; AddLife never reads r8)."""
+    a = Asm(at)
+    a.rip('f7 05', FLAGS, struct.pack('<I', LIFE_FLAGS_MASK).hex())  # test dword [rip+flags], onehit | invincible
+    a.j8(JE, 'orig')
+    a.raw('85 f6')                       # test esi, esi
+    a.j8(JNS, 'orig')                    # not damage
+    a.raw('8b 87 b0 03 00 00')           # mov eax, [rdi+0x3b0]: life
+    a.raw('01 c6')                       # add esi, eax: the life after the hit
+    a.rip('44 8a 05', FLAGS + FLAG_INVINCIBLE)  # mov r8b, [rip+invincible]
+    a.call(main)
+    a.raw('2b b7 b0 03 00 00')           # sub esi, [rdi+0x3b0]: back to a delta
+    a.label('orig')
+    a.raw('8b 87 b0 03 00 00')           # mov eax, [rdi+0x3b0] (replaced)
+    a.jmp(ADD_LIFE + 6)
+    return a.bytes()
+
+
+def life_main(at, enemy, in_battle):
+    """B4S, 2026-12-11: what the life caves call with rdi a unit's status, esi the life the game is about to give it and
+    r8b nonzero where Kebal may act. A lower life, while a mission runs (in_battle: [sGameCtrl+0x81]) and the game does
+    not keep the unit from dying ([+0x146] & 8, its own scripted rule): for a human player ([+0x148] & 3) with r8b set it
+    stays at the life the unit has (and LIFE_KEPT counts one); any other unit goes to life_enemy (1 Hit Kill).
+    Clobbers rax and the flags only."""
+    a = Asm(at)
+    a.raw('3b b7 b0 03 00 00')           # cmp esi, [rdi+0x3b0]
+    a.j8(JGE, 'ret')                     # not lower: no damage
+    a.raw('f6 87 46 01 00 00 08')        # test byte [rdi+0x146], 8: kept from dying by the game
+    a.j8(JNE, 'ret')
+    a.call(in_battle)                    # ZF: no mission running
+    a.j8(JE, 'ret')
+    a.raw('f6 87 48 01 00 00 03')        # test byte [rdi+0x148], 3: a human player (P1 bit 0, P2 bit 1)
+    a.jcc(JE, enemy)
+    a.raw('45 84 c0')                    # test r8b, r8b: Kebal on, on this path
+    a.j8(JE, 'ret')
+    a.rip('ff 05', LIFE_KEPT)            # inc dword [rip+LIFE_KEPT]
+    a.raw('8b b7 b0 03 00 00')           # mov esi, [rdi+0x3b0]: the life stays
+    a.label('ret')
+    a.raw('c3')                          # ret
+    return a.bytes()
+
+
+def life_enemy(at, mgr, table, mask):
+    """B4S, 2026-12-11: life_main's second half, 1 Hit Kill (the SetLife cave's tests of 2026-12-08, unchanged): with its
+    flag on, a lower life for a unit the game does not keep from damage ([+0x149] & 0x42), of a side 1..4 that neither
+    counts side 0 a friend nor is counted one, becomes -1. rcx and rdx (SetLife's cl, dl) are saved on the stack."""
+    a = Asm(at)
+    a.rip('80 3d', FLAGS + FLAG_ONEHIT, '00')  # cmp byte [rip+onehit], 0
+    a.j8(JE, 'ret')
+    a.raw('f6 87 49 01 00 00 42')        # test byte [rdi+0x149], 0x42: kept from damage
+    a.j8(JNE, 'ret')
+    a.raw('51 52')                       # push rcx; push rdx
+    a.raw('8b 87' + struct.pack('<I', FAF).hex())  # mov eax, [rdi+0x3e0]: the unit's side
+    a.raw('8d 48 ff')                    # lea ecx, [rax-1]
+    a.raw('83 f9 03')                    # cmp ecx, 3
+    a.j8(JA, 'keep')                     # sides 1..4 only
+    a.rip('48 8b 0d', mgr)               # mov rcx, [rip+mgr]
+    a.raw('48 85 c9')                    # test rcx, rcx
+    a.j8(JE, 'keep')
+    a.raw('48 8b 94 c1' + struct.pack('<I', table).hex())  # mov rdx, [rcx+rax*8+table]
+    a.raw('48 85 d2')                    # test rdx, rdx
+    a.j8(JE, 'side0')
+    a.raw(f'f6 42 {mask:02x} 01')        # test byte [rdx+mask], 1: friend of side 0
+    a.j8(JNE, 'keep')
+    a.label('side0')
+    a.raw('48 8b 91' + struct.pack('<I', table).hex())  # mov rdx, [rcx+table]: side 0's entry
+    a.raw('48 85 d2')                    # test rdx, rdx
+    a.j8(JE, 'enemy')
+    a.raw(f'8b 52 {mask:02x}')           # mov edx, [rdx+mask]
+    a.raw('0f a3 c2')                    # bt edx, eax
+    a.j8(JC, 'keep')
+    a.label('enemy')
+    a.raw('83 ce ff')                    # or esi, -1: dead
+    a.label('keep')
+    a.raw('5a 59')                       # pop rdx; pop rcx
+    a.label('ret')
+    a.raw('c3')                          # ret
+    return a.bytes()
+
+
+IN_BATTLE = 9                            # player_in_battle's second entry: the battle gate alone (its first test's size)
+
+
+def player_in_battle(at):
+    """B4S, 2026-12-11: ZF clear when status rdi is a human player's ([+0x148] & 3) and a mission runs ([sGameCtrl+0x81]);
+    the BASARA caves' gate. Its second entry (at + IN_BATTLE) is the battle gate alone, life_main's. Clobbers rax."""
+    a = Asm(at)
+    a.raw('f6 87 48 01 00 00 03')        # test byte [rdi+0x148], 3
+    a.j8(JE, 'ret')
+    if len(a.b) != IN_BATTLE:
+        raise SystemExit('player_in_battle: its second entry moved')
+    a.rip('48 8b 05', SGAME_CTRL)        # mov rax, [rip+sGameCtrl]
+    a.raw('48 85 c0')                    # test rax, rax
+    a.j8(JE, 'ret')
+    a.raw(f'80 b8 {MISSION_ON:02x} 00 00 00 00')  # cmp byte [rax+0x81], 0
+    a.label('ret')
+    a.raw('c3')                          # ret
+    return a.bytes()
+
+
+def basara_set_cave(at, gate):
+    """SetBasaraGauge: value esi = max ([+0x3dc]) for a player (krixsan's 7a). Mode 1 only. B4S, 2026-12-11: in a
+    mission only (player_in_battle)."""
     a = Asm(at)
     unlimited_test(a, FLAG_BASARA)
-    a.raw('f6 87 48 01 00 00 03')        # test byte [rdi+0x148], 3
+    a.call(gate)                         # a human player's status, a mission running
     a.j8(JE, 'orig')
     a.raw('8b 87 dc 03 00 00')           # mov eax, [rdi+0x3dc]
     a.raw('85 c0')                       # test eax, eax
@@ -369,11 +506,12 @@ def basara_set_cave(at):
     return a.bytes()
 
 
-def basara_add_cave(at):
-    """AddBasaraGauge: gauge [+0x3d8] = max, delta 0, for a player (krixsan's 7b). Mode 1 only."""
+def basara_add_cave(at, gate):
+    """AddBasaraGauge: gauge [+0x3d8] = max, delta 0, for a player (krixsan's 7b). Mode 1 only. B4S, 2026-12-11: in a
+    mission only (player_in_battle)."""
     a = Asm(at)
     unlimited_test(a, FLAG_BASARA)
-    a.raw('f6 87 48 01 00 00 03')        # test byte [rdi+0x148], 3
+    a.call(gate)                         # a human player's status, a mission running
     a.j8(JE, 'orig')
     a.raw('8b 87 dc 03 00 00')           # mov eax, [rdi+0x3dc]
     a.raw('85 c0')                       # test eax, eax
@@ -550,7 +688,9 @@ def main():
                          'build/lodfix/*.bin)')
     ap.add_argument('--list', action='store_true', help='print the caves (capstone, when installed)')
     ap.add_argument('--pc-repo', default='F:/basara_work/Basara-4-Sumeragi-Native-PC')
-    ap.add_argument('--trace', action='store_true', help='a test build: the player-hit cave counts what it sees (TRACE)')
+    ap.add_argument('--trace', action='store_true',
+                    help='(no longer built: since 2026-12-11 the SetLife cave holds Kebal and the counted cave does not '
+                         'fit; LIFE_KEPT counts the lives Kebal keeps)')
     ap.add_argument('--trace-addlife', action='store_true', help='a test build: the AddLife onehit cave counts (TRACE)')
     ap.add_argument('--any-side', action='store_true', help='a test build: onehit without the side test')
     a = ap.parse_args()
@@ -567,6 +707,12 @@ def main():
         want = bytes.fromhex(original.replace(' ', ''))
         if image[at:at + len(want)] != want:
             raise SystemExit(f'trigger: {what} at {at:#x}: the v1.02 bytes differ ({image[at:at + len(want)].hex()})')
+    for at, original, what in BATTLE_FACTS + LIFE_FACTS:
+        want = bytes.fromhex(original.replace(' ', ''))
+        if image[at:at + len(want)] != want:
+            raise SystemExit(f'battle gate: {what} at {at:#x}: the v1.02 bytes differ ({image[at:at + len(want)].hex()})')
+    if a.trace:
+        raise SystemExit('--trace: the counted SetLife cave no longer fits (2026-12-11: Kebal); LIFE_KEPT counts instead')
     mgr, table, mask, is_friend, leaf = relation(bp, image)
 
     # The flags and the trigger's state: after the data segment's end, on its last page (mapped read/write with it,
@@ -575,31 +721,48 @@ def main():
     data = [p for p in segs if p['flags'] & 2]
     end = data[0]['vaddr'] + data[0]['memsz'] if len(data) == 1 else None
     state_end = TRIGGER_STATE + 2 * TRIGGER_SLOT
-    if end is None or not end <= FLAGS < FLAGS + len(CHEAT_NAMES) <= TRIGGER_STATE < state_end <= \
-            (end + PAGE - 1) // PAGE * PAGE:
+    if end is None or not end <= FLAGS < FLAGS + len(CHEAT_NAMES) <= LIFE_KEPT < LIFE_KEPT + 4 <= TRIGGER_STATE \
+            < state_end <= (end + PAGE - 1) // PAGE * PAGE:
         raise SystemExit(f'flags at {FLAGS:#x}: not after the data segment\'s end on its last page ({end})')
-    if any(p['vaddr'] <= x < p['vaddr'] + p['memsz'] for p in segs for x in (FLAGS, TRIGGER_STATE, state_end - 1)):
+    if any(p['vaddr'] <= x < p['vaddr'] + p['memsz'] for p in segs
+           for x in (FLAGS, LIFE_KEPT, TRIGGER_STATE, state_end - 1)):
         raise SystemExit(f'flags at {FLAGS:#x}: inside a segment')
 
     # The caves at their entries (ENTRIES never move), the trigger's code before them and in the SetLife cave's padding,
-    # then its BASARA part after the HUD minimal cave.
-    setlife = set_life_cave(ENTRIES['onehit (SetLife)'], mgr, table, mask, a.trace)
-    leave = ENTRIES['onehit (SetLife)'] + len(setlife)
-    caves = [  # (name, cave, code, hook site or None, replaced bytes)
-        ('trigger', TRIGGER_CAVE, trigger_cave(TRIGGER_CAVE, TRIGGER_BASARA, leave), None, 0),
-        ('onehit', ENTRIES['onehit'], onehit_cave(ENTRIES['onehit'], mgr, table, mask), ADD_LIFE, 6),
-        ('basara set', ENTRIES['basara set'], basara_set_cave(ENTRIES['basara set']), SET_BASARA, 6),
-        ('basara add', ENTRIES['basara add'], basara_add_cave(ENTRIES['basara add']), ADD_BASARA, 6),
-        ('drive gauge', ENTRIES['drive gauge'], drive_gauge_cave(ENTRIES['drive gauge'], TRIGGER_CAVE), VOLT_GAUGE, 8),
-        ('drive timer', ENTRIES['drive timer'], drive_timer_cave(ENTRIES['drive timer']), VOLT_TIMER, 9),
-        ('onehit (SetLife)', ENTRIES['onehit (SetLife)'], setlife, SET_LIFE, 6),
-        ('trigger leave', leave, trigger_leave(leave), None, 0),
-    ]
+    # then its BASARA part after the HUD minimal cave. B4S, 2026-12-11: the code every entry shares after its own cave:
+    # life_enemy after the AddLife cave, then after the SetLife cave the trigger's way out, life_main and the BASARA
+    # caves' gate. Every block has a fixed size, so one pass with placeholder targets gives the addresses.
+    def build(enemy, main_at, gate, leave, virtual):
+        setlife = life_set_cave(ENTRIES['onehit (SetLife)'], main_at)
+        addlife = life_add_cave(ENTRIES['onehit'], main_at)
+        return [  # (name, cave, code, hook site or None, replaced bytes)
+            ('trigger', TRIGGER_CAVE, trigger_cave(TRIGGER_CAVE, TRIGGER_BASARA, leave), None, 0),
+            ('onehit (AddLife)', ENTRIES['onehit'], addlife, ADD_LIFE, 6),
+            ('life enemy', enemy, life_enemy(enemy, mgr, table, mask), None, 0),
+            ('basara set', ENTRIES['basara set'], basara_set_cave(ENTRIES['basara set'], gate), SET_BASARA, 6),
+            ('basara add', ENTRIES['basara add'], basara_add_cave(ENTRIES['basara add'], gate), ADD_BASARA, 6),
+            ('drive gauge', ENTRIES['drive gauge'], drive_gauge_cave(ENTRIES['drive gauge'], TRIGGER_CAVE), VOLT_GAUGE,
+             8),
+            ('drive timer', ENTRIES['drive timer'], drive_timer_cave(ENTRIES['drive timer']), VOLT_TIMER, 9),
+            ('onehit (SetLife)', ENTRIES['onehit (SetLife)'], setlife, SET_LIFE, 6),
+            ('trigger leave', leave, trigger_leave(leave), None, 0),
+            ('life main', main_at, life_main(main_at, enemy, gate + IN_BATTLE), None, 0),
+            ('player in battle', gate, player_in_battle(gate), None, 0),
+            ('Kebal (virtual SetLife)', virtual, life_virtual_cave(virtual, main_at), SET_LIFE_VIRTUAL, 6),
+        ]
+    sizes = {name: len(code) for name, _, code, _, _ in build(0, 0, 0, 0, 0)}
+    enemy = ENTRIES['onehit'] + sizes['onehit (AddLife)']
+    leave = ENTRIES['onehit (SetLife)'] + sizes['onehit (SetLife)']
+    main_at = leave + sizes['trigger leave']
+    gate = main_at + sizes['life main']
+    virtual = gate + sizes['player in battle']
+    caves = build(enemy, main_at, gate, leave, virtual)
     main_end = CAVE_END
     if a.any_side or a.trace_addlife:
         # B4S, 2026-12-07 (test builds): every hook and cave stays where the bundled file has it (the module's
         # variants of the hooked functions jump to those addresses); the onehit cave's place holds a jmp to the test
         # cave, after the others (past CAVE_END: such a build cannot have patches-litehud.bin beside it, --against).
+        # B4S, 2026-12-11: the test cave is the AddLife cave of 2026-12-07 (1 Hit Kill only, no battle gate).
         test = onehit_cave(CAVE_END, mgr, table, mask, a.trace_addlife, a.any_side)
         name, place, code, hook_at, length = caves[1]
         jump = Asm(place)
@@ -658,9 +821,11 @@ def main():
     print(f'{a.out}: {len(writes)} writes, {sum(len(b) for _, b in writes)} B; caves {TRIGGER_CAVE:#x}..{main_end:#x} '
           f'and {TRIGGER_BASARA:#x}..{TRIGGER_BASARA + len(basara):#x}, flags {FLAGS:#x} '
           f'({", ".join(f"+{i} {n}" for i, n in enumerate(CHEAT_NAMES))}; basara and drive: 1 Unlimited, 2 Trigger), '
-          f'trigger state {TRIGGER_STATE:#x}..{state_end:#x}; side relation: manager pointer {mgr:#x}, IsFriend '
-          f'{is_friend:#x} (entries +{table:#x}, mask +{mask:#x} at {leaf:#x}); {len(TRIGGER_FACTS)} trigger facts '
-          f'checked; checked against {len(against)} patch files and the "Layar lebar" layer')
+          f'Kebal\'s counter {LIFE_KEPT:#x}, trigger state {TRIGGER_STATE:#x}..{state_end:#x}; battle gate '
+          f'[[{SGAME_CTRL:#x}]+{MISSION_ON:#x}] (sGameCtrl, mission running); side relation: manager pointer {mgr:#x}, '
+          f'IsFriend {is_friend:#x} (entries +{table:#x}, mask +{mask:#x} at {leaf:#x}); {len(TRIGGER_FACTS)} trigger '
+          f'and {len(BATTLE_FACTS) + len(LIFE_FACTS)} battle gate and Kebal facts checked; checked against {len(against)} patch files and the '
+          f'"Layar lebar" layer')
     for name, at, code, hook_at, _ in caves:
         print(f'  {name}: ' + (f'hook {hook_at:#x} -> ' if hook_at is not None else '')
               + f'cave {at:#x} ({len(code)} B)')

@@ -104,14 +104,15 @@ void b4s_overlay_request_pad_rescan(void) __attribute__((weak)); /* gpu/shim/bbp
 unsigned char *b4s_cheat_flags(void) __attribute__((weak));     /* b4s/loader.c: NULL without patches-cheats.bin */
 int b4s_cheat_set(int which, int mode) __attribute__((weak));   /* b4s/loader.c: the mode in force, -1 without it */
 int b4s_cheat_trigger(void) __attribute__((weak));              /* b4s/loader.c: 1 with the trigger cave */
+int b4s_cheat_invincible(void) __attribute__((weak));           /* b4s/loader.c: 1 with Kebal (B4S, 2026-12-11) */
 unsigned char *b4s_lite_hud_flag(void) __attribute__((weak));   /* b4s/loader.c: NULL without patches-litehud.bin */
 int b4s_lite_hud_parts(void) __attribute__((weak));
 void b4s_hud_set(int on) __attribute__((weak));                 /* b4s/perf_android.c */
 int b4s_hud_enabled(void) __attribute__((weak));
 void b4s_avplayer_shutdown(int wait_ms) __attribute__((weak));  /* gpu/compat/avplayer_android.cpp */
 
-#define MENU_CHEATS 3
-static const char *const menu_cheat_keys[MENU_CHEATS] = {"onehit", "basara", "drive"};
+#define MENU_CHEATS 4 /* B4S, 2026-12-11: + invincible ("Kebal") */
+static const char *const menu_cheat_keys[MENU_CHEATS] = {"onehit", "basara", "drive", "invincible"};
 
 /* A line in the game's log, written to its descriptor at once (the UI thread takes no stdio lock, as b4sNativeLog). */
 static void menu_log(const char *line) {
@@ -137,14 +138,16 @@ JNIEXPORT void JNICALL Java_io_github_dezer04_b4s_GameActivity_nativeSetMenuPaus
     bbgpu_android_set_menu_pause(paused ? 1 : 0);
 }
 
-/* The cheats' modes, two bits each (onehit bits 0-1, basara 2-3, drive 4-5: 0 off, 1 on / Unlimited, 2 Trigger), bit 8
- * when the cheat file has the trigger modes (B4S, 2026-12-09), or -1 when the cheat file is not in force. */
+/* The cheats' modes, two bits each (onehit bits 0-1, basara 2-3, drive 4-5, invincible 6-7: 0 off, 1 on / Unlimited,
+ * 2 Trigger), bit 8 when the cheat file has the trigger modes (B4S, 2026-12-09), bit 9 when it has Kebal (B4S,
+ * 2026-12-11), or -1 when the cheat file is not in force. */
 JNIEXPORT jint JNICALL Java_io_github_dezer04_b4s_GameActivity_nativeCheats(JNIEnv *env, jclass cls) {
     (void)env;
     (void)cls;
     unsigned char *flags = b4s_cheat_flags ? b4s_cheat_flags() : NULL;
     if (!flags) return -1;
     jint bits = b4s_cheat_trigger && b4s_cheat_trigger() ? 1 << 8 : 0;
+    if (b4s_cheat_invincible && b4s_cheat_invincible()) bits |= 1 << 9;
     for (int k = 0; k < MENU_CHEATS; ++k) bits |= (jint)(__atomic_load_n(&flags[k], __ATOMIC_RELAXED) & 3) << (2 * k);
     return bits;
 }
@@ -160,7 +163,7 @@ JNIEXPORT void JNICALL Java_io_github_dezer04_b4s_GameActivity_nativeSetCheat(JN
     static const char *const mode_names[3] = {"off", "unlimited", "trigger"};
     char line[96];
     snprintf(line, sizeof line, "Menu: cheat %s = %d (%s, live)", menu_cheat_keys[which], now,
-             which ? mode_names[now] : now ? "on" : "off");
+             which == 1 || which == 2 ? mode_names[now] : now ? "on" : "off");
     menu_log(line);
 }
 

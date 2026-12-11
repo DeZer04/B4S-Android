@@ -257,3 +257,17 @@ the sPlCtrl update, after the combo update. So the trigger lives in caves behind
 - **No fill** in menus, cutscenes and the briefing.
 - **Unlimited** still keeps each gauge full.
 - **Mode switches** in ≡ MENU apply at once. Switching to Trigger mid-battle does not fill a gauge by itself.
+
+## Update 2026-12-11: Kebal (Invincible) and the battle gate
+
+The details are in [cheat-invincible-2026-12-11.md](cheat-invincible-2026-12-11.md). In short:
+- **Kebal** is flag +3 (0 / 1). Hits and drains do not lower a human player's life (`[status+0x148] & 3`). It works
+  through a seventh hook at `0x19fdcc`, in the units' virtual SetLife `0x19fdc0` (the hit path), and through the
+  AddLife cave.
+- **The game's own direct SetLife calls** (scripts, rules, set-up) are left alone.
+- **The battle gate:** 1 Hit Kill, Kebal and BASARA Unlimited act only while sGameCtrl `+0x81` (mission running) is
+  set. Sengoku Drive and the Trigger modes were already inside the sPlCtrl update, which that byte gates.
+- **The file:** the six hooks of 12-09 and every cave entry are unchanged, and the life caves share their code. 9 writes,
+  723 B, md5 `630f77a1`.
+- **Module:** `0x19fdc0` runs under FEX. Neither module has a variant of it or a direct B/BL to it, so no new lift is
+  needed.
