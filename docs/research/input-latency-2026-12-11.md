@@ -27,7 +27,8 @@ estimates).
   8.3 ms on average [I]. Buttons were never batched. `B4S_PAD_UNBUFFERED=0` gives the old path.
 - **No polling point:** our gamepad path has none to remove. Android's input thread hands the event to the UI thread,
   SDL's Android joystick driver writes the state and runs our event watch (the press latch) in the same call, and the
-  game's read samples that state [V]. Quina's port polls a state file every 20 ms (+ 8 ms axis coalescing) instead.
+  game's read samples that state [V]. A Java bridge that writes a state file for the runtime to poll (every 20 ms, + 8 ms
+  axis coalescing) would wait longer.
 - **Frame generation** adds about a frame (~30 ms at 30 fps) and keeps the JIT off; the setting's text now says so [I].
 
 ## 1. Measured: every 1.1.1-dev8+ tester log [M]
@@ -76,11 +77,11 @@ Readings:
   takes 16 ms (3 elsewhere) and the real frame is shown after the generated one (not measurable: no display timing with
   FG); the JIT is off with it.
 
-## 2. The input side: our path, Quina's, and Android's batching
+## 2. The input side: our path, a file-polling bridge, and Android's batching
 
 ### 2.1 Where a press waits [V]
 
-| Step | Ours (SDL) | Quina's port (gow3_android `PadBridge`, read only, no code taken) |
+| Step | Ours (SDL) | A Java bridge polling a state file |
 |---|---|---|
 | Kernel event -> app (UI thread) | Android's input dispatcher; buttons at once, **joystick MotionEvents (sticks, triggers, hat) batched to the next display frame** (ViewRootImpl consumes batched input at the Choreographer input callback) | the same (their `dispatchGenericMotionEvent` gets the same batches) |
 | App -> state the game reads | `SDLActivity.handleKeyEvent` / `SDLControllerManager.handleJoystickMotionEvent` -> JNI `onNativePadDown`/`onNativeJoy` -> `Android_OnPadDown`/`Android_OnJoy` (SDL 3.4.4 `src/joystick/android/SDL_sysjoystick.c`) -> `SDL_SendJoystickButton`/`Axis` under SDL's joystick lock: the joystick state changes and the event watch (`pad_event_watch`, the press latch) runs, all in the same call on the UI thread. `ANDROID_JoystickUpdate` is empty: **no pump is involved** (the window thread's 2 ms pump only matters for HIDAPI pads, off on Android) | Java writes a text state file (buttons at once, axes coalesced to 8 ms) by an atomic rename; the runtime's pad-file reader polls it every 20 ms (stat + read); no latch |

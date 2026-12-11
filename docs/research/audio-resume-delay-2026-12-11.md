@@ -278,11 +278,10 @@ with 960-frame pulls and 256-frame periods). The difference is the error.
   `B4S_AUDIO_LATENCY_GUARD_MS` (30-450, default 250) sets the drop's threshold.
 - `BB_AUDIO_STATS` lines now end with `ring N frames`.
 
-### 5.5 Pace or drop (the other port's idea, compared)
+### 5.5 Pace or drop (compared)
 
-The other Android port of this game (Quina's, on the gow3_android runtime) keeps `sceAudioOutOutput` paced by the clock
-but nudges its deadline by the queue level measured over a window. The concept was studied there; the code here is our
-own. Both halves were run alone on the host test (`B4S_AUDIO_LATENCY_GUARD=pace` / `=drop`, with the drop's default
+Pacing keeps `sceAudioOutOutput` on the clock but nudges its deadline by the queue level measured over a window;
+dropping cuts the excess at once. Both halves were run alone on the host test (`B4S_AUDIO_LATENCY_GUARD=pace` / `=drop`, with the drop's default
 250 ms threshold):
 
 | Scenario | pace alone | drop alone | both (default) | neither |
