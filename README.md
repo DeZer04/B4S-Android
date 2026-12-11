@@ -17,6 +17,7 @@
 
 <p align="center">
   <a href="https://saweria.co/deozz"><img alt="Dukung di Saweria" src="https://img.shields.io/badge/%E2%98%95%20Saweria-Dukung%20DeZer04-f2a31a?style=for-the-badge"></a>
+  <a href="https://paypal.me/dezerox"><img alt="Support via PayPal" src="https://img.shields.io/badge/PayPal-Support%20DeZer04-0070ba?style=for-the-badge&logo=paypal&logoColor=white"></a>
 </p>
 
 <p align="center">
@@ -389,7 +390,8 @@ Basara 4 Sumeragi (formerly B4S-Android) is made by **DeZer04**. It is built on:
 
 Every project, author and license is listed in [NOTICE.md](NOTICE.md). Thanks to every tester who sent logs.
 
-**Support:** if you enjoy the project, support its development on **[Saweria](https://saweria.co/deozz)**.
+**Support:** if you enjoy the project, support its development on **[Saweria](https://saweria.co/deozz)** or
+**[PayPal](https://paypal.me/dezerox)**.
 
 **License:** [GPL-2.0-or-later](LICENSE) for the project as a whole; files with their own license header or license
 file (third-party code, fonts, icons) keep theirs ([NOTICE.md](NOTICE.md)).

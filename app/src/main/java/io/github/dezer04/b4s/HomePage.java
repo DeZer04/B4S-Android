@@ -37,7 +37,7 @@ import io.github.dezer04.b4s.art.ArtStore;
  *   <li>the Rekomendasi card while the settings or the driver differ from Recommendation's (Terapkan in one tap; hidden
  *       for this GPU with its ×: "rec_dismissed_gpu"); in Lite the tips card (driver, settings, other apps, 30 FPS);</li>
  *   <li>the table's warning for this GPU, the update notice, low RAM, env.txt in force (amber; opens Diagnostik), Kirim
- *       Log, Saweria.</li>
+ *       Log, Saweria and PayPal (side by side where both fit: LauncherActivity.supportButtons).</li>
  * </ul>
  * Portrait: one column under a full-width hero. Landscape: the hero on the left (45 %) with Main and the chips at its foot
  * over a 90 % scrim, the cards on the right (55 %). The views are made once and moved between the two (the state
@@ -61,7 +61,7 @@ final class HomePage {
     private final TextView litePill;
     private final LinearLayout heroFoot;
     private final LinearLayout chips, roster, cards;
-    private final LinearLayout support;
+    private final View support;
     private final TextView author, log;
     private boolean landscape;
     /** What the pictures were last looked for with; null: not yet. */
@@ -139,7 +139,7 @@ final class HomePage {
         roster.setGravity(Gravity.NO_GRAVITY);
         cards = column();
         cards.setGravity(Gravity.NO_GRAVITY);
-        support = LauncherActivity.saweriaButton(a);
+        support = LauncherActivity.supportButtons(a); // B4S, 2026-12-11 (owner): Saweria and PayPal
         author = Ui.text(a, Lang.t(R.string.home_author), 12, Ui.MUTED);
         author.setGravity(Gravity.CENTER);
         author.setPadding(0, a.dp(8), 0, a.dp(2));

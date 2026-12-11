@@ -90,10 +90,8 @@ final class AboutPage {
                 android.widget.Toast.makeText(a, LauncherActivity.SOURCE_URL, android.widget.Toast.LENGTH_LONG).show();
             }
         }));
-        // B4S, 2026-12-09: support, as in the Utage port's Credits.
-        final LinearLayout support = LauncherActivity.saweriaButton(a);
-        support.setLayoutParams(Ui.matchWidth(a.dp(12)));
-        card.addView(support);
+        // B4S, 2026-12-09: support, as in the Utage port's Credits; 2026-12-11 (owner): Saweria and PayPal, as Beranda.
+        card.addView(LauncherActivity.supportButtons(a), Ui.matchWidth(a.dp(12)));
         final TextView thanks = Ui.text(a, Lang.t(R.string.about_thanks), 11.5f, Ui.MUTED);
         card.addView(thanks, Ui.matchWidth(a.dp(8)));
         final TextView note = Ui.text(a, Lang.t(R.string.about_disclaimer), 11.5f, Ui.MUTED);

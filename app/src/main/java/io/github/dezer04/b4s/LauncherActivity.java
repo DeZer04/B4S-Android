@@ -83,20 +83,116 @@ public final class LauncherActivity extends Activity {
     static final String SAWERIA_URL = "https://saweria.co/deozz";
     /** Saweria's own orange, so the support button stands apart from the red Main button. */
     static final int SAWERIA_COLOR = 0xFFF2A31A;
+    /** B4S, 2026-12-11 (owner): the owner's PayPal, beside Saweria (supporters outside Indonesia). */
+    static final String PAYPAL_URL = "https://paypal.me/dezerox";
+    /** PayPal's own blue; its white text reads at 5.2:1 (4.5:1 on the focused, lighter fill). */
+    static final int PAYPAL_COLOR = 0xFF0070BA;
 
-    /** The support button: Saweria's orange with dark text, under Main (Beranda) and in Tentang. */
+    /** Saweria's button: its orange with dark text. */
     static LinearLayout saweriaButton(Activity activity) {
-        final LinearLayout button = Ui.button(activity, 0, Lang.t(R.string.launch_saweria_button), Ui.PLAIN, v -> {
+        return supportButton(activity, R.string.launch_saweria_button, SAWERIA_URL, SAWERIA_COLOR, 0xFF1F1405);
+    }
+
+    /** B4S, 2026-12-11 (owner): PayPal's button, its blue with white text. */
+    static LinearLayout paypalButton(Activity activity) {
+        return supportButton(activity, R.string.launch_paypal_button, PAYPAL_URL, PAYPAL_COLOR, 0xFFFFFFFF);
+    }
+
+    /** A support button in its site's colour (focused: lighter, with the gold ring) that opens `url` in the browser. */
+    private static LinearLayout supportButton(Activity activity, int label, String url, int fill, int text) {
+        final LinearLayout button = Ui.button(activity, 0, Lang.t(label), Ui.PLAIN, v -> {
             try {
-                activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(SAWERIA_URL)));
+                activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
             } catch (ActivityNotFoundException e) {
                 // No browser: the address, so the tap does not just do nothing.
-                Toast.makeText(activity, SAWERIA_URL, Toast.LENGTH_LONG).show();
+                Toast.makeText(activity, url, Toast.LENGTH_LONG).show();
             }
         });
-        button.setBackground(Ui.touchBox(activity, SAWERIA_COLOR, 0, Ui.RADIUS_CONTROL + 2));
-        Ui.label(button).setTextColor(0xFF1F1405);
+        button.setBackground(Ui.touchBox(activity, fill, 0, Ui.RADIUS_CONTROL + 2));
+        Ui.label(button).setTextColor(text);
         return button;
+    }
+
+    /**
+     * B4S, 2026-12-11 (owner): the support buttons, under Main (Beranda) and in Tentang: Saweria then PayPal, side by
+     * side at equal widths, or one above the other (Saweria first) where the width is under 360 dp or a label would not
+     * fit on one line in half of it (a narrow phone in portrait, Tentang's card on one, a large font size).
+     */
+    static View supportButtons(Activity activity) {
+        return new SupportPair(activity);
+    }
+
+    /** {@link #supportButtons}: a row or a column of the two, chosen again at each measure (a turn, a new width). */
+    private static final class SupportPair extends ViewGroup {
+        /** Narrower than this the pair stacks, whatever its labels. */
+        private static final int ROW_MIN_DP = 360;
+        private final int gap;
+        private boolean row;
+
+        SupportPair(Activity activity) {
+            super(activity);
+            gap = Ui.dp(activity, 8);
+            for (LinearLayout b : new LinearLayout[] {saweriaButton(activity), paypalButton(activity)}) {
+                // 12 dp at the sides, not a lone button's 18: both labels fit side by side from 360 dp (Bahasa
+                // Indonesia's "Dukung lewat PayPal", the longest, takes 173 dp of the 176 each gets there).
+                b.setPadding(Ui.dp(activity, 12), b.getPaddingTop(), Ui.dp(activity, 12), b.getPaddingBottom());
+                addView(b);
+            }
+        }
+
+        @Override
+        protected void onMeasure(int widthSpec, int heightSpec) {
+            final int free = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
+            int width = MeasureSpec.getSize(widthSpec) - getPaddingLeft() - getPaddingRight();
+            if (MeasureSpec.getMode(widthSpec) == MeasureSpec.UNSPECIFIED) {
+                // Nothing to share: a column, as wide as the wider button wants.
+                width = 0;
+                for (int i = 0; i < getChildCount(); i++) {
+                    getChildAt(i).measure(free, free);
+                    width = Math.max(width, getChildAt(i).getMeasuredWidth());
+                }
+                row = false;
+            } else {
+                // A row while each label fits its half on one line (measured without a limit: its one-line width).
+                row = width >= Ui.dp(getContext(), ROW_MIN_DP);
+                for (int i = 0; row && i < getChildCount(); i++) {
+                    getChildAt(i).measure(free, free);
+                    row = getChildAt(i).getMeasuredWidth() <= share(i, width);
+                }
+            }
+            int height = 0;
+            for (int i = 0; i < getChildCount(); i++) {
+                final View b = getChildAt(i);
+                b.measure(MeasureSpec.makeMeasureSpec(row ? share(i, width) : width, MeasureSpec.EXACTLY), free);
+                height = row ? Math.max(height, b.getMeasuredHeight())
+                        : height + (i > 0 ? gap : 0) + b.getMeasuredHeight();
+            }
+            if (row) { // both as tall as the taller
+                for (int i = 0; i < getChildCount(); i++) {
+                    getChildAt(i).measure(MeasureSpec.makeMeasureSpec(share(i, width), MeasureSpec.EXACTLY),
+                            MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY));
+                }
+            }
+            setMeasuredDimension(resolveSize(width + getPaddingLeft() + getPaddingRight(), widthSpec),
+                    resolveSize(height + getPaddingTop() + getPaddingBottom(), heightSpec));
+        }
+
+        /** Button `i`'s width in a row: half each, the odd pixel to the second. */
+        private int share(int i, int width) {
+            final int half = (width - gap) / 2;
+            return i == 0 ? half : width - gap - half;
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            int x = getPaddingLeft(), y = getPaddingTop();
+            for (int i = 0; i < getChildCount(); i++) {
+                final View c = getChildAt(i);
+                c.layout(x, y, x + c.getMeasuredWidth(), y + c.getMeasuredHeight());
+                if (row) x += c.getMeasuredWidth() + gap;
+                else y += c.getMeasuredHeight() + gap;
+            }
+        }
     }
 
     /**

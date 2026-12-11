@@ -277,8 +277,9 @@
     <string name="text_asset_missing">%1$s tidak ada di APK ini.</string>
 
     <!-- launch_: the start screen's state, file access, choosing the game and DLC, preparing, starting, the notices (LauncherActivity); shader_, source_, art_ -->
-    <!-- the support button (Beranda, Tentang) -->
-    <string name="launch_saweria_button">☕ \u0020Dukung project ini di Saweria</string>
+    <!-- the support buttons (Beranda, Tentang), side by side: each short enough for half of 360 dp (LauncherActivity.supportButtons) -->
+    <string name="launch_saweria_button">Dukung di Saweria</string>
+    <string name="launch_paypal_button">Dukung lewat PayPal</string>
 
     <!-- Beranda: the state line and the main button (refresh) -->
     <string name="launch_state_no_access">Izinkan akses file dulu: log, save dan file boot disimpan di folder %1$s.</string>
@@ -570,7 +571,7 @@
     <string name="about_source_soon">Kode Sumber (segera)</string>
     <string name="about_source_title">Kode sumber</string>
     <string name="about_source_later">Kode sumber (GPL) akan dipublikasikan bersama rilis publik. Untuk sekarang tanyakan ke pengembang.</string>
-    <string name="about_thanks">Terima kasih untuk para tester dan semua yang mendukung project ini di Saweria (saweria.co/deozz).</string>
+    <string name="about_thanks">Terima kasih untuk para tester dan semua yang mendukung project ini di Saweria (saweria.co/deozz) dan PayPal (paypal.me/dezerox).</string>
     <string name="about_disclaimer">Port penggemar tidak resmi, tidak berafiliasi dengan maupun direstui oleh Capcom; Sengoku Basara milik Capcom. Aplikasi ini tidak berisi data game: pakai file game dari salinan milikmu sendiri.</string>
     <string name="about_update_found">Update tersedia: %1$s. Ketuk Cek Update untuk melihat yang baru dan memasang.</string>
     <string name="about_update_last_checked">Terakhir dicek %1$s.</string>

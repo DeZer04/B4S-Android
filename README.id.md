@@ -17,6 +17,7 @@
 
 <p align="center">
   <a href="https://saweria.co/deozz"><img alt="Dukung di Saweria" src="https://img.shields.io/badge/%E2%98%95%20Saweria-Dukung%20DeZer04-f2a31a?style=for-the-badge"></a>
+  <a href="https://paypal.me/dezerox"><img alt="Dukung lewat PayPal" src="https://img.shields.io/badge/PayPal-Dukung%20DeZer04-0070ba?style=for-the-badge&logo=paypal&logoColor=white"></a>
 </p>
 
 <p align="center">
@@ -395,7 +396,8 @@ Basara 4 Sumeragi (dulu B4S-Android) dibuat oleh **DeZer04**. Proyek ini dibangu
 Semua proyek, pembuat dan lisensinya tercantum di [NOTICE.md](NOTICE.md). Terima kasih untuk setiap tester yang sudah
 mengirim log.
 
-**Dukungan:** kalau kamu suka proyek ini, dukung pengembangannya di **[Saweria](https://saweria.co/deozz)**.
+**Dukungan:** kalau kamu suka proyek ini, dukung pengembangannya di **[Saweria](https://saweria.co/deozz)** atau lewat
+**[PayPal](https://paypal.me/dezerox)**.
 
 **Lisensi:** [GPL-2.0-or-later](LICENSE) untuk proyek secara keseluruhan; file dengan header lisensi atau file lisensi
 sendiri (kode pihak ketiga, font, ikon) tetap memakai lisensinya ([NOTICE.md](NOTICE.md)).

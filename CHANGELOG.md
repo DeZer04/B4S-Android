@@ -101,6 +101,8 @@ controls, an Auto FPS limit and a lighter CPU load; the background music no long
 - **Shadow quality** (Settings › Graphics): Automatic / Low (512²) / Medium (1024²) / High (2048²).
 - **Widescreen resolution:** Match preset (default) or Lighter, one step below the preset.
 - **Screen fill:** Fit (black bars, default) or Stretch to fill a 20:9 screen.
+- A **Support via PayPal** button ([paypal.me/dezerox](https://paypal.me/dezerox)) on Home and in About, next to
+  Saweria: side by side, stacked on a narrow screen.
 
 ### Faster
 

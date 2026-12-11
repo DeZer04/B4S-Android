@@ -257,8 +257,9 @@
     <string name="text_asset_missing">%1$s is not in this APK.</string>
 
     <!-- launch_: the start screen's state, file access, choosing the game and DLC, preparing, starting, the notices (LauncherActivity); shader_, source_, art_ -->
-    <!-- the support button (Home, About) -->
-    <string name="launch_saweria_button">☕ \u0020Support this project on Saweria</string>
+    <!-- the support buttons (Home, About), side by side: each short enough for half of 360 dp (LauncherActivity.supportButtons) -->
+    <string name="launch_saweria_button">Support on Saweria</string>
+    <string name="launch_paypal_button">Support via PayPal</string>
 
     <!-- Home: the state line and the main button (refresh) -->
     <string name="launch_state_no_access">Allow file access first: logs, saves and boot files are kept in the %1$s folder.</string>
@@ -550,7 +551,7 @@
     <string name="about_source_soon">Source Code (soon)</string>
     <string name="about_source_title">Source code</string>
     <string name="about_source_later">The source code (GPL) will be published with the public release. For now, ask the developer.</string>
-    <string name="about_thanks">Thanks to the testers and everyone who supports this project on Saweria (saweria.co/deozz).</string>
+    <string name="about_thanks">Thanks to the testers and everyone who supports this project on Saweria (saweria.co/deozz) and PayPal (paypal.me/dezerox).</string>
     <string name="about_disclaimer">An unofficial fan port, not affiliated with or endorsed by Capcom; Sengoku Basara belongs to Capcom. This app contains no game data: use the game files from your own copy.</string>
     <string name="about_update_found">Update available: %1$s. Tap Check for Updates to see what\'s new and install it.</string>
     <string name="about_update_last_checked">Last checked %1$s.</string>
