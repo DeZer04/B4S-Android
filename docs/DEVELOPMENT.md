@@ -459,7 +459,7 @@ Plan, census and status: [static-recomp-plan.md](research/static-recomp-plan.md)
 | [research/pm4-cpu-path.md](research/pm4-cpu-path.md) | the GPU command thread's CPU cost |
 | [research/phase3-renderer.md](research/phase3-renderer.md), [research/adreno-tbr-audit.md](research/adreno-tbr-audit.md) | the renderer on Android; render passes on a tiled GPU |
 | [research/turnip-gen8-sparse-2026-12-10.md](research/turnip-gen8-sparse-2026-12-10.md) | Turnip on an Adreno 8xx: device losses with sparse binding, dense arenas by default (`B4S_NO_SPARSE`), cost, test plan |
-| [research/gamepad-otg-2026-12-10.md](research/gamepad-otg-2026-12-10.md) | USB/OTG gamepads: why generic pads did not work (no SDL mapping), B4S's mappings (`B4S_PAD_AUTOMAP`), the connect log lines, Quina's port compared, test plan |
+| [research/gamepad-otg-2026-12-10.md](research/gamepad-otg-2026-12-10.md) | USB/OTG gamepads: why generic pads did not work (no SDL mapping), B4S's mappings (`B4S_PAD_AUTOMAP`), the connect log lines, a Java event bridge compared, test plan |
 | [research/phase5-app.md](research/phase5-app.md), [research/launcher-pkg.md](research/launcher-pkg.md), [research/boot-on-device.md](research/boot-on-device.md) | the app, the .pkg launcher, boot files on the phone |
 | [research/recomp-bridge.md](research/recomp-bridge.md), [research/static-recomp-plan.md](research/static-recomp-plan.md) | the static recompilation |
 | [research/thermal-hyperos.md](research/thermal-hyperos.md), [research/big-core-placement.md](research/big-core-placement.md) | thermal limits and thread placement on the Poco X6 |

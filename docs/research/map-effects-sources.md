@@ -11,13 +11,13 @@ run; "unverified" means not checked. No phone runs were made.
 
 ## 1. Summary
 
-- **No port has a map-effect or particle switch for this game.** krixsan, Razz, lxnis, the macOS port and the
+- **No port has a map-effect or particle switch for this game.** krixsan, Razz, another Android port, the macOS port and the
   Masamune PC fork offer only these: resolution, frame rate, anisotropic filtering, FSR 1/RCAS, MSAA (krixsan) and a
-  texture budget (lxnis). Our make_patches already goes further (water reflection, motion blur, seven post filters,
+  texture budget (the other Android port). Our make_patches already goes further (water reflection, motion blur, seven post filters,
   shadow size and shadows off).
 - **The `effect_*` keys in krixsan's `basara.ini`** (chromatic aberration, DoF, motion blur, SSAO, game AA, dynamic
   shadows, SSR) and `model_lod` are inherited from the God of War III port (spartanport/gow3). For Basara they are
-  read and saved but nothing uses them, in krixsan's tree and in ours alike. lxnis's launcher writes the same keys,
+  read and saved but nothing uses them, in krixsan's tree and in ours alike. The other Android port's launcher writes the same keys,
   but its Basara patch list has resolution patches only. "Disable SSAO / Bloom / Soft Particles / Dynamic Shadows"
   exist only for GoW3.
 - **`build/phone-logs/*/sconfig.txt` is not the game's config.** It is HyperOS's thermal scene
@@ -32,8 +32,8 @@ run; "unverified" means not checked. No phone runs were made.
   - **A GPU particle manager** with auto reduction and a "draw particles" switch.
   - Filter classes that make_patches cannot skip yet: fog (four classes), light scattering, haze, volume noise,
     chromatic aberration, edge AA, and the "Multi" bloom/god-ray/blur variants (section 3.3).
-- **One new runtime idea comes from lxnis:** `BSR_SKIP_DRAW_PS`, a list of pixel-shader hashes whose draws are left
-  out. It is driven by env.txt, and lxnis uses it to drop motion blur at 540p.
+- **One runtime idea worth noting:** a list of pixel-shader hashes whose draws are left out, driven by env.txt; it can
+  drop motion blur at 540p.
 
 ## 2. The PC ports on disk
 
@@ -149,8 +149,8 @@ therefore apply without a module rebuild, under the bridge's FEX routing as `--m
 
 | Port | Graphics options for low-end phones | Implementation | Source |
 |---|---|---|---|
-| **lxnis/sengoku-basara-4-android** v0.1.0 (2026-12-06, "based on gow3_android") | resolution patch 1280×720 (recommended), 960×540 (experimental: "motion blur is off"); up to 60 fps; texture budget by RAM | the APK's `assets/God_of_War_III_Remastered_CUSA01159.xml` has only "Resolution Patch - 720p/540p" (MT Framework back-buffer and device screen size, "as in DMC4"). Runtime (`gow3port/run-bionic.sh` in assets/runtime.payload): `GOW3_GC_BUDGET_MB` 1024 / 2560 (RAM > 10 GB); at 540p `BSR_SKIP_DRAW_PS=c13b95af` (draws with that pixel shader left out = motion blur), `BSR_UI_FIT_VS`, `BSR_UI_PROJ`, `DMC4_FIT_SIZE`; `gow3data/bsr.env` overrides | https://github.com/lxnis/sengoku-basara-4-android, release v0.1.0 notes |
-| lxnis launcher "mobile profiles" | "Disables SSAO, motion blur, depth of field, bloom, soft particles and dynamic shadows" (launcher text) | ini keys `effect_*` (default ini: chromatic aberration, DoF, motion blur and SSAO = 0); the patches behind them exist **only in the GoW3 XMLs** (CUSA01623/01715/01720/01740: Disable SSAO, Motion Blur, Depth of Field, Bloom, Soft Particles, Dynamic Shadows), not for CUSA01159 | APK strings and assets (checked 2026-12-07) |
+| **Another Android port** v0.1.0 (2026-12-06) | resolution patch 1280×720 (recommended), 960×540 (experimental: "motion blur is off"); up to 60 fps; texture budget by RAM | the APK's `assets/God_of_War_III_Remastered_CUSA01159.xml` has only "Resolution Patch - 720p/540p" (MT Framework back-buffer and device screen size, "as in DMC4"). Runtime (`gow3port/run-bionic.sh` in assets/runtime.payload): `GOW3_GC_BUDGET_MB` 1024 / 2560 (RAM > 10 GB); at 540p `BSR_SKIP_DRAW_PS=c13b95af` (draws with that pixel shader left out = motion blur), `BSR_UI_FIT_VS`, `BSR_UI_PROJ`, `DMC4_FIT_SIZE`; `gow3data/bsr.env` overrides | that port's release v0.1.0 notes |
+| That port's launcher "mobile profiles" | "Disables SSAO, motion blur, depth of field, bloom, soft particles and dynamic shadows" (launcher text) | ini keys `effect_*` (default ini: chromatic aberration, DoF, motion blur and SSAO = 0); the patches behind them exist **only in the GoW3 XMLs** (CUSA01623/01715/01720/01740: Disable SSAO, Motion Blur, Depth of Field, Bloom, Soft Particles, Dynamic Shadows), not for CUSA01159 | APK strings and assets (checked 2026-12-07) |
 | same runtime, DmC (CUSA01022) | shadows off | `GOW3_DMC_NO_SHADOWS`: shadow-depth draws left out on the GPU side, because DmC's own `DynamicShadows=False` crashes | run-bionic.sh:73-85 |
 | zFitness/gow3_android (the base) | GoW3: 480p-4K, 120/240 fps, the six "Disable …" patches | GoW3 eboot patches | https://github.com/zFitness/gow3_android |
 | Arifgansm/basara4-android | WIP; "Konfigurasi setting (resolution, FPS, dll)" planned; no release | - | https://github.com/Arifgansm/basara4-android |
@@ -173,7 +173,7 @@ Tiers by cost (config key < data patch < code patch):
 | 3 | **Grass density** (sGrass `mForcedVisiblePercent` = 1, `mVisiblePercent` = 0.5, constructor 0xda4c18/0xda4c1f; or the fade and LOD distances) | data patch + lift (constructor called directly at 0xda4a83) or a runtime poke (singleton not located yet) | medium on grassy stages and the prep screen (instanced draws, vertices; also CPU per draw) | reader of the forced flag not traced |
 | 4 | **Effect cull distances** (sEffect mCullDist[8], halve them) | data patch, same constructor as #1 | low-medium: distant effects only | pairs with #1 |
 | 5 | **GPU particle reduction** (`mAutoReduction`, `mReductionDist`, `mDrawParticle`) | data patch; defaults and sites still to find (property list 0xd9ae70) | unknown | RE needed |
-| 6 | **Draw skip by pixel-shader hash** (lxnis's `BSR_SKIP_DRAW_PS` idea) | code patch once (vk_rasterizer: drop draws whose PS hash is listed), then **config key** per preset or env.txt | as large as the skipped passes; good for quick A/B without eboot RE | risk: a skipped draw that another pass reads leaves stale data; hash scheme differs from lxnis's (theirs is not reusable as is) |
+| 6 | **Draw skip by pixel-shader hash** | code patch once (vk_rasterizer: drop draws whose PS hash is listed), then **config key** per preset or env.txt | as large as the skipped passes; good for quick A/B without eboot RE | risk: a skipped draw that another pass reads leaves stale data; hash scheme differs from the other Android port's (theirs is not reusable as is) |
 | 7 | Chromatic aberration / edge AA filters | data patch (FILTER_DRAW_PATS) | low (single full-screen passes) | krixsan's `effect_chromatic_aberration` / `effect_game_aa` made real |
 | 8 | Bloom / god-ray / blur "Multi" variants | data patch | low-medium | check whether today's `bloom` / `godrays` already cover them |
 | 9 | Model LOD bias (`mLODLowDist` / `mLODMidDist` scale, `mVFCullLevel`) | code patch (LOD selection) | medium on the CPU side (fewer vertices, maybe draws) | what krixsan's `model_lod` promised |
@@ -188,5 +188,5 @@ gains only from switches that cut draws (#1, #3, #5, #9), not from full-screen p
 - **Xrefs:** an image built as make_patches' `eboot_image` (PT_LOAD at vaddr) and searched for rip-relative
   displacements with numpy; disassembly with capstone 5.0.7.
 - **Relocated pointers:** `make_patches.pointer_slots`.
-- **lxnis APK:** downloaded into an isolated scratch folder; only its zip listing, strings, patch XML and
+- **The other Android port's APK:** downloaded into an isolated scratch folder; only its zip listing, strings, patch XML and
   `run-bionic.sh` were read; nothing was executed.

@@ -4,7 +4,7 @@ Base: `f7f4491` (static-recomp). Branch `gamepad`: `433d31c` (runtime), `b7b83c4
 `fb76dbb` (in-game menu), and this doc. Nothing here was run on a phone. The host tests and the libmain builds are
 the only runs. [V] = verified (code, build, host test, tester log); [I] = inferred.
 
-Owner's question: "cek kenapa game kita tidak support gamepad OTG, sedangkan di port Quina support OTG".
+Owner's question: "cek kenapa game kita tidak support gamepad OTG, sedangkan di port lain support OTG".
 
 ## Summary
 
@@ -32,9 +32,9 @@ Owner's question: "cek kenapa game kita tidak support gamepad OTG, sedangkan di 
     Bluetooth, is read through Android's own input devices.
   - SDLSurface keeps the focus.
   - No launcher setting turns pads off.
-- **Quina's port** never puts a pad through SDL (§4). Its Java code reads Android's key and motion events itself and
+- **Another Android port** never puts a pad through SDL (§4). Its Java code reads Android's key and motion events itself and
   passes the PS4 state to the runtime as a small file. A generic pad's sticks, D-pad and triggers work there at once.
-  Its face buttons need the player's own mapping, because Quina's default table only knows the standard key codes.
+  Its face buttons need the player's own mapping, because its default table only knows the standard key codes.
 - **The fix:**
   - The runtime opens every joystick as soon as SDL sees it, and logs it.
   - On Android it gives SDL a mapping for the pads SDL maps badly: numbered buttons in the common PS-style layout,
@@ -252,12 +252,10 @@ The testers' logs (65 extracted sessions):
 - **`tools/app/check_res_presets.py`:** its stub `BuildConfig` gained `PGO = false`. The PGO round's field broke the
   offline compile of both editions at f7f4491. That was not this change.
 
-## 4. Quina's port, compared (prose; no code taken)
+## 4. A Java event bridge, compared (prose; no code taken)
 
-Quina's port (`quinaaa/sengoku-basara-4-android`; `lxnis/sengoku-basara-4-android` is the same history, v0.4.1) is built
-on zFitness's gow3_android launcher and runtime, with B4S-Android's .pkg reader and cheats. Its pad handling comes
-from gow3_android's `PadBridge` and `PadMapping` (GPL-2.0-or-later). They were read in `F:/basara_work/ref-quina/`,
-outside this repository.
+Another Android port of this game, on a different launcher and runtime, reads pads through a Java event bridge. Its
+code was read outside this repository, only for this comparison.
 
 - **No SDL for pads.** The game activity overrides `dispatchKeyEvent` and `dispatchGenericMotionEvent`. Every event
   from a gamepad or joystick device goes to a Java bridge. The bridge keeps the set of PS4 buttons held, the sticks,
@@ -289,7 +287,7 @@ outside this repository.
     switch is on.
 - **What we keep:** our path stays SDL's. That keeps the press latch between reads (input-path.md), the
   `nativeNoteInputTime` latency counting, SDL's rumble, the co-op ports and the L3+R3 menu. The new mapping layer
-  covers what Quina's bridge got for free from reading Android's events directly.
+  covers what such a bridge gets for free from reading Android's events directly.
 
 ## 5. Host tests [V]
 

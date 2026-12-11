@@ -276,11 +276,10 @@ Diurutkan dari bukti terkuat.
 6. **Backup save.** Game hanya punya satu slot autosave (https://game.watch.impress.co.jp/docs/review/1093311.html).
 7. **Hal kecil:** tombol keluar, screenshot, menyembunyikan overlay, opsi kamera (Razz issue #13, #17).
 
-**Pesaing.** `lxnis/sengoku-basara-4-android` adalah port Android lain:
+**Pesaing.** Ada port Android lain:
 - FEXCore + Turnip, hanya Adreno;
 - 720p/540p, sampai 60 fps;
 - punya grup Telegram;
-- https://github.com/lxnis/sengoku-basara-4-android
 
 Kelebihan B4S yang harus ditonjolkan:
 - dukungan Mali;
@@ -677,7 +676,7 @@ padahal bar digambar di tengah atas (`runtime/gpu/shim/bbport_overlay.cpp:1169,1
 
 **Kenapa penting:**
 - Peminat SB4 internasional (petisi, Steam, issue di B4S-PS3).
-- Pesaing `lxnis` berbahasa Inggris.
+- Port pesaing berbahasa Inggris.
 - Semua teks B4S ditulis langsung dalam bahasa Indonesia di kode.
 
 **Cara Utage:**
