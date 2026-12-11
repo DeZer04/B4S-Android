@@ -944,6 +944,8 @@
     <string name="set_adv_group_testing">Testing</string>
     <string name="set_adv_gpu_stats_title">Performance stats in the log</string>
     <string name="set_adv_gpu_stats_about">GPU and frames-per-second lines in game.log (for reports).</string>
+    <string name="set_diag_marks_title">Mark moments from the game menu</string>
+    <string name="set_diag_marks_about">For testers: ≡ MENU › General gets Stutter / Picture / Sound / Controls / Other buttons. One tap writes a numbered mark into game.log at the moment the menu opened, so the developer finds the moment you mean at once. Then send the log as usual.</string>
     <string name="set_adv_hires_title">1080p and 2K presets on every phone</string>
     <string name="set_adv_hires_about">Shows the 1080p and 2K (experimental) presets in Graphics preset even if this phone is not in their class (this phone: 1080p %1$s, 2K %2$s). On Mali, 2K only with the PanVK G925 driver. Very heavy on the GPU: battles can stutter and the phone heats up quickly.</string>
     <string name="set_adv_env_about">For developers: KEY=VALUE lines applied last when the game starts.</string>
@@ -1520,6 +1522,17 @@
     <string name="ingame_fps_value_fps30">30 FPS (game\'s built-in 30 fps mode)</string>
     <string name="ingame_fps_value_lowered">%1$s, now %2$d because of %3$s</string>
     <string name="ingame_guide_about">What the Japanese menu terms mean, the title screen, Player 2, the BASARA gauge and Sengoku Drive.</string>
+    <string name="ingame_mark_title">Mark this moment</string>
+    <string name="ingame_mark_about">Something went wrong just before you opened the menu? Pick what: a numbered mark goes into game.log at this point. Send the log after you leave the game.</string>
+    <string name="ingame_mark_none">No marks yet</string>
+    <string name="ingame_mark_count">%1$d marks in this game</string>
+    <string name="ingame_mark_done">Mark #%1$d (%2$s) written to game.log</string>
+    <string name="ingame_mark_desc">Mark: %1$s</string>
+    <string name="mark_kind_stutter">Stutter</string>
+    <string name="mark_kind_picture">Picture</string>
+    <string name="mark_kind_sound">Sound</string>
+    <string name="mark_kind_controls">Controls</string>
+    <string name="mark_kind_other">Other</string>
     <string name="ingame_lite_hud_missing">Minimal HUD is not loaded in this session. Close the game, then start it again from the launcher.</string>
     <string name="ingame_lite_hud_title">Minimal HUD</string>
     <string name="ingame_lite_hud_applies">Applies right away. When the game starts again, the launcher\'s choice (Settings › Graphics) is used.</string>

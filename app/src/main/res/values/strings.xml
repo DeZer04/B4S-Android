@@ -964,6 +964,8 @@
     <string name="set_adv_group_testing">Pengujian</string>
     <string name="set_adv_gpu_stats_title">Statistik performa di log</string>
     <string name="set_adv_gpu_stats_about">Baris GPU dan frame per detik di game.log (untuk laporan).</string>
+    <string name="set_diag_marks_title">Tandai momen di menu game</string>
+    <string name="set_diag_marks_about">Untuk tester: ≡ MENU › Umum mendapat tombol Tersendat / Gambar / Suara / Kontrol / Lainnya. Satu ketukan menulis tanda bernomor ke game.log di saat menu dibuka, jadi developer langsung menemukan momen yang dimaksud. Lalu kirim log seperti biasa.</string>
     <string name="set_adv_hires_title">Preset 1080p dan 2K di semua HP</string>
     <string name="set_adv_hires_about">Menampilkan preset 1080p dan 2K (eksperimen) di Preset grafis walau HP ini tidak termasuk kelasnya (HP ini: 1080p %1$s, 2K %2$s). Di Mali, 2K hanya dengan driver PanVK G925. Sangat berat untuk GPU: battle bisa patah-patah dan HP cepat panas.</string>
     <string name="set_adv_env_about">Untuk pengembang: baris KEY=VALUE yang dipakai terakhir saat game mulai.</string>
@@ -1540,6 +1542,17 @@
     <string name="ingame_fps_value_fps30">30 FPS (mode 30 fps bawaan game)</string>
     <string name="ingame_fps_value_lowered">%1$s, sekarang %2$d karena %3$s</string>
     <string name="ingame_guide_about">Arti istilah menu Jepang, layar judul, Pemain 2, gauge BASARA dan Sengoku Drive.</string>
+    <string name="ingame_mark_title">Tandai momen ini</string>
+    <string name="ingame_mark_about">Ada yang salah tepat sebelum menu dibuka? Pilih jenisnya: tanda bernomor masuk ke game.log di titik ini. Kirim log setelah keluar dari game.</string>
+    <string name="ingame_mark_none">Belum ada tanda</string>
+    <string name="ingame_mark_count">%1$d tanda di game ini</string>
+    <string name="ingame_mark_done">Tanda #%1$d (%2$s) dicatat di game.log</string>
+    <string name="ingame_mark_desc">Tandai: %1$s</string>
+    <string name="mark_kind_stutter">Tersendat</string>
+    <string name="mark_kind_picture">Gambar</string>
+    <string name="mark_kind_sound">Suara</string>
+    <string name="mark_kind_controls">Kontrol</string>
+    <string name="mark_kind_other">Lainnya</string>
     <string name="ingame_lite_hud_missing">HUD minimal tidak terpasang di sesi ini. Tutup game lalu mulai lagi dari launcher.</string>
     <string name="ingame_lite_hud_title">HUD minimal</string>
     <string name="ingame_lite_hud_applies">Langsung berlaku. Saat game dimulai lagi, pilihan di launcher (Pengaturan › Grafis) yang dipakai.</string>

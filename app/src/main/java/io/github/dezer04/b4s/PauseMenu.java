@@ -62,6 +62,8 @@ final class PauseMenu {
     private int section = -1;
     /** A gamepad's L3 and R3 held over the menu: both at once close it, as they opened it. */
     private boolean thumbL, thumbR;
+    /** B4S, 2026-12-11 (TesterMark): when the menu opened, so the game stood still (a mark names this moment). */
+    private final long openedAt = System.currentTimeMillis();
 
     PauseMenu(GameActivity activity) {
         a = activity;
@@ -542,6 +544,7 @@ final class PauseMenu {
 
     /** What this game runs with, read only (the launcher's choices at its start); "HUD minimal" first, switched at once. */
     private void generalRows() {
+        if (TesterMark.enabled(a)) markRow(); // B4S, 2026-12-11: first, the one thing a tester opens the menu for
         liteHudRow();
         infoRow(Lang.t(R.string.ingame_version_title), BuildConfig.VERSION_NAME);
         final String preset = AppFiles.presetName(AppFiles.preset(a));
@@ -560,6 +563,51 @@ final class PauseMenu {
         // B4S, 2026-12-08 (quick win 4): the guide to the Japanese menus, over this menu (TextPage).
         actionRow(Lang.t(R.string.text_guide_title), Lang.t(R.string.ingame_guide_about),
                 () -> TextPage.showGuide(a, true));
+    }
+
+    /**
+     * B4S, 2026-12-11 (TesterMark, docs/research/next-features-2026-12-11.md, feature 2): "Tandai momen ini": one pill per
+     * kind of problem; a tap writes a numbered mark for the moment the menu opened into game.log and says so. The pills are
+     * never "on": each tap is one more mark.
+     */
+    private void markRow() {
+        final LinearLayout box = new LinearLayout(a);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(14), dp(11), dp(14), dp(11));
+        box.setBackground(Ui.box(a, Ui.CARD, 0, Ui.RADIUS_CARD));
+        final LinearLayout head = new LinearLayout(a);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        final TextView t = Ui.text(a, Lang.t(R.string.ingame_mark_title), 14, Ui.TEXT);
+        t.setTypeface(Ui.MEDIUM);
+        head.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        final TextView value = Ui.text(a, "", 12.5f, Ui.ACCENT_PRESSED);
+        value.setTypeface(Typeface.DEFAULT_BOLD);
+        head.addView(value);
+        box.addView(head);
+        box.addView(Ui.text(a, Lang.t(R.string.ingame_mark_about), 12, Ui.SECONDARY), Ui.matchWidth(dp(2)));
+        final Runnable count = () -> value.setText(TesterMark.count() > 0
+                ? Lang.t(R.string.ingame_mark_count, TesterMark.count()) : Lang.t(R.string.ingame_mark_none));
+        count.run();
+        final LinearLayout pills = new LinearLayout(a);
+        for (int i = 0; i < TesterMark.KINDS.length; i++) {
+            final int kind = i;
+            final String label = Lang.t(TesterMark.KINDS[i]);
+            final TextView pill = Ui.chip(a, label, false, v -> {
+                final int n = TesterMark.write(kind, openedAt);
+                count.run();
+                Toast.makeText(a, Lang.t(R.string.ingame_mark_done, n, label), Toast.LENGTH_SHORT).show();
+            });
+            pill.setFocusable(true);
+            pill.setSingleLine(true);
+            pill.setEllipsize(TextUtils.TruncateAt.END);
+            pill.setPadding(dp(4), dp(6), dp(4), dp(6));
+            pill.setContentDescription(Lang.t(R.string.ingame_mark_desc, label));
+            final LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(36), 1f);
+            if (i > 0) p.leftMargin = dp(6);
+            pills.addView(pill, p);
+        }
+        box.addView(pills, Ui.matchWidth(dp(10)));
+        rows.addView(box, cardParams());
     }
 
     /**

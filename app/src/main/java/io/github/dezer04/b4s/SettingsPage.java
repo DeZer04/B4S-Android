@@ -477,6 +477,9 @@ final class SettingsPage {
         group(Lang.t(R.string.set_adv_group_testing));
         card.addView(toggle(Lang.t(R.string.set_adv_gpu_stats_title), Lang.t(R.string.set_adv_gpu_stats_about), "gpu_stats",
                 AppFiles.gpuStats(a)));
+        // B4S, 2026-12-11 (TesterMark, docs/research/next-features-2026-12-11.md, feature 2): ≡ MENU › Umum's marks.
+        card.addView(toggle(Lang.t(R.string.set_diag_marks_title), Lang.t(R.string.set_diag_marks_about), TesterMark.KEY,
+                TesterMark.enabled(a)));
         // B4S, 2026-12-10 (agent RES2K, docs/research/res-2k-2026-12-10.md): the override of the flagship rule for 1080p/2K.
         if (!BuildConfig.LITE) {
             // B4S, 2026-12-10 (owner): 1080p and 2K have their own rules now; 2K never on a Mali without the PanVK G925 driver.
