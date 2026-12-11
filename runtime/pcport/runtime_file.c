@@ -983,10 +983,11 @@ static int64_t pkg_read(File *f,void *buffer,uint64_t size,int64_t offset) {
     const uint64_t at=offset<0 ? f->pk_pos : (uint64_t)offset;
     /* B4S, 2026-12-11: only the bytes the file has from `at` are touched and read (pkgfs copies into the buffer in user
      * mode: a page past the buffer's end was a crash, where the PS4's kernel writes nothing past the file's end). */
-    const uint64_t want=bytes_left(b4s_pkgfs_size(f->pk),at,size);
+    const B4sPkgNode *const pk=f->pk; /* read once, as dedup_read's file */
+    const uint64_t want=bytes_left(b4s_pkgfs_size(pk),at,size);
     const uint64_t room=prepare_buffer("package",f->path,buffer,size,at,want);
     if (want && !room) return -EFAULT;
-    const int64_t n=b4s_pkgfs_read(f->pk,buffer,room<want ? room : size,at); /* as asked when it all fits (pkgfs ends it) */
+    const int64_t n=b4s_pkgfs_read(pk,buffer,room<want ? room : size,at); /* as asked when it all fits (pkgfs ends it) */
     if (n<0) { if (audio_trace()) printf("Audio trace: package read(%s, %llu @%llu) failed, errno %d\n",f->path,(unsigned long long)size,(unsigned long long)at,(int)-n); return n; }
     if (n>0) runtime_memory_note_write((uintptr_t)buffer,(uint64_t)n);
     if (offset<0) f->pk_pos=at+(uint64_t)n;
@@ -1000,14 +1001,17 @@ static int64_t pkg_read(File *f,void *buffer,uint64_t size,int64_t offset) {
 static int64_t dedup_read(File *f,void *buffer,uint64_t size,int64_t offset) {
     const uint64_t at=offset<0 ? f->dd_pos : (uint64_t)offset;
     /* B4S, 2026-12-11: as pkg_read, only the bytes the file has from `at` (the packs inside a .pkg are copied in user
-     * mode). */
-    const uint64_t want=bytes_left(b4s_dedup_size(f->dd),at,size);
+     * mode). The file is read once: a close of this descriptor at the same time leaves NULL there (b4s_dedup_read's
+     * EBADF, never a crash here). */
+    const B4sDedupFile *const dd=f->dd;
+    if (!dd) return -EBADF;
+    const uint64_t want=bytes_left(b4s_dedup_size(dd),at,size);
     const uint64_t room=prepare_buffer("deduplicated",f->path,buffer,size,at,want), ask=room<want ? room : size;
     if (want && !room) return -EFAULT;
-    int64_t n=b4s_dedup_read(f->dd,f->dd_fds,buffer,ask,at); /* as asked when it all fits (dedupfs ends it, B4S_DEDUP_LOG) */
+    int64_t n=b4s_dedup_read(dd,f->dd_fds,buffer,ask,at); /* as asked when it all fits (dedupfs ends it, B4S_DEDUP_LOG) */
     for (int attempt=1; attempt<8 && n==-EFAULT; ++attempt) {
         touch_for_write(buffer,room);
-        n=b4s_dedup_read(f->dd,f->dd_fds,buffer,ask,at);
+        n=b4s_dedup_read(dd,f->dd_fds,buffer,ask,at);
     }
     if (n<0) { if (audio_trace()) printf("Audio trace: dedup read(%s, %llu @%llu) failed, errno %d\n",f->path,(unsigned long long)size,(unsigned long long)at,(int)-n); return n; }
     if (n>0) runtime_memory_note_write((uintptr_t)buffer,(uint64_t)n);
