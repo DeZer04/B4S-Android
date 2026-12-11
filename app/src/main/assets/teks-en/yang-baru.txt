@@ -27,6 +27,7 @@
 * The sound also no longer drifts later and later while playing without any pause (in a tester's video, hit sounds came about 0.65 seconds after their flash). Each time the phone's audio device was late to take the sound (at the start, a short stall, or a clock running slightly slow), that delay stayed in the queue and piled up to half a second; with a clock running slightly fast, the sound broke up now and then instead. The queue is now guarded: small differences are caught up gently by making the game's sound steps up to 3 % slower or faster (no sound is dropped, the pitch does not change), and only a jump of more than 250 ms is dropped at once, with a smooth 5 ms crossover. game.log records the queue level every minute. The line B4S_AUDIO_LATENCY_GUARD=0 in env.txt turns this guard off.
 
 ## Added
++ The game can now be played from an extracted base game folder (e.g. version 01.00) plus the update 01.02 .pkg, or from the base game .pkg plus an extracted 01.02 update folder (Settings › Game data: Add Update .pkg / Choose Update Folder). Both are read in place, nothing is copied, and your folders are not changed.
 + A new launcher. Home uses art from the player's own game files (taken when the game is prepared, not shipped in the APK, deleted together with the game source; Settings › Advanced › Pictures from the game turns it off), with a "Recommended for" card: the driver and preset tested for this phone's GPU, set up with one tap on Apply. Settings now has two levels, Basic (what is changed most) and Advanced (every choice), plus a Diagnostics page. The GPU driver page shows the driver in use, the driver recommended for this GPU, and the other choices with their notes.
 + A first-run guide for a new install: choose the language, then 7 steps (Phone check, File access, Game files, Prepare, GPU driver, Settings, Ready). A step that is already done moves on by itself; Play on Home resumes the first step not done. An update over an older version that already works does not see this guide.
 + The launcher works with a gamepad: the D-pad or a stick moves the selection, A selects, B goes back, Y applies the recommendation, L1/R1 change the tab, Start plays. In landscape, choice windows open as a panel on the right.
@@ -51,7 +52,7 @@
 
 ## Faster
 * The game code now uses a lighter ARMv8.2 memory read instruction (LDAPR). On a POCO X6: 3–5 % less CPU on the game's main thread and 6–9 % less on its job threads, battle FPS up 2–5 %. Samsung phones with an Exynos 9820, 9825 or 990 (Galaxy S10, Note10, S20) lack this instruction: the launcher suggests the ARMv8.0 APK for them. The ARMv8.0 APK keeps the old code.
-* The emulator engine is built again with ThinLTO and PGO: the compiler lays out its code from the play data of five testers (Adreno 618 and 710, Mali-G57, PowerVR, Xclipse), so the parts that run most in battle are faster.
+* The emulator engine is built again with ThinLTO and PGO: the compiler lays out its code from the play data of seven testers' phones (Adreno 610, 618 and 710, Mali-G57 and G76, PowerVR, Xclipse), so the parts that run most in battle are faster.
 
 # 1.1.0
 > Samsung Xclipse: textures and cutscenes fixed. Mali: the screen no longer floods blue/magenta during special attacks.

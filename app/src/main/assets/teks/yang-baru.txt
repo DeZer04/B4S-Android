@@ -27,6 +27,7 @@
 * Suara juga tidak lagi makin lama makin telat selama main tanpa jeda sama sekali (di video seorang penguji, suara pukulan terdengar sekitar 0,65 detik setelah kilatannya). Setiap kali perangkat audio HP terlambat mengambil suara (saat mulai, macet sebentar, atau jamnya sedikit lebih lambat), keterlambatan itu tertinggal di antrean dan menumpuk sampai setengah detik; kalau jamnya sedikit lebih cepat, suara malah sesekali putus. Sekarang antrean dijaga: selisih kecil dikejar pelan-pelan dengan mempercepat atau memperlambat langkah suara game paling banyak 3 % (tidak ada suara yang dibuang, nada tidak berubah), dan hanya lonjakan lebih dari 250 ms yang langsung dibuang dengan peralihan halus 5 ms. game.log mencatat tingkat antrean tiap menit. Baris B4S_AUDIO_LATENCY_GUARD=0 di env.txt mematikan penjaga ini.
 
 ## Ditambah
++ Game bisa dimainkan dari folder game dasar hasil ekstrak (misalnya versi 01.00) ditambah update 01.02 .pkg, atau dari game dasar .pkg ditambah folder update 01.02 hasil ekstrak (Pengaturan › Data game: Tambah Update .pkg / Pilih Folder Update). Keduanya dibaca langsung tanpa disalin, dan folder-mu tidak diubah.
 + Tampilan launcher baru. Beranda memakai gambar dari file game milik pemain sendiri (diambil saat game disiapkan, tidak dibawa APK, ikut terhapus bersama sumber game; Pengaturan › Lanjutan › Gambar dari game mematikannya), dengan kartu Rekomendasi: driver dan preset yang teruji untuk GPU HP ini, dipasang dengan satu ketukan Terapkan. Pengaturan sekarang dua tingkat, Dasar (yang paling sering diubah) dan Lanjutan (semua pilihan), ditambah halaman Diagnostik. Halaman Driver GPU menunjukkan driver yang dipakai, driver yang disarankan untuk GPU ini, dan pilihan lain dengan catatannya.
 + Panduan awal untuk pemasangan baru: pilih bahasa, lalu 7 langkah (Cek HP, Izin file, File game, Siapkan, Driver GPU, Setelan, Siap). Langkah yang sudah beres lanjut sendiri; Main di Beranda melanjutkan langkah yang belum selesai. Update di atas versi lama yang sudah jalan tidak melihat panduan ini.
 + Launcher bisa dipakai dengan gamepad: D-pad atau stik memindah pilihan, A memilih, B kembali, Y menerapkan rekomendasi, L1/R1 berganti tab, Start main. Di landscape, jendela pilihan muncul sebagai panel di kanan.
@@ -51,7 +52,7 @@
 
 ## Lebih cepat
 * Kode game sekarang memakai instruksi baca memori ARMv8.2 yang lebih ringan (LDAPR). Di POCO X6: CPU thread utama game 3–5 % dan thread job game 6–9 % lebih ringan, FPS battle naik 2–5 %. Samsung dengan Exynos 9820, 9825 atau 990 (Galaxy S10, Note10, S20) tidak punya instruksi ini: launcher menyarankan APK ARMv8.0 untuk HP itu. APK ARMv8.0 tetap memakai kode lama.
-* Mesin emulator dibangun ulang dengan ThinLTO dan PGO: compiler menyusun kodenya dari data main lima tester (Adreno 618 dan 710, Mali-G57, PowerVR, Xclipse), sehingga bagian yang paling sering jalan saat battle lebih cepat.
+* Mesin emulator dibangun ulang dengan ThinLTO dan PGO: compiler menyusun kodenya dari data main tujuh HP tester (Adreno 610, 618 dan 710, Mali-G57 dan G76, PowerVR, Xclipse), sehingga bagian yang paling sering jalan saat battle lebih cepat.
 
 # 1.1.0
 > Samsung Xclipse: tekstur dan cutscene diperbaiki. Mali: layar tidak lagi banjir biru/magenta saat serangan spesial.

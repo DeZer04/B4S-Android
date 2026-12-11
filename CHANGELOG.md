@@ -157,6 +157,12 @@ responsive controls, an Auto FPS limit and a lighter CPU load; the background mu
 
 ### Added
 
+- **Mixed game source** ([mixed-source-2026-12-11.md](docs/research/mixed-source-2026-12-11.md)): an extracted
+  base game folder (any version) plus the update 01.02 .pkg, or the base game .pkg plus an extracted 01.02 update
+  folder (Settings › Game data: Add Update .pkg / Choose Update Folder; both folders also work). The folder becomes a
+  layer of the pkgfs index (index version 2; a packages-only index stays version 1 byte for byte), read in place with
+  the update's files winning and merged listings; the player's folders are never written. Same checks as before
+  (CUSA01159, update exactly 01.02, fPKG check on the .pkg side); mixed sources are always read in place.
 - **A new launcher** ([launcher-ux-2026-12-10.md](docs/research/launcher-ux-2026-12-10.md)):
   - Home shows art from the player's own game files, taken when the game is prepared, never in the APK, deleted with
     the game source (Settings › Advanced › Pictures from the game turns it off).
@@ -205,8 +211,8 @@ responsive controls, an Auto FPS limit and a lighter CPU load; the background mu
 - **LDAPR:** the recompiled game code uses the lighter ARMv8.2 load-acquire instruction. POCO X6: 3-5 % less CPU on
   the game's main thread and 6-9 % less on its job threads, battle FPS up 2-5 %. The ARMv8.0 APK keeps the old code
   ([rcpc-2026-12-10.md](docs/research/rcpc-2026-12-10.md)).
-- **ThinLTO and PGO:** `libmain.so` is built again with ThinLTO and a profile from five testers' play (Adreno 618 and
-  710, Mali-G57, PowerVR, Xclipse), so the code that runs most in battle is laid out for it
+- **ThinLTO and PGO:** `libmain.so` is built again with ThinLTO and a profile from seven testers' phones (Adreno 610,
+  618 and 710, Mali-G57 and G76, PowerVR, Xclipse), so the code that runs most in battle is laid out for it
   ([pgo-thinlto-2026-12-10.md](docs/research/pgo-thinlto-2026-12-10.md)).
 
 ## 1.1.0 (versionCode 112), 2026-12-09
