@@ -1,6 +1,10 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <atomic>
+#include <cstdlib>
+#include <string_view>
+
 #include <xxhash.h>
 
 #include "bbport_toggles.h"
@@ -15,6 +19,7 @@
 #include "core/memory.h"
 #include "video_core/buffer_cache/buffer_cache.h"
 #include "video_core/page_manager.h"
+#include "video_core/renderer_vulkan/liverpool_to_vk.h" // B4S_STENCIL_CHECK
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_runtime.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
@@ -1203,6 +1208,67 @@ ImageView& TextureCache::FindDepthTarget(ImageId image_id, const ImageDesc& desc
         return GetFallbackView();
     }
     return view;
+}
+
+// B4S, 2026-12-11 (B4S_STENCIL_CHECK, docs/research/xclipse-depth-mips-2026-12-11.md). FindDepthTarget links the image
+// that starts at a depth target's stencil address to that target, and BindTextures then gives every texture binding
+// of that image the depth-stencil image with the binding's own view (upstream: a stencil read). A texture of the game
+// that only shares the address was sampled as the depth target: a 10-level (battle, Yukimura and Naotora) or 3-level
+// (cutscenes) view of a 1-level 1920x1080 D32S8 image, also in a format of another texel size, since this path skips
+// FindImage's texel-size check. On radv-xclipse (Galaxy S26) the GPU then took ~780 ms a frame; Adreno and Mali logs
+// with the same views kept their frame rate. A binding that cannot be a stencil read keeps its own image.
+//   strict (default): the view's levels and layers are the depth-stencil image's, and its format is one a view of it
+//                     takes (its own, or depth/stencil-compatible for an image with that aspect);
+//   levels:           only the levels and layers;
+//   0 / off:          every binding is redirected, as before.
+ImageId TextureCache::AssociatedDepthFor(Image& image, const ImageViewInfo& view) {
+    const ImageId depth_id = GetAssociatedDepth(image);
+    if (!depth_id) {
+        return {};
+    }
+    static const int mode = [] {
+        const char* env = std::getenv("B4S_STENCIL_CHECK");
+        const std::string_view v = env ? env : "";
+        return (v == "0" || v == "off") ? 0 : v == "levels" ? 1 : 2;
+    }();
+    if (mode == 0) {
+        return depth_id;
+    }
+    const Image& depth = slot_images[depth_id];
+    const u32 levels = depth.HostLevels();
+    const u32 layers = depth.info.resources.layers;
+    const bool fits = view.range.base.level + view.range.extent.levels <= levels &&
+                      view.range.base.layer + view.range.extent.layers <= layers;
+    const bool has_depth = static_cast<bool>(depth.aspect_mask & vk::ImageAspectFlagBits::eDepth);
+    const bool has_stencil = static_cast<bool>(depth.aspect_mask & vk::ImageAspectFlagBits::eStencil);
+    const bool format_ok =
+        mode == 1 || view.format == depth.info.pixel_format ||
+        (has_depth && Vulkan::LiverpoolToVK::IsFormatDepthCompatible(view.format)) ||
+        (has_stencil && Vulkan::LiverpoolToVK::IsFormatStencilCompatible(view.format));
+    if (fits && format_ok) {
+        return depth_id;
+    }
+    // One line per texture/depth pair in a row, at most 8; `n` counts every refused binding.
+    static std::atomic<u32> refused{0};
+    static std::atomic<u32> logged{0};
+    static std::atomic<u64> last_pair{0};
+    const u32 n = refused.fetch_add(1, std::memory_order_relaxed) + 1;
+    const u64 pair = image.info.guest_address ^ (depth.info.guest_address << 1);
+    if (last_pair.exchange(pair, std::memory_order_relaxed) != pair &&
+        logged.fetch_add(1, std::memory_order_relaxed) < 8) {
+        const char* why = !fits && !format_ok ? "levels/layers and format" : !fits ? "levels/layers" : "format";
+        LOG_WARNING(Render_Vulkan,
+                    "Stencil read refused (B4S_STENCIL_CHECK={}, {}): texture {:#x} ({}, {}x{}, {} levels) "
+                    "viewed as {} levels {}+{} layers {}+{} is at the stencil address of depth target {:#x} "
+                    "({}, {}x{}, {} levels); sampled as itself (binding {})",
+                    mode == 2 ? "strict" : "levels", why, image.info.guest_address,
+                    vk::to_string(image.info.pixel_format), image.info.size.width, image.info.size.height,
+                    image.info.resources.levels, vk::to_string(view.format), view.range.base.level,
+                    view.range.extent.levels, view.range.base.layer, view.range.extent.layers,
+                    depth.info.guest_address, vk::to_string(depth.info.pixel_format), depth.info.size.width,
+                    depth.info.size.height, levels, n);
+    }
+    return {};
 }
 
 void TextureCache::RefreshImage(Image& image) {

@@ -321,6 +321,13 @@ public:
         return {};
     }
 
+    /// B4S, 2026-12-11 (B4S_STENCIL_CHECK, docs/research/xclipse-depth-mips-2026-12-11.md): the depth-stencil image a
+    /// texture binding of `image` with view `view` samples instead of `image`. `image` is at the stencil address of a
+    /// depth target (FindDepthTarget), so such a binding is taken for a read of the stencil plane. A view that cannot
+    /// be one (more levels or layers than the depth-stencil image has, or a format no view of it can take) keeps
+    /// `image`: the texture the game asked for at that address, not its depth target.
+    ImageId AssociatedDepthFor(Image& image, const ImageViewInfo& view);
+
     enum class MetaType {
         CMask,
         FMask,

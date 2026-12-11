@@ -2729,7 +2729,8 @@ bool Rasterizer::TexturesBindableOnHelper(const Shader::Info& stage,
         }
         VideoCore::ImageId image_id = entry.found_id;
         auto* image = &texture_cache.GetImage(image_id);
-        if (const auto depth_image_id = texture_cache.GetAssociatedDepth(*image)) {
+        // B4S, 2026-12-11 (B4S_STENCIL_CHECK): as BindTextures decides.
+        if (const auto depth_image_id = texture_cache.AssociatedDepthFor(*image, entry.found_desc.view_info)) {
             image_id = depth_image_id;
             image = &texture_cache.GetImage(image_id);
         }
@@ -4128,7 +4129,9 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
                 binding_proxy_ok.push_back(proxy_candidate);
                 texture_cache.MarkFound(image_id);
                 auto* image = &texture_cache.GetImage(image_id);
-                if (auto depth_image_id = texture_cache.GetAssociatedDepth(*image)) {
+                // B4S, 2026-12-11 (B4S_STENCIL_CHECK): a stencil read only when the view can be one.
+                if (auto depth_image_id =
+                        texture_cache.AssociatedDepthFor(*image, desc_entry.found_desc.view_info)) {
                     image_id = depth_image_id;
                     image = &texture_cache.GetImage(image_id);
                 }
@@ -4164,9 +4167,11 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
                 desc_entry.view_memo = {};
             }
             auto* image = &texture_cache.GetImage(image_id);
-            if (auto depth_image_id = texture_cache.GetAssociatedDepth(*image)) {
+            if (auto depth_image_id = texture_cache.AssociatedDepthFor(*image, desc.view_info)) {
                 // If this image has an associated depth image, it's a stencil attachment.
                 // Redirect the access to the actual depth-stencil buffer.
+                // B4S, 2026-12-11 (B4S_STENCIL_CHECK): only a view that can be a stencil read (its levels, layers
+                // and format fit the depth-stencil image); any other keeps the texture the game asked for.
                 image_id = depth_image_id;
                 image = &texture_cache.GetImage(image_id);
             }

@@ -98,6 +98,14 @@ controls, an Auto FPS limit and a lighter CPU load; the background music no long
   meanwhile. Input still reaches the game at once; normal play is unchanged (a frame is through in a few ms). game.log:
   `B4S UI: overlay redraw held for N ms (the GPU did not finish the previous frame)` for a hold of 500 ms or more.
 - The "damaged .pkg" message after the game closes points at Settings › Game data.
+- **Galaxy S26 (radv-xclipse) at 1-2 fps** in the battle against Yukimura and Naotora (four episodes of ~780-ms frames
+  in a 1.1.1-dev14 log), and likely the black 1-2 fps cutscenes that 1.1.0's level clamp did not fix: the image at a
+  depth target's stencil address is linked to that target, and every texture binding of it sampled the depth-stencil
+  image, also a 10-level (or 3-level) texture of the game, possibly in another format. Such a binding now keeps its own
+  texture; only views that can be a stencil read (levels, layers and format fit) are redirected (`B4S_STENCIL_CHECK`,
+  default `strict`; `levels`, or `off` for the old behaviour). The same views were seen on Adreno 710/730/825 and
+  Mali-G720 without a slowdown. Not yet run on an Xclipse phone
+  ([xclipse-depth-mips-2026-12-11.md](docs/research/xclipse-depth-mips-2026-12-11.md)).
 
 ### Added
 
