@@ -102,7 +102,7 @@ read mode, so a base folder at `/sdcard/B4S/CUSA01159` used as a layer is never 
   writes refused; again with `BB_MODS_DIR` (the mod wins over a folder layer) and with the disk cache on (only the
   package layer cached); then the old `pkgfs_test.c` on the version 1 index. **All PASS** (WSL Ubuntu 24.04, gcc).
 - Unchanged paths: `PkgTest synthetic` output byte-identical to `static-recomp`'s; `PkgTest dlc-selftest`,
-  `selftest`; `tools/app/movietest/run.sh` and `tools/app/deduptest/run.sh` pass; `pkgfs_bench.c`, `pkgfs_verify.c`
+  `selftest`; `tools/app/movietest/run.sh` passes; `pkgfs_bench.c`, `pkgfs_verify.c`
   compile.
 - Build checks: Gradle 9.1 `compileNormalReleaseJavaWithJavac compileLiteReleaseJavaWithJavac` (offline); NDK r28c
   clang (aarch64-linux-android30) on `pkgfs.c` (armv8.2-a, with and without libdeflate, armv8-a) and

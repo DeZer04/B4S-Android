@@ -15,7 +15,6 @@
  * mode (no index) the same way. Exit 0 = pass. */
 #define B4S_ANDROID 1
 #include "runtime_file.c"
-#include "dedupfs.c" /* B4S_DEDUP, which runtime_file.c calls (no dedup index in these folders) */
 
 void runtime_memory_note_write(uintptr_t address, uint64_t size) {
     (void)address;
