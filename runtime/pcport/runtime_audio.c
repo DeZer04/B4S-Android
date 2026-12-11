@@ -74,6 +74,9 @@ typedef struct {
     float last_l, last_r, fade_l, fade_r;
     float limiter_gain;             /* sotc #426: dynamic envelope gain follower */
     unsigned underruns;
+    int device_frames;              /* B4S: frames the device takes per pull (0: unknown); the feeder's target follows it */
+    int device_frames_open;         /* B4S: the same when the feeder started (b4s_audio_background's resume line) */
+    uint32_t pause_frames;          /* B4S: frames queued for the device (SDL stream + ring) when it was paused */
 } Port;
 typedef struct { uint16_t output; uint8_t channel, reserved; int16_t volume; uint16_t reroute; uint64_t flag, reserved64[2]; } PortState;
 _Static_assert(sizeof(PortState)==32,"AudioOut port state layout");
@@ -137,24 +140,122 @@ static int sdl_audio(void) {
     }
     return sdl_ready;
 }
+/* B4S: the SDL queue level the feeder keeps: two device pulls and a period (see feeder_main). The port lock is held. */
+static int feeder_target(const Port *p) {
+    const int period=p->frames>0 ? p->frames : 256;
+    int target=period*4;
+    if (target<1024) target=1024;
+    /* B4S: two pulls queued. 1024 frames against AAudio's 960 left one pull plus 64 frames:
+     * when the feeder woke late the next pull came up short and SDL played silence for
+     * the rest (crackle the feeder's underrun count never saw). */
+    if (target<2*p->device_frames+period) target=2*p->device_frames+period;
+    if (target>FEEDER_MAX_FRAMES) target=FEEDER_MAX_FRAMES;
+    return target;
+}
+/* B4S: frames the port's device takes per pull (SDL's AAudio backend: 960, 20 ms); 0 when unknown. */
+static int device_pull_frames(SDL_AudioStream *stream, SDL_AudioSpec *spec) {
+    SDL_AudioSpec local;
+    int frames=0;
+    if (!spec) spec=&local;
+    if (!stream || !SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(stream),spec,&frames) || frames<0) frames=0;
+    return frames;
+}
+/* B4S: frames queued between the game and the device: the SDL stream and, with a feeder, its ring. The port lock is held. */
+static uint32_t port_queued_frames(Port *p) {
+    const int queued=p->stream ? SDL_GetAudioStreamQueued(p->stream)/(2*(int)sizeof(float)) : 0;
+    return (uint32_t)(queued>0 ? queued : 0)+(p->feeder_running ? p->ring_avail : 0);
+}
+/* B4S, 2026-12-11 (docs/research/audio-resume-delay-2026-12-11.md): B4S_AUDIO_RESUME_FLUSH=0 keeps the backlog. */
+static int resume_flush_on(void) {
+    static int on=-1;
+    if (on<0) { const char *e=getenv("B4S_AUDIO_RESUME_FLUSH"); on=!(e && e[0]=='0'); }
+    return on;
+}
+/* B4S, 2026-12-11: at the return from a pause, drop what the game mixed while the device was paused, keeping the
+ * newest audio at the level the port plays at (the feeder's SDL target plus the ring's prefill, ~95 ms at 48 kHz with
+ * AAudio's 960-frame pulls). The SDL stream holds the audio from before the pause and is cleared; the ring keeps its
+ * newest frames, which the feeder ramps in (FADE_FRAMES) on its next wake (4-8 ms; the device may play part of one pull
+ * as silence meanwhile). A pause shorter than a device pull past that level is left alone. The port lock is held and
+ * the device still paused, so the device takes nothing meanwhile; the feeder puts its data outside the lock, but while
+ * the device is paused its SDL queue stays at the target and it has nothing to put. Returns the frames kept. */
+static uint32_t port_drop_backlog(Port *p, uint32_t queued) {
+    const uint32_t keep=(uint32_t)feeder_target(p)+p->prefill_frames;
+    const uint32_t slack=(uint32_t)(p->device_frames>0 ? p->device_frames : 1024);
+    if (queued<=keep+slack) return queued;
+    SDL_ClearAudioStream(p->stream);
+    if (!p->feeder_running) return 0; /* the direct path pads its next period with silence */
+    if (p->ring_avail>keep) {
+        const uint32_t drop=p->ring_avail-keep;
+        p->ring_read=(p->ring_read+drop)%AUDIO_RING_FRAMES;
+        p->ring_avail=keep;
+    }
+    p->fade_pos=0;
+    return p->ring_avail;
+}
 /* B4S, 2026-12-07: the app in the background (gpu/shim/window.cpp WaitWhileBackground): the game stops at its
  * flip, but its sound threads go on mixing, so the device kept playing the last sounds over and over while the
  * player was in another app (a tester's "sound stuck"). Every open port's device is paused until the app is
- * back; what the feeder queued meanwhile plays on return (a few tens of ms). B4S_BACKGROUND_PAUSE=0 keeps the
- * old behaviour for the picture and the sound alike.
- * B4S, 2026-12-07: 2 is the in-game menu's pause (window.cpp WaitWhileMenuPaused), the same pause under its own name. */
+ * back. B4S_BACKGROUND_PAUSE=0 keeps the old behaviour for the picture and the sound alike.
+ * B4S, 2026-12-07: 2 is the in-game menu's pause (window.cpp WaitWhileMenuPaused), the same pause under its own name.
+ * B4S, 2026-12-11 (docs/research/audio-resume-delay-2026-12-11.md): "the sound is late after switching apps, every
+ * time". sceAudioOutOutput is paced by the clock, not by the device, so the game's sound threads went on handing over
+ * a period every 5.3 ms while the device was paused (testers' BB_AUDIO_STATS: 938 buffers in 5 s during the pause);
+ * the feeder kept the SDL queue at its target and the ring filled up to AUDIO_MAX_QUEUE_FRAMES (500 ms). Production
+ * and playback then run at the same rate, so those ~450 ms stayed between the game and the speaker for the rest of
+ * the session (the in-game menu's pause too). The resume now drops them (port_drop_backlog) and logs per port group
+ * the frames queued at the pause, at the return and kept, and the device's pull size against the start's. */
 void b4s_audio_background(int background) {
+    static const char *const group_name[4]={"main","bgm","voice","other"};
+    struct { int ports; uint32_t at_pause, at_return, kept; } groups[4];
+    memset(groups,0,sizeof groups);
+    const int flush=!background && resume_flush_on();
+    int device_now=-1, device_open=-1;
+    SDL_AudioSpec device_spec;
+    memset(&device_spec,0,sizeof device_spec);
     pthread_mutex_lock(&table_lock);
     int n = 0;
     for (int i = 0; i < PORTS; ++i) {
-        if (!ports[i].used || !ports[i].stream) continue;
-        if (background) SDL_PauseAudioStreamDevice(ports[i].stream);
-        else SDL_ResumeAudioStreamDevice(ports[i].stream);
+        Port *p=&ports[i];
+        if (!p->used || !p->stream) continue;
+        if (background) {
+            SDL_PauseAudioStreamDevice(p->stream);
+            pthread_mutex_lock(&p->lock);
+            p->pause_frames=port_queued_frames(p);
+            pthread_mutex_unlock(&p->lock);
+        } else {
+            pthread_mutex_lock(&p->lock);
+            /* A device SDL rebuilt meanwhile (AAudio's error callback) may pull another size: the feeder follows. */
+            const int pull=device_pull_frames(p->stream,&device_spec);
+            if (device_now<0) { device_now=pull; device_open=p->device_frames_open; }
+            if (pull>0 && p->feeder_running) p->device_frames=pull;
+            const uint32_t queued=port_queued_frames(p);
+            const uint32_t kept=flush ? port_drop_backlog(p,queued) : queued;
+            const int g=i<=7 ? 0 : i==8 ? 1 : i<=12 ? 2 : 3;
+            ++groups[g].ports;
+            if (p->pause_frames>groups[g].at_pause) groups[g].at_pause=p->pause_frames;
+            if (queued>groups[g].at_return) groups[g].at_return=queued;
+            if (kept>groups[g].kept) groups[g].kept=kept;
+            pthread_mutex_unlock(&p->lock);
+            SDL_ResumeAudioStreamDevice(p->stream);
+        }
         ++n;
     }
     pthread_mutex_unlock(&table_lock);
     printf("Runtime: audio %s (%d ports)\n",
            background == 2 ? "paused for the in-game menu" : background ? "paused in the background" : "resumed", n);
+    if (!background && n) {
+        char text[512];
+        int len=snprintf(text,sizeof text,"Runtime: audio queued at the pause / at the return / kept (%s):",
+                         flush ? "backlog dropped" : "B4S_AUDIO_RESUME_FLUSH=0, kept");
+        for (int g=0; g<4; ++g) {
+            if (!groups[g].ports || len<0 || len>=(int)sizeof text) continue;
+            len+=snprintf(text+len,sizeof text-(size_t)len," %s x%d %u/%u/%u frames (%.0f/%.0f/%.0f ms);",
+                          group_name[g],groups[g].ports,groups[g].at_pause,groups[g].at_return,groups[g].kept,
+                          groups[g].at_pause/48.0,groups[g].at_return/48.0,groups[g].kept/48.0);
+        }
+        printf("%s device %d frames a pull (%d at the start), %d Hz %d ch\n",text,device_now,device_open,
+               device_spec.freq,device_spec.channels);
+    }
     fflush(stdout);
 }
 
@@ -303,28 +404,23 @@ static void *feeder_main(void *arg) {
     if (!mix) return NULL;
     /* B4S: frames the device takes from the stream per pull (SDL's AAudio backend: 960, 20 ms;
      * up to two pulls back to back). 0 when unknown: the queue target and silence rule below
-     * stay as they were. */
-    int device_frames=0;
+     * stay as they were. B4S, 2026-12-11: kept in the port, b4s_audio_background updates it at a resume. */
     {
         pthread_mutex_lock(&p->lock);
         SDL_AudioStream *s=p->stream;
         pthread_mutex_unlock(&p->lock);
-        SDL_AudioSpec spec;
-        if (!s || !SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(s),&spec,&device_frames) || device_frames<0)
-            device_frames=0;
+        const int frames=device_pull_frames(s,NULL);
+        pthread_mutex_lock(&p->lock);
+        p->device_frames=p->device_frames_open=frames;
+        pthread_mutex_unlock(&p->lock);
     }
     for (;;) {
         pthread_mutex_lock(&p->lock);
         int stop=p->feeder_stop;
         SDL_AudioStream *stream=p->stream;
         int period=p->frames>0 ? p->frames : 256;
-        int target=period*4;
-        if (target<1024) target=1024;
-        /* B4S: two pulls queued. 1024 frames against AAudio's 960 left one pull plus 64 frames:
-         * when this thread woke late the next pull came up short and SDL played silence for
-         * the rest (crackle the underrun count below never saw). */
-        if (target<2*device_frames+period) target=2*device_frames+period;
-        if (target>FEEDER_MAX_FRAMES) target=FEEDER_MAX_FRAMES;
+        const int device_frames=p->device_frames;
+        const int target=feeder_target(p);
         int need=0, queued=0;
         if (stream && !stop) {
             queued=SDL_GetAudioStreamQueued(stream)/(2*(int)sizeof(float));

@@ -393,6 +393,7 @@ Defaults are as in the code for 0.1.4. "Launcher" means the app sets the flag fr
 | `B4S_PM4_PREP_EARLY` | 0 | `1`: the mesh path's draw preparation for PM4 buffers | [gpu-thread-cost.md](research/gpu-thread-cost.md) |
 | `B4S_THREAD_BUDGET` | 0 | `1`: roles by thread name, nice values, smaller pools on phones with 4 fast cores or fewer (`B4S_BUDGET_*` tune it) | [thread-budget.md](research/thread-budget.md) |
 | `B4S_AUDIO_LEAN` | 0 | `1`: lean audio mixing (bit-exact on the host test) | [thread-budget.md](research/thread-budget.md) |
+| `B4S_AUDIO_RESUME_FLUSH` | 1 | at the return from a background or in-game menu pause, drop the sound queued while the device was paused (each port keeps its normal ~95 ms); `0`: keep it (the old behaviour, ~450 ms late for the rest of the session). The resume's `Runtime: audio queued at the pause / at the return / kept` line shows both; host test `tools/bench/audio_resume_test.sh` | [audio-resume-delay-2026-12-11.md](research/audio-resume-delay-2026-12-11.md) |
 | `B4S_PKG_INFLATE` | libdeflate (when built in) | `zlib`: the old inflate | [pkg-fast-read.md](research/pkg-fast-read.md) |
 | `B4S_PKG_THREADS`, `B4S_PKG_THREADS_CORES`, `B4S_PKG_READAHEAD_KB` | 0, `little`, 0 | read-ahead into the RAM cache by a decode pool (0-4 threads; `little`, `big`, `any`) | [pkg-fast-read.md](research/pkg-fast-read.md) |
 | `B4S_PKG_RAM_CACHE_MB` | 4 | the package reader's RAM cache (1-1024) | [pkg-fast-read.md](research/pkg-fast-read.md) |

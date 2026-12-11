@@ -64,7 +64,7 @@ case "$cmd" in
     # The launcher intent brings the existing task (with the game on top) back, as the app icon does.
     $A shell am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n $PKG/io.github.dezer04.b4s.LauncherActivity
     sleep 5
-    $A shell grep -E "B4S: (Android surface|in the background|back in the foreground)|New Android surface|surface lost" $D/logs/game.log | tail -n 8
+    $A shell grep -E "B4S: (Android surface|in the background|back in the foreground)|New Android surface|surface lost|Runtime: audio (paused|resumed|queued)" $D/logs/game.log | tail -n 10
     ;;
   tap)
     # Button centres for a 2712x1220 landscape screen (TouchControlsView: multiples of the short side).

@@ -106,6 +106,12 @@ controls, an Auto FPS limit and a lighter CPU load; the background music no long
   default `strict`; `levels`, or `off` for the old behaviour). The same views were seen on Adreno 710/730/825 and
   Mali-G720 without a slowdown. Not yet run on an Xclipse phone
   ([xclipse-depth-mips-2026-12-11.md](docs/research/xclipse-depth-mips-2026-12-11.md)).
+- **The sound no longer stays ~0.5 s late after an app switch** (or after ≡ MENU), for the rest of the session:
+  `sceAudioOutOutput` is paced by the clock, so while the device was paused the game's sound threads filled the port's
+  ring up to its 500 ms cap, and production and playback then ran at the same rate. The resume now drops what was
+  queued during the pause, keeping the normal ~95 ms, and logs `Runtime: audio queued at the pause / at the return /
+  kept` per port group (`B4S_AUDIO_RESUME_FLUSH=0` keeps the backlog;
+  [audio-resume-delay-2026-12-11.md](docs/research/audio-resume-delay-2026-12-11.md)).
 
 ### Added
 
