@@ -14,6 +14,7 @@
 #define _GNU_SOURCE
 #endif
 #include "b4s_cpu.h"
+#include "dedupfs.h"
 #include "pkgfs.h"
 #include "gpu/bbgpu.h"
 #include "runtime.h"
@@ -712,6 +713,8 @@ int main(int argc, char **argv) {
      * launcher): /app0 is read from the packages, app0 above is the launcher's small copy of sce_sys. */
     if (b4s_pkgfs_init_from_env())
         fail("cannot read the game from its .pkg files (the pkgfs lines above say why; prepare the game again in the launcher)");
+    if (b4s_pkgfs_active() && !b4s_dedup_active() && b4s_dedup_init_pkgfs() < 0)
+        fail("cannot read the deduplicated game data inside the .pkg (the dedup lines above say why)");
     char sfo[4096], id[16] = "";
     snprintf(sfo, sizeof sfo, "%s/sce_sys/param.sfo", app0);
     if (sfo_value(sfo, "INSTALL_DIR_SAVEDATA", id, sizeof id, NULL) || sfo_value(sfo, "TITLE_ID", id, sizeof id, NULL))

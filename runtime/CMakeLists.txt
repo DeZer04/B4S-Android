@@ -160,6 +160,7 @@ add_library(b4s_core STATIC
   b4s/diag_22690.cpp # B4S_DIAG_22690: near-miss telemetry for the all7d crash (LIFT, 2026-12-03)
   b4s/job_guard.cpp # B4S_JOB_GUARD: the 1.1.0 JobThread crash sites (docs/research/jobcrash-2026-12-10.md)
   b4s/pkgfs.c # the game read straight from its .pkg files: B4S_PKG_INDEX (docs/research/launcher-pkg.md)
+  b4s/dedupfs.c # a deduplicated game folder or .pkg (b4s-dedup/index.b4sd): B4S_DEDUP
   b4s/gpu_stall.c # "GPU macet": waits for the GPU over 3 s, noted for the launcher
   b4s/input_latency.c) # the "Input latency:" line and B4S_INPUT_JIT (docs/research/input-latency-2026-12-10.md)
 target_include_directories(b4s_core PUBLIC b4s pcport)
