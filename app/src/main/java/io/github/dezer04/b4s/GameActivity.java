@@ -784,16 +784,27 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         setTouchFloatNow(TouchLayout.floatStick(this));
     }
 
-    /** B4S, 2026-12-11: "Stik kiri mengambang" in force, -1 before the first: game.log says when it changes. */
-    private int floatLogged = -1;
+    /**
+     * B4S, 2026-12-11: "Stik kiri mengambang" in force (-1 before the first) and whether game.log has said so: the controls
+     * are made in onCreate, before the native side has the log (a line then reaches logcat only), so the first line waits
+     * for the surface view's first layout (noteTouchFloat); a change after that is logged at once.
+     */
+    private int floatInForce = -1;
+    private boolean floatNoted;
 
     private void setTouchFloatNow(boolean on) {
         if (touch == null) return;
         touch.setFloatStick(on);
-        if (floatLogged != (on ? 1 : 0)) {
-            floatLogged = on ? 1 : 0;
-            org.libsdl.app.SDLSurface.b4sLog("touch: floating left stick " + (on ? "on" : "off"));
-        }
+        final int now = on ? 1 : 0;
+        if (floatInForce == now) return;
+        floatInForce = now;
+        if (floatNoted) org.libsdl.app.SDLSurface.b4sLog("touch: floating left stick " + (on ? "on" : "off"));
+    }
+
+    private void noteTouchFloat() {
+        if (floatNoted || floatInForce < 0) return;
+        floatNoted = true;
+        org.libsdl.app.SDLSurface.b4sLog("touch: floating left stick " + (floatInForce == 1 ? "on" : "off"));
     }
 
     /** B4S, 2026-12-11: "Stik kiri mengambang" from the in-game menu's Kontrol, at once and for the next start. */
@@ -854,6 +865,7 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
             final View parent = (View) v.getParent();
             org.libsdl.app.SDLSurface.b4sLog("surface view at " + l + "," + t + " " + (r - l) + "x" + (b - t) + " in a "
                     + (parent != null ? parent.getWidth() + "x" + parent.getHeight() : "?") + " window; " + surfaceLine);
+            noteTouchFloat(); // B4S, 2026-12-11: the first line game.log can take from the UI thread
         });
     }
 
