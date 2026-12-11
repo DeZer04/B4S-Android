@@ -382,7 +382,7 @@
     <string name="launch_cpu_v80_install">Install the ARMv8.0 edition APK from the releases page: the file whose name ends in -android-armv8.0.apk. It installs over this one; saves and settings stay.</string>
     <string name="launch_soulexit_title">The soulexit driver is a poor fit</string>
     <string name="launch_soulexit_text">On the Mali-G52, the soulexit driver draws character models broken (stretched into spikes). PanVK faux123 v1.1.9 draws them correctly.</string>
-    <string name="launch_soulexit_import">Import faux123 v1.1.9 in Settings > GPU driver.</string>
+    <string name="launch_soulexit_import">Download faux123 v1.1.9 in Settings > GPU driver > Download drivers.</string>
     <string name="launch_soulexit_switch">Switch to faux123</string>
     <string name="launch_turnip_only_title">Turnip is for Adreno only</string>
     <string name="launch_turnip_only_text">%1$s is a driver for Adreno GPUs (Snapdragon). On %2$s the game stops at once.</string>
@@ -393,7 +393,7 @@
     <string name="launch_mali_panvk_text">The phone\'s own driver (Mali) closes the game on the first frame. Use a PanVK driver. You can change it again in Settings > GPU driver.</string>
     <string name="launch_mali_panvk_text_installed">The phone\'s own driver (Mali) closes the game on the first frame. Use a PanVK driver: one is already on this phone. You can change it again in Settings > GPU driver.</string>
     <string name="launch_mali_use">Use %1$s</string>
-    <string name="launch_mali_import">Import a PanVK driver (e.g. faux123 v1.1.9) in Settings > GPU driver > Import driver (.zip).</string>
+    <string name="launch_mali_import">Download a PanVK driver (e.g. faux123 v1.1.9) in Settings > GPU driver > Download drivers, or import its .zip.</string>
     <string name="launch_mali_play_anyway_about">It will most likely close at once</string>
     <string name="launch_download_recommended">Download %1$s (recommended)</string>
     <string name="launch_gpu_unsupported_title">This GPU may not be supported</string>
@@ -591,6 +591,7 @@
     <string name="driver_rec_g925">Recommended for %1$s (PanVK G925 v0.003, stable on the Dimensity 9500)</string>
     <string name="driver_rec_jim">%1$s (JimVulkan mali-panvk r10, Mesa 27.0)</string>
     <string name="driver_rec_malisx2">%1$s (malisx2 0.7.0, a Vulkan 1.3 Mali driver)</string>
+    <string name="driver_rec_faux">%1$s (PanVK faux123 v1.1.9, Mesa 26.3, faux123\'s own release)</string>
 
     <!-- rec: the recommendation table (Recommendation; B4S, 2026-12-10, dev14): how sure, the notes and warnings per GPU -->
     <string name="rec_status_tested">Tested on testers\' phones</string>
@@ -615,17 +616,19 @@
     <string name="rec_note_system_xclipse">Samsung\'s driver has no BC textures: dark backgrounds (Galaxy A56).</string>
     <string name="rec_warn_xclipse">No Basara 4 Sumeragi log with radv-xclipse on this GPU yet: send a log after playing. Never use Turnip (Adreno only).</string>
     <string name="rec_note_system_mali">The phone\'s own Mali driver crashes at the first frame (POCO X7 Pro, Dimensity 9500).</string>
-    <string name="rec_note_faux_bifrost">Runs on the Mali-G52 and G76. There is no official download: import its .zip. Never use soulexit on a G52 (models turn into spikes).</string>
+    <string name="rec_note_faux_bifrost">Runs on the Mali-G52 and G76. Never use soulexit on a G52 (models turn into spikes).</string>
     <string name="rec_note_malisx2_v7">malisx2 is only Vulkan 1.1 on this GPU; the game needs 1.3.</string>
     <string name="rec_note_jim_bifrost">Killed by Android for low memory: a Galaxy S10+ (G76) in 8 of 11 sessions, a Redmi (G52) in 1 of 1.</string>
     <string name="rec_warn_bifrost">This GPU is too weak for battles: 3-8 fps on testers\' phones, even on the lightest preset.</string>
     <string name="rec_note_malisx2_v9">Helio G99 (Mali-G57): battles 9 → 22 fps against faux123, the screen glitches gone. The first session stutters for 1-2 minutes (shaders are rebuilt).</string>
-    <string name="rec_note_faux_import">Stable but slower. There is no official download: import its .zip.</string>
+    <string name="rec_note_faux_import">Stable but slower.</string>
     <string name="rec_note_g925">Dimensity 9500: 141 minutes in 5 sessions without a device loss, 30 fps.</string>
     <string name="rec_note_jim_g925">Lost the device within 6 seconds on the Mali-G925.</string>
-    <string name="rec_note_faux_g610">Mali-G610 (GT 20 Pro): 194 minutes without a device loss, battles at 47 fps with a 60 cap. There is no official download: import its .zip.</string>
+    <string name="rec_note_faux_g610">Mali-G610 (GT 20 Pro): 194 minutes without a device loss, battles at 47 fps with a 60 cap.</string>
+    <string name="rec_note_faux_old_kbase">Tested for 194 minutes on a Mali-G610 Dimensity 8200 (GT 20 Pro), no log on a Dimensity 8000/8100/9000 yet; faux123 names the Mali-G610 Dimensity 8100 (GameForce Ace) as a target. Send a log after playing.</string>
     <string name="rec_note_malisx2_g610">Mali-G610 (GT 20 Pro): 73 minutes, battles at 51 fps with a 60 cap, as good as faux123 with a cooler phone. The first session stutters (shaders are rebuilt).</string>
-    <string name="rec_note_jim_g610">Could not create the device on the Mali-G610 (GT 20 Pro, 2 times out of 2).</string>
+    <string name="rec_note_malisx2_old_kbase">malisx2 does not run on the Dimensity 8000/8100/9000 yet: this phone\'s Mali kernel driver is too old (it fails to create the GPU device, as on the Xiaomi 12T).</string>
+    <string name="rec_note_jim_g610">Could not create the device on the Mali-G610 (Infinix GT 20 Pro 2 times out of 2, Xiaomi 12T 2 out of 2).</string>
     <string name="rec_note_jim_surface">The picture sent to the screen is capped at 1080 lines with this driver. Mali-G720 (3 phones): 298 minutes, 30 fps; Mali-G615 MC2 (Dimensity 7300): 30 fps on 0.1.3 builds.</string>
     <string name="rec_note_malisx2_g615">Dimensity 8300 (Mali-G615 MC6): 17 minutes without a crash, 29 fps. Only one session so far: send a log after playing. The first session stutters (shaders are rebuilt).</string>
     <string name="rec_note_jim_g615_mc6">Dimensity 8300 (Infinix): lost the device in 2 of 3 sessions on 1.0, before the 1.1.0 fix; not tried again yet.</string>
@@ -844,7 +847,7 @@
     <string name="set_drv_delete_confirm">Delete driver?</string>
     <string name="set_drv_mali_title">Drivers for %1$s</string>
     <string name="set_drv_mali_about">Mali needs a PanVK driver (the phone\'s own driver cannot run the game). Drivers that already work on testers\' phones:</string>
-    <string name="set_drv_mali_faux">PanVK faux123 v1.1.9: runs on Mali-G57 (Helio G99, 20-26 fps) and Mali-G52. There is no official link yet; if you have the file, use \"Import driver\".</string>
+    <string name="set_drv_mali_faux">PanVK faux123 v1.1.9 (in this list): runs on Mali-G57 (Helio G99, 20-26 fps) and Mali-G52.</string>
     <string name="set_drv_mali_bifrost">Malis of this generation (G52/G72/G76) still struggle: 3-10 fps in battle. Safe settings are applied automatically.</string>
     <string name="set_drv_mali_none">No driver is proven on this GPU yet.</string>
     <string name="set_drv_list_title">Download drivers</string>

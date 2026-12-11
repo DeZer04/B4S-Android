@@ -37,6 +37,12 @@ controls, an Auto FPS limit and a lighter CPU load; the background music no long
   launcher now recognises as v32 too), the bundled Turnip on the Adreno 642L with TurnipZ not advised (it lost the device
   there 2 of 2 times), JimVulkan r10 not advised on the Mali-G52/G76 (killed by Android for low memory) and the G610,
   Turnip Gen8 V39 last on the Adreno 8xx.
+- **PanVK faux123 v1.1.9 is a download** (faux123's own release, the same file in his four driver repos) wherever the
+  table lists it, no longer import-only; installs imported before keep matching. **The table reads the SoC** (table 4):
+  on the Dimensity 8000/8100 (MT6895) and 9000/9000+ (MT6983) malisx2 cannot start (`vkCreateDevice` returns
+  ErrorOutOfDeviceMemory on a Xiaomi 12T; bmdhacks/malisx2 #111, #106, #92: their Mali kernel driver is too old), so
+  faux123 is first there, malisx2 is marked as not working and JimVulkan r10 stays not advised on the G610. The
+  Dimensity 8200/8300 (MT6896/MT6897) are not affected. The download page knows these phones by model code only.
 
 ### Fixed
 

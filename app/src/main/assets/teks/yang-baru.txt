@@ -37,6 +37,7 @@
 - Nama aplikasi sekarang Basara 4 Sumeragi (edisi Lite: Basara 4 Sumeragi Lite). Save, folder (/sdcard/B4S, Lite: /sdcard/B4S-Lite) dan setelan tetap sama.
 - Unduh driver (Adreno): daftarnya sekarang hanya berisi driver yang teruji di log tester (termasuk Mainline Turnip v32 untuk Adreno 618, 730 dan 8xx), tidak lagi semua rilis; versi lain tetap bisa diunduh dari halaman GitHub-nya lalu diimpor.
 - Rekomendasi driver disusun ulang dari semua log tester (sekitar 560 sesi di 46 HP): Mali-G57 sampai G720 sekarang disarankan malisx2 0.7.0 lebih dulu; Adreno 730 Mainline Turnip v32; Adreno 642L Turnip bawaan (TurnipZ tidak disarankan, kehilangan device di sana); JimVulkan r10 tidak disarankan di Mali-G52/G76 (ditutup Android karena memori habis).
+- Driver PanVK faux123 v1.1.9 sekarang bisa diunduh langsung dari aplikasi (rilis resmi faux123), tidak perlu impor file lagi. Rekomendasi driver juga membaca SoC HP: di Dimensity 8000/8100 dan 9000 (misalnya Xiaomi 12T, POCO X4 GT) malisx2 tidak bisa jalan (kernel Mali-nya terlalu lama, gagal membuat perangkat GPU), jadi yang disarankan PanVK faux123 v1.1.9; Dimensity 8200/8300 tetap malisx2.
 
 ## Lebih cepat
 * Kode game sekarang memakai instruksi baca memori ARMv8.2 yang lebih ringan (LDAPR). Di POCO X6: CPU thread utama game 3–5 % dan thread job game 6–9 % lebih ringan, FPS battle naik 2–5 %. Samsung dengan Exynos 9820, 9825 atau 990 (Galaxy S10, Note10, S20) tidak punya instruksi ini: launcher menyarankan APK ARMv8.0 untuk HP itu. APK ARMv8.0 tetap memakai kode lama.

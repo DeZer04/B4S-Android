@@ -345,7 +345,7 @@ final class FirstRunWizard {
 
     private String[] driverStep(LinearLayout body, LinearLayout foot) {
         final String gpu = AppFiles.prefs(a).getString("gpu_name", "");
-        final Recommendation rec = Recommendation.forGpu(gpu);
+        final Recommendation rec = Recommendation.forThisPhone(gpu);
         final int[] vk = DeviceInfo.systemVulkan(a);
         check(body, -3, gpu.isEmpty() ? Lang.t(R.string.set_drv_gpu_unknown) : gpu, Lang.t(R.string.pre_gpu_vulkan, vk[0], vk[1]), null);
         final Recommendation.Driver d = rec.driver();
@@ -411,7 +411,7 @@ final class FirstRunWizard {
 
     private String[] settingsStep(LinearLayout body, LinearLayout foot) {
         final String gpu = AppFiles.prefs(a).getString("gpu_name", "");
-        final Recommendation rec = Recommendation.forGpu(gpu);
+        final Recommendation rec = Recommendation.forThisPhone(gpu);
         if (rec.preset < 0) {
             body.addView(bar(Lang.t(R.string.wizard_settings_none), Prechecks.WARN), Ui.matchWidth(a.dp(4)));
             buttons(foot, Lang.t(R.string.wizard_back), () -> go(STEP_DRIVER), Lang.t(R.string.wizard_next), () -> go(STEP_READY));

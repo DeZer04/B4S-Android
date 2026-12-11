@@ -11,7 +11,8 @@
  *                                                 xclipseModel) and gpuProblem's "too old" rule (Adreno below 600);
  *                                                 cpuMissing (LSE "atomics", and "lrcpc" on Samsung's own cores)
  *   app/src/main/java/io/github/dezer04/b4s/Recommendation.java
- *                                                 forGpu (table 3: the first driver per GPU and its status),
+ *                                                 forDevice (table 4: the first driver per GPU and its status;
+ *                                                 the SoC rule only for the phones oldKernelPhone knows),
  *                                                 normalPreset / shadows
  *   app/src/main/java/io/github/dezer04/b4s/AppFiles.java
  *                                                 recommendedPreset / litePreset (Lite: one step lighter)
@@ -172,13 +173,30 @@
   // --- the driver table -------------------------------------------------------------------------------------------
 
   /**
+   * Table 4's SoC rule (DeviceInfo.oldMaliKernelSoc: malisx2 cannot start on the Dimensity 8000/8100, MT6895, Mali-G610
+   * MC6, nor the 9000/9000+, MT6983, Mali-G710 MC10; their Mali kernel driver is too old) needs the SoC, which a browser
+   * cannot read; the client hints' model code stands in for the phones known to carry those chips: the Xiaomi 12T
+   * 22071212AG (a tester's device.txt: "Mediatek MT6895Z_B/TCZA"), the xaga family 22041216G / UG / I / UI / C / UC
+   * (POCO X4 GT, X4 GT Pro, Redmi K50i, K50i Pro, Redmi Note 11T Pro, Note 11T Pro+: Dimensity 8100), the Redmi K50
+   * 22041211AC (Dimensity 8100) and K50 Pro 22011211C (Dimensity 9000). Not 22021211RC / RG (Redmi K40S / POCO F4:
+   * Snapdragon 870, Adreno 650). Returns 'd8100' | 'd9000' | null.
+   */
+  function oldKernelPhone(model) {
+    const m = String(model || '').trim().toUpperCase();
+    if (/^(22071212AG|22041216(G|UG|I|UI|C|UC)|22041211AC)$/.test(m)) return 'd8100';
+    if (/^22011211C$/.test(m)) return 'd9000';
+    return null;
+  }
+
+  /**
    * The first driver Beranda › Rekomendasi suggests for this GPU, with its status, and the row's warning.
-   * Mirror of Recommendation.forGpu, table 3 (TABLE = 3, 2026-12-11); update together.
+   * Mirror of Recommendation.forDevice, table 4 (TABLE = 4, 2026-12-11); update together. `model`: the phone's model
+   * code (oldKernelPhone), '' when unknown (then as on a SoC the table does not know).
    * kind: 'auto' (the bundled Turnip, "Otomatis"), 'download' (the app downloads it), 'import' (a .zip the player
    * imports), 'system' (the phone's own driver). status: 'tested' | 'try' | 'fallback' | 'not-advised' | 'cannot'.
    * Returns {family, driver: {name, kind, status} | null, warning: code | null}.
    */
-  function tableRow(g) {
+  function tableRow(g, model) {
     const row = (family, name, kind, status, warning) =>
       ({ family, driver: name ? { name, kind, status } : null, warning: warning || null });
     if (g.vendor === 'adreno') {
@@ -207,19 +225,24 @@
     // Recommendation.forGpu's Mali branch runs on names with "Mali" (DeviceInfo.isMali), as here.
     if (g.vendor === 'mali' && /mali/i.test(g.raw)) {
       const m = g.model;
-      if (bifrostMali(g)) return row('mali-bifrost', 'PanVK faux123 v1.1.9', 'import', 'tested', 'bifrost-slow');
+      // PanVK faux123 v1.1.9 is a download since table 4 (faux123's own release; before, import-only).
+      if (bifrostMali(g)) return row('mali-bifrost', 'PanVK faux123 v1.1.9', 'download', 'tested', 'bifrost-slow');
       if (m === 925) return row('mali-g925', 'PanVK G925 v0.003', 'download', 'tested');
       const v9 = m === 57 || m === 68 || m === 77 || m === 78;
       const v10 = m === 310 || m === 510 || m === 610 || m === 710;
       const v11 = m === 615 || m === 715;
       const v12 = m === 620 || m === 720;
+      const old = oldKernelPhone(model);
+      if ((v9 || v10 || v11 || v12) && old) {
+        return row((v9 ? 'mali-v9' : v10 ? 'mali-v10' : v11 ? 'mali-v11' : 'mali-v12') + '-' + old, 'PanVK faux123 v1.1.9', 'download', 'try');
+      }
       if (v9 || v10 || v11 || v12) {
         const status = m === 57 || m === 68 || m === 610 ? 'tested' : 'try';
         return row(v9 ? 'mali-v9' : v10 ? 'mali-v10' : v11 ? 'mali-v11' : 'mali-v12', 'malisx2 0.7.0', 'download', status);
       }
       if (m >= 600) return row('mali-6xx+', 'JimVulkan mali-panvk r10', 'download', 'try');
       if (g.series === 'midgard' || g.series === 'utgard') return row('mali-old', null);
-      return row('mali-other', 'PanVK faux123 v1.1.9', 'import', 'try', 'gpu-untested');
+      return row('mali-other', 'PanVK faux123 v1.1.9', 'download', 'try', 'gpu-untested');
     }
     if (g.vendor === 'powervr') return row('powervr', 'system', 'system', 'try', 'powervr-slow');
     if (!g.raw) return row('unknown-name', 'auto', 'auto', 'try');
@@ -382,6 +405,8 @@
    *   edition    'normal' | 'lite'; editionWhy 'potato' | 'powervr' | 'default'
    *   preset     {normal, lite}: AppFiles' suggestion in each edition (PRESET indexes, -1 for none)
    *   family, driver, tableWarning: tableRow's
+   *   driverNote 'malisx2-old-kernel' (a phone oldKernelPhone knows: faux123 first), 'malisx2-dimensity' (another
+   *              Mali-G610 / G710: malisx2 fails on the Dimensity 8000/8100/9000, the app reads the SoC), or null
    *   gpu, client: the parsed inputs
    */
   function decide(input) {
@@ -391,7 +416,7 @@
     const out = {
       os: client.os, support: 'ok', problems: [], warnings: [], cpu: 'arm64', cpuSure: true, cpuWhy: '',
       edition: 'normal', editionWhy: 'default', preset: { normal: -1, lite: -1 }, family: '', driver: null,
-      tableWarning: null, gpu: g, client,
+      tableWarning: null, driverNote: null, gpu: g, client,
     };
     if (client.os !== 'android') {
       out.support = 'not-android';
@@ -417,10 +442,13 @@
     if (bifrostMali(g)) { out.warnings.push('bifrost-slow'); slow = true; }
     if (g.vendor === 'powervr' && g.series === 'b') { out.warnings.push('powervr-slow'); slow = true; }
 
-    const row = tableRow(g);
+    const row = tableRow(g, client.model);
     out.family = row.family;
     out.driver = row.driver;
     out.tableWarning = row.warning;
+    if (g.vendor === 'mali' && (g.model === 610 || g.model === 710)) {
+      out.driverNote = /-d(8100|9000)$/.test(row.family) ? 'malisx2-old-kernel' : 'malisx2-dimensity';
+    }
     if (row.warning === 'hot-8gen1' || row.warning === 'hot-642l' || row.warning === 'xclipse-untested') {
       out.warnings.push(row.warning);
       if (row.warning === 'xclipse-untested') untested = true;
@@ -484,6 +512,6 @@
     return out;
   }
 
-  return { PRESET, parseGpu, parseClient, samsungChip, cpuBuild, tableRow, normalPreset, litePreset, potatoGpu,
+  return { PRESET, parseGpu, parseClient, samsungChip, cpuBuild, tableRow, oldKernelPhone, normalPreset, litePreset, potatoGpu,
     bifrostMali, smallMali, bigNewMali, turnipZKnows, decide, pickAssets };
 });

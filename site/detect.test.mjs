@@ -68,7 +68,7 @@ test('Mali-G76 MP12 + SM-G975F -> ARMv8.0, Lite, slow, faux123', () => {
   assert.deepEqual(pick(r), { support: 'slow', cpu: 'armv8.0', cpuSure: true, edition: 'lite' });
   assert.ok(r.warnings.includes('bifrost-slow'));
   assert.equal(r.driver.name, 'PanVK faux123 v1.1.9');
-  assert.equal(r.driver.kind, 'import');
+  assert.equal(r.driver.kind, 'download'); // table 4: faux123's own release
 });
 
 test('Mali-G76 (Samsung name, no core count) + SM-G975F -> ARMv8.0 (Exynos 9820)', () => {
@@ -258,6 +258,40 @@ test('Mali v10-v12 rows: malisx2 first, tested only on the G57/G68/G610', () => 
   const g725 = D.decide(phone('Mali-G725 MC8', ''));
   assert.equal(g725.driver.name, 'JimVulkan mali-panvk r10');
   assert.equal(g725.support, 'untested');
+});
+
+test('table 4: Dimensity 8000/8100/9000 phones by model code -> faux123 first, malisx2 note', () => {
+  const t12 = D.decide(phone('Mali-G610 MC6', '22071212AG', '15'));
+  assert.equal(t12.family, 'mali-v10-d8100');
+  assert.deepEqual(t12.driver, { name: 'PanVK faux123 v1.1.9', kind: 'download', status: 'try' });
+  assert.equal(t12.driverNote, 'malisx2-old-kernel');
+  assert.equal(t12.support, 'ok');
+  for (const m of ['22041216G', '22041216UG', '22041216I', '22041216UI', '22041216C', '22041216UC', '22041211AC']) {
+    assert.equal(D.oldKernelPhone(m), 'd8100', m);
+    assert.equal(D.decide(phone('Mali-G610 MC6', m)).family, 'mali-v10-d8100', m);
+  }
+  const k50pro = D.decide(phone('Mali-G710 MC10', '22011211C'));
+  assert.equal(k50pro.family, 'mali-v10-d9000');
+  assert.equal(k50pro.driver.name, 'PanVK faux123 v1.1.9');
+  assert.equal(k50pro.driverNote, 'malisx2-old-kernel');
+  // Redmi K40S / POCO F4 (Snapdragon 870) share the 22021211 base: not caught.
+  assert.equal(D.oldKernelPhone('22021211RC'), null);
+  assert.equal(D.oldKernelPhone('22021211RG'), null);
+  assert.equal(D.decide(phone('Adreno (TM) 650', '22021211RG')).driver.name, 'TurnipZ v0.5.0');
+});
+
+test('table 4: other Mali-G610 / G710 phones keep malisx2 first, with the Dimensity note', () => {
+  const gt20 = D.decide(phone('Mali-G610 MC6', 'Infinix X6871'));
+  assert.equal(gt20.family, 'mali-v10');
+  assert.deepEqual(gt20.driver, { name: 'malisx2 0.7.0', kind: 'download', status: 'tested' });
+  assert.equal(gt20.driverNote, 'malisx2-dimensity');
+  const noModel = D.decide(phone('Mali-G710 MC10', ''));
+  assert.equal(noModel.driver.name, 'malisx2 0.7.0');
+  assert.equal(noModel.driverNote, 'malisx2-dimensity');
+  // A D8100 model code with another GPU name (a mismatch) still follows the code only for the v9-v12 Malis.
+  assert.equal(D.decide(phone('Adreno (TM) 730', '22071212AG')).driver.name, 'Mainline Turnip v32 sync');
+  assert.equal(D.decide(phone('Mali-G57 MC2', 'Infinix X6853')).driverNote, null);
+  assert.equal(D.decide(phone('Mali-G52 MC2', '')).driver.kind, 'download');
 });
 
 test('ANGLE-wrapped names parse like the bare ones', () => {

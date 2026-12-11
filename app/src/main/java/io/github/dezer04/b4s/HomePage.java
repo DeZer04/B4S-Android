@@ -241,7 +241,7 @@ final class HomePage {
         ((ImageView) primary.getChildAt(0)).setImageResource(st == LauncherActivity.State.READY ? R.drawable.ic_play
                 : st == LauncherActivity.State.NEEDS_PREPARE ? R.drawable.ic_tool : R.drawable.ic_folder);
         final String gpu = AppFiles.prefs(a).getString("gpu_name", null);
-        final Recommendation rec = gpu != null ? Recommendation.forGpu(gpu) : null;
+        final Recommendation rec = gpu != null ? Recommendation.forThisPhone(gpu) : null;
         drawChips(st, gpu, rec);
         drawRoster();
         drawCards(gpu, rec);
@@ -447,7 +447,8 @@ final class HomePage {
     /**
      * Terapkan (the card, the chip's sheet, the gamepad's Y; FirstRunWizard): the settings (AppFiles.applyRecommended) and,
      * when the table's first driver is tested and not in use, the driver: an installed one it names is chosen; else its
-     * download (DriverManager's, one more tap to use it) or the import picker (faux123 has no download). B4S, 2026-12-11
+     * download (DriverManager's, one more tap to use it) or the import picker (an entry without a download; faux123 has
+     * one since table 4). B4S, 2026-12-11
      * (table 3): not when the driver in force is another one tested on this GPU (Recommendation.driverAcceptable: r10 on
      * a G720, faux123 on a G610); the card does not name the driver then, so Terapkan changes the settings only.
      */

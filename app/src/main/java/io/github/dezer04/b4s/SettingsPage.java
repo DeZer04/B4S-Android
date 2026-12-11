@@ -265,13 +265,13 @@ final class SettingsPage {
     /**
      * The Driver GPU page. B4S, 2026-12-10 (dev14; docs/research/launcher-ux-2026-12-10.md §2, §4): the driver in use, the
      * table's recommendation for this GPU when it is another one (Pakai / Unduh / Impor in one tap: decision 7, downloads
-     * from the known list after a tap, faux123 import only), the other choices the table names with plain labels (cadangan,
+     * from the known list after a tap; faux123 a download too since table 4), the other choices the table names with plain labels (cadangan,
      * tidak disarankan, tidak bisa), the drivers installed that the table does not name, then the full choice sheet, the
      * download list, import and delete as before. The table's warning in amber.
      */
     private void driverRows() {
         final String gpuName = AppFiles.prefs(a).getString("gpu_name", "");
-        final Recommendation rec = Recommendation.forGpu(gpuName);
+        final Recommendation rec = Recommendation.forThisPhone(gpuName);
         final boolean inUse = !gpuName.isEmpty() && rec.driverInUse(a);
         driverHero(HomePage.driverShortName(a), inUse, inUse ? rec.driver() : null);
         if (rec.warning != null) envNote(rec.warning);
@@ -572,7 +572,7 @@ final class SettingsPage {
         card.addView(button(Lang.t(R.string.set_ctrl_pad_title), AppFiles.hasFileAccess() ? GamepadButtons.summary()
                 : Lang.t(R.string.set_ctrl_pad_no_access), Ui.PLAIN, () -> new GamepadButtons(a, this::refresh).show()));
         final String gpu = AppFiles.prefs(a).getString("gpu_name", "");
-        final Recommendation rec = Recommendation.forGpu(gpu);
+        final Recommendation rec = Recommendation.forThisPhone(gpu);
         final LinearLayout driver = row(Lang.t(R.string.nav_section_driver), HomePage.driverShortName(a), gpu.isEmpty() ? null
                 : rec.driverAcceptable(a) ? Lang.t(R.string.home_chip_settings_ok) // B4S, 2026-12-11: as Beranda's chip
                 : Lang.t(R.string.set_basic_driver_rec, rec.driver().name));
@@ -589,7 +589,7 @@ final class SettingsPage {
     private void recommendationBar() {
         final String gpu = AppFiles.prefs(a).getString("gpu_name", null);
         if (gpu == null || gpu.isEmpty()) return;
-        final Recommendation rec = Recommendation.forGpu(gpu);
+        final Recommendation rec = Recommendation.forThisPhone(gpu);
         if (rec.preset < 0) return;
         final boolean applied = AppFiles.recommendedApplied(a, gpu);
         final LinearLayout bar = new LinearLayout(a);

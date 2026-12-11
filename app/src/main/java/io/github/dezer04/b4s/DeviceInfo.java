@@ -161,6 +161,46 @@ final class DeviceInfo {
         return mc.find() ? Integer.parseInt(mc.group(1)) : 0;
     }
 
+    /**
+     * B4S, 2026-12-11 (Recommendation table 4): this phone's SoC model as the system names it: Build.SOC_MODEL on Android
+     * 12+ ("MT6895Z_B/TCZA" on a Xiaomi 12T, "SM8450"; device.txt's "soc:" line), else ro.board.platform ("mt6895"),
+     * else Build.HARDWARE; "" when none says anything.
+     */
+    static String socModel() {
+        String s = Build.VERSION.SDK_INT >= 31 ? Build.SOC_MODEL : null;
+        if (s == null || s.trim().isEmpty() || "unknown".equalsIgnoreCase(s.trim())) {
+            try {
+                final Object v = Class.forName("android.os.SystemProperties").getMethod("get", String.class)
+                        .invoke(null, "ro.board.platform");
+                s = v instanceof String ? (String) v : null;
+            } catch (ReflectiveOperationException | RuntimeException e) {
+                s = null;
+            }
+        }
+        if (s == null || s.trim().isEmpty()) s = Build.HARDWARE;
+        return s == null ? "" : s.trim();
+    }
+
+    /** B4S, 2026-12-11: a Dimensity 8000/8100 (MediaTek MT6895: "MT6895Z_B/TCZA", "mt6895"; Mali-G610 MC6) by its SoC model. */
+    static boolean dimensity8100(String soc) {
+        return soc != null && soc.toLowerCase(Locale.ROOT).contains("mt6895");
+    }
+
+    /** B4S, 2026-12-11: a Dimensity 9000/9000+ (MediaTek MT6983; Mali-G710 MC10) by its SoC model. */
+    static boolean dimensity9000(String soc) {
+        return soc != null && soc.toLowerCase(Locale.ROOT).contains("mt6983");
+    }
+
+    /**
+     * B4S, 2026-12-11 (owner, Recommendation table 4): a SoC whose Mali kernel driver (kbase) malisx2 cannot use: it
+     * stops at vkCreateDevice with ErrorOutOfDeviceMemory (Xiaomi 12T, Dimensity 8100; bmdhacks/malisx2 #111, #106, #92).
+     * The Dimensity 8000/8100 and 9000/9000+; not the 8200/8300 (MT6896/MT6897: the GT 20 Pro runs malisx2). The
+     * Dimensity 8020/8050 are Mali-G77 chips with other numbers (the Infinix X6739's 8050 reads MT6893), not caught.
+     */
+    static boolean oldMaliKernelSoc(String soc) {
+        return dimensity8100(soc) || dimensity9000(soc);
+    }
+
     /** B4S, 2026-12-10: the number of a Samsung Xclipse ("Xclipse 960" -> 960), or 0. */
     static int xclipseModel(String gpu) {
         if (!isXclipse(gpu)) return 0;
@@ -373,7 +413,7 @@ final class DeviceInfo {
         if (isMali(gpu)) {
             final int m = maliModel(gpu);
             // B4S, 2026-12-10 (dev14): the first driver of Recommendation's table (malisx2 0.7.0 on the G57-G720 since table 3).
-            final String driver = m == 925 ? "PanVK G925 v0.003 (adesyaefull)" : Recommendation.forGpu(gpu).driver().name;
+            final String driver = m == 925 ? "PanVK G925 v0.003 (adesyaefull)" : Recommendation.forThisPhone(gpu).driver().name;
             return Lang.t(bifrostMali(gpu) ? R.string.device_gpu_mali_bifrost : R.string.device_gpu_mali, gpu, driver) + " "
                     + Lang.t(R.string.device_gpu_mali_no_system);
         }
@@ -410,7 +450,7 @@ final class DeviceInfo {
         final int[] vk = systemVulkan(c);
         s.append("gpu: ").append(gpu).append(", system vulkan ").append(vk[0]).append('.').append(vk[1]).append('\n');
         s.append("gpu driver: ").append(AppFiles.driverChoice(c)).append(" -> ").append(AppFiles.driverDescription(c)).append('\n');
-        final Recommendation rec = Recommendation.forGpu(gpu);
+        final Recommendation rec = Recommendation.forThisPhone(gpu);
         s.append("recommendation: ").append(rec.describe()).append('\n'); // B4S, 2026-12-10 (dev14)
         // B4S, 2026-12-11 (table 3): which of the row's entries the driver in force is, and whether Beranda counts it as fine
         // (the first entry, or another one tested on this GPU: Recommendation.driverAcceptable).

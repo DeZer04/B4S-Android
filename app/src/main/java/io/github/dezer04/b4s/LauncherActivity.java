@@ -677,7 +677,7 @@ public final class LauncherActivity extends Activity {
         if (wizard != null || busy || tab == TAB_ABOUT) return;
         final String gpu = AppFiles.prefs(this).getString("gpu_name", null);
         if (gpu == null || gpu.isEmpty()) return;
-        final Recommendation rec = Recommendation.forGpu(gpu);
+        final Recommendation rec = Recommendation.forThisPhone(gpu);
         // B4S, 2026-12-11 (table 3): the driver differs only when it is neither the first entry nor one tested here.
         if (rec.preset >= 0 && !AppFiles.recommendedApplied(this, gpu) || !rec.driverAcceptable(this)) home.apply(gpu, rec);
     }
@@ -1885,8 +1885,8 @@ public final class LauncherActivity extends Activity {
                         final String l = d.label().toLowerCase(java.util.Locale.ROOT);
                         if (l.contains("panvk") || l.contains("mali")) panvk = d;
                     }
-                    // B4S, 2026-12-11 (table 3): the first download not advised against (Bifrost: r10 is not; faux123 by import).
-                    final DriverManager.Remote first = Recommendation.forGpu(gpu).firstDownload();
+                    // B4S, 2026-12-11 (table 3): the first download not advised against (Bifrost: faux123, a download since table 4).
+                    final DriverManager.Remote first = Recommendation.forThisPhone(gpu).firstDownload();
                     final Sheet need = new Sheet(this, Lang.t(R.string.launch_mali_panvk_title), Lang.t(panvk != null
                             ? R.string.launch_mali_panvk_text_installed : R.string.launch_mali_panvk_text));
                     if (panvk != null) {
@@ -2145,7 +2145,7 @@ public final class LauncherActivity extends Activity {
         final DriverManager.Remote first = DeviceInfo.isAdreno(gpu) && r.what != null
                 && (adreno < 700 || adreno == 740 || adreno >= 800)
                 && r.deviceLost && AppFiles.DRIVER_BUNDLED.equals(AppFiles.effectiveDriver(this))
-                ? Recommendation.forGpu(gpu).firstDownload() : null;
+                ? Recommendation.forThisPhone(gpu).firstDownload() : null;
         if (first != null) {
             s.action(Lang.t(R.string.launch_download_recommended, first.file.replace(".zip", "")), first.release, true, false,
                     () -> settingsPage.downloadRecommended(first));

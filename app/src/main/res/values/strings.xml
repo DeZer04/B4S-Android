@@ -402,7 +402,7 @@
     <string name="launch_cpu_v80_install">Pasang APK edisi ARMv8.0 dari halaman rilis: file yang namanya berakhiran -android-armv8.0.apk. APK itu terpasang di atas yang ini; save dan setelan tetap ada.</string>
     <string name="launch_soulexit_title">Driver soulexit kurang cocok</string>
     <string name="launch_soulexit_text">Di Mali-G52, driver soulexit membuat model karakter tampil rusak (melar seperti duri). PanVK faux123 v1.1.9 menampilkannya dengan benar.</string>
-    <string name="launch_soulexit_import">Impor faux123 v1.1.9 di Pengaturan > Driver GPU.</string>
+    <string name="launch_soulexit_import">Unduh faux123 v1.1.9 di Pengaturan > Driver GPU > Unduh driver.</string>
     <string name="launch_soulexit_switch">Ganti ke faux123</string>
     <string name="launch_turnip_only_title">Turnip hanya untuk Adreno</string>
     <string name="launch_turnip_only_text">%1$s adalah driver untuk GPU Adreno (Snapdragon). Di %2$s game langsung berhenti.</string>
@@ -413,7 +413,7 @@
     <string name="launch_mali_panvk_text">Driver bawaan HP (Mali) membuat game tertutup di frame pertama. Pakai driver PanVK. Bisa diganti lagi di Pengaturan > Driver GPU.</string>
     <string name="launch_mali_panvk_text_installed">Driver bawaan HP (Mali) membuat game tertutup di frame pertama. Pakai driver PanVK: sudah ada di HP ini. Bisa diganti lagi di Pengaturan > Driver GPU.</string>
     <string name="launch_mali_use">Pakai %1$s</string>
-    <string name="launch_mali_import">Impor driver PanVK (misalnya faux123 v1.1.9) di Pengaturan > Driver GPU > Impor driver (.zip).</string>
+    <string name="launch_mali_import">Unduh driver PanVK (misalnya faux123 v1.1.9) di Pengaturan > Driver GPU > Unduh driver, atau impor file .zip-nya.</string>
     <string name="launch_mali_play_anyway_about">Kemungkinan besar langsung tertutup</string>
     <string name="launch_download_recommended">Unduh %1$s (disarankan)</string>
     <string name="launch_gpu_unsupported_title">GPU ini mungkin tidak didukung</string>
@@ -611,6 +611,7 @@
     <string name="driver_rec_g925">Disarankan untuk %1$s (PanVK G925 v0.003, stabil di Dimensity 9500)</string>
     <string name="driver_rec_jim">%1$s (JimVulkan mali-panvk r10, Mesa 27.0)</string>
     <string name="driver_rec_malisx2">%1$s (malisx2 0.7.0, driver Mali Vulkan 1.3)</string>
+    <string name="driver_rec_faux">%1$s (PanVK faux123 v1.1.9, Mesa 26.3, rilis resmi faux123)</string>
 
     <!-- rec: the recommendation table (Recommendation; B4S, 2026-12-10, dev14): how sure, the notes and warnings per GPU -->
     <string name="rec_status_tested">Teruji di HP tester</string>
@@ -635,17 +636,19 @@
     <string name="rec_note_system_xclipse">Driver Samsung tanpa tekstur BC: latar jadi gelap (Galaxy A56).</string>
     <string name="rec_warn_xclipse">Belum ada log Basara 4 Sumeragi dengan radv-xclipse di GPU ini: kirim log setelah main. Jangan pakai Turnip (khusus Adreno).</string>
     <string name="rec_note_system_mali">Driver Mali bawaan HP crash di frame pertama (POCO X7 Pro, Dimensity 9500).</string>
-    <string name="rec_note_faux_bifrost">Jalan di Mali-G52 dan G76. Tidak ada link unduhan resmi: impor file .zip-nya. Jangan pakai soulexit di G52 (model jadi runcing).</string>
+    <string name="rec_note_faux_bifrost">Jalan di Mali-G52 dan G76. Jangan pakai soulexit di G52 (model jadi runcing).</string>
     <string name="rec_note_malisx2_v7">malisx2 hanya Vulkan 1.1 di GPU ini; game butuh 1.3.</string>
     <string name="rec_note_jim_bifrost">Dimatikan Android karena memori habis: Galaxy S10+ (G76) 8 dari 11 sesi, Redmi (G52) 1 dari 1.</string>
     <string name="rec_warn_bifrost">GPU ini terlalu lemah untuk battle: 3-8 fps di HP tester, juga di preset paling ringan.</string>
     <string name="rec_note_malisx2_v9">Helio G99 (Mali-G57): battle 9 → 22 fps dibanding faux123, glitch layar hilang. Sesi pertama tersendat 1-2 menit (shader disusun ulang).</string>
-    <string name="rec_note_faux_import">Stabil tapi lebih lambat. Tidak ada link unduhan resmi: impor file .zip-nya.</string>
+    <string name="rec_note_faux_import">Stabil tapi lebih lambat.</string>
     <string name="rec_note_g925">Dimensity 9500: 141 menit di 5 sesi tanpa device hilang, 30 fps.</string>
     <string name="rec_note_jim_g925">Kehilangan device dalam 6 detik di Mali-G925.</string>
-    <string name="rec_note_faux_g610">Mali-G610 (GT 20 Pro): 194 menit tanpa device hilang, battle 47 fps di batas 60. Tidak ada link unduhan resmi: impor file .zip-nya.</string>
+    <string name="rec_note_faux_g610">Mali-G610 (GT 20 Pro): 194 menit tanpa device hilang, battle 47 fps di batas 60.</string>
+    <string name="rec_note_faux_old_kbase">Teruji 194 menit di Mali-G610 Dimensity 8200 (GT 20 Pro), belum ada log di Dimensity 8000/8100/9000; faux123 sendiri menyebut Mali-G610 Dimensity 8100 (GameForce Ace) sebagai target. Kirim log setelah main.</string>
     <string name="rec_note_malisx2_g610">Mali-G610 (GT 20 Pro): 73 menit, battle 51 fps di batas 60, setara faux123 dan HP lebih dingin. Sesi pertama tersendat (shader disusun ulang).</string>
-    <string name="rec_note_jim_g610">Tidak bisa membuat device di Mali-G610 (GT 20 Pro, 2 dari 2).</string>
+    <string name="rec_note_malisx2_old_kbase">malisx2 belum jalan di Dimensity 8000/8100/9000: kernel Mali HP ini terlalu lama (gagal membuat perangkat GPU, seperti di Xiaomi 12T).</string>
+    <string name="rec_note_jim_g610">Tidak bisa membuat device di Mali-G610 (Infinix GT 20 Pro 2 dari 2, Xiaomi 12T 2 dari 2).</string>
     <string name="rec_note_jim_surface">Gambar ke layar dibatasi 1080 baris dengan driver ini. Mali-G720 (3 HP): 298 menit, 30 fps; Mali-G615 MC2 (Dimensity 7300): 30 fps di build 0.1.3.</string>
     <string name="rec_note_malisx2_g615">Dimensity 8300 (Mali-G615 MC6): 17 menit tanpa crash, 29 fps. Baru satu sesi: kirim log setelah main. Sesi pertama tersendat (shader disusun ulang).</string>
     <string name="rec_note_jim_g615_mc6">Dimensity 8300 (Infinix): kehilangan device di 2 dari 3 sesi dengan 1.0, sebelum perbaikan 1.1.0; belum dicoba lagi.</string>
@@ -864,7 +867,7 @@
     <string name="set_drv_delete_confirm">Hapus driver?</string>
     <string name="set_drv_mali_title">Driver untuk %1$s</string>
     <string name="set_drv_mali_about">Mali butuh driver PanVK (driver bawaan HP tidak bisa menjalankan game). Driver yang sudah jalan di HP tester:</string>
-    <string name="set_drv_mali_faux">PanVK faux123 v1.1.9: jalan di Mali-G57 (Helio G99, 20-26 fps) dan Mali-G52. Belum ada link resmi; kalau punya file-nya, pakai \"Impor Driver\".</string>
+    <string name="set_drv_mali_faux">PanVK faux123 v1.1.9 (ada di daftar ini): jalan di Mali-G57 (Helio G99, 20-26 fps) dan Mali-G52.</string>
     <string name="set_drv_mali_bifrost">Mali generasi ini (G52/G72/G76) masih berat: 3-10 fps di battle. Setelan aman dipasang otomatis.</string>
     <string name="set_drv_mali_none">Belum ada driver yang terbukti untuk GPU ini.</string>
     <string name="set_drv_list_title">Unduh driver</string>

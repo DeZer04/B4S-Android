@@ -112,6 +112,10 @@
       driverAuto: 'Turnip bawaan (Otomatis)',
       driverSystem: 'bawaan HP',
       importNote: 'file .zip yang diimpor sendiri',
+      driverNote: {
+        'malisx2-dimensity': 'Di HP Dimensity 8000/8100/9000, malisx2 gagal dijalankan (kernel Mali-nya terlalu lama): pakai PanVK faux123 v1.1.9. Aplikasi membaca SoC HP-nya sendiri dan menyarankan yang cocok.',
+        'malisx2-old-kernel': 'HP ini memakai Dimensity 8000/8100/9000: malisx2 gagal dijalankan di sini (kernel Mali-nya terlalu lama), jadi aplikasi menyarankan PanVK faux123 v1.1.9.',
+      },
       detected: 'Terdeteksi:',
       simulated: 'Simulasi dari parameter URL:',
       gpuUnknown: 'GPU tidak terbaca',
@@ -219,6 +223,10 @@
       driverAuto: 'Bundled Turnip (Automatic)',
       driverSystem: 'the phone’s own',
       importNote: 'a .zip you import yourself',
+      driverNote: {
+        'malisx2-dimensity': 'On Dimensity 8000/8100/9000 phones malisx2 fails to start (their Mali kernel driver is too old): use PanVK faux123 v1.1.9. The app reads the phone’s SoC itself and suggests the right one.',
+        'malisx2-old-kernel': 'This phone has a Dimensity 8000/8100/9000: malisx2 fails to start there (its Mali kernel driver is too old), so the app suggests PanVK faux123 v1.1.9.',
+      },
       detected: 'Detected:',
       simulated: 'Simulated from URL parameters:',
       gpuUnknown: 'GPU not detected',
@@ -616,7 +624,7 @@
       }
     }
 
-    // After installing: the app's Rekomendasi card, with table 3's first driver as a preview.
+    // After installing: the app's Rekomendasi card, with table 4's first driver as a preview.
     const next = el('div', { class: 'next' });
     // A GPU outside the table (forGpu's "other" / "unknown-name": the app's Otomatis) gets no name and no preview.
     const known = d.gpu.raw && d.family !== 'other' && d.family !== 'unknown-name';
@@ -625,6 +633,10 @@
       const name = d.driver.kind === 'auto' ? t('driverAuto') : d.driver.kind === 'system' ? t('driverSystem') : d.driver.name;
       const status = (d.driver.kind === 'import' ? t('importNote') + '; ' : '') + (STATUS[state.lang][d.driver.status] || '');
       next.append(el('p', { class: 'secondary small', html: t('preview')(name, status, d.gpu.raw ? presetName : '') }));
+    }
+    // Table 4: malisx2 and the Dimensity 8000/8100/9000 (the page cannot read the SoC; detect.js oldKernelPhone).
+    if (known && d.driverNote && t('driverNote')[d.driverNote]) {
+      next.append(el('p', { class: 'secondary small', html: esc(t('driverNote')[d.driverNote]) }));
     }
     box.append(next);
     box.append(detectedLine(d));

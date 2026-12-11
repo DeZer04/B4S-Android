@@ -244,7 +244,8 @@ final class DriverManager {
      * - JimVulkan mali-panvk r10 (Mesa 27.0.0-devel, MIT): the only one that showed a picture on a Mali-G615 (Helio
      *   G100, MediaTek); menus on a Mali-G76 (Exynos 9820). Its notes fix MediaTek's black screen and swapchain
      *   ErrorInvalidExternalHandle. On a Mali-G57 it drew garbage, so it is not offered below the G6xx except Bifrost.
-     * PanVK faux123 v1.1.9 (G57, G52) has no public download that could be checked: imported from a file.
+     * PanVK faux123 v1.1.9 (G57, G52) had no public download that could be checked: imported from a file. B4S, 2026-12-11
+     * (Recommendation table 4): faux123 publishes it now (Recommendation.faux123), a download like the others.
      */
     /**
      * The Adreno models TurnipZ v0.5.0's device table names (Mesa 27.0.0-devel git-052b2a04bc): FD605-FD690, FD702-FD750
@@ -263,10 +264,11 @@ final class DriverManager {
     /**
      * The downloads recommended for this GPU, first the best (B4S, 2026-12-10, dev14: from Recommendation's table, the same
      * builds in the same order as before, plus malisx2 0.7.0 for the Mali v9-v12 families; 2026-12-11: plus Mainline
-     * Turnip v32 on the Adreno 618, 730-739 and 8xx). "Unduh driver" lists only these (SettingsPage.showDownloads).
+     * Turnip v32 on the Adreno 618, 730-739 and 8xx; table 4: this phone's SoC too (Recommendation.forThisPhone), and
+     * PanVK faux123 v1.1.9 on the Malis that list it). "Unduh driver" lists only these (SettingsPage.showDownloads).
      */
     static List<Remote> recommended(String gpu) {
-        return Recommendation.forGpu(gpu).remotes();
+        return Recommendation.forThisPhone(gpu).remotes();
     }
 
     // --- the releases on GitHub ------------------------------------------------------------------------

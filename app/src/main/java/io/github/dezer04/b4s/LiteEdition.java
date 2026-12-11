@@ -61,7 +61,7 @@ final class LiteEdition {
         return () -> {
             final String gpu = gpu(a);
             if (gpu == null || AppFiles.recommendedPreset(gpu) < 0) return;
-            a.home().recommendationSheet(gpu, Recommendation.forGpu(gpu));
+            a.home().recommendationSheet(gpu, Recommendation.forThisPhone(gpu));
         };
     }
 

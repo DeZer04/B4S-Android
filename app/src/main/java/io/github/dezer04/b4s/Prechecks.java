@@ -45,7 +45,7 @@ final class Prechecks {
         if (gpu == null) {
             out.add(new Check(WARN, Lang.t(R.string.home_driver_checking), null));
         } else {
-            final Recommendation rec = Recommendation.forGpu(gpu);
+            final Recommendation rec = Recommendation.forThisPhone(gpu);
             final String vulkan = Lang.t(R.string.pre_gpu_vulkan, vk[0], vk[1]);
             out.add(new Check(rec.warning != null ? WARN : OK, gpu.isEmpty() ? Lang.t(R.string.set_drv_gpu_unknown) : gpu,
                     rec.warning != null ? vulkan + "\n" + rec.warning : vulkan + "\n" + Lang.t(R.string.pre_gpu_driver, rec.driver().name)));

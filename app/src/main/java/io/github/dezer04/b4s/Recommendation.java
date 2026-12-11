@@ -17,8 +17,10 @@ import java.util.Locale;
  *       the Adreno its table knows, Turnip Gen8 V37/V39 on an 8xx, radv-xclipse, PanVK G925, JimVulkan r10), plus
  *       malisx2 0.7.0 for the Mali v9-v12 families (docs/release/malisx2-announce-2026-12-10.md); since 2026-12-11
  *       Mainline Turnip v32 on the Adreno 618, 730-739 and 8xx; since table 3 (2026-12-11, owner) malisx2 first on every
- *       Mali v9-v12 (G57-G720) and Mainline v32 first on the 730-739. It is all "Unduh driver" lists on a GPU that is not
- *       a Mali (SettingsPage); {@link #firstDownload()} is what a crash or the Mali check offers as "disarankan";</li>
+ *       Mali v9-v12 (G57-G720) and Mainline v32 first on the 730-739; since table 4 PanVK faux123 v1.1.9 (faux123's own
+ *       release) on the Malis that list it, and the SoC (forThisPhone: no malisx2 on the Dimensity 8000/8100/9000). It is
+ *       all "Unduh driver" lists (SettingsPage); {@link #firstDownload()} is what a crash or the Mali check offers as
+ *       "disarankan";</li>
  *   <li>AppFiles.recommendedPreset / recommendedShadows read {@link #normalPreset} / {@link #shadows} (agent LOWEND's
  *       Kentang for the Bifrost Malis, the G57 MC1/MC2 and the Adreno below 630; one step lighter in B4S Lite);</li>
  *   <li>the frame cap is 30 on every GPU (AppFiles.applyRecommended), with FpsLock.hint24's 24 on the weakest GPUs at
@@ -36,7 +38,9 @@ final class Recommendation {
     // B4S, 2026-12-11: 2, Mainline Turnip v32 in the Adreno 618, 730-739 and 8xx rows. 3 (owner, from the audit of every
     // tester log): malisx2 first on the Mali v9-v12, Mainline v32 first on the 730, the 642L out of the 650's row (bundled
     // Turnip, TurnipZ not advised), r10 not advised on Bifrost and the G610, V39 last on the 8xx, both v32 zips matched.
-    static final int TABLE = 3;
+    // 4 (owner): the SoC joins the GPU name (forThisPhone): malisx2 cannot on the Dimensity 8000/8100/9000 (faux123
+    // first there), and PanVK faux123 v1.1.9 is a download (faux123's own release) wherever it was import-only.
+    static final int TABLE = 4;
 
     /** How sure the table is about a driver on this GPU. */
     static final int TESTED = 0, TRY = 1, FALLBACK = 2, NOT_ADVISED = 3, CANNOT = 4;
@@ -230,8 +234,25 @@ final class Recommendation {
 
     // --- the table -----------------------------------------------------------------------------------------------------
 
-    /** The row for `gpu` (the GLES name, "Adreno (TM) 710", "Mali-G57 MC2"); an unknown or empty name gets "Otomatis". */
+    /**
+     * The row for `gpu` (the GLES name, "Adreno (TM) 710", "Mali-G57 MC2") on a SoC the table does not know (as table 3); an
+     * unknown or empty name gets "Otomatis". The launcher asks forThisPhone, which adds the phone's SoC.
+     */
     static Recommendation forGpu(String gpu) {
+        return forDevice(gpu, null);
+    }
+
+    /** B4S, 2026-12-11 (table 4): the row for this phone: its GPU name and its SoC (DeviceInfo.socModel). */
+    static Recommendation forThisPhone(String gpu) {
+        return forDevice(gpu, DeviceInfo.socModel());
+    }
+
+    /**
+     * The row for `gpu` on the SoC `soc` (DeviceInfo.socModel's form, "MT6895Z_B/TCZA", "SM8450"; null or "" when
+     * unknown). B4S, 2026-12-11 (table 4): the SoC only matters where a driver fails on some chips of one GPU name, so far
+     * malisx2 on the Mali-G610 / G710 of the Dimensity 8000/8100 and 9000 (DeviceInfo.oldMaliKernelSoc).
+     */
+    static Recommendation forDevice(String gpu, String soc) {
         final String g = gpu == null ? "" : gpu;
         final List<Driver> d = new ArrayList<>();
         final int adreno = DeviceInfo.adrenoModel(g);
@@ -352,7 +373,7 @@ final class Recommendation {
                 // killed by Android for low memory in 8 of 11 S10+ sessions (0.1.3-dev36..45, RSS ~4.2 GB) and in the one G52
                 // session (lake, 1.1.1-dev14-lite, 2.4 min, PSS 2.4 GB). soulexit lost the device 4 of 4 times on the RMX3710;
                 // malisx2 is Vulkan 1.1 here (no instance); Mesa PanVK 26.3.1 and the system driver cannot start.
-                d.add(importOnly("PanVK faux123 v1.1.9", "faux123", TESTED, Lang.t(R.string.rec_note_faux_bifrost)));
+                d.add(remote(FAUX, faux123(why(TESTED, g)), "faux123", TESTED, Lang.t(R.string.rec_note_faux_bifrost)));
                 d.add(remote(JIM, jim(Lang.t(R.string.driver_rec_not_advised, g)), "devel-r10", NOT_ADVISED,
                         Lang.t(R.string.rec_note_jim_bifrost)));
                 d.add(new Driver(Driver.IMPORT, "malisx2", null, "malisx2", CANNOT, Lang.t(R.string.rec_note_malisx2_v7)));
@@ -375,13 +396,40 @@ final class Recommendation {
             final boolean v10 = model == 310 || model == 510 || model == 610 || model == 710;
             final boolean v11 = model == 615 || model == 715;
             final boolean v12 = model == 620 || model == 720;
+            if ((v9 || v10 || v11 || v12) && DeviceInfo.oldMaliKernelSoc(soc)) {
+                // B4S, 2026-12-11 (owner, table 4): malisx2 cannot start on the Dimensity 8000/8100 (MT6895, Mali-G610 MC6)
+                // and 9000/9000+ (MT6983, Mali-G710 MC10): their Mali kernel driver (kbase) is too old for it. M: Xiaomi 12T
+                // (22071212AG plato, MT6895Z_B/TCZA, Android 15, 1.1.0): malisx2 0.6.2 and 0.7.0 both stop at start
+                // ("CreateDevice: Failed to create device: ErrorOutOfDeviceMemory": the r44p1 driver loads and lists the
+                // GPU, vkCreateDevice fails; 2.2 of 7.8 GB RAM free, so not memory), JimVulkan r10 too ("CreateDevice: Failed to
+                // create device: ErrorInitializationFailed", then "Instance: Assertion Failed": 2 of 2, as on the GT 20 Pro). Upstream bmdhacks/malisx2 issues:
+                // #111 (G610, Dimensity 8100, UK 1.18: "MEM_ALLOC_EX failed: Inappropriate ioctl for device"), #106 (G610
+                // MC6, Dimensity 8100, POCO X4 GT: reported incompatible), #92 (G710 MC10, Dimensity 9000, OnePlus Ace 2V:
+                // vkCreateDevice VK_ERROR_OUT_OF_DEVICE_MEMORY). The Dimensity 8200/8300 (MT6896/MT6897) are not caught:
+                // the GT 20 Pro (MT6896) ran malisx2 73 min. faux123 v1.1.9 first, to try: 194 min on the GT 20 Pro's G610
+                // (Dimensity 8200) only, but faux123 names the Dimensity 8100 G610 (GameForce Ace) as a target device.
+                d.add(remote(FAUX, faux123(why(TRY, g)), "faux123", TRY, Lang.t(R.string.rec_note_faux_old_kbase)));
+                if (model == 610) {
+                    d.add(new Driver(Driver.IMPORT, MALISX2, null, "malisx2", CANNOT, Lang.t(R.string.rec_note_malisx2_old_kbase)));
+                    d.add(remote(JIM, jim(Lang.t(R.string.driver_rec_not_advised, g)), "devel-r10", NOT_ADVISED,
+                            Lang.t(R.string.rec_note_jim_g610)));
+                } else { // the G710 of the Dimensity 9000: r10 as on the other v10-v12 (no log there)
+                    d.add(remote(JIM, jim(why(TRY, g)), "devel-r10", TRY, Lang.t(R.string.rec_note_jim_surface)));
+                    d.add(new Driver(Driver.IMPORT, MALISX2, null, "malisx2", CANNOT, Lang.t(R.string.rec_note_malisx2_old_kbase)));
+                }
+                d.add(system(CANNOT, noSystem));
+                final boolean d8100 = DeviceInfo.dimensity8100(soc);
+                return new Recommendation(g, (v9 ? "mali-v9" : v10 ? "mali-v10" : v11 ? "mali-v11" : "mali-v12") + (d8100 ? "-d8100" : "-d9000"),
+                        d, null, d8100 ? "M: Xiaomi 12T (MT6895) malisx2 0.6.2/0.7.0 ErrorOutOfDeviceMemory, r10 no device 2/2; malisx2 #111 #106"
+                                : "I: malisx2 #92 (Dimensity 9000, ErrorOutOfDeviceMemory)");
+            }
             if (v9 || v10 || v11 || v12) {
                 // B4S, 2026-12-11 (owner): malisx2 0.7.0 first on every Mali v9-v12 (before: on the G57-G78 only, after r10 on
                 // the G6xx/G7xx). Tested on the G57, G68 and G610; to try on the others, so the home card does not ask a
                 // player already on another driver to switch there (HomePage: a tested first choice only), while a new
                 // player gets malisx2. The drivers the logs back stay after it with their status.
                 // G310/G510 are v10 too: they reach this row since table 3 (before, the `model >= 600` test sent them to
-                // mali-other, faux123 by import).
+                // mali-other, faux123 by import). Table 4: not on the Dimensity 8000/8100/9000 (the row above).
                 final boolean mc6 = model == 615 && DeviceInfo.maliCores(g) >= 6; // Dimensity 8300 ("Mali-G615 MC6")
                 final int sx2 = model == 57 || model == 68 || model == 610 ? TESTED : TRY;
                 final int sx2Note = v9 ? R.string.rec_note_malisx2_v9 : model == 610 ? R.string.rec_note_malisx2_g610
@@ -396,7 +444,7 @@ final class Recommendation {
                     // system driver is Vulkan 1.1 there (4 of 4 no instance). G68: OPPO CPH2603 malisx2 0.7.0 11 min, 28
                     // (p10 17); Infinix X6815D 0.6.2 7 min, 30 (p10 29); faux123 10 (p10 7) on 3 phones, 62 min. G77
                     // (Infinix X6739): two 12-s sessions on a corrupt .pkg only; G78: no log (I).
-                    d.add(importOnly("PanVK faux123 v1.1.9", "faux123", FALLBACK, Lang.t(R.string.rec_note_faux_import)));
+                    d.add(remote(FAUX, faux123(why(FALLBACK, g)), "faux123", FALLBACK, Lang.t(R.string.rec_note_faux_import)));
                     d.add(system(CANNOT, noSystem));
                     return new Recommendation(g, "mali-v9", d, null, sx2 == TESTED
                             ? "M: G57 X6853 malisx2 battle 22 vs faux123 9, 7 phones faux123 371 min; G68 CPH2603 28, X6815D 30" : "I");
@@ -408,7 +456,7 @@ final class Recommendation {
                     // 26) against faux123's 43 in the same zip (its first run, pipeline cache included). faux123: 11
                     // sessions, 194 min (100 on 1.x), 0 device lost, battle 47 (p10 30) at a cap of 60 (Ringan). JimVulkan
                     // r10 could not create the device (ErrorInitializationFailed, 2 of 2, 0.1.3-dev38; never retried).
-                    d.add(importOnly("PanVK faux123 v1.1.9", "faux123", TESTED, Lang.t(R.string.rec_note_faux_g610)));
+                    d.add(remote(FAUX, faux123(why(TESTED, g)), "faux123", TESTED, Lang.t(R.string.rec_note_faux_g610)));
                     d.add(remote(JIM, jim(Lang.t(R.string.driver_rec_not_advised, g)), "devel-r10", NOT_ADVISED,
                             Lang.t(R.string.rec_note_jim_g610)));
                     d.add(system(CANNOT, noSystem));
@@ -429,7 +477,7 @@ final class Recommendation {
                 final int jimStatus = model == 720 || (model == 615 && !mc6) ? TESTED : TRY;
                 d.add(remote(JIM, jim(Lang.t(jimStatus == TESTED ? R.string.driver_rec_tested : R.string.driver_rec_try, g)), "devel-r10",
                         jimStatus, Lang.t(mc6 ? R.string.rec_note_jim_g615_mc6 : R.string.rec_note_jim_surface)));
-                if (model == 615) d.add(importOnly("PanVK faux123 v1.1.9", "faux123", FALLBACK, Lang.t(R.string.rec_note_faux_import)));
+                if (model == 615) d.add(remote(FAUX, faux123(why(FALLBACK, g)), "faux123", FALLBACK, Lang.t(R.string.rec_note_faux_import)));
                 d.add(system(CANNOT, noSystem));
                 return new Recommendation(g, v12 ? "mali-v12" : v11 ? (mc6 ? "mali-v11-mc6" : "mali-v11") : "mali-v10", d, null,
                         model == 720 ? "M: G720 malisx2 one 6-min session; r10 298 min 3 phones, 0 lost on 1.1.0+"
@@ -441,8 +489,8 @@ final class Recommendation {
                 d.add(system(CANNOT, noSystem));
                 return new Recommendation(g, "mali-6xx+", d, null, "I");
             }
-            // An older Valhall without a tested driver (G71/G72 are Bifrost above): faux123 by import, as before.
-            d.add(importOnly("PanVK faux123 v1.1.9", "faux123", TRY, Lang.t(R.string.rec_note_faux_import)));
+            // An older Valhall without a tested driver (G71/G72 are Bifrost above): faux123, as before (a download since table 4).
+            d.add(remote(FAUX, faux123(why(TRY, g)), "faux123", TRY, Lang.t(R.string.rec_note_faux_import)));
             d.add(system(CANNOT, noSystem));
             return new Recommendation(g, "mali-other", d, Lang.t(R.string.rec_warn_unknown), "I");
         }
@@ -501,7 +549,7 @@ final class Recommendation {
     // --- the entries -----------------------------------------------------------------------------------------------------
 
     private static final String JIM = "JimVulkan mali-panvk r10", MALISX2 = "malisx2 0.7.0", MAINLINE_V32 = "Mainline Turnip v32",
-            MAINLINE_V32_SYNC = "Mainline Turnip v32 sync";
+            MAINLINE_V32_SYNC = "Mainline Turnip v32 sync", FAUX = "PanVK faux123 v1.1.9";
     /**
      * Found in an installed v32's label by its zip's name, either zip of the release (B4S, 2026-12-11, table 3: the F4 GT
      * and the Xiaomi 15 ran "mainline-turnip-sync-V32.zip", which the old "mainline-turnip-v32" did not find, so
@@ -513,10 +561,6 @@ final class Recommendation {
         return new Driver(Driver.REMOTE, name, r, match, status, note);
     }
 
-    private static Driver importOnly(String name, String match, int status, String note) {
-        return new Driver(Driver.IMPORT, name, null, match, status, note);
-    }
-
     private static Driver auto(int status, String note) {
         return new Driver(Driver.AUTO, Lang.t(R.string.rec_driver_auto), null, null, status, note);
     }
@@ -525,7 +569,28 @@ final class Recommendation {
         return new Driver(Driver.SYSTEM, Lang.t(R.string.home_driver_system), null, null, status, note);
     }
 
-    // The downloads (moved from DriverManager.recommended, unchanged; malisx2 added 2026-12-10).
+    /** A download's "why" for its status on this GPU: tested on / not advised on / worth trying on `gpu`. */
+    private static String why(int status, String gpu) {
+        return Lang.t(status == TESTED ? R.string.driver_rec_tested : status == NOT_ADVISED ? R.string.driver_rec_not_advised
+                : R.string.driver_rec_try, gpu);
+    }
+
+    // The downloads (moved from DriverManager.recommended, unchanged; malisx2 added 2026-12-10, faux123 2026-12-11).
+
+    /**
+     * B4S, 2026-12-11 (table 4): PanVK faux123 v1.1.9 (Mesa 26.3.0-devel PanVK on mali_kbase for the Mali-G57, G77, G610
+     * and G710; the testers' imports ran it on the G52, G57, G68, G76 and G610), until now import-only. faux123 publishes
+     * the same file (sha256 b611ea3217b28b8e965cd6ecfc622f0fef59f00c19ea1b417092e13c23038630, 6729379 bytes; meta.json
+     * "PanVK faux123 v1.1.9", libvulkan_panfrost.so, minApi 29) in four repos, tag v1.1.9, 2026-11-26:
+     * panvk-faux123-driver-ace (GameForce Ace: Mali-G610, Dimensity 8100), -rg556 (G57), -rp4pro (G77), -pixel7 (G710);
+     * the table downloads the -ace one for every row. Its installed label holds "faux123" like the players' imports.
+     */
+    private static DriverManager.Remote faux123(String why) {
+        return new DriverManager.Remote(Lang.t(R.string.driver_rec_faux, why), "faux123-v1.1.9", "panvk_faux123_v1.1.9.adpkg.zip",
+                "https://github.com/faux123/panvk-faux123-driver-ace/releases/download/v1.1.9/panvk_faux123_v1.1.9.adpkg.zip",
+                "2026-11-26", 6729379, false);
+    }
+
 
     static DriverManager.Remote turnipZ(String why) {
         return new DriverManager.Remote(Lang.t(R.string.driver_rec_turnipz, why), "turnipz-v0.5.0",
