@@ -1,6 +1,6 @@
 # Phase 1 spike: FEXCore on the Poco X6 (2026-11-25)
 
-**Result: PASSED.** FEXCore (FEX-2611.1), built with NDK 28.2 for Android arm64, runs x86-64 guest code inside a plain Android executable on the Poco X6 (Snapdragon 7s Gen 2, Cortex-A78, no SVE). It runs straight from host memory, with guest address equal to host address. Raw output: `phase1-fexprobe-poco-x6.txt`.
+**Result: PASSED.** FEXCore (FEX-2611.1), built with NDK 28.2 for Android arm64, runs x86-64 guest code inside a plain Android executable on the Poco X6 (Snapdragon 7s Gen 2, Cortex-A78, no SVE). It runs straight from host memory, with guest address equal to host address. Raw output: `phase1-fexprobe-poco-x6.txt` (kept outside the repository).
 
 ## How
 

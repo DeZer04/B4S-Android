@@ -1,7 +1,7 @@
 I'll start by looking at what's already in the research workspace so the plan builds on existing notes.
 There's an empty `ps3-spurs-jobchain-agy.md` (just created, likely the intended output target) and a recent `ps3-p0-results.md`. Let me read the context files.
 ps3recomp already has its own SPURS HLE with job-chain tests, and the real `flashATRAC.pic` (35 KB) is on disk. Let me check what the existing HLE defines and the `.pic` header format.
-I've written the research plan: [jobchain_research_plan.md](file:///C:/Users/Desain%203/.gemini/antigravity-cli/brain/393d16a1-8f16-42e3-b075-17aa832ff1ca/jobchain_research_plan.md). I haven't started the report yet.
+I've written the research plan: `jobchain_research_plan.md` (a local agy file, not in the repository). I haven't started the report yet.
 
 One early finding: `flashATRAC.pic` is an unencrypted SPU ELF. It is linked at address 0, with entry point 0x90 and about 32 KB loaded into LS, so it can be lifted ahead of time.
 

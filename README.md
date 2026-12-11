@@ -143,9 +143,8 @@ draws a frame; Low = the slowest 10 %. 30 fps limit unless noted.
 | Galaxy S10+ (Mali-G76, Exynos 9820) | PanVK faux123 | Ultra Light | 4.5 | 4 |
 
 **Newer tester results (1.1.0 and the 1.1.1 test builds, 2026-12-10).** Battle median and the slowest 10 % (Low)
-where the log has it, from [lowend-2026-12-10.md](docs/research/lowend-2026-12-10.md),
-[turnip-gen8-sparse-2026-12-10.md](docs/research/turnip-gen8-sparse-2026-12-10.md) and
-[malisx2-announce-2026-12-10.md](docs/release/malisx2-announce-2026-12-10.md).
+where the log has it, from [lowend-2026-12-10.md](docs/research/lowend-2026-12-10.md) and
+[turnip-gen8-sparse-2026-12-10.md](docs/research/turnip-gen8-sparse-2026-12-10.md).
 
 | Phone (GPU) | Driver | Preset | Battle | Low | Note |
 |---|---|---|---|---|---|

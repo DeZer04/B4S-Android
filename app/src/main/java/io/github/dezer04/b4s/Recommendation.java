@@ -15,7 +15,7 @@ import java.util.Locale;
  * <ul>
  *   <li>DriverManager.recommended(gpu) is {@link #remotes()}: the same downloads in the same order as before (TurnipZ on
  *       the Adreno its table knows, Turnip Gen8 V37/V39 on an 8xx, radv-xclipse, PanVK G925, JimVulkan r10), plus
- *       malisx2 0.7.0 for the Mali v9-v12 families (docs/release/malisx2-announce-2026-12-10.md); since 2026-12-11
+ *       malisx2 0.7.0 for the Mali v9-v12 families (docs/research/lowend-2026-12-10.md); since 2026-12-11
  *       Mainline Turnip v32 on the Adreno 618, 730-739 and 8xx; since table 3 (2026-12-11, owner) malisx2 first on every
  *       Mali v9-v12 (G57-G720) and Mainline v32 first on the 730-739; since table 4 PanVK faux123 v1.1.9 (faux123's own
  *       release) on the Malis that list it, and the SoC (forThisPhone: no malisx2 on the Dimensity 8000/8100/9000). It is
@@ -643,7 +643,7 @@ final class Recommendation {
                 "https://github.com/JimVulkan/mali-panvk/releases/download/v1.6.0/mali-panvk-27.0.0-devel-r10.zip", "2026-11-04", 0, false);
     }
 
-    /** malisx2 0.7.0 (bmdhacks/malisx2, docs/release/malisx2-announce-2026-12-10.md): Mali v9-v12, Vulkan 1.3. */
+    /** malisx2 0.7.0 (bmdhacks/malisx2, docs/research/lowend-2026-12-10.md): Mali v9-v12, Vulkan 1.3. */
     private static DriverManager.Remote malisx2(String why) {
         return new DriverManager.Remote(Lang.t(R.string.driver_rec_malisx2, why), "malisx2-v0.7.0", "malisx2-0.7.0-7ff78affed.zip",
                 "https://github.com/bmdhacks/malisx2/releases/download/v0.7.0/malisx2-0.7.0-7ff78affed.zip", "2026-12-09", 0, false);

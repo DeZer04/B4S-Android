@@ -120,16 +120,16 @@ Sizes: S = days, M = a few weeks, L = a month or more.
   - Output: `b4s_headless` links against Android system libraries only.
   - Run it with `tools/phone/push_game.sh` (~28 GB, once), then `tools/phone/run_gate.sh`.
 - [x] FEX patch: **x18 kept out of FEX's register allocator** (`patches/fex/0002-android-reserve-x18.patch`). `fexprobe` still passes.
-- [x] **GATE PART 1 PASSED on the Poco X6 (2026-11-25)** (logs: `docs/research/phase1-gate-poco-x6*.txt`).
+- [x] **GATE PART 1 PASSED on the Poco X6 (2026-11-25)** (raw logs `phase1-gate-poco-x6*.txt`, kept outside the repository).
   - Under FEX the game ran its libc/Fios2 module init, entered `0x9c3c60` and created its threads (readAsync, Storage, sSound, AudioOut, PtrUpdate).
   - It mapped guest memory at the same addresses as on PC and initialized SaveData, CommonDialog and audio.
   - It reached its **first `sceGnmSubmitAndFlipCommandBuffers` after 0.6 s**, with about 186k HLE calls.
   - The one fix needed: `is_valid_read_ptr` in `runtime_ngs2.inc` accepted every pointer on POSIX. It now probes with `process_vm_readv`.
-- [x] **GATE PART 2 PASSED: CPU-side loop speed on the Poco X6 (2026-11-25)** (logs: `docs/research/phase1-fakegpu-*.txt`).
+- [x] **GATE PART 2 PASSED: CPU-side loop speed on the Poco X6 (2026-11-25)** (raw logs `phase1-fakegpu-*.txt`, kept outside the repository).
   - Setup: a fake GPU (`b4s/gpu_headless.c`) runs only the PM4 effects the CPU sees. That covers EOP/EOS/RELEASE_MEM labels, WRITE_DATA, DMA_DATA and indirect buffers, on the graphics ring and on compute queues. Packet writers fill their reserved space with NOPs.
   - **With the game's 60 FPS limiter:** a steady **59–60 fps** for 90 s.
   - **With the limiter bypassed (`--unlock-fps`):** median 237 fps, but **with the game data only partly copied**, so the game had less to do.
-  - **Corrected measurement with the full game data (2026-11-25, `docs/research/phase1-soak-*.txt`):**
+  - **Corrected measurement with the full game data (2026-11-25, raw logs `phase1-soak-*.txt` kept outside the repository):**
     - The game ran with no DLC declared (`tools/phone/content-nodlc.bin`). The release `content.bin` declares the developer's 56 DLC, and with those missing the game stutters more.
     - **Normal mode:** mean **59.2 fps**, median 59.8, minimum 43 over 2 min. Over a 5-minute run there was no slowdown, temperatures stayed at 45–57 °C and nothing throttled.
     - **Unlocked:** mean 124 fps, **median 96 fps**, minimum 52 over 2 min. CPU-side headroom is about **1.6× at the median**, not 4×.

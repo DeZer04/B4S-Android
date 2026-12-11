@@ -52,7 +52,7 @@ code takes the threads whose names are in its lists:
 One session holds all frame threads: `APerformanceHint_createSession` takes a tid list, so one session per thread
 (Unreal's template, the research report's suggestion) is not needed. A session's threads share one target and one
 reported duration. On Pixel's power HAL that means one uclamp.min for all of them
-([thread_placement.md §2](../../build/research/research_notes/Optimasi%20HP%20lemah%20tanpa%20stutter/thread_placement.md)).
+(the research notes' `thread_placement.md` §2, a local file not in the repository).
 Per-thread sessions are a possible follow-up arm (§7).
 
 **Work per frame, per thread.** At each presented game frame (`b4s_perf_frame`, presenter thread, the call site in
@@ -91,7 +91,7 @@ presented frames, so a paused app spends no tries.
 **Helper session (API 35+).** Same machinery, then `APerformanceHint_setPreferPowerEfficiency(session, true)`. It is
 reported once a second from the monitor: the busiest helper's mean work per frame. It is the sanctioned form of what
 `B4S_NARROW_OTHER` tries with affinity on two-big-core phones: these threads may go to the efficient cores. Whether a
-HAL acts on it is unknown ([thread_placement.md §2, Inferences](../../build/research/research_notes/Optimasi%20HP%20lemah%20tanpa%20stutter/thread_placement.md)).
+HAL acts on it is unknown (the research notes' `thread_placement.md` §2, Inferences; a local file not in the repository).
 None of our test phones would use it today: the Poco X6 (API 36) refuses sessions and the others are API 33 or 34.
 
 **Lock.** The presenter only `trylock`s. If the monitor holds the lock (a binder call in `createSession`), that

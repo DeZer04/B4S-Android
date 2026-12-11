@@ -147,9 +147,8 @@ paling lambat. Batas 30 fps kecuali disebut lain.
 | Galaxy S10+ (Mali-G76, Exynos 9820) | PanVK faux123 | Ultra Ringan | 4.5 | 4 |
 
 **Hasil tester yang lebih baru (1.1.0 dan build uji 1.1.1, 2026-12-10).** Median battle dan 10 % paling lambat (Low)
-kalau lognya mencatat, dari [lowend-2026-12-10.md](docs/research/lowend-2026-12-10.md),
-[turnip-gen8-sparse-2026-12-10.md](docs/research/turnip-gen8-sparse-2026-12-10.md) dan
-[malisx2-announce-2026-12-10.md](docs/release/malisx2-announce-2026-12-10.md).
+kalau lognya mencatat, dari [lowend-2026-12-10.md](docs/research/lowend-2026-12-10.md) dan
+[turnip-gen8-sparse-2026-12-10.md](docs/research/turnip-gen8-sparse-2026-12-10.md).
 
 | HP (GPU) | Driver | Preset | Battle | Low | Catatan |
 |---|---|---|---|---|---|

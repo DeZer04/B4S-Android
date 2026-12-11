@@ -9,7 +9,7 @@ a plan for phase 2. **No app code changed in this phase.** Mockups: one HTML fil
 Sengoku Basara 4 Sumeragi art in the launcher, taken **only from the player's own game data at prepare time**.
 
 **Sources:** the launcher code at `d90f06e` (`app/src/main/java/io/github/dezer04/b4s/`), `F:/log sumeragi/tester/_STATUS.txt`
-(tester results up to 2026-12-10 14:31), `docs/release/malisx2-announce-2026-12-10.md`, `docs/research/launcher-relayout.md`.
+(tester results up to 2026-12-10 14:31), the malisx2 announcement to testers (2026-12-10), `docs/research/launcher-relayout.md`.
 No phone was used.
 
 ---
