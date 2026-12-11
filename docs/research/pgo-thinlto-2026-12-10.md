@@ -303,7 +303,7 @@ only in a tree at the same absolute path (Utage: 723 of 825 such keys missed).
 
 ## 10. Use build 2026-12-11 (agent PGOUSE)
 
-**ThinLTO + PGO use libmain built from main `a02e62b` with the testers' merged profile (v8.2 and v8.0). It has not been
+**ThinLTO + PGO use libmain built from main `da37475` with the testers' merged profile (v8.2 and v8.0). It has not been
 run on a phone. The A/B is §7.2, and the base arm there can be the gamepad build (same native sources, below).**
 
 - **Profile:** `build/pgo/libmain-20261211-0251.profdata` on the main PC (not in git), sha256
@@ -315,13 +315,13 @@ run on a phone. The A/B is §7.2, and the base arm there can be the gamepad buil
     frag-subgroup 1/1 (`.coverage.txt` next to the profile).
 - **Sources:** libmain's sources are the gamepad build's sources (v8.2 `113e33cf`, v8.0 `ed3d89d4`) [V].
   - In git there is no diff in `runtime/`, `patches/` or `third_party/` and no change to the build script between
-    `1a8cac2` and `a02e62b`.
+    `1a8cac2` and `da37475`.
   - On rn4qsla, `runtime/`, `patches/` and `build_native_linux.sh` are identical file by file to `~/ag/gamepad/src`.
   - The shared `third_party/`, pcport, SDL and libadrenotools trees have no file newer than either build.
   - Since the profile's tree, six files changed: the gamepads (`runtime_pad.c`, `pad_automap.h`, `window.cpp`,
     `sdl_headless.c`) and Turnip Gen8 no-sparse (`vk_instance.cpp/.h`).
 - **Build:** rn4qsla `~/ag/pgouse`, `LTO=thin PGO=use PGO_PROFILE=<the profile>`, `CPU=v80` for the second build.
-  - Own `src/B4S-Android` (`git archive a02e62b runtime patches tools`). `third_party`, pcport, SDL and libadrenotools
+  - Own `src/B4S-Android` (`git archive da37475 runtime patches tools`). `third_party`, pcport, SDL and libadrenotools
     are shared read-only with `~/ag/b4s-ps4`, as in the generate builds.
   - NDK r28c, `JOBS=12`, run under the build lock (exclusive) and the measure lock (shared).
 

@@ -1,6 +1,6 @@
 # Input latency, part 2: measured, then cut (2026-12-11)
 
-Base: static-recomp `59e31af`, worktree `wt-inputlat2`, branch `input-latency-2`. Follows
+Base: static-recomp `0125093`, worktree `wt-inputlat2`, branch `input-latency-2`. Follows
 [input-latency-2026-12-10.md](input-latency-2026-12-10.md) (the frame path, the `Input latency:` line, B4S_INPUT_JIT,
 low latency mode in parts). Nothing here ran on a phone: tester logs, code reading, host models and host tests are the
 evidence.

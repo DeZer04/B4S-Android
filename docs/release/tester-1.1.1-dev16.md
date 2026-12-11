@@ -5,7 +5,7 @@ Draft singkat untuk grup tester. Tidak ada link file game. APK di Pixeldrain (bu
 - b4slite-1.1.1-dev16-android-arm64.apk: https://pixeldrain.com/u/CNuBKstX (sha256 8e456f91…)
 - b4s-1.1.1-dev16-android-armv8.0.apk: https://pixeldrain.com/u/MmSBCN4f (sha256 f8bb2b6b…)
 - b4slite-1.1.1-dev16-android-armv8.0.apk: https://pixeldrain.com/u/Emz9TfjY (sha256 88d5a580…)
-- main 762c193 (+ docs); libmain f3fc1a5a (v8.2) / 101b3629 (v8.0), ThinLTO + PGO 7 HP (569bd40b);
+- main 08fb58e (+ docs); libmain f3fc1a5a (v8.2) / 101b3629 (v8.0), ThinLTO + PGO 7 HP (569bd40b);
   librecomp 16c8326d (v8.2 LDAPR) / 29c84551 (v8.0), dengan varian 0x1d8bc0 (bar musuh 2 pemain). Belum dicoba di HP.
 
 ```
