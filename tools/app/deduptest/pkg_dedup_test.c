@@ -6,12 +6,14 @@
  *       overriding one virtual dedup file and one plain file) with a real B4SPKIX1 index, initializes runtime_file +
  *       pkgfs + b4s_dedup_init_pkgfs in loader.c's exact order, and checks reads, multi-thread preads across segments,
  *       stat/fstat/access/lseek, directory listings (no duplicate for the update-overridden virtual file), BB_MODS_DIR,
- *       missing cutscene movies (B4S_MOVIE_MISSING=skip), B4S_DEDUP=off, B4S_DEDUP_LOG=1, and B4S_DEDUP_VERIFY=1.
+ *       missing cutscene movies (B4S_MOVIE_MISSING=skip), B4S_DEDUP=off, B4S_DEDUP_LOG=1, and B4S_DEDUP_VERIFY=1; and
+ *       reads into buffers that end where a file's bytes end or earlier (check_buffer_end).
  *   pkg_dedup_test selftest-damage <empty work dir> <crc|trunc-index|short-pack|wrong-setid|missing-pack>
  *       Verifies that damaged or incomplete dedup metadata/packs inside a .pkg are rejected (b4s_dedup_init_pkgfs == -1).
  *   pkg_dedup_test verify-pkg <game.idx> <pkg1[,pkg2]> <original folder> [reads per file] [threads] [step]
  *       Verifies every file (or every step-th file when step > 1) and every folder listing of a real deduplicated .pkg
- *       against the original dump folder. */
+ *       against the original dump folder; each file is also read into buffers that end where its bytes end or earlier
+ *       (check_buffer_end). */
 #define _GNU_SOURCE
 #include "dedupfs.h"
 #include "pkgfs.h"
@@ -22,11 +24,14 @@
 #include <fcntl.h>
 #include <openssl/evp.h>
 #include <pthread.h>
+#include <setjmp.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -64,6 +69,9 @@ void runtime_memory_note_write(uintptr_t address, uint64_t size) {
     (void)address;
     (void)size;
 }
+/* runtime/pcport/runtime_memory.c's recovery point: a fault in runtime_file.c's touch of a guest buffer returns to it
+ * (b4s/loader.c's fault handler; the tests that need it install test_fault_handler). */
+__thread sigjmp_buf *runtime_fault_recover;
 static __thread int32_t test_errno;
 int32_t *runtime_errno(void) { return &test_errno; }
 int32_t runtime_guest_errno(int host_errno) { return host_errno; }
@@ -269,6 +277,79 @@ static unsigned check_ranges(const char *guest, const uint8_t *want, size_t size
     }
     runtime_file_close((int)fd);
     return bad;
+}
+
+/* B4S, 2026-12-11: as b4s/loader.c's fault handler: a fault with a recovery point set returns there; any other ends the
+ * process with the signal (as on the phone). */
+static void test_fault(int sig, siginfo_t *info, void *context) {
+    (void)info;
+    (void)context;
+    if (runtime_fault_recover) {
+        sigjmp_buf *recover = runtime_fault_recover;
+        runtime_fault_recover = NULL;
+        sigset_t unblock;
+        sigemptyset(&unblock);
+        sigaddset(&unblock, sig);
+        pthread_sigmask(SIG_UNBLOCK, &unblock, NULL);
+        siglongjmp(*recover, 1);
+    }
+    signal(sig, SIG_DFL);
+}
+static void test_fault_handler(void) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = test_fault;
+    sa.sa_flags = SA_SIGINFO | SA_NODEFER;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGSEGV, &sa, NULL);
+    sigaction(SIGBUS, &sa, NULL);
+}
+
+/* B4S, 2026-12-11 (Lite 1.2.0 on an OPPO CPH2603: FATAL signal 11 in thread sSound::LoadThread, in pkg_read's touch
+ * of the guest buffer): reads of `guest` (`size` bytes, `want`) into a buffer right before a page that cannot be
+ * written. (1) read() of the whole file asking 64 KiB more than it has, the buffer ending where the file's bytes end
+ * (the PS4's kernel writes nothing past the file's end; the old touch of the whole asked size faulted on the page after
+ * the buffer); then read() at the end: 0. (2) pread of the last 1000 bytes asking for 50000. (3) A buffer that ends
+ * before the file's bytes: the read gives what fits (a host file's kernel copy does the same). (4) No writable byte:
+ * EFAULT. Before the fix (1) ends the test with SIGSEGV, exit 139 as on the phone. */
+static void check_buffer_end(const char *guest, const uint8_t *want, size_t size) {
+    if (size < 3000) return;
+    const size_t page = (size_t)sysconf(_SC_PAGESIZE), span = (size + page - 1) / page * page + page;
+    uint8_t *map = mmap(NULL, span + page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(map != MAP_FAILED, "%s: mmap", guest);
+    if (map == MAP_FAILED) return;
+    uint8_t *const guard = map + span;
+    CHECK(!mprotect(guard, page, PROT_NONE), "%s: mprotect", guest);
+    const int64_t fd = runtime_file_open(guest, 0, 0);
+    CHECK(fd >= 3, "%s: open (%lld)", guest, (long long)fd);
+    if (fd >= 3) {
+        const int h = (int)fd;
+        int64_t n = runtime_file_read(h, guard - size, size + 65536);
+        CHECK(n == (int64_t)size && !memcmp(guard - size, want, size), "%s: read() of %zu + 65536 bytes into a buffer of "
+              "%zu: got %lld", guest, size, size, (long long)n);
+        n = runtime_file_read(h, guard - 16, 65536);
+        CHECK(n == 0, "%s: read() at the end into a buffer of 16 bytes: got %lld", guest, (long long)n);
+        const size_t tail = 1000;
+        n = runtime_file_pread(h, guard - tail, 50000, (int64_t)(size - tail));
+        CHECK(n == (int64_t)tail && !memcmp(guard - tail, want + size - tail, tail), "%s: pread of 50000 at %zu into a "
+              "buffer of %zu: got %lld", guest, size - tail, tail, (long long)n);
+        const size_t room = 2500;
+        memset(map, 0, span);
+        n = runtime_file_pread(h, guard - room, size, 0);
+        CHECK(n == (int64_t)room && !memcmp(guard - room, want, room), "%s: pread of %zu into a buffer of %zu: got %lld",
+              guest, size, room, (long long)n);
+        CHECK(runtime_file_lseek(h, 0, 0) == 0, "%s: lseek", guest);
+        n = runtime_file_read(h, guard - room, size);
+        CHECK(n == (int64_t)room && !memcmp(guard - room, want, room), "%s: read() of %zu into a buffer of %zu: got %lld",
+              guest, size, room, (long long)n);
+        n = runtime_file_read(h, map, 100);
+        CHECK(n == 100 && !memcmp(map, want + room, 100), "%s: read() after the short one: got %lld", guest,
+              (long long)n);
+        n = runtime_file_pread(h, guard, 100, 0);
+        CHECK(n == -EFAULT, "%s: pread into no writable byte: got %lld", guest, (long long)n);
+        runtime_file_close(h);
+    }
+    munmap(map, span + page);
 }
 
 /* ================= synthetic B4SDEDUP + B4SPKIX1 builder ================= */
@@ -696,6 +777,7 @@ static int run_selftest(const char *work, int damage_kind) {
         CHECK(got != NULL && lsize == want_size && (!want_size || !memcmp(got, want, want_size)),
               "%s: full read mismatch (got %zu, want %zu)", made[i].rel, lsize, want_size);
         free(got);
+        check_buffer_end(guest, want, want_size);
 
         GuestStat st;
         memset(&st, 0xff, sizeof st);
@@ -849,6 +931,7 @@ static int verify_pkg(const char *idx_path, const char *sources, const char *ori
             CHECK(runtime_file_stat(guest, &gs) == 0 && gs.size == (int64_t)osize, "%s: stat size", rel);
         }
         free(got);
+        if (!bad) check_buffer_end(guest, want, osize); /* B4S, 2026-12-11: reads past its end into a buffer that ends */
         if (!bad && dd && !pk && reads) {
             char what[200] = "";
             const unsigned r = check_ranges(guest, want, osize, reads, threads, 7 + i, what, sizeof what);
@@ -930,6 +1013,7 @@ static int verify_pkg(const char *idx_path, const char *sources, const char *ori
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     if (argc >= 3 && !strcmp(argv[1], "selftest")) {
+        test_fault_handler();
         const int r = run_selftest(argv[2], 0);
         printf("pkg-selftest: %s (%d failures)\n", r ? "FAILED" : "passed", r);
         return r ? 1 : 0;
@@ -947,6 +1031,7 @@ int main(int argc, char **argv) {
         return r ? 1 : 0;
     }
     if (argc >= 5 && !strcmp(argv[1], "verify-pkg")) {
+        test_fault_handler();
         const unsigned reads = argc > 5 ? (unsigned)atoi(argv[5]) : 16;
         const unsigned threads = argc > 6 ? (unsigned)atoi(argv[6]) : 4;
         const unsigned step = argc > 7 ? (unsigned)atoi(argv[7]) : 1;

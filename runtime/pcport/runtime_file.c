@@ -864,13 +864,106 @@ static ssize_t host_write(int h,const void *buffer,uint64_t size) { return write
 #define host_read read
 #define host_write write
 #endif
-static void touch_for_write(void *buffer,uint64_t size) {
-    if (!size) return;
-    uintptr_t p=(uintptr_t)buffer & ~(uintptr_t)4095, end=(uintptr_t)buffer+size;
-    for (; p<end; p+=4096) {
-        volatile unsigned char *b=(volatile unsigned char *)(p<(uintptr_t)buffer ? (uintptr_t)buffer : p);
+/* B4S, 2026-12-11: the touch stops at the first page that cannot be written at all (no GPU trap claims its fault, so
+ * the fault handler returns to runtime_fault_recover) and gives the bytes before it, or the whole size. It used to
+ * touch every page of the size the guest asked for and ended the process on the first one past the buffer's memory
+ * (Lite 1.2.0 on an OPPO CPH2603, the .pkg read in place: FATAL signal 11 in thread sSound::LoadThread, in pkg_read). */
+static void touch_pages(uintptr_t start,uintptr_t end,volatile uintptr_t *writable) {
+    for (uintptr_t p=start & ~(uintptr_t)4095; p<end; p+=4096) {
+        volatile unsigned char *b=(volatile unsigned char *)(p<start ? start : p);
         *b=*b;
+        *writable=end-p>4096 ? p+4096 : end; /* every byte below it took the write */
     }
+}
+static uint64_t touch_for_write(void *buffer,uint64_t size) {
+    if (!size) return 0;
+    volatile uintptr_t start=(uintptr_t)buffer, writable=start;
+    sigjmp_buf recover;
+    sigjmp_buf *volatile outer=runtime_fault_recover;
+    if (!sigsetjmp(recover,0)) {
+        runtime_fault_recover=&recover;
+        touch_pages(start,start+size,&writable);
+    }
+    runtime_fault_recover=outer;
+    return (uint64_t)(writable-start);
+}
+/* B4S, 2026-12-11: the bytes a read of `size` at `at` gives from a file of `file_size` bytes: none past its end, as
+ * the PS4's kernel writes no byte of the buffer past what the file has. */
+static uint64_t bytes_left(uint64_t file_size,uint64_t at,uint64_t size) {
+    return at>=file_size ? 0 : size<file_size-at ? size : file_size-at;
+}
+/* B4S, 2026-12-11: the mapping (/proc/self/maps) that holds `address`, and where it ends (0: none found). */
+static uintptr_t mapping_of(const void *address,char *line,size_t size) {
+    snprintf(line,size,"?");
+    uintptr_t end=0;
+#ifndef _WIN32
+    FILE *maps=fopen("/proc/self/maps","r");
+    if (!maps) return 0;
+    char text[512];
+    while (fgets(text,sizeof text,maps)) {
+        unsigned long long lo=0, hi=0;
+        if (sscanf(text,"%llx-%llx",&lo,&hi)!=2 || (uintptr_t)address<lo || (uintptr_t)address>=hi) continue;
+        text[strcspn(text,"\n")]=0;
+        snprintf(line,size,"%s",text);
+        end=(uintptr_t)hi;
+        break;
+    }
+    fclose(maps);
+#else
+    (void)address;
+#endif
+    return end;
+}
+/* B4S, 2026-12-11: reads to log, the first few of each kind: a buffer writable for fewer bytes than the file gives
+ * there (`want`), and a read that asks for more than the file has there (`asked` > `want`) into memory that ends
+ * before `asked` bytes (where the old touch of all `asked` bytes crashed). */
+static uint64_t short_buffers, past_end_reads, past_end_total; /* past_end_total: every read that asked past the end */
+static void note_read(const char *kind,const char *path,const void *buffer,uint64_t asked,uint64_t at,uint64_t want,
+                      uint64_t writable) {
+    const int short_buffer=writable<want;
+    if (short_buffer ? __atomic_add_fetch(&short_buffers,1,__ATOMIC_RELAXED)>16
+                     : asked<=want || __atomic_add_fetch(&past_end_reads,1,__ATOMIC_RELAXED)>64) return;
+    char mapping[512];
+    const uintptr_t end=mapping_of(buffer,mapping,sizeof mapping);
+    if (!short_buffer && end && end-(uintptr_t)buffer>=asked) return; /* the memory holds all it asked for */
+    char thread[32]="?";
+#if defined(__linux__) || defined(__ANDROID__)
+    pthread_getname_np(pthread_self(),thread,sizeof thread);
+#endif
+    if (short_buffer)
+        printf("Runtime: read of %s (%s file): %llu bytes asked at %llu, the file has %llu there, but the buffer at %p is "
+               "writable for %llu bytes (thread %s, mapping %s): %s\n",path,kind,(unsigned long long)asked,
+               (unsigned long long)at,(unsigned long long)want,buffer,(unsigned long long)writable,thread,mapping,
+               writable ? "the read gives those bytes only" : "EFAULT");
+    else
+        printf("Runtime: read of %s (%s file): %llu bytes asked at %llu, the file has %llu there; the buffer at %p lies in "
+               "memory that ends %llu bytes after it (thread %s, mapping %s): the read gives the file's %llu bytes\n",path,
+               kind,(unsigned long long)asked,(unsigned long long)at,(unsigned long long)want,buffer,
+               (unsigned long long)(end ? end-(uintptr_t)buffer : 0),thread,mapping,(unsigned long long)want);
+    fflush(stdout);
+}
+/* The guest buffer of a read that gives `want` bytes: the GPU side is told, each page touched; the bytes of it the
+ * read may fill (fewer when the buffer ends earlier, logged). */
+static uint64_t prepare_buffer(const char *kind,const char *path,void *buffer,uint64_t asked,uint64_t at,uint64_t want) {
+    if (!want) return 0;
+    runtime_memory_note_write((uintptr_t)buffer,want);
+    const uint64_t writable=touch_for_write(buffer,want);
+    if (asked>want) __atomic_add_fetch(&past_end_total,1,__ATOMIC_RELAXED);
+    if (writable<want || asked>want) note_read(kind,path,buffer,asked,at,want,writable);
+    return writable;
+}
+/* The guest buffer of a read of a host file: told and touched as before. The kernel's copy stops at a page that is not
+ * writable by itself (a short read, or EFAULT); a buffer that ends before what the file has there is logged. */
+static void host_buffer(int fd,int h,void *buffer,uint64_t size,int64_t offset) {
+    runtime_memory_note_write((uintptr_t)buffer,size);
+    const uint64_t writable=touch_for_write(buffer,size);
+    if (writable>=size) return;
+    HostStat s;
+    const int64_t at=offset>=0 ? offset : (int64_t)host_lseek(h,0,SEEK_CUR);
+    if (at<0 || host_fstat(h,&s) || s.st_size<0) return;
+    const uint64_t want=bytes_left((uint64_t)s.st_size,(uint64_t)at,size);
+    File *f=get(fd);
+    if (writable<want) note_read("host",f ? f->path : "?",buffer,size,(uint64_t)at,want,writable);
 }
 /* A page protected again between the touch and the kernel's copy (the GPU side re-arms its write
  * traps): EFAULT with nothing read. Touched again, the read is tried again a few times. */
@@ -888,9 +981,12 @@ static ssize_t read_retrying(int h,void *buffer,uint64_t size,int64_t offset,int
 static int64_t pkg_read(File *f,void *buffer,uint64_t size,int64_t offset) {
     if (b4s_pkgfs_is_dir(f->pk)) return -EISDIR;
     const uint64_t at=offset<0 ? f->pk_pos : (uint64_t)offset;
-    runtime_memory_note_write((uintptr_t)buffer,size);
-    touch_for_write(buffer,size);
-    const int64_t n=b4s_pkgfs_read(f->pk,buffer,size,at);
+    /* B4S, 2026-12-11: only the bytes the file has from `at` are touched and read (pkgfs copies into the buffer in user
+     * mode: a page past the buffer's end was a crash, where the PS4's kernel writes nothing past the file's end). */
+    const uint64_t want=bytes_left(b4s_pkgfs_size(f->pk),at,size);
+    const uint64_t room=prepare_buffer("package",f->path,buffer,size,at,want);
+    if (want && !room) return -EFAULT;
+    const int64_t n=b4s_pkgfs_read(f->pk,buffer,room<want ? room : size,at); /* as asked when it all fits (pkgfs ends it) */
     if (n<0) { if (audio_trace()) printf("Audio trace: package read(%s, %llu @%llu) failed, errno %d\n",f->path,(unsigned long long)size,(unsigned long long)at,(int)-n); return n; }
     if (n>0) runtime_memory_note_write((uintptr_t)buffer,(uint64_t)n);
     if (offset<0) f->pk_pos=at+(uint64_t)n;
@@ -903,12 +999,15 @@ static int64_t pkg_read(File *f,void *buffer,uint64_t size,int64_t offset) {
  * reads are the kernel's copies into the buffer, so EFAULT is retried as read_retrying does. */
 static int64_t dedup_read(File *f,void *buffer,uint64_t size,int64_t offset) {
     const uint64_t at=offset<0 ? f->dd_pos : (uint64_t)offset;
-    runtime_memory_note_write((uintptr_t)buffer,size);
-    touch_for_write(buffer,size);
-    int64_t n=b4s_dedup_read(f->dd,f->dd_fds,buffer,size,at);
+    /* B4S, 2026-12-11: as pkg_read, only the bytes the file has from `at` (the packs inside a .pkg are copied in user
+     * mode). */
+    const uint64_t want=bytes_left(b4s_dedup_size(f->dd),at,size);
+    const uint64_t room=prepare_buffer("deduplicated",f->path,buffer,size,at,want), ask=room<want ? room : size;
+    if (want && !room) return -EFAULT;
+    int64_t n=b4s_dedup_read(f->dd,f->dd_fds,buffer,ask,at); /* as asked when it all fits (dedupfs ends it, B4S_DEDUP_LOG) */
     for (int attempt=1; attempt<8 && n==-EFAULT; ++attempt) {
-        touch_for_write(buffer,size);
-        n=b4s_dedup_read(f->dd,f->dd_fds,buffer,size,at);
+        touch_for_write(buffer,room);
+        n=b4s_dedup_read(f->dd,f->dd_fds,buffer,ask,at);
     }
     if (n<0) { if (audio_trace()) printf("Audio trace: dedup read(%s, %llu @%llu) failed, errno %d\n",f->path,(unsigned long long)size,(unsigned long long)at,(int)-n); return n; }
     if (n>0) runtime_memory_note_write((uintptr_t)buffer,(uint64_t)n);
@@ -936,8 +1035,7 @@ static int64_t do_read_untimed(int fd,void *buffer,uint64_t size) {
 #endif
     int h=host_fd(fd);
     if (h<0) return -EBADF;
-    runtime_memory_note_write((uintptr_t)buffer,size);
-    touch_for_write(buffer,size);
+    host_buffer(fd,h,buffer,size,-1);
     ssize_t n=read_retrying(h,buffer,size,0,0);
     if (n<0) { if (audio_trace()) printf("Audio trace: read(fd %d, %llu) failed, errno %d\n",fd,(unsigned long long)size,errno); return -errno; }
     if (n>0) runtime_memory_note_write((uintptr_t)buffer,(uint64_t)n); /* and once the data is there */
@@ -962,8 +1060,7 @@ static int64_t do_pread_untimed(int fd,void *buffer,uint64_t size,int64_t offset
 #endif
     int h=host_fd(fd);
     if (h<0) return -EBADF;
-    runtime_memory_note_write((uintptr_t)buffer,size);
-    touch_for_write(buffer,size);
+    host_buffer(fd,h,buffer,size,offset);
     ssize_t n=read_retrying(h,buffer,size,offset,1);
     if (n<0) { if (audio_trace()) printf("Audio trace: pread(fd %d, %llu @%lld) failed, errno %d\n",fd,(unsigned long long)size,(long long)offset,errno); return -errno; }
     if (n>0) runtime_memory_note_write((uintptr_t)buffer,(uint64_t)n); /* and once the data is there */
@@ -1334,6 +1431,12 @@ void runtime_file_report(void) {
     printf("Runtime: files opened=%zu, reads=%zu (%llu bytes), writes=%zu, not found=%zu\n",
            opens,reads,(unsigned long long)bytes_read,writes,missing);
     if (movies_missing) printf("Runtime: %zu opens of missing movies served an empty file (B4S_MOVIE_MISSING=skip)\n",movies_missing);
+    /* B4S, 2026-12-11: reads of a .pkg or deduplicated file that asked for more than the file had left, and buffers
+     * writable for fewer bytes than the read gave (any file; each a short read or EFAULT instead of a crash) */
+    if (past_end_total || short_buffers)
+        printf("Runtime: %llu reads asked for more bytes than the file had left (filled with what it had); %llu buffers "
+               "ended before the file's bytes (short reads)\n",(unsigned long long)past_end_total,
+               (unsigned long long)short_buffers);
 #ifdef B4S_DEDUP
     b4s_dedup_report();
 #endif

@@ -47,6 +47,10 @@ responsive controls, an Auto FPS limit and a lighter CPU load; the background mu
 
 ### Fixed
 
+- **Code 139 at the start of a battle** (thread sSound::LoadThread; an OPPO CPH2603 with Lite 1.2.0, the game read
+  from its .pkg files): a read that asks for more bytes than the file has left no longer touches the memory past the
+  game's buffer; it fills only what the file has, as on the PS4, and a buffer that ends even earlier gets a short read
+  (logged) instead of a crash.
 - **Code 139 after long play:** the two crash sites in the game's JobThread seen with 1.1.0 (a realme RMX3867 and a
   Xiaomi 2511FPC34G) now read as "no object", which the game handles (`B4S_JOB_GUARD=0` turns this off;
   [jobcrash-2026-12-10.md](docs/research/jobcrash-2026-12-10.md)).

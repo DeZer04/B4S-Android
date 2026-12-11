@@ -21,6 +21,9 @@ void runtime_memory_note_write(uintptr_t address, uint64_t size) {
     (void)address;
     (void)size;
 }
+/* runtime/pcport/runtime_memory.c's recovery point: a fault in runtime_file.c's touch of a guest buffer returns to it
+ * (b4s/loader.c's fault handler; the tests that need it install test_fault_handler). */
+__thread sigjmp_buf *runtime_fault_recover;
 static __thread int32_t test_errno;
 int32_t *runtime_errno(void) { return &test_errno; }
 int32_t runtime_guest_errno(int host_errno) { return host_errno; }

@@ -25,6 +25,7 @@
 #include "dedupfs.c" /* its index tables, for reads across segment ends */
 
 #include <openssl/evp.h>
+#include <signal.h>
 #include <sys/mman.h>
 #include <sys/time.h>
 
@@ -32,6 +33,9 @@ void runtime_memory_note_write(uintptr_t address, uint64_t size) {
     (void)address;
     (void)size;
 }
+/* runtime/pcport/runtime_memory.c's recovery point: a fault in runtime_file.c's touch of a guest buffer returns to it
+ * (b4s/loader.c's fault handler; the tests that need it install test_fault_handler). */
+__thread sigjmp_buf *runtime_fault_recover;
 static __thread int32_t test_errno;
 int32_t *runtime_errno(void) { return &test_errno; }
 int32_t runtime_guest_errno(int host_errno) { return host_errno; }
@@ -560,6 +564,79 @@ static void diag_checks(const char *ded, const char *user, const char *mods) {
     (void)user;
 }
 
+/* B4S, 2026-12-11: as b4s/loader.c's fault handler: a fault with a recovery point set returns there; any other ends the
+ * process with the signal (as on the phone). */
+static void test_fault(int sig, siginfo_t *info, void *context) {
+    (void)info;
+    (void)context;
+    if (runtime_fault_recover) {
+        sigjmp_buf *recover = runtime_fault_recover;
+        runtime_fault_recover = NULL;
+        sigset_t unblock;
+        sigemptyset(&unblock);
+        sigaddset(&unblock, sig);
+        pthread_sigmask(SIG_UNBLOCK, &unblock, NULL);
+        siglongjmp(*recover, 1);
+    }
+    signal(sig, SIG_DFL);
+}
+static void test_fault_handler(void) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = test_fault;
+    sa.sa_flags = SA_SIGINFO | SA_NODEFER;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGSEGV, &sa, NULL);
+    sigaction(SIGBUS, &sa, NULL);
+}
+
+/* B4S, 2026-12-11 (Lite 1.2.0 on an OPPO CPH2603: FATAL signal 11 in thread sSound::LoadThread, in pkg_read's touch
+ * of the guest buffer): reads of `guest` (`size` bytes, `want`) into a buffer right before a page that cannot be
+ * written. (1) read() of the whole file asking 64 KiB more than it has, the buffer ending where the file's bytes end
+ * (the PS4's kernel writes nothing past the file's end; the old touch of the whole asked size faulted on the page after
+ * the buffer); then read() at the end: 0. (2) pread of the last 1000 bytes asking for 50000. (3) A buffer that ends
+ * before the file's bytes: the read gives what fits (a host file's kernel copy does the same). (4) No writable byte:
+ * EFAULT. Before the fix (1) ends the test with SIGSEGV, exit 139 as on the phone. */
+static void check_buffer_end(const char *guest, const uint8_t *want, size_t size) {
+    if (size < 3000) return;
+    const size_t page = (size_t)sysconf(_SC_PAGESIZE), span = (size + page - 1) / page * page + page;
+    uint8_t *map = mmap(NULL, span + page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(map != MAP_FAILED, "%s: mmap", guest);
+    if (map == MAP_FAILED) return;
+    uint8_t *const guard = map + span;
+    CHECK(!mprotect(guard, page, PROT_NONE), "%s: mprotect", guest);
+    const int64_t fd = runtime_file_open(guest, 0, 0);
+    CHECK(fd >= 3, "%s: open (%lld)", guest, (long long)fd);
+    if (fd >= 3) {
+        const int h = (int)fd;
+        int64_t n = runtime_file_read(h, guard - size, size + 65536);
+        CHECK(n == (int64_t)size && !memcmp(guard - size, want, size), "%s: read() of %zu + 65536 bytes into a buffer of "
+              "%zu: got %lld", guest, size, size, (long long)n);
+        n = runtime_file_read(h, guard - 16, 65536);
+        CHECK(n == 0, "%s: read() at the end into a buffer of 16 bytes: got %lld", guest, (long long)n);
+        const size_t tail = 1000;
+        n = runtime_file_pread(h, guard - tail, 50000, (int64_t)(size - tail));
+        CHECK(n == (int64_t)tail && !memcmp(guard - tail, want + size - tail, tail), "%s: pread of 50000 at %zu into a "
+              "buffer of %zu: got %lld", guest, size - tail, tail, (long long)n);
+        const size_t room = 2500;
+        memset(map, 0, span);
+        n = runtime_file_pread(h, guard - room, size, 0);
+        CHECK(n == (int64_t)room && !memcmp(guard - room, want, room), "%s: pread of %zu into a buffer of %zu: got %lld",
+              guest, size, room, (long long)n);
+        CHECK(runtime_file_lseek(h, 0, 0) == 0, "%s: lseek", guest);
+        n = runtime_file_read(h, guard - room, size);
+        CHECK(n == (int64_t)room && !memcmp(guard - room, want, room), "%s: read() of %zu into a buffer of %zu: got %lld",
+              guest, size, room, (long long)n);
+        n = runtime_file_read(h, map, 100);
+        CHECK(n == 100 && !memcmp(map, want + room, 100), "%s: read() after the short one: got %lld", guest,
+              (long long)n);
+        n = runtime_file_pread(h, guard, 100, 0);
+        CHECK(n == -EFAULT, "%s: pread into no writable byte: got %lld", guest, (long long)n);
+        runtime_file_close(h);
+    }
+    munmap(map, span + page);
+}
+
 static int selftest(const char *work) {
     char orig[1024], ded[1024], user[1024], path[2048];
     check_sha256();
@@ -647,6 +724,7 @@ static int selftest(const char *work) {
         char what[200] = "";
         CHECK(!check_ranges(guest, want, want_size, 4000, 1, 5 + i, what, sizeof what), "%s: %s", m->rel, what);
         CHECK(!check_ranges(guest, want, want_size, 8000, 8, 9 + i, what, sizeof what), "%s (8 threads): %s", m->rel, what);
+        check_buffer_end(guest, want, want_size);
         GuestStat st;
         memset(&st, 0xff, sizeof st);
         CHECK(runtime_file_stat(guest, &st) == 0 && st.size == (int64_t)want_size && (st.mode & 0170000) == 0100000,
@@ -1047,6 +1125,7 @@ static int bench(const char *ded, const char *orig, size_t want_files, double se
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     if (argc >= 3 && !strcmp(argv[1], "selftest")) {
+        test_fault_handler();
         const int r = selftest(argv[2]);
         printf("selftest: %s (%d failures)\n", r ? "FAILED" : "passed", r);
         return r ? 1 : 0;
