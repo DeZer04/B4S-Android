@@ -144,7 +144,8 @@ produce:
   leaks. The caster shaders were not inspected. "depth" (constant term only) has no module variant.
 
 **Decision:**
-- `AppFiles.SHADOW_BIAS_DEFAULT = false`.
+- `AppFiles.SHADOW_BIAS_DEFAULT = false`. **Update 2026-12-11:** `true`, on by default at 512² and 1024² after the owner's
+  report of glitchy shadows there (shadow-smooth-2026-12-11.md); `B4S_SHADOW_BIAS=off` is now the A/B arm.
 - `B4S_SHADOW_BIAS=on` in env.txt adds the bias to the layer, for 512² and 1024² only, for the phone A/B. With it on and
   Otomatis on a 512 preset, the layer is `patches-shadow512-bias.bin`.
 - The layer, the device line and the checker handle both states. Turning it on by default is one constant, once the A/B

@@ -81,6 +81,14 @@ controls, an Auto FPS limit and a lighter CPU load; the background music no long
   x in each half (the HUD projection fitted to each viewport, `make_patches.py --hud-proj-viewport`, in the wide layer;
   modules v8.2 `16c8326d` and ARMv8.0 `29c84551` run it natively;
   [splitscreen-gauges-2026-12-11.md](docs/research/splitscreen-gauges-2026-12-11.md)).
+- **Shadows at 512² and 1024²** (Shadow quality Low and Medium, and Automatic on the 540p and lower presets): the
+  casters' depth and slope bias are scaled by 2048/size (x4 at 512², x2 at 1024²) in the app's shadow layer, now by
+  default. The game's bias values are tuned for 2048-texel maps; on smaller maps lit surfaces shadowed themselves
+  (acne: dark patches crawling on the ground and in the water reflection, and the black ground of a flooded story
+  stage). No GPU cost, and the module already runs the patched function natively. `B4S_SHADOW_BIAS=off` brings the
+  game's bias back. The renderer also stops asking for linear filtering on depth-comparison samplers where the driver
+  does not offer it (NEAREST there; `B4S_SHADOW_PCF=0` keeps the game's filter)
+  ([shadow-smooth-2026-12-11.md](docs/research/shadow-smooth-2026-12-11.md)).
 - The "damaged .pkg" message after the game closes points at Settings › Game data.
 
 ### Added

@@ -717,10 +717,13 @@ final class AppFiles {
     /** The layer's name, "patches-shadow1024.bin" or "patches-shadow512-bias.bin"; shadowPatch makes its bytes. */
     static final String SHADOW_PATCH_PREFIX = "patches-shadow";
     /**
-     * The casters' bias times 2048/size with a smaller map (make_patches.py --shadow-bias-scale both): off until a phone A/B
-     * shows it helps (the 512 black ground of story events) without detached shadows in battle; B4S_SHADOW_BIAS=on tries it.
+     * The casters' bias times 2048/size with a smaller map (make_patches.py --shadow-bias-scale both). B4S, 2026-12-11
+     * (docs/research/shadow-smooth-2026-12-11.md): on by default for 512 and 1024. The game's bias values are tuned for
+     * 2048 texels; at 512 they are a quarter of a texel and lit surfaces shadow themselves (acne: dark, crawling patches on
+     * the ground, in the water reflection too; the 512 black ground of story events). B4S_SHADOW_BIAS=off gives the game's
+     * bias back (phone A/B: detached shadows at the characters' feet would mean too much).
      */
-    static final boolean SHADOW_BIAS_DEFAULT = false;
+    static final boolean SHADOW_BIAS_DEFAULT = true;
 
     static int shadowQualityChoice(Context c) {
         return clamp(prefs(c).getInt(SHADOW_QUALITY_KEY, 0), SHADOW_QUALITY_SIZES.length);

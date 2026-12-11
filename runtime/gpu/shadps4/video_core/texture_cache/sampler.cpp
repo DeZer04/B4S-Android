@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <atomic>
+#include <cstdio>
 #include <cstdlib>
+#include <string>
 #include "bbport_settings.h"
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
@@ -10,6 +13,40 @@
 #include "bbport_desc_cache.h" // B4S M2: sampler serials
 
 namespace VideoCore {
+
+// B4S, 2026-12-11 (docs/research/shadow-smooth-2026-12-11.md): the filter of a comparison sampler. shadPS4 forces
+// LINEAR on them (hardware 2x2 PCF, below). LINEAR on a depth view needs VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_FILTER_LINEAR_BIT,
+// which not every driver gives: the Poco X6's stock Adreno driver has none on D16/D32/D32S8 (docs/devices/poco-x6-vkjson.json),
+// so there they take NEAREST instead of an undefined result. B4S_SHADOW_PCF=0 (off, mati): the guest's own filter.
+// Basara's shadow receivers do not reach this: their PCF taps use a point sampler (SSShadowDepth) with the compare in the
+// shader; the comparison sampler state (SSShadowDepthComp) belongs to the "Comp" PCF variants, which the PS4 build never
+// selects (uShadow +0xb2 stays 0). The "first compare sampler" line shows whether anything does.
+enum class ComparePcf { Linear, Nearest, Guest };
+
+static ComparePcf CompareSamplerFilter(const Vulkan::Instance& instance) {
+    static const ComparePcf mode = [&instance] {
+        const char* env = std::getenv("B4S_SHADOW_PCF");
+        if (env && (env[0] == '0' || env[0] == 'o' || env[0] == 'O' || env[0] == 'm' || env[0] == 'M')) {
+            std::printf("Shadows: compare samplers keep the game's filter (B4S_SHADOW_PCF=%s)\n", env);
+            return ComparePcf::Guest;
+        }
+        std::string missing;
+        for (const auto format : {vk::Format::eD16Unorm, vk::Format::eD32Sfloat, vk::Format::eD32SfloatS8Uint}) {
+            if (!instance.IsFormatSupported(format, vk::FormatFeatureFlagBits2::eSampledImageFilterLinear)) {
+                missing += (missing.empty() ? "" : ", ") + vk::to_string(format);
+            }
+        }
+        if (!missing.empty()) {
+            std::printf("Shadows: compare samplers NEAREST: the driver has no linear filtering on %s "
+                        "(B4S_SHADOW_PCF=0: the game's filter)\n",
+                        missing.c_str());
+            return ComparePcf::Nearest;
+        }
+        std::printf("Shadows: compare samplers LINEAR (PCF 2x2 in the sampler; B4S_SHADOW_PCF=0: the game's filter)\n");
+        return ComparePcf::Linear;
+    }();
+    return mode;
+}
 
 Sampler::Sampler(const Vulkan::Instance& instance, const AmdGpu::Sampler& sampler,
                  const AmdGpu::BorderColorBuffer border_color_base, const bool is_depth, float extra_lod_bias) {
@@ -99,8 +136,23 @@ Sampler::Sampler(const Vulkan::Instance& instance, const AmdGpu::Sampler& sample
     // Hardware PCF (Percentage-Closer Filtering): only a comparison sampler (depth_compare_func
     // != Never) gets linear filtering for the GPU's 2x2 comparison filter. Plain depth reads keep
     // the guest's filter modes.
-    const vk::Filter mag_filter = shadow_sampler ? vk::Filter::eLinear : LiverpoolToVK::Filter(sampler.xy_mag_filter);
-    const vk::Filter min_filter = shadow_sampler ? vk::Filter::eLinear : LiverpoolToVK::Filter(sampler.xy_min_filter);
+    // B4S, 2026-12-11: LINEAR only where the driver filters the depth formats, else NEAREST (CompareSamplerFilter).
+    vk::Filter mag_filter = LiverpoolToVK::Filter(sampler.xy_mag_filter);
+    vk::Filter min_filter = LiverpoolToVK::Filter(sampler.xy_min_filter);
+    if (shadow_sampler) {
+        const ComparePcf pcf = CompareSamplerFilter(instance);
+        if (pcf != ComparePcf::Guest) {
+            mag_filter = min_filter = pcf == ComparePcf::Linear ? vk::Filter::eLinear : vk::Filter::eNearest;
+        }
+        static std::atomic<bool> told{false};
+        if (!told.exchange(true, std::memory_order_relaxed)) {
+            std::printf("Shadows: first compare sampler (compare op %s, guest filter %s/%s): %s\n",
+                        vk::to_string(LiverpoolToVK::DepthCompare(sampler.depth_compare_func)).c_str(),
+                        vk::to_string(LiverpoolToVK::Filter(sampler.xy_mag_filter)).c_str(),
+                        vk::to_string(LiverpoolToVK::Filter(sampler.xy_min_filter)).c_str(),
+                        vk::to_string(mag_filter).c_str());
+        }
+    }
 
     const vk::SamplerCreateInfo sampler_ci = {
         .pNext = custom_color ? &*custom_color : nullptr,
