@@ -355,6 +355,12 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         // display-time hold never touch the swapchain or the driver. The Infinix G57 testers ran without the mode: flip to
         // screen 129-226 ms. env.txt wins (B4S_LOW_LATENCY_OFF= empty: every part).
         if (!lowLatencyPartsOff().isEmpty()) setenv("B4S_LOW_LATENCY_OFF", lowLatencyPartsOff());
+        // B4S, 2026-12-11 (1.1.1-dev17, POCO X3 NFC): the read timing (B4S_INPUT_JIT, a part of low latency mode in libmain
+        // since dev17) off until it is fixed there: on phones it never waited (the X3's "Input latency:" lines: waited 0.0 ms a
+        // read, max 0.0, the whole session), and the tester's frozen on-screen controls came in the session with it on, never
+        // with B4S_INPUT_JIT=0 (FrameGate 2 is the other half). The runtime's start line says "B4S_INPUT_JIT off
+        // (B4S_INPUT_JIT=0)". env.txt wins: B4S_INPUT_JIT=1 turns it on.
+        setenv("B4S_INPUT_JIT", "0");
         // B4S, 2026-12-07: Malis with PanVK hung entering battles with MAILBOX and the low-latency image count (a G52 with
         // faux123, a G615 with JimVulkan r10). FIFO without it, pixel shaders without subgroup operations and the driver's
         // own present thread played: the G615 23 minutes, 22-29 fps. env.txt wins.
@@ -509,6 +515,10 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
                 .append("; low latency mode: ").append(lowLatencyInForce() ? "on" : "off")
                 .append(lowLatencyInForce() && !lowLatencyPartsOff().isEmpty() ? " (without its " + lowLatencyPartsOff() + " part)" : "")
                 .append(mali() ? " (Mali: FIFO, pixel shaders without subgroups, PanVK present thread)" : "")
+                // B4S, 2026-12-11: the read timing off by the launcher until its fix (prepareEnvironment); env.txt's line wins
+                .append("; read timing (B4S_INPUT_JIT): ").append(AppFiles.readEnvFile().containsKey("B4S_INPUT_JIT")
+                        ? "env.txt B4S_INPUT_JIT=" + AppFiles.readEnvFile().get("B4S_INPUT_JIT")
+                        : "off (B4S_INPUT_JIT=0, the launcher's until its fix)")
                 .append("; frame generation: ").append(FrameGenSetting.description(this))
                 .append("; surface: ").append(Lang.indonesian(AppFiles.DISPLAY_NAMES[AppFiles.display(this)])).append(surfaceNote());
         try {

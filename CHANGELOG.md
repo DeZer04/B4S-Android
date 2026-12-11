@@ -126,7 +126,10 @@ controls, an Auto FPS limit and a lighter CPU load; the background music no long
   30 s`, the menu with it) while the game ran at 29 fps. The on-screen rule now holds only while the metrics are seen to
   match the controls' own frames (counted again whenever the window is hidden or shown) and at most 2 s; the
   RenderThread rule, the one behind the PowerVR / Mali-G52 fix, is unchanged (host test:
-  `python -I tools/app/check_frame_gate.py`).
+  `python -I tools/app/check_frame_gate.py`). The read timing (`B4S_INPUT_JIT`) is off by default again until its fix
+  in libmain: the launcher passes `B4S_INPUT_JIT=0` (env.txt wins; game.log's device line says which). On phones it
+  never waited (0.0 ms a read all through the X3's session), and the tester saw the frozen controls only in the session
+  with it on.
 - The "damaged .pkg" message after the game closes points at Settings › Game data.
 - **Galaxy S26 (radv-xclipse) at 1-2 fps** in the battle against Yukimura and Naotora (four episodes of ~780-ms frames
   in a 1.1.1-dev14 log), and likely the black 1-2 fps cutscenes that 1.1.0's level clamp did not fix: the image at a
