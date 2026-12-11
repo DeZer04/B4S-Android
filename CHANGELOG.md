@@ -128,6 +128,15 @@ controls, an Auto FPS limit and a lighter CPU load; the background music no long
   queued during the pause, keeping the normal ~95 ms, and logs `Runtime: audio queued at the pause / at the return /
   kept` per port group (`B4S_AUDIO_RESUME_FLUSH=0` keeps the backlog;
   [audio-resume-delay-2026-12-11.md](docs/research/audio-resume-delay-2026-12-11.md)).
+- **The sound no longer drifts late during play without any pause** (a tester's video: hits heard ~0.65 s after the
+  flash): every pull the device made short (a late start, an underflow, a stall, a slow device clock) stayed as delay up
+  to the same 500 ms cap, and a fast device clock ran the ring dry now and then. A latency guard now watches each port's
+  lowest queue level over 1.5 s: small drift and slips are paced away (the game's sound periods come up to 3 % slower or
+  faster, nothing dropped, pitch unchanged), and only a jump of more than 250 ms is dropped at once with a 5 ms crossfade.
+  Every port logs its queue's range and pace once a minute (`Runtime: audio queue port N`; `Runtime: audio latency
+  guard: ...` names each drop and what came before it; `B4S_AUDIO_LATENCY_GUARD=0` turns it off, `=pace` or `=drop`
+  keeps one half, `B4S_AUDIO_LATENCY_GUARD_MS` sets the drop's threshold;
+  [audio-resume-delay-2026-12-11.md](docs/research/audio-resume-delay-2026-12-11.md) section 5).
 
 ### Added
 

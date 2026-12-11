@@ -3,6 +3,10 @@
 The owner and testers: after leaving the game for another app and coming back, the sound stays late for the rest of
 the session. Dialogue voices and hit sounds play after the picture, "every time" after an app switch.
 
+Follow-up the same day (section 5): a tester's video shows the same ~0.65 s delay in a session with no pause at all.
+The port's queue can also grow without a pause. An always-on latency guard now steers it back: it paces the
+game's sound periods by up to ±3 % for slips and clock drift, and drops audio only for jumps over 250 ms.
+
 ## 1. Short answer
 
 - **Cause (high confidence): a backlog in the audio port's ring, not the device.** `sceAudioOutOutput` is paced by the
@@ -163,3 +167,200 @@ With the switch off, the resume line reads `main x1 4224/26176/26176 frames (88/
    show whether the stream is MMAP/fast and its buffer frames. They should be the same before and after.
 7. Pull the log (`app_test.sh log 200`, or the launcher's log zip) and file it under `F:\log sumeragi\tester\Adreno
    710 - Poco X6 ...`.
+
+## 5. Late without a pause: the latency guard (follow-up, 2026-12-11)
+
+### 5.1 The report
+
+A dev16 tester recorded a battle on a Xiaomi 15 (24129PN74G "dada", Adreno 830, Android API 37, Turnip Gen8 V37,
+frame generation on): in the video, 7 of 8 big hit flashes have their sound 0.5-0.77 s later (about 0.65 s; the
+coordinator's cross-check of picture flashes against audio onsets). Its log
+(`Adreno 830 - Xiaomi 24129PN74G (dada)\b4s-log-1.1.1-dev16-20261211-151015.zip`, game.log, 12889 lines) has no pause
+before the recording: the only `audio paused in the background` is at the end (line 12874, the log collection), no
+in-game menu pause, no AAudio error or rebuild (`Low latency audio enabled` once). It has eight `window focus false/true`
+pairs before that (overlays, the longest about 5-10 s; the game kept rendering at 30 fps through each) and five movies
+(op_01 and evp038_20 with sound). No
+`BB_AUDIO_STATS`, so the queue's level itself is not in the log.
+
+### 5.2 How the queue grows without a pause (from the code)
+
+The frames queued for a port (SDL stream + ring) change by what the game writes, minus what the device takes, minus
+what is dropped. The game writes 48,000 frames a second by `CLOCK_MONOTONIC` (`output_port`). It makes up any lag of up
+to 8 periods, and after a longer stall it restarts its cadence: the stalled time is lost, and the refill only goes back
+to the prefill. The device takes at its own clock. So the queue grows, and nothing gives the growth back, whenever the
+device takes less than the time that passed:
+
+1. **A pull that finds the SDL stream short.** SDL3 mixes silence for the rest of the buffer. This happens when the
+   feeder wakes more than ~25 ms after a top-up, or when SDL's device thread, being late, pulls two buffers back to
+   back. The stats count the feeder finding less than one pull queued ("queue below a device pull").
+2. **An AAudio underflow.** When SDL's device thread is late, `AAUDIO_dataCallback` plays silence and advances
+   `callback_bytes` only by what was there, so everything after it plays later (`SDL_aaudio.c`). The port cannot see
+   this.
+3. **A device that starts late.** AAudio's `requestStart` returns before the first callback (an output leaving
+   standby). This adds its delay at the start of the session.
+4. **A device stall:** an error callback's rebuild (`RecoverAAudioDevice`, 20 in the testers' logs, none in this
+   session), or a stall without an error.
+5. **A device clock slower than `CLOCK_MONOTONIC`.** Nothing corrected drift before the guard: the file header's
+   "±3 % cadence corrections" were not in the code, here or in the PC port it comes from. 100 ppm is 17,280 frames
+   (360 ms) an hour.
+
+The queue shrinks only through a game audio stall longer than 8 periods, a device clock faster than the game's (until an
+underrun re-primes the port), the 24000-frame cap, the resume flush (section 3), and now the guard. So a session drifts
+toward the cap. 545 ms (cap + SDL target) plus a device path of ~45-100 ms (5.5) is the video's 0.65 s.
+
+Not a source (from the code):
+
+- **Window focus changes** (overlays, the notification shade). `SDLActivity.mHasMultiWindow` is true from API 24, so
+  `onWindowFocusChanged(false)` does not call `nativePause`. SDL pauses AAudio (`Android_OnPause` →
+  `AAUDIO_PauseDevices`) only from `onStop`, the background, which `b4s_audio_background` already covers. The dada log
+  also shows frames at 30 fps through every focus loss.
+- **Movies.** AvPlayer's sound has its own ring (`s_movie_ring`, emptied by `runtime_audio_stop_movie`), mixed after
+  the port's ring. The game's ports run on, muted, at the same rate.
+- **A GPU or game stall by itself.** A stalled game thread makes the queue smaller. A late feeder matters only
+  through case 1.
+
+Which case built the dada session's delay cannot be read from its log (inferred: 1, 2, 3 or 5). The screen recorder's
+own audio offset is unknown too. The new lines (5.4) tell them apart. When `audio queue` shows ~75-95 ms while a
+recording still shows 0.65 s, the rest is outside the port. When `latency guard` says "the device took N ms less than
+the time it ran", it is cases 1-5. Its feeder counts point at case 1.
+
+### 5.3 The testers' stats
+
+The seven `BB_AUDIO_STATS` sessions (Redmi Note 13 Pro 5G ×3, Galaxy S26 ×4):
+
+- "queue below a device pull" was 15, 17 and 4 on the Redmi and 1-3 on the S26. "min queued" was 2048 B (256 frames)
+  4-6 times on the Redmi: the SDL stream nearly ran dry before a top-up, the moment a pull can come up short (case 1).
+- "underruns" stays at 1 (the start) in every session. The ring never ran dry, so no session had a device clock
+  faster than the game's.
+- The ring's level was not in that line; it now is (`ring N frames`).
+
+### 5.4 The guard: pace for drift, drop for jumps
+
+In `runtime/pcport/runtime_audio.c` (`latency_guard`, called by each feeder on every wake, under the port lock). Each
+1.5 s window takes the lowest SDL + ring level. That is one device pull under the top, so the pulls' sawtooth does not
+count. The guard compares it with the port's normal lowest level (SDL target + prefill − one pull: 3616 frames, 75 ms,
+with 960-frame pulls and 256-frame periods). The difference is the error.
+
+- **Pace (always on):** the error steers the period `sceAudioOutOutput` waits (`output_port`).
+  - The rate is error / 2 s, at most ±3 % (`PACE_MAX_PPM`), and nothing within ±10 ms.
+  - Above the level, the game's sound threads hand over their periods a little slower and the device drains the extra.
+    Below it, they come a little faster.
+  - No sample is dropped, and pitch and tempo do not change: the device still plays every frame at 48 kHz. Only the
+    game's own sound clock runs up to 3 % slow or fast while it corrects.
+  - Each window takes ~75 % of the error away, so there is no overshoot.
+  - A port fed in the same `sceAudioOutOutputs` call as the first one follows the first port's pace (only that call
+    waits).
+- **Drop (large jumps only):** an error over `B4S_AUDIO_LATENCY_GUARD_MS` (default 250 ms) would take the pace more
+  than 8 s, for example a device that started or stalled 0.3-1 s late, or the 500 ms cap. In that case:
+  - the oldest ring frames go at once, back to the level and never under it;
+  - the 256 frames that would have played next fade into the kept ones (a 5.3 ms splice), and the pace resets;
+  - the SDL stream is not touched.
+- **When it waits:** while the device is paused (the resume handles that backlog), while the port primes, and for a
+  port without a feeder.
+- **The drop's log line**, at most one per port per 10 s, with the drops in between summed (host test, device started
+  1 s late):
+  `Runtime: audio latency guard: port 0 (main) held at least 517 ms for 1.5 s (normal level 95), dropped 442 ms
+  (256-frame crossfade); before it, in the 3 s the device ran: it fell +995 ms behind the clock, the game +1 ms ahead;
+  1 feeder wakes with less than a device pull queued, 1 with none, longest feeder wake gap 4 ms, 0 game audio stalls
+  (cadence restarts), 0 device pauses, movie no, 3 s after the port opened`.
+  - The device and game figures come from new counters: frames put into SDL minus still queued (cleared frames
+    subtracted), frames the game wrote, and the time the device was not paused.
+  - "Fell N ms behind the clock" sums cases 1-5. The feeder counts point at case 1. "The game ahead" is negative while
+    the pace slows it.
+- **Once a minute per port**, while the port plays (not while it primes), with the guard off too. Host test, one
+  missed pull a second, guard on:
+  `Runtime: audio queue port 0 (main): 115-157 ms over the last 5 s (normal level 95; SDL stream + ring, not the
+  device's own buffer); in the 5 s the device ran it fell +100 ms behind the clock, the game -104 ms ahead; the game's
+  pace slower for 5.0 s (up to 2.2 %), faster for 0.0 s (up to 0.0 %); 0 latency guard drops (0 ms)`.
+  - In normal play the range is about 75-120 ms (one pull of sawtooth plus a period).
+  - A tester log now shows where a delay is, without `BB_AUDIO_STATS`.
+- **Switches:** `B4S_AUDIO_LATENCY_GUARD=0` turns both halves off (the lines stay). `=pace` or `=drop` keeps one.
+  `B4S_AUDIO_LATENCY_GUARD_MS` (30-450, default 250) sets the drop's threshold.
+- `BB_AUDIO_STATS` lines now end with `ring N frames`.
+
+### 5.5 Pace or drop (the other port's idea, compared)
+
+The other Android port of this game (Quina's, on the gow3_android runtime) keeps `sceAudioOutOutput` paced by the clock
+but nudges its deadline by the queue level measured over a window. The concept was studied there; the code here is our
+own. Both halves were run alone on the host test (`B4S_AUDIO_LATENCY_GUARD=pace` / `=drop`, with the drop's default
+250 ms threshold):
+
+| Scenario | pace alone | drop alone | both (default) | neither |
+|---|---|---|---|---|
+| device 1 s late at the start, marker 3 s later | 494 ms (draining at 3 %: ~15 s) | 97 ms (one 442 ms splice) | 96 ms | 539 ms |
+| device stall 1 s, marker 3.5 s later | 441 ms | 97 ms | 96 ms | 539 ms |
+| one missed pull a second, 20 s (2 % loss) | 144 ms (+37), nothing dropped | 231 ms, saw-tooth 110-407 ms, 273 ms splices | 145 ms (+38), nothing dropped | 507 ms |
+| device clock 1 % slow, 20 s | 118 ms (+11), nothing dropped | 306 ms (no drop yet) | 117 ms | 307 ms |
+| device clock 1 % fast, 20 s | 76 ms, 0 underruns | 89 ms, 3 underruns | 76 ms, 0 underruns | 87 ms, 3 underruns |
+
+| | pace | drop |
+|---|---|---|
+| drain time | error / (3 % of real time): 100 ms in ~3.5 s, 450 ms in ~15 s | 1.5 s (one window) |
+| artefact | none heard: every frame plays, same pitch and tempo; the game's sound clock runs ≤ 3 % slow or fast meanwhile (a 5 s voice line takes ≤ 5.15 s, cues tied to it shift as much) | a jump of the dropped length in music and voices: 70-450 ms skipped behind a 5 ms crossfade; a word can be cut |
+| underruns | fewer: it also speeds the game up against a fast device (3 → 0 in the test) | none added, none removed (a fast device still runs the ring dry) |
+| BGM | continuous | a skip at each drop |
+| movies | untouched: AvPlayer's sound has its own ring, not paced; the game's ports are muted meanwhile | untouched |
+| needs | the port to pace its own calls (the first port of a `sceAudioOutOutputs` call) | nothing |
+
+Chosen: both. The pace takes slips and drift, which are small and steady and made the dada session's delay, without
+losing a sample. That includes a device faster than the clock, which no drop can fix. The drop stays only for jumps over
+250 ms (a device starting or stalling late), where 8-15 s of late sound would be worse than one splice. With both on, the
+slips and drift scenarios drop nothing at all, and the two stall scenarios are back at normal within one window.
+
+### 5.6 Normal latency (not lowered by default)
+
+| Part | Now (960-frame pulls) | `SDL_AUDIO_DEVICE_SAMPLE_FRAMES=480` |
+|---|---|---|
+| port ring (prefill `BB_AUDIO_PREFILL_MS`) | 2400 frames, 50 ms | 50 ms |
+| SDL stream (feeder target 2 pulls + period) | 2176, 45 ms (sawtooth 25-45) | 1216, 25 ms |
+| SDL device buffers (1-2 callbacks ahead) | 20-40 ms | 10-20 ms |
+| AAudio buffer (capacity 2 callbacks) | ≤ 40 ms | ≤ 20 ms |
+| HAL and DAC | ~5-20 ms (not measured) | same |
+| **end to end, normal** | **~130-185 ms** | **~90-135 ms** |
+| with the queue at its cap (the video) | ~0.6-0.65 s | — |
+| with the guard: slips and drift (pace) | normal + 10-40 ms while it corrects | same |
+| with the guard: a jump (drop) | ≤ normal + 250 ms for at most 1.5 s, then normal | same |
+
+The device-side rows are inferred from SDL's code (`SDL_aaudio.c`: 960-frame callbacks, capacity 1920, a 3-buffer
+mixbuf with 2 filled ahead), not measured on a phone.
+
+Kept as it is:
+- The SDL target was raised from 1024 frames to 2 pulls + a period because the lower one crackled (`feeder_target`'s
+  comment).
+- 480-frame pulls halve the time the feeder has to wake after a top-up (25 → 15 ms). The Redmi's stats already show
+  the queue below a pull 4-17 times a session at 960.
+- The prefill covers the game audio thread's gaps (max gap 38-55 ms on the Redmi, with no underrun).
+- No weak phone (Helio G85, Adreno 610) has a log with the stats.
+
+The guard changes the trade: a short pull now costs a few seconds of +20 ms that the pace takes back, not the rest of
+the session. So `SDL_AUDIO_DEVICE_SAMPLE_FRAMES=480` in env.txt is the A/B to try. SDL reads its hints from the
+environment, and the app exports env.txt's lines. Try it with `BB_AUDIO_STATS=1`, and check underruns, "queue below a
+device pull", the pace in the `audio queue` lines and crackle by ear. No code change is needed for it.
+
+### 5.7 Host test (WSL, `tools/bench/audio_resume_test.sh`, five scenarios, ~3.5 min)
+
+| Scenario | Guard off (`B4S_AUDIO_LATENCY_GUARD=0`) | Default (pace + drop) |
+|---|---|---|
+| pause (with the resume flush) | — | 106 ms → 115 ms after each pause, 0 guard drops, 0 underruns |
+| pause, flush and guard off | 107 → 539 ms | — |
+| device starts 1 s late, marker 3 s after | 539 ms | 96 ms (one drop of 427-442 ms) |
+| device stalls 1 s, marker 3.5 s after | 539 ms | 96 ms |
+| one missed pull a second for 20 s | 107 → 507 ms | 107 → 145 ms, nothing dropped |
+| device clock 1 % slow for 20 s | 106 → 307 ms | 107 → 117 ms, nothing dropped |
+| device clock 1 % fast for 20 s | 3 underruns | 0 underruns, 106 → 76 ms |
+
+### 5.8 Phone test (Poco X6)
+
+1. `bash tools/phone/app_test.sh env BB_AUDIO_STATS=1`. Play 10 minutes or more without leaving the game.
+   `adb shell grep -E "audio (queue port|latency guard)" /sdcard/B4S/logs/game.log`. Expect `audio queue` ranges of
+   about 75-120 ms. The pace in those lines (slower/faster for N s, up to x %) shows how much the device drifts and
+   slips on this phone. Any `latency guard` line names a jump and what came before it.
+2. A/B: `app_test.sh env BB_AUDIO_STATS=1 B4S_AUDIO_LATENCY_GUARD=0`, same play. Check whether the `audio queue` range
+   climbs over the minutes, and whether "fell N ms behind the clock" adds up: that is cases 1-5.
+3. Screen-record a battle with the system recorder (as the tester did), then compare the recording's flash-to-sound
+   gap with the `audio queue` line of that minute. The difference is the device path and the recorder.
+4. By ear, while the pace works (right after a long overlay, or with `B4S_AUDIO_LATENCY_GUARD=pace` after a start):
+   music and voices should play on without a skip or pitch change.
+5. Lower latency, optional: `app_test.sh env BB_AUDIO_STATS=1 SDL_AUDIO_DEVICE_SAMPLE_FRAMES=480`. Expect
+   `device 480 frames a pull` in the resume line and the `audio queue` range around 55-100 ms. Listen for crackle; check
+   underruns and the pace. Repeat on a weak phone before making it a default.

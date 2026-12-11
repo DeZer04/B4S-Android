@@ -5,7 +5,9 @@
  * play stale halves - a click every 10.7 ms. The lowest SDL queue level of
  * each window is steered to two buffers (silence prefill on underrun, ±3%
  * cadence corrections), which also absorbs device clock drift. Without an audio device (headless runs, BB_AUDIO=none)
- * ports only follow the clock. */
+ * ports only follow the clock.
+ * B4S, 2026-12-11: the ±3 % corrections were not in this code (the steering above was the SDL stream's target only);
+ * latency_guard now does them on the SDL stream + ring level (its pace), plus a drop for jumps over 250 ms. */
 #ifndef _GNU_SOURCE /* the pcport target defines it on the command line */
 #define _GNU_SOURCE
 #endif
@@ -31,6 +33,12 @@
 #define AUDIO_MAX_QUEUE_FRAMES 24000 /* ~500 ms at 48 kHz max latency cap */
 #define MOVIE_RING_FRAMES 96000      /* dedicated AvPlayer ring: 2 s of stereo float */
 #define FADE_FRAMES 64
+#define XFADE_FRAMES 256             /* B4S: the latency guard's splice, 5.3 ms */
+#define GUARD_WINDOW_NS 1500000000ull /* B4S: the latency guard looks at the lowest queue level of 1.5 s */
+#ifndef GUARD_REPORT_NS /* the host test (tools/bench/audio_resume_test.sh) shortens it */
+#define GUARD_REPORT_NS 60000000000ull /* B4S: the "audio queue" line, once a minute per port */
+#endif
+#define GUARD_LOG_NS 10000000000ull  /* B4S: one latency guard line per port per 10 s at most */
 #define ERR_NOT_OPENED ((int32_t)0x80260001)
 #define ERR_INVALID_PORT ((int32_t)0x80260003)
 #define ERR_INVALID_POINTER ((int32_t)0x80260004)
@@ -77,6 +85,20 @@ typedef struct {
     int device_frames;              /* B4S: frames the device takes per pull (0: unknown); the feeder's target follows it */
     int device_frames_open;         /* B4S: the same when the feeder started (b4s_audio_background's resume line) */
     uint32_t pause_frames;          /* B4S: frames queued for the device (SDL stream + ring) when it was paused */
+    /* B4S, 2026-12-11 (docs/research/audio-resume-delay-2026-12-11.md section 5): the latency guard (latency_guard). */
+    int device_paused;              /* b4s_audio_background holds the device: the guard waits */
+    uint64_t open_ns, guard_start_ns, guard_logged_ns, report_start_ns, last_wake_ns, wake_gap_max_ns;
+    uint32_t guard_min, report_min, report_max;
+    unsigned guard_unlogged, report_drops, guard_drops_total, since_low, since_empty, since_restarts, since_pauses;
+    uint64_t guard_unlogged_frames, report_drop_frames;
+    /* what the device took (put into SDL minus what is still queued) and the game gave, against the time the device ran
+     * (paused time left out): since the last guard line (line_*) and since the last "audio queue" line (rep_*) */
+    uint64_t put_frames, written_frames, active_ns;
+    uint64_t line_consumed, line_written, line_active_ns, rep_consumed, rep_written, rep_active_ns;
+    int pace_ppm;                   /* the latency guard's pace: + the game's periods come slower, - faster (ppm) */
+    int pace_peak_slow, pace_peak_fast; uint64_t pace_slow_ns, pace_fast_ns; /* for the "audio queue" line */
+    int xfade_len, xfade_pos;       /* the splice after a drop: the frames that would have played, faded out */
+    float xfade[XFADE_FRAMES * 2];
 } Port;
 typedef struct { uint16_t output; uint8_t channel, reserved; int16_t volume; uint16_t reroute; uint64_t flag, reserved64[2]; } PortState;
 _Static_assert(sizeof(PortState)==32,"AudioOut port state layout");
@@ -182,7 +204,10 @@ static uint32_t port_drop_backlog(Port *p, uint32_t queued) {
     const uint32_t keep=(uint32_t)feeder_target(p)+p->prefill_frames;
     const uint32_t slack=(uint32_t)(p->device_frames>0 ? p->device_frames : 1024);
     if (queued<=keep+slack) return queued;
+    const int sdl_frames=SDL_GetAudioStreamQueued(p->stream)/(2*(int)sizeof(float));
     SDL_ClearAudioStream(p->stream);
+    /* the cleared frames were never taken by the device (the latency guard's accounting) */
+    if (sdl_frames>0) p->put_frames=p->put_frames>(uint64_t)sdl_frames ? p->put_frames-(uint64_t)sdl_frames : 0;
     if (!p->feeder_running) return 0; /* the direct path pads its next period with silence */
     if (p->ring_avail>keep) {
         const uint32_t drop=p->ring_avail-keep;
@@ -191,6 +216,174 @@ static uint32_t port_drop_backlog(Port *p, uint32_t queued) {
     }
     p->fade_pos=0;
     return p->ring_avail;
+}
+/* B4S, 2026-12-11 (docs/research/audio-resume-delay-2026-12-11.md section 5): the latency guard. The SDL stream and
+ * the ring only ever gain what the device did not take: a pull that found the SDL stream short (the feeder late: SDL
+ * plays silence for the rest), a device that started or stalled late (AAudio's start, an underflow of SDL's own buffer,
+ * an error callback's rebuild), a device clock slower than the producer's. The producer is paced by CLOCK_MONOTONIC
+ * and makes up anything under 8 periods, so nothing gave those frames back: the delay only grew, up to
+ * AUDIO_MAX_QUEUE_FRAMES (500 ms; a tester's video: hits heard ~0.65 s late with no pause in the session). A device
+ * faster than the producer did the opposite: the ring ran dry now and then (an underrun, a gap and a new prefill).
+ * Each feeder takes the lowest SDL + ring level of every 1.5 s window (a device pull under the top, so the sawtooth of
+ * the pulls does not count) and compares it with the port's normal lowest level (SDL target + prefill - one pull):
+ *   - pace: the error steers the period sceAudioOutOutput waits (output_port), error / 2 s as a rate, at most +-3 %
+ *     (PACE_MAX_PPM), nothing within +-10 ms. Above the level the game's sound threads hand over their periods a little
+ *     slower and the device drains the extra: no sample is dropped and the pitch does not change (the device plays
+ *     48 kHz as before); below it they come a little faster. Each window takes ~75 % of the error away, so small slips
+ *     and clock drift never build up. Only the game's own sound clock runs up to 3 % slow or fast for a few seconds.
+ *   - drop: a jump more than B4S_AUDIO_LATENCY_GUARD_MS (default 250) above the level (a device that started or
+ *     stalled ~0.3 s late) would take the pace more than 8 s, so the oldest ring frames go at once, back to the level:
+ *     never under it. The frames that would have played next fade out over XFADE_FRAMES while the kept ones fade in
+ *     (a 5 ms splice). One line per drop names what came before it (at most one per port per 10 s).
+ * Neither runs while the device is paused (the resume drops that backlog itself), the port primes or has no feeder.
+ * Once a minute each port logs its queue's range, how far the device fell behind the clock and the pace it took
+ * ("audio queue"). B4S_AUDIO_LATENCY_GUARD=0 turns both off (the lines stay), =pace or =drop keeps one. A port fed in
+ * one sceAudioOutOutputs call with the first follows the first port's pace. The port lock is held; `note` gets the
+ * lines to print after it is released. */
+#define GUARD_PACE 1
+#define GUARD_DROP 2
+#define PACE_MAX_PPM 30000      /* +-3 % */
+#define PACE_DEADBAND_FRAMES 480 /* 10 ms */
+#define PACE_TIME_S 2           /* the error is taken away at error / PACE_TIME_S, up to PACE_MAX_PPM */
+static int guard_mode(void) {
+    static int mode=-1;
+    if (mode<0) {
+        const char *e=getenv("B4S_AUDIO_LATENCY_GUARD");
+        mode=!e || !*e || !strcmp(e,"1") ? GUARD_PACE|GUARD_DROP : !strcmp(e,"pace") ? GUARD_PACE
+            : !strcmp(e,"drop") ? GUARD_DROP : 0;
+    }
+    return mode;
+}
+static int guard_drop_frames(void) {
+    static int frames=-1;
+    if (frames<0) {
+        const char *ms=getenv("B4S_AUDIO_LATENCY_GUARD_MS");
+        long value=ms && *ms ? strtol(ms,NULL,10) : 250;
+        if (value<30) value=30;
+        if (value>450) value=450;
+        frames=(int)value*48;
+    }
+    return frames;
+}
+static const char *port_group_name(const Port *p) {
+    const int id=(int)(p-ports);
+    return id<=7 ? "main" : id==8 ? "bgm" : id<=12 ? "voice" : "other";
+}
+/* since a mark: ms the device fell behind the time it ran (took less), and the game got ahead of it (the port lock is held) */
+static double device_short_ms(const Port *p, uint64_t consumed, uint64_t mark_consumed, uint64_t mark_active_ns) {
+    return ((double)p->active_ns-(double)mark_active_ns)/1e6-((double)consumed-(double)mark_consumed)/48.0;
+}
+static double game_over_ms(const Port *p, uint64_t mark_written, uint64_t mark_active_ns) {
+    return ((double)p->written_frames-(double)mark_written)/48.0-((double)p->active_ns-(double)mark_active_ns)/1e6;
+}
+static const char *guard_mode_name(void) {
+    switch (guard_mode()) {
+    case GUARD_PACE|GUARD_DROP: return "";
+    case GUARD_PACE: return ", no drops (B4S_AUDIO_LATENCY_GUARD=pace)";
+    case GUARD_DROP: return ", no pace (B4S_AUDIO_LATENCY_GUARD=drop)";
+    default: return ", guard off (B4S_AUDIO_LATENCY_GUARD=0)";
+    }
+}
+static void latency_guard(Port *p, int queued, int device_frames, uint64_t now, uint64_t since_wake_ns, char *note,
+                          size_t size) {
+    const uint32_t total=(uint32_t)queued+p->ring_avail;
+    const uint32_t keep=(uint32_t)feeder_target(p)+p->prefill_frames;
+    const uint32_t pull=(uint32_t)(device_frames>0 ? device_frames : 1024);
+    const uint64_t consumed=p->put_frames>(uint64_t)queued ? p->put_frames-(uint64_t)queued : 0;
+    size_t len=0;
+    note[0]='\0';
+    if (!p->report_start_ns) {
+        p->report_start_ns=now; p->report_min=UINT32_MAX; p->report_max=0;
+        p->rep_consumed=p->line_consumed=consumed;
+        p->rep_written=p->line_written=p->written_frames;
+        p->rep_active_ns=p->line_active_ns=p->active_ns;
+    }
+    if (!p->device_paused && p->primed) { /* the level the port plays at, not a start or a re-prime */
+        if (total<p->report_min) p->report_min=total;
+        if (total>p->report_max) p->report_max=total;
+    }
+    if (p->pace_ppm>0) p->pace_slow_ns+=since_wake_ns;
+    else if (p->pace_ppm<0) p->pace_fast_ns+=since_wake_ns;
+    if (p->pace_ppm>p->pace_peak_slow) p->pace_peak_slow=p->pace_ppm;
+    if (-p->pace_ppm>p->pace_peak_fast) p->pace_peak_fast=-p->pace_ppm;
+    if (now-p->report_start_ns>=GUARD_REPORT_NS) {
+        if (p->report_max) {
+            const int n=snprintf(note,size,"Runtime: audio queue port %d (%s): %.0f-%.0f ms over the last %.0f s (normal level "
+                                 "%.0f; SDL stream + ring, not the device's own buffer); in the %.0f s the device ran it fell "
+                                 "%+.0f ms behind the clock, the game %+.0f ms ahead; the game's pace slower for %.1f s (up "
+                                 "to %.1f %%), faster for %.1f s (up to %.1f %%); %u latency guard drops (%.0f ms)%s\n",
+                                 (int)(p-ports),port_group_name(p),p->report_min/48.0,p->report_max/48.0,
+                                 (now-p->report_start_ns)/1e9,keep/48.0,(p->active_ns-p->rep_active_ns)/1e9,
+                                 device_short_ms(p,consumed,p->rep_consumed,p->rep_active_ns),
+                                 game_over_ms(p,p->rep_written,p->rep_active_ns),p->pace_slow_ns/1e9,
+                                 p->pace_peak_slow/1e4,p->pace_fast_ns/1e9,p->pace_peak_fast/1e4,
+                                 p->report_drops,p->report_drop_frames/48.0,guard_mode_name());
+            if (n>0) len=(size_t)n<size ? (size_t)n : size-1;
+        }
+        p->report_start_ns=now; p->report_min=UINT32_MAX; p->report_max=0; p->report_drops=0; p->report_drop_frames=0;
+        p->rep_consumed=consumed; p->rep_written=p->written_frames; p->rep_active_ns=p->active_ns;
+        p->pace_slow_ns=p->pace_fast_ns=0; p->pace_peak_slow=p->pace_peak_fast=0;
+    }
+    const int mode=guard_mode();
+    if (!mode || p->device_paused || !p->primed || !p->feeder_running) { p->guard_start_ns=0; p->pace_ppm=0; return; }
+    if (!p->guard_start_ns) { p->guard_start_ns=now; p->guard_min=total; return; }
+    if (total<p->guard_min) p->guard_min=total;
+    if (now-p->guard_start_ns<GUARD_WINDOW_NS) return;
+    const uint32_t window_min=p->guard_min;
+    p->guard_start_ns=now;
+    p->guard_min=total;
+    /* frames above (or under) the port's normal lowest level */
+    const int32_t error=(int32_t)window_min-(int32_t)(keep-pull);
+    if (mode & GUARD_PACE) {
+        int64_t ppm=0;
+        if (error>PACE_DEADBAND_FRAMES || error<-PACE_DEADBAND_FRAMES)
+            ppm=(int64_t)error*1000000/(48000*PACE_TIME_S);
+        if (ppm>PACE_MAX_PPM) ppm=PACE_MAX_PPM;
+        if (ppm<-PACE_MAX_PPM) ppm=-PACE_MAX_PPM;
+        p->pace_ppm=(int)ppm;
+    }
+    if (!(mode & GUARD_DROP) || error<=guard_drop_frames() || p->ring_avail<=XFADE_FRAMES) return;
+    uint32_t drop=(uint32_t)error;
+    if (drop>p->ring_avail-XFADE_FRAMES) drop=p->ring_avail-XFADE_FRAMES;
+    for (int i=0; i<XFADE_FRAMES; ++i) {
+        const uint32_t r=(p->ring_read+(uint32_t)i)%AUDIO_RING_FRAMES;
+        p->xfade[i*2]=p->ring[r*2];
+        p->xfade[i*2+1]=p->ring[r*2+1];
+    }
+    p->xfade_len=XFADE_FRAMES;
+    p->xfade_pos=0;
+    p->ring_read=(p->ring_read+drop)%AUDIO_RING_FRAMES;
+    p->ring_avail-=drop;
+    p->pace_ppm=0; /* back at the level */
+    ++p->report_drops;
+    ++p->guard_drops_total;
+    p->report_drop_frames+=drop;
+    if (p->guard_logged_ns && now-p->guard_logged_ns<GUARD_LOG_NS) {
+        ++p->guard_unlogged;
+        p->guard_unlogged_frames+=drop;
+        return;
+    }
+    char more[96]="";
+    if (p->guard_unlogged)
+        snprintf(more,sizeof more,"; %u more drops (%.0f ms) since the last line",p->guard_unlogged,
+                 p->guard_unlogged_frames/48.0);
+    if (len+1<size)
+        snprintf(note+len,size-len,"Runtime: audio latency guard: port %d (%s) held at least %.0f ms for %.1f s (normal level "
+                 "%.0f), dropped %.0f ms (%d-frame crossfade); before it, in the %.0f s the device ran: it fell %+.0f ms "
+                 "behind the clock, the game %+.0f ms ahead; %u feeder wakes with less than a device pull queued, %u with "
+                 "none, longest feeder wake gap %.0f ms, %u game audio stalls (cadence restarts), %u device pauses, movie "
+                 "%s, %.0f s after the port opened%s\n",
+                 (int)(p-ports),port_group_name(p),window_min/48.0,GUARD_WINDOW_NS/1e9,keep/48.0,drop/48.0,XFADE_FRAMES,
+                 (p->active_ns-p->line_active_ns)/1e9,device_short_ms(p,consumed,p->line_consumed,p->line_active_ns),
+                 game_over_ms(p,p->line_written,p->line_active_ns),
+                 p->since_low,p->since_empty,p->wake_gap_max_ns/1e6,p->since_restarts,p->since_pauses,
+                 s_movie_active ? "playing" : "no",(now-p->open_ns)/1e9,more);
+    p->guard_logged_ns=now;
+    p->guard_unlogged=0;
+    p->guard_unlogged_frames=0;
+    p->since_low=p->since_empty=p->since_restarts=p->since_pauses=0;
+    p->wake_gap_max_ns=0;
+    p->line_consumed=consumed; p->line_written=p->written_frames; p->line_active_ns=p->active_ns;
 }
 /* B4S, 2026-12-07: the app in the background (gpu/shim/window.cpp WaitWhileBackground): the game stops at its
  * flip, but its sound threads go on mixing, so the device kept playing the last sounds over and over while the
@@ -221,6 +414,8 @@ void b4s_audio_background(int background) {
             SDL_PauseAudioStreamDevice(p->stream);
             pthread_mutex_lock(&p->lock);
             p->pause_frames=port_queued_frames(p);
+            p->device_paused=1;
+            ++p->since_pauses;
             pthread_mutex_unlock(&p->lock);
         } else {
             pthread_mutex_lock(&p->lock);
@@ -235,6 +430,9 @@ void b4s_audio_background(int background) {
             if (p->pause_frames>groups[g].at_pause) groups[g].at_pause=p->pause_frames;
             if (queued>groups[g].at_return) groups[g].at_return=queued;
             if (kept>groups[g].kept) groups[g].kept=kept;
+            p->device_paused=0;
+            p->guard_start_ns=0;           /* the latency guard starts a new window */
+            p->xfade_pos=p->xfade_len;
             pthread_mutex_unlock(&p->lock);
             SDL_ResumeAudioStreamDevice(p->stream);
         }
@@ -415,12 +613,19 @@ static void *feeder_main(void *arg) {
         pthread_mutex_unlock(&p->lock);
     }
     for (;;) {
+        char note[1024];
+        note[0]='\0';
         pthread_mutex_lock(&p->lock);
         int stop=p->feeder_stop;
         SDL_AudioStream *stream=p->stream;
         int period=p->frames>0 ? p->frames : 256;
         const int device_frames=p->device_frames;
         const int target=feeder_target(p);
+        const uint64_t wake_ns=now_ns();
+        const uint64_t since_wake_ns=p->last_wake_ns ? wake_ns-p->last_wake_ns : 0;
+        if (since_wake_ns>p->wake_gap_max_ns) p->wake_gap_max_ns=since_wake_ns;
+        if (!p->device_paused) p->active_ns+=since_wake_ns;
+        p->last_wake_ns=wake_ns;
         int need=0, queued=0;
         if (stream && !stop) {
             queued=SDL_GetAudioStreamQueued(stream)/(2*(int)sizeof(float));
@@ -428,6 +633,9 @@ static void *feeder_main(void *arg) {
             if (need<0) need=0;
             if (need>FEEDER_MAX_FRAMES) need=FEEDER_MAX_FRAMES;
             if (p->stats && device_frames && queued<device_frames) ++p->stat_low;
+            /* B4S, 2026-12-11: what the latency guard's line reports as "before it" */
+            if (!p->device_paused && device_frames && queued<device_frames) ++p->since_low;
+            if (!p->device_paused && !queued) ++p->since_empty;
         }
         /* B4S: an empty ring is an underrun (silence, then a new prefill) only when the queue
          * can no longer cover the next pull and a period; above that the feeder waits for the
@@ -438,6 +646,7 @@ static void *feeder_main(void *arg) {
         if (!p->primed && p->ring_avail >= p->prefill_frames) {
             p->primed = 1;
         }
+        if (stream && !stop) latency_guard(p,queued,device_frames,wake_ns,since_wake_ns,note,sizeof note); /* B4S, 2026-12-11 */
         int produced=0;
         /* One feeder owns the movie ring (normally port 0). Mixing here, after the port ring
          * sample is chosen, keeps the movie independent from sceAudioOutOutput's cadence and
@@ -452,12 +661,19 @@ static void *feeder_main(void *arg) {
                 p->ring_read=(rp+1)%AUDIO_RING_FRAMES;
                 --p->ring_avail;
                 if (p->silent) { p->silent=0; p->fade_pos=0; }
+                if (p->xfade_pos<p->xfade_len) { /* B4S: the latency guard's splice (latency_guard) */
+                    const float g=(float)(p->xfade_pos+1)/(float)(p->xfade_len+1);
+                    l=p->xfade[p->xfade_pos*2]*(1.0f-g)+l*g;
+                    r=p->xfade[p->xfade_pos*2+1]*(1.0f-g)+r*g;
+                    ++p->xfade_pos;
+                }
                 if (p->fade_pos<FADE_FRAMES) {
                     float g=(float)p->fade_pos/(float)FADE_FRAMES;
                     l*=g; r*=g; ++p->fade_pos;
                 }
             } else {
                 if (p->primed && queued+i>=floor_frames) break; /* B4S: see floor_frames */
+                p->xfade_pos=p->xfade_len; /* a gap ends a splice */
                 if (p->ring_avail == 0) {
                     p->primed = 0;
                 }
@@ -487,7 +703,9 @@ static void *feeder_main(void *arg) {
             produced=i+1;
         }
         pthread_mutex_unlock(&s_movie_lock);
+        if (produced>0 && stream) p->put_frames+=(uint64_t)produced; /* put just below (the latency guard's accounting) */
         pthread_mutex_unlock(&p->lock);
+        if (note[0]) { fputs(note,stdout); fflush(stdout); }
         if (stop) break;
         if (produced>0 && stream) SDL_PutAudioStreamData(stream,mix,produced*2*(int)sizeof(float));
         /* B4S_AUDIO_LEAN: the longer sleep only once the queue reached its target (see feeder_lean). */
@@ -545,6 +763,7 @@ static ABI int32_t audio_open(int32_t user, int32_t type, int32_t index, uint32_
     }
     for (int c=0;c<8;++c) p->volume[c]=VOLUME_0DB;
     p->limiter_gain = 1.0f;
+    p->open_ns = now_ns(); /* B4S, 2026-12-11: the latency guard's line */
     if (sdl_audio()) {
         SDL_AudioSpec spec={SDL_AUDIO_F32, 2, 48000};
         p->stream=SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,&spec,NULL,NULL);
@@ -709,10 +928,10 @@ static int32_t output_port(int32_t handle, const void *data, int pace) {
                 if (queued==0) ++p->stat_starved;
             }
             if (now-p->stat_start_ns>=5000000000u) {
-                printf("Audio stats port %d: %u buffers/5s (expected %u), max gap %.2f ms, min queued %d bytes, starved %u, underruns %u, queue below a device pull %u, cushion refilled %u (%.0f ms)\n",
+                printf("Audio stats port %d: %u buffers/5s (expected %u), max gap %.2f ms, min queued %d bytes, starved %u, underruns %u, queue below a device pull %u, cushion refilled %u (%.0f ms), ring %u frames\n",
                        (int)(p-ports),p->stat_buffers,(unsigned)(5u*48000u/(unsigned)p->frames),p->stat_max_gap_ns/1e6,
                        p->stat_min_queued,p->stat_starved,p->underruns,p->stat_low,p->stat_refills,
-                       (double)p->stat_refill_frames/48.0);
+                       (double)p->stat_refill_frames/48.0,p->ring_avail);
                 p->stat_start_ns=now; p->stat_max_gap_ns=0; p->stat_starved=0; p->stat_buffers=0; p->stat_min_queued=1<<30;
                 p->stat_low=0; p->stat_refills=0; p->stat_refill_frames=0;
             }
@@ -722,6 +941,7 @@ static int32_t output_port(int32_t handle, const void *data, int pace) {
             if (!p->next_deadline_ns) p->next_deadline_ns=now; /* start */
             else if (p->refill_owed) --p->refill_owed; /* B4S: the cushion after a stall, at once (above) */
             else if (now>p->next_deadline_ns+8*period) { /* stall: restart cadence (B4S: owing the cushion) */
+                ++p->since_restarts; /* B4S, 2026-12-11: the latency guard's line */
                 p->refill_owed=audio_refill_periods(p);
                 p->next_deadline_ns=now-(uint64_t)p->refill_owed*period;
             } else {
@@ -732,7 +952,8 @@ static int32_t output_port(int32_t handle, const void *data, int pace) {
                 sleep_until(deadline);
                 pthread_mutex_lock(&p->lock);
             }
-            p->next_deadline_ns+=period;
+            /* B4S, 2026-12-11: the latency guard's pace (latency_guard): up to +-3 % on the period */
+            p->next_deadline_ns+=(uint64_t)((int64_t)period+(int64_t)period*p->pace_ppm/1000000);
         }
         if (p->stream) {
             if (p->feeder_running) {
@@ -752,6 +973,7 @@ static int32_t output_port(int32_t handle, const void *data, int pace) {
                     p->ring_write=(w+1)%AUDIO_RING_FRAMES;
                 }
                 p->ring_avail+=(uint32_t)frames;
+                if (!p->device_paused) p->written_frames+=frames; /* B4S, 2026-12-11: the latency guard's line */
             } else {
                 int low=2*(int)out_bytes, queued=SDL_GetAudioStreamQueued(p->stream);
                 if (queued<(int)out_bytes) {
