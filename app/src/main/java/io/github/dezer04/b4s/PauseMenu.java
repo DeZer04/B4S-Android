@@ -453,6 +453,7 @@ final class PauseMenu {
         });
         // B4S, 2026-12-08 (quick win 3): how a second player joins (the gamepad's buttons are set in the launcher).
         words(card(false), Lang.t(R.string.ingame_player2_title), null, Lang.t(R.string.ingame_player2_about), 0);
+        twoPlayerRows();
         final TouchLayout layout = a.touchLayout();
         if (layout == null) {
             notice(Lang.t(R.string.ingame_touch_off));
@@ -479,6 +480,30 @@ final class PauseMenu {
             a.setTouchCamera(on);
             return on;
         });
+    }
+
+    /**
+     * B4S, 2026-12-11 (owner): "2 pemain: sentuh + gamepad" and the player the on-screen controls play, at once in this game
+     * (GameActivity.setTwoPlayer: the runtime's routing from its next pad read) and saved for the next start. A libmain
+     * without the switch only saves it, and says so. The layout rows below appear when the menu opens again.
+     */
+    private void twoPlayerRows() {
+        final int inForce = a.touchPort();
+        final boolean[] on = {inForce > 0};
+        final int[] player = {inForce > 0 ? inForce : AppFiles.twoPlayerTouch(a)};
+        toggleRow(Lang.t(R.string.set_ctrl_two_player_title), Lang.t(R.string.ingame_two_player_about), on[0], want -> {
+            if (!a.setTwoPlayer(want, player[0])) Toast.makeText(a, Lang.t(R.string.ingame_two_player_saved), Toast.LENGTH_LONG).show();
+            on[0] = want;
+            return want;
+        });
+        choiceRow(Lang.t(R.string.set_ctrl_two_player_touch_title), Lang.t(R.string.ingame_two_player_touch_about),
+                new String[] {Lang.t(R.string.two_player_p1), Lang.t(R.string.two_player_p2)}, player[0] - 1, pick -> {
+                    player[0] = pick + 1;
+                    if (!a.setTwoPlayer(on[0], player[0])) {
+                        Toast.makeText(a, Lang.t(R.string.ingame_two_player_saved), Toast.LENGTH_LONG).show();
+                    }
+                    return pick;
+                });
     }
 
     /**

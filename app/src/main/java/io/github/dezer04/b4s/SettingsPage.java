@@ -193,6 +193,37 @@ final class SettingsPage {
                 : Lang.t(R.string.set_ctrl_pad_no_access)) + "\n" + Lang.t(R.string.set_next_start), Ui.PLAIN,
                 () -> new GamepadButtons(a, this::refresh).show()));
         info(Lang.t(R.string.set_ctrl_player2_title), Lang.t(R.string.set_ctrl_player2_about));
+        // B4S, 2026-12-11 (owner): "2 pemain: sentuh + gamepad" (AppFiles.TWO_PLAYER_KEY; runtime_pad.c touch_port), off by
+        // default, and the player the on-screen controls play while it is on. A game in the background takes a change here
+        // when it comes back (GameActivity.onResume); the in-game menu's Kontrol switches it too. env.txt's B4S_TOUCH_PORT wins.
+        final int envTouchPort = AppFiles.touchPortFromEnv();
+        card.addView(toggle(Lang.t(R.string.set_ctrl_two_player_title), Lang.t(R.string.set_ctrl_two_player_about)
+                + (envTouchPort >= 0 ? envText("B4S_TOUCH_PORT", envTouchPort == 0 ? Lang.t(R.string.set_off)
+                : Lang.t(envTouchPort == 1 ? R.string.two_player_p1 : R.string.two_player_p2)) : ""),
+                AppFiles.TWO_PLAYER_KEY, AppFiles.twoPlayer(a)));
+        if (AppFiles.twoPlayer(a)) card.addView(twoPlayerTouchChoice());
+    }
+
+    /** B4S, 2026-12-11 (owner): under "2 pemain: sentuh + gamepad": the player the on-screen controls play, Pemain 1 or 2. */
+    private View twoPlayerTouchChoice() {
+        final int selected = AppFiles.twoPlayerTouch(a);
+        final String title = Lang.t(R.string.set_ctrl_two_player_touch_title);
+        final String[] names = {Lang.t(R.string.two_player_p1), Lang.t(R.string.two_player_p2)};
+        final int[] about = {R.string.set_ctrl_two_player_p1_about, R.string.set_ctrl_two_player_p2_about};
+        final LinearLayout row = row(title, names[selected - 1], Lang.t(R.string.set_ctrl_two_player_touch_about));
+        row.setOnClickListener(v -> {
+            final Sheet s = new Sheet(a, title, Lang.t(R.string.set_ctrl_two_player_sheet));
+            for (int i = 0; i < names.length; i++) {
+                final int pick = i + 1;
+                s.option(names[i], Lang.t(about[i]), pick == selected, () -> {
+                    AppFiles.prefs(a).edit().putInt(AppFiles.TWO_PLAYER_TOUCH_KEY, pick).apply();
+                    a.refresh();
+                    refresh();
+                });
+            }
+            s.action(Lang.t(R.string.common_close), null, false, false, null).show();
+        });
+        return row;
     }
 
     /**

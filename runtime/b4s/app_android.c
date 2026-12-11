@@ -24,6 +24,7 @@
 
 void runtime_memory_reserve(void);                                  /* pcport/runtime_memory.c */
 void runtime_pad_set_touch(uint32_t buttons, int lx, int ly, int rx, int ry); /* pcport/runtime_pad.c */
+void runtime_pad_set_touch_port(int user);                          /* pcport/runtime_pad.c */
 void b4s_lat_set_event_time(int64_t event_ns);                     /* b4s/input_latency.c */
 void bbgpu_android_set_surface(void *native_window);                /* gpu/shim/window.cpp */
 int b4s_loader_main(int argc, char **argv);                         /* b4s/loader.c */
@@ -253,6 +254,21 @@ JNIEXPORT void JNICALL Java_io_github_dezer04_b4s_GameActivity_nativeSetFpsAuto(
                  (double)surface_rate);
     else
         snprintf(line, sizeof line, "Menu: frame rate Otomatis off (a fixed lock)");
+    menu_log(line);
+}
+
+/* B4S, 2026-12-11 (owner): the in-game menu's "2 pemain: sentuh + gamepad": 0 off, 1 or 2 the user the on-screen controls
+ * play (the gamepad plays the other one); in force from the game's next pad read (pcport/runtime_pad.c touch_port). */
+JNIEXPORT void JNICALL Java_io_github_dezer04_b4s_GameActivity_nativeSetTouchPort(JNIEnv *env, jclass cls, jint user) {
+    (void)env;
+    (void)cls;
+    runtime_pad_set_touch_port((int)user);
+    char line[160];
+    if (user == 1 || user == 2)
+        snprintf(line, sizeof line, "Menu: 2 players (touch + gamepad) on (live): on-screen controls -> user %d, gamepad -> user %d",
+                 (int)user, 3 - (int)user);
+    else
+        snprintf(line, sizeof line, "Menu: 2 players (touch + gamepad) off (live)");
     menu_log(line);
 }
 

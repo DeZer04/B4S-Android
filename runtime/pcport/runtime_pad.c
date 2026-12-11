@@ -96,6 +96,21 @@ typedef struct { char want[64]; SDL_Gamepad *pad; int opened, present;
 static Port ports[PORTS]; /* ports[0].want overrides BB_GAMEPAD for port 1 */
 static unsigned pad_rescan_attempts; /* misses in a row looking for a bound controller (current_gamepad) */
 static struct timespec config_mtime; static uint64_t config_checked;
+/* B4S, 2026-12-11 (owner): "2 pemain: sentuh + gamepad" (Pengaturan › Kontrol and the in-game menu's Kontrol; GameActivity
+ * passes B4S_TOUCH_PORT at the start, runtime_pad_set_touch_port while playing). 0, the default: every port as described
+ * here, the on-screen controls adding to user 1's pad. 1 or 2: the user the on-screen controls play alone; port 1's
+ * gamepad (current_gamepad: the chosen one, port.1= or BB_GAMEPAD, else the first connected, which a pad pressed while it
+ * had no press takes over) plays the other user alone, so a pad never takes user 1 from the touch player. The keyboard, the pad file and the replay
+ * stay with user 1. Ports 2..4's own pads (port.N=, auto-join) are not used: a second gamepad plays nobody. The UI
+ * thread sets touch_port_set; current_gamepad puts it in force under lock (touch_port_apply). Host test:
+ * tools/bench/pad_route_test.sh. */
+static _Atomic int touch_port_set=-1; /* -1: B4S_TOUCH_PORT not read yet (pad_flags_read) */
+static _Atomic int touch_port_live;   /* set by runtime_pad_set_touch_port, for the log */
+static int touch_port;                /* in force, under lock */
+static int touch_port_wanted(void) {
+    const int t=atomic_load_explicit(&touch_port_set,memory_order_relaxed);
+    return t>0 ? t : 0;
+}
 
 static const char *get_config_path(void) {
     const char *path = getenv("BB_CONFIG");
@@ -153,6 +168,7 @@ static int gamepad_active(SDL_Gamepad *g);
 static void pad_watch_track(SDL_Gamepad *g); /* B4S: the event watch follows port 1's gamepad (input-path.md) */
 /* The SDL device id is already held by port 1 or another port's pad. */
 static int claimed_by_other_port(SDL_JoystickID id, int except) {
+    if (touch_port) return 0; /* B4S, 2026-12-11: "2 pemain": port.N= names no pad for ports 2..4 */
     for (int p=1;p<PORTS;++p) if (p!=except && ports[p].want[0] && is_preferred(id,ports[p].want)) return 1;
     return 0;
 }
@@ -213,6 +229,7 @@ static void cal_reset(PadCal *c);
  * keeps none), or the first idle gamepad a player pressed a button on (auto-join). */
 static SDL_Gamepad *port_gamepad(int p) {
     Port *port=&ports[p];
+    if (touch_port) return NULL; /* B4S, 2026-12-11: "2 pemain": no pad of its own (touch_port_apply let it go) */
     if (port->pad && !SDL_GamepadConnected(port->pad)) {
         SDL_CloseGamepad(port->pad); port->pad=NULL; port->joining=0;
     }
@@ -295,7 +312,8 @@ static int s_pending_change_count = 0;
 
 static void update_port_presence(void) {
     for (int p=1;p<PORTS;++p) {
-        const int present=port_gamepad(p)!=NULL;
+        /* B4S, 2026-12-11: "2 pemain": user 2 is the on-screen controls (always there) or port 1's gamepad; 3 and 4 none */
+        const int present=touch_port ? p==1 && (touch_port==2 || gamepad) : port_gamepad(p)!=NULL;
         if (present!=ports[p].present) {
             ports[p].present=present;
             if (s_pending_change_count < PORTS) {
@@ -593,10 +611,13 @@ static int second_player_opened(void) {
     for (int p=1;p<PORTS;++p) if (ports[p].opened) return 1;
     return 0;
 }
+static void touch_port_apply(void);  /* B4S, 2026-12-11: "2 pemain" (after the latch below, whose state it clears) */
+static void touch_port_note(void);
 /* The chosen gamepad, else the first while it is not connected (checked again every second, it
  * is taken as soon as it connects); the controller used last takes over (below); called under lock. */
 static SDL_Gamepad *current_gamepad(void) {
     static int on_preferred; static uint64_t last_scan;
+    touch_port_apply(); /* B4S, 2026-12-11: B4S_TOUCH_PORT, or the in-game menu's change, in force from this read */
     if (!sdl_ready) {
         sdl_ready = SDL_WasInit(SDL_INIT_GAMEPAD) ? 1 : SDL_InitSubSystem(SDL_INIT_GAMEPAD) ? 1 : -1;
         if (sdl_ready > 0) {
@@ -631,7 +652,7 @@ static SDL_Gamepad *current_gamepad(void) {
      * rescans stop until the button, a binding change or a connected pad starts them again. */
     enum { PAD_RESCAN_ATTEMPTS=6 };
     int port_missing=0;
-    for (int p=1;p<PORTS;++p) if (ports[p].want[0] && !ports[p].pad) port_missing=1;
+    for (int p=1;p<PORTS;++p) if (!touch_port && ports[p].want[0] && !ports[p].pad) port_missing=1; /* B4S: not in "2 pemain" */
     const int requested=bbgpu_pad_rescan_take();
     if (requested) attempts=0;
     const int rescan_due=now-last_reinit>5000000 && attempts<PAD_RESCAN_ATTEMPTS;
@@ -654,7 +675,7 @@ static SDL_Gamepad *current_gamepad(void) {
                     !claimed_by_other_port(ids[i],0) && !claimed_pad(ids[i],0)) pick=ids[i];
             /* Found what was missing: attempts start over; else one more miss, the last one reported. */
             int still_missing=(want ? !pick : count==0);
-            for (int p=1;p<PORTS && !still_missing;++p) if (ports[p].want[0] && !ports[p].pad) {
+            for (int p=1;p<PORTS && !still_missing;++p) if (!touch_port && ports[p].want[0] && !ports[p].pad) {
                 still_missing=1;
                 for (int i=0; ids && i<count; ++i) if (pad_id_is_usable(ids[i]) && is_preferred(ids[i],ports[p].want)) still_missing=0;
             }
@@ -722,10 +743,12 @@ static SDL_Gamepad *current_gamepad(void) {
      * pressed on while its own pad had no press since it became port 1's (a pad connected earlier and left idle, an OTG
      * pad plugged in next to a Bluetooth one), so the pad in the player's hands drives the game. Not with a controller
      * chosen (BB_GAMEPAD, port.1=), nor once the game plays a second user: then a new pad's press is a guest joining
-     * (port_gamepad's auto-join). A pad that auto-join took for a user the game has not opened is taken back first. */
+     * (port_gamepad's auto-join). A pad that auto-join took for a user the game has not opened is taken back first.
+     * B4S, 2026-12-11 (owner): in "2 pemain" (touch_port) also with user 2 in the game: no pad joins as a guest there, and
+     * this pad plays the gamepad's user, so the one pressed first keeps it and a second pad plays nobody. */
     const SDL_JoystickID pressed=atomic_exchange_explicit(&other_pressed,0,memory_order_relaxed);
     if (pressed && gamepad && !want && !atomic_load_explicit(&port1_pressed,memory_order_relaxed) &&
-        SDL_GetGamepadID(gamepad)!=pressed && !second_player_opened() && SDL_IsGamepad(pressed) &&
+        SDL_GetGamepadID(gamepad)!=pressed && (touch_port || !second_player_opened()) && SDL_IsGamepad(pressed) &&
         pad_id_is_usable(pressed) && !claimed_by_other_port(pressed,0)) {
         for (int p=1;p<PORTS;++p) if (ports[p].pad && SDL_GetGamepadID(ports[p].pad)==pressed) {
             SDL_CloseGamepad(ports[p].pad); ports[p].pad=NULL; ports[p].joining=0;
@@ -745,6 +768,7 @@ static SDL_Gamepad *current_gamepad(void) {
     static uint64_t last_presence;
     if (now-last_presence>1000000) { last_presence=now; update_port_presence(); }
     pad_watch_track(gamepad);
+    touch_port_note();
     return gamepad;
 }
 #undef attempts
@@ -921,6 +945,11 @@ static void pad_flags_read(void) {
     pad_stats_on=!(v && *v=='0');
     v=getenv("B4S_PAD_STATS_S");
     if (v && atoi(v)>0) pad_stats_us=(uint64_t)atoi(v)*1000000u;
+    /* B4S, 2026-12-11 (owner): "2 pemain: sentuh + gamepad" at the start (touch_port above): 1 or 2, else off. A change the
+     * in-game menu made before this ran (runtime_pad_set_touch_port) is kept. */
+    v=getenv("B4S_TOUCH_PORT");
+    int unread=-1;
+    atomic_compare_exchange_strong(&touch_port_set,&unread,v && (v[0]=='1' || v[0]=='2') && !v[1] ? v[0]-'0' : 0);
 }
 static void pad_flags(void) { pthread_once(&pad_flags_once,pad_flags_read); }
 
@@ -1028,6 +1057,12 @@ static bool SDLCALL pad_event_watch(void *userdata, SDL_Event *e) {
     default:
         return true;
     }
+    /* B4S, 2026-12-11 (owner): "2 pemain" with the on-screen controls on user 1: port 1's gamepad plays user 2, whose reads
+     * have no latch; its presses stay out of user 1's (their event time is taken all the same: b4s/input_latency.h). */
+    if (touch_port_wanted()==1) {
+        if (b4s_lat_take_event_time) (void)b4s_lat_take_event_time(0);
+        return true;
+    }
     const uint64_t now=now_us();
     pthread_mutex_lock(&edge_lock);
     if (down) watch_gp_down|=1ull<<button; else watch_gp_down&=~(1ull<<button);
@@ -1072,6 +1107,50 @@ static void pad_watch_track(SDL_Gamepad *g) {
     watch_gp_down=0;
     edge_note_locked(SRC_GAMEPAD,0,now_us());
     pthread_mutex_unlock(&edge_lock);
+}
+
+/* B4S, 2026-12-11 (owner): "2 pemain: sentuh + gamepad" (touch_port, at the top) put in force, under lock (current_gamepad):
+ * on, ports 2..4 let their own pads go; either way the gamepad's and the on-screen controls' buttons are let go in user 1's
+ * latch, so neither stays pressed there across the change. Logged with the user of each input. */
+static void touch_port_apply(void) {
+    pad_flags(); /* B4S_TOUCH_PORT */
+    const int want=touch_port_wanted();
+    if (want==touch_port) return;
+    const char *how=atomic_load_explicit(&touch_port_live,memory_order_relaxed) ? "the in-game menu" : "B4S_TOUCH_PORT";
+    touch_port=want;
+    if (want) for (int p=1;p<PORTS;++p) {
+        if (ports[p].pad) { SDL_CloseGamepad(ports[p].pad); ports[p].pad=NULL; }
+        ports[p].joining=0;
+    }
+    /* Off: a pad basara.ini names for port 2..4 that port 1 took in the mode goes back to its port (current_gamepad's scan
+     * then picks port 1's anew), as at a start without the mode. */
+    if (!want && gamepad && claimed_by_other_port(SDL_GetGamepadID(gamepad),0)) { SDL_CloseGamepad(gamepad); gamepad=NULL; }
+    const uint64_t now=now_us();
+    pthread_mutex_lock(&edge_lock);
+    watch_gp_down=0;
+    edge_note_locked(SRC_GAMEPAD,0,now);
+    edge_note_locked(SRC_TOUCH,0,now);
+    pthread_mutex_unlock(&edge_lock);
+    if (want)
+        printf("Runtime: 2 players (touch + gamepad) on (%s): on-screen controls -> user %d, gamepad -> user %d (one pad: "
+               "port.1=/BB_GAMEPAD's, else the first connected, given up to a pad pressed while it had no press; a second "
+               "pad plays nobody); keyboard and pad file -> user 1; ports 2-4's own pads (port.N=, auto-join) not used\n",
+               how,want,3-want);
+    else
+        printf("Runtime: 2 players (touch + gamepad) off (%s): on-screen controls and port 1's gamepad -> user 1, ports 2-4 "
+               "by port.N= or auto-join\n",how);
+}
+/* At the end of current_gamepad, under lock: in "2 pemain", the gamepad's user in the log whenever its pad changes. */
+static void touch_port_note(void) {
+    static SDL_JoystickID logged; static int logged_port;
+    if (!touch_port) { logged_port=0; return; }
+    const SDL_JoystickID id=gamepad ? SDL_GetGamepadID(gamepad) : 0;
+    if (id==logged && touch_port==logged_port) return;
+    logged=id; logged_port=touch_port;
+    if (gamepad) printf("Runtime: 2 players (touch + gamepad): gamepad %s -> user %d (Player %d); on-screen controls -> user %d\n",
+                        pad_name_of(gamepad),3-touch_port,3-touch_port,touch_port);
+    else printf("Runtime: 2 players (touch + gamepad): no gamepad yet for user %d; on-screen controls -> user %d\n",
+                3-touch_port,touch_port);
 }
 
 /* The game's view: what user 1's last read reported, and the stats of the "Pad input" line (under lock). */
@@ -1218,12 +1297,27 @@ static void sample_host_from(PadData *d, SDL_Gamepad *g, int keyboard, PadCal *c
 }
 static void sample_host(PadData *d) {
     SDL_Gamepad *g=current_gamepad();
-    sample_host_from(d,g,1,&cals[0]);
+    /* B4S, 2026-12-11 (owner): "2 pemain" with the on-screen controls on user 1: the gamepad plays user 2 (sample_port) */
+    sample_host_from(d,touch_port==1 ? NULL : g,1,&cals[0]);
 }
-/* Ports 2..4: their own gamepad only, no keyboard, no scripted input. */
+/* touch_ids' state, one per user (B4S, 2026-12-11: user 2 has touch ids in "2 pemain") */
+typedef struct TouchIds { uint8_t next_id, ids[2]; int down[2]; uint64_t since; } TouchIds;
+static TouchIds touch_ids_user1={.next_id=1}, touch_ids_user2={.next_id=1};
+static void touch_merge(PadData *d);
+static void touch_ids(PadData *d, TouchIds *t);
+/* Ports 2..4: their own gamepad only, no keyboard, no scripted input.
+ * B4S, 2026-12-11 (owner): in "2 pemain" (touch_port) user 2 is port 1's gamepad (touch_port 1) or the on-screen controls
+ * (touch_port 2), with touch points and ids as user 1's (touch_ids); users 3 and 4 have nothing. */
 static void sample_port(PadData *d, int p) {
     current_gamepad(); /* keeps the port table fresh */
-    sample_host_from(d,port_gamepad(p),0,&cals[p]);
+    if (!touch_port) { sample_host_from(d,port_gamepad(p),0,&cals[p]); return; }
+    sample_host_from(d,p==1 && touch_port==1 ? gamepad : NULL,0,&cals[0]); /* cals[0]: port 1's gamepad's own */
+    if (p!=1 || bbgpu_overlay_captures_input()) return;
+    if (touch_port==2) {
+        touch_merge(d);
+        if ((d->buttons & BTN_TOUCHPAD) && !d->touch_count) touch_click(d,0);
+    }
+    touch_ids(d,&touch_ids_user2);
 }
 
 /* BB_PAD_FILE=<file>: scripted input for automated runs. The file holds whitespace-separated
@@ -1409,7 +1503,17 @@ void runtime_pad_set_touch(uint32_t buttons, int lx, int ly, int rx, int ry) {
     for (int i=0;i<4;++i) atomic_store_explicit(&touch_sticks[i], v[i]<-1 ? -1 : v[i]>255 ? 255 : v[i], memory_order_relaxed);
     atomic_store_explicit(&touch_buttons, buttons, memory_order_release);
     pad_flags();
+    /* B4S, 2026-12-11 (owner): "2 pemain" with the on-screen controls on user 2: not latched for user 1 (its event time is
+     * taken all the same) */
+    if (touch_port_wanted()==2) { if (b4s_lat_take_event_time) (void)b4s_lat_take_event_time(0); return; }
     if (pad_buffered>=0) edge_note(SRC_TOUCH, buttons, now_us()); /* B4S: kept until the game's next read (input-path.md) */
+}
+/* B4S, 2026-12-11 (owner): the in-game menu's "2 pemain: sentuh + gamepad" (b4s/app_android.c): 0 off, 1 or 2 the user the
+ * on-screen controls play; in force from the game's next read (touch_port_apply). */
+void runtime_pad_set_touch_port(int user) {
+    pad_flags(); /* B4S_TOUCH_PORT read first: this one wins */
+    atomic_store_explicit(&touch_port_live,1,memory_order_relaxed);
+    atomic_store_explicit(&touch_port_set,user==1 || user==2 ? user : 0,memory_order_relaxed);
 }
 static void touch_merge(PadData *d) {
     const uint32_t buttons=atomic_load_explicit(&touch_buttons, memory_order_acquire);
@@ -1425,19 +1529,19 @@ static void touch_merge(PadData *d) {
 
 /* Touches as the DualShock 4 reports them: every finger that goes down gets a new id (1..127, kept
  * while it stays down) and the time since the first one went down. With id 0 and no hold time
- * the game ignored touchpad presses: no gesture menu from the touchpad, Back or Tab. */
-static void touch_ids(PadData *d) {
+ * the game ignored touchpad presses: no gesture menu from the touchpad, Back or Tab. B4S, 2026-12-11: one state per user
+ * (TouchIds, at sample_port: user 2 has them in "2 pemain"). */
+static void touch_ids(PadData *d, TouchIds *t) {
     if (d->touch_count > 2) d->touch_count = 2;
-    static uint8_t next_id=1, ids[2]; static int down[2]; static uint64_t since;
     for (int i=0;i<2;++i) {
         const int now=i<d->touch_count;
-        if (now && !down[i]) { ids[i]=next_id; next_id=next_id==127 ? 1 : next_id+1; }
-        down[i]=now;
-        if (now) d->touches[i].id=ids[i];
+        if (now && !t->down[i]) { t->ids[i]=t->next_id; t->next_id=t->next_id==127 ? 1 : t->next_id+1; }
+        t->down[i]=now;
+        if (now) d->touches[i].id=t->ids[i];
     }
-    if (!d->touch_count) since=0;
-    else if (!since) since=d->timestamp;
-    d->touch_held_time=d->touch_count ? (uint32_t)(d->timestamp-since) : 0;
+    if (!d->touch_count) t->since=0;
+    else if (!t->since) t->since=d->timestamp;
+    d->touch_held_time=d->touch_count ? (uint32_t)(d->timestamp-t->since) : 0;
 }
 static void sample(PadData *d) {
     sample_host(d);
@@ -1446,7 +1550,7 @@ static void sample(PadData *d) {
     if (!atomic_load_explicit(&padfile_poller_on,memory_order_relaxed)) read_inject(1);
     replay_sample(d);
     d->buttons|=injected.buttons;
-    touch_merge(d); /* B4S: the app's on-screen controls */
+    if (touch_port!=2) touch_merge(d); /* B4S: the app's on-screen controls (B4S, 2026-12-11: user 2's in "2 pemain" 2) */
     pad_latch(d,0); /* B4S: presses and releases since the last read (input-path.md); last, as late as possible */
     if (d->buttons & BTN_TOUCHPAD) {
         if (injected.touch_side>=0) touch_click(d,injected.touch_side);
@@ -1456,7 +1560,7 @@ static void sample(PadData *d) {
     if ((injected.buttons & BTN_R2) && (d->buttons & BTN_R2)) d->r2=255;
     uint8_t *axes[4]={&d->left_x,&d->left_y,&d->right_x,&d->right_y};
     for (int i=0;i<4;++i) if (injected.stick[i]>=0) *axes[i]=(uint8_t)injected.stick[i];
-    touch_ids(d);
+    touch_ids(d,&touch_ids_user1);
 }
 
 static ABI int32_t pad_init(void) {
@@ -1506,7 +1610,8 @@ static ABI int32_t pad_open(int32_t user, int32_t type, int32_t index, const voi
     LOG_INFO("pad", "scePadOpen called (user=%d, type=%d)", user, type);
     if (user==1) printf("Runtime: pad opened for user 1 (SDL gamepad or keyboard)\n");
     else printf("Runtime: pad opened for user %d (%s)\n",user,
-                ports[user-1].want[0] ? "the bound controller" : "auto-join: a pressed controller is claimed");
+                touch_port_wanted() ? "2 players: touch + gamepad" /* B4S, 2026-12-11 */
+                : ports[user-1].want[0] ? "the bound controller" : "auto-join: a pressed controller is claimed");
     return user;
 }
 static ABI int32_t pad_close(int32_t handle) {
@@ -1566,6 +1671,7 @@ static ABI int32_t pad_vibration(int32_t handle, const uint8_t *param) {
     if (!param) return ERR_INVALID_ARG;
     pthread_mutex_lock(&lock);
     SDL_Gamepad *g=handle==PAD_HANDLE ? current_gamepad() : port_gamepad(handle-1);
+    if (touch_port) g=handle==3-touch_port ? gamepad : NULL; /* B4S, 2026-12-11: "2 pemain": the gamepad's own user only */
     if (g) SDL_RumbleGamepad(g,(uint16_t)(param[0]*257),(uint16_t)(param[1]*257),1000);
     pthread_mutex_unlock(&lock);
     return 0;

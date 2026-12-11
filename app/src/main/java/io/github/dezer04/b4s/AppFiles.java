@@ -1570,6 +1570,42 @@ final class AppFiles {
         return prefs(c).getBoolean("touch", true);
     }
 
+    /**
+     * B4S, 2026-12-11 (owner): "2 pemain: sentuh + gamepad" (Pengaturan › Kontrol, the in-game menu's Kontrol), off by
+     * default. On, the on-screen controls play TWO_PLAYER_TOUCH_KEY's player (1, the default, or 2) and one gamepad the other
+     * (runtime/pcport/runtime_pad.c touch_port, passed as B4S_TOUCH_PORT); the controls stay on screen while a pad is used.
+     */
+    static final String TWO_PLAYER_KEY = "two_player_touch", TWO_PLAYER_TOUCH_KEY = "two_player_touch_player";
+
+    static boolean twoPlayer(Context c) {
+        return prefs(c).getBoolean(TWO_PLAYER_KEY, false);
+    }
+
+    /** The player the on-screen controls play in "2 pemain": 1 or 2. */
+    static int twoPlayerTouch(Context c) {
+        return prefs(c).getInt(TWO_PLAYER_TOUCH_KEY, 1) == 2 ? 2 : 1;
+    }
+
+    /** B4S_TOUCH_PORT as the setting has it: 0 off, else the user the on-screen controls play (1 or 2). */
+    static int touchPort(Context c) {
+        return twoPlayer(c) ? twoPlayerTouch(c) : 0;
+    }
+
+    /** env.txt's B4S_TOUCH_PORT as the runtime reads it (1 or 2; anything else is off), or -1 without the line. */
+    static int touchPortFromEnv() {
+        final String value = readEnvFile().get("B4S_TOUCH_PORT");
+        if (value == null) return -1;
+        final String v = value.trim();
+        return v.equals("1") ? 1 : v.equals("2") ? 2 : 0;
+    }
+
+    /** For game.log's device line: "2 players (touch + gamepad): off", or the users of each input. */
+    static String twoPlayerDescription(int touchPort, boolean fromEnv) {
+        final String what = touchPort == 0 ? "off" : "on: on-screen controls -> Player " + touchPort + " (user " + touchPort
+                + "), gamepad -> Player " + (3 - touchPort) + " (user " + (3 - touchPort) + ")";
+        return what + (fromEnv ? " (env.txt B4S_TOUCH_PORT)" : "");
+    }
+
     /** Western confirm: the on-screen Cross sends Circle and the other way round (the game confirms with Circle). */
     static boolean swapConfirm(Context c) {
         return prefs(c).getBoolean("swap_confirm", false);

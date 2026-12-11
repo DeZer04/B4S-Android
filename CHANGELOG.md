@@ -112,6 +112,12 @@ controls, an Auto FPS limit and a lighter CPU load; the background music no long
 - **Screen fill:** Fit (black bars, default) or Stretch to fill a 20:9 screen.
 - A **Support via PayPal** button ([paypal.me/dezerox](https://paypal.me/dezerox)) on Home and in About, next to
   Saweria: side by side, stacked on a narrow screen.
+- **2 players: touch + gamepad** (Settings › Controls, and ≡ MENU › Controls while playing, at once): one player on the
+  on-screen controls, the other on one gamepad, split screen. The touch controls play Player 1 (default) or Player 2 and
+  stay on screen while the pad is used; one gamepad only (the one pressed first), no `port.N=` or auto-join in this
+  mode. Player 2 joins in the game with TOUCHPAD (Back/Select on a gamepad) on character select or battle preparation.
+  `B4S_TOUCH_PORT=0|1|2` in `env.txt` overrides it (`runtime/pcport/runtime_pad.c` `touch_port`; host test
+  `tools/bench/pad_route_test.sh`).
 
 ### Faster
 

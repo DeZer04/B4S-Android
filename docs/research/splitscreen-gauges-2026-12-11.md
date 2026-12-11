@@ -290,6 +290,9 @@ and a correct one: one function, every viewport shape.
   - log: `Runtime: controller port 2 -> <name>`, then `controller port 2: <name> connected`;
   - the name is in `Runtime: gamepad connected: ...` or the `[PAD_DEBUG]` scan lines of an earlier log, or in Android's
     Bluetooth list.
+  - B4S, 2026-12-11 (owner), later: **Pengaturan › Kontrol › 2 pemain: sentuh + gamepad** does this without basara.ini
+    and keeps the on-screen controls up (touch for Pemain 1 or 2, any one pad for the other; `B4S_TOUCH_PORT`,
+    `runtime_pad.c` `touch_port`, host test `tools/bench/pad_route_test.sh`). Log: `Runtime: 2 players (touch + gamepad)`.
 - **In the game:** player 2 joins by pressing the **touchpad** (= Back/Select on a gamepad) on character select or
   battle preparation (Capcom manual p. 10). 自由合戦 with a stage full of soldiers is the quickest.
 - Log line when it worked: `scePadOpen called (user=2, ...)`.

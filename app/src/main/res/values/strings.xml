@@ -789,7 +789,7 @@
     <!-- set_ctrl: Pengaturan › Kontrol -->
     <string name="set_ctrl_group_touch">Tombol sentuh</string>
     <string name="set_ctrl_touch_title">Tombol sentuh di layar</string>
-    <string name="set_ctrl_touch_about">Disembunyikan otomatis saat gamepad dipakai.</string>
+    <string name="set_ctrl_touch_about">Disembunyikan otomatis saat gamepad dipakai, kecuali di 2 pemain: sentuh + gamepad.</string>
     <string name="set_ctrl_swap_title">Tukar ○ dan ×</string>
     <string name="set_ctrl_swap_about">Tombol × di layar jadi konfirmasi (game Jepang memakai ○).</string>
     <string name="set_ctrl_opacity_title">Opasitas tombol</string>
@@ -810,6 +810,16 @@
     <string name="set_ctrl_pad_no_access">Butuh akses file.</string>
     <string name="set_ctrl_player2_title">Pemain 2</string>
     <string name="set_ctrl_player2_about">Pemain 2: sambungkan gamepad kedua, tekan Back/Select di layar pilih karakter (Back/Select = TOUCHPAD PS4). Layar dibagi atas-bawah; berat untuk HP, jadi turunkan preset.</string>
+    <!-- B4S, 2026-12-11 (owner): "2 pemain: sentuh + gamepad" (AppFiles.TWO_PLAYER_KEY; runtime_pad.c touch_port) -->
+    <string name="set_ctrl_two_player_title">2 pemain: sentuh + gamepad</string>
+    <string name="set_ctrl_two_player_about">Satu pemain pakai tombol sentuh di layar, satu lagi pakai gamepad, layar dibagi. Tombol sentuh selalu tampil dan gamepad tidak mengambil alih pemain sentuh. Pemain 2 masuk di game dengan menekan TOUCHPAD (di gamepad: Back/Select) di layar pilih karakter atau persiapan battle. Bisa diubah saat main: ≡ MENU › Kontrol.</string>
+    <string name="set_ctrl_two_player_touch_title">Tombol sentuh untuk</string>
+    <string name="set_ctrl_two_player_touch_about">Gamepad memainkan pemain lainnya. Satu gamepad saja: yang ditekan lebih dulu; gamepad kedua tidak dipakai.</string>
+    <string name="set_ctrl_two_player_sheet">Pemain yang memakai tombol sentuh di layar. Gamepad memainkan pemain lainnya.</string>
+    <string name="set_ctrl_two_player_p1_about">Pemain sentuh memegang menu; pemain gamepad masuk sebagai Pemain 2.</string>
+    <string name="set_ctrl_two_player_p2_about">Pemain gamepad memegang menu; pemain sentuh masuk sebagai Pemain 2.</string>
+    <string name="two_player_p1">Pemain 1</string>
+    <string name="two_player_p2">Pemain 2</string>
 
     <!-- set_drv: Pengaturan › Driver GPU -->
     <string name="set_drv_download">Unduh driver…</string>
@@ -1425,6 +1435,8 @@
     <!-- B4S, 2026-12-10 (agent GAMEPAD): a gamepad plugged in or taken away while playing (GameActivity.watchPads) -->
     <string name="game_pad_connected">Gamepad tersambung: %1$s</string>
     <string name="game_pad_disconnected">Gamepad terputus: %1$s</string>
+    <string name="game_pad_player">Gamepad = Pemain %1$d</string>
+    <string name="game_pad_player_one">Gamepad = Pemain %1$d (satu gamepad saja: yang ditekan lebih dulu)</string>
     <string name="game_cap_lowered_auto">batas otomatis (B4S_FPS_AUTO) atau HP panas</string>
     <string name="game_cap_lowered_heat">HP panas</string>
     <string name="game_driver_system">Driver bawaan HP</string>
@@ -1464,6 +1476,9 @@
     <string name="ingame_player2_title">Pemain 2</string>
     <string name="ingame_player2_about">Sambungkan gamepad kedua, tekan Back/Select di layar pilih karakter (Back/Select = TOUCHPAD). Tombol gamepad diatur di launcher: Pengaturan › Kontrol › Tombol gamepad.</string>
     <string name="ingame_touch_off">Tombol sentuh dimatikan (launcher: Pengaturan › Kontrol › Tombol sentuh di layar).</string>
+    <string name="ingame_two_player_about">Langsung berlaku dan disimpan. Tombol sentuh selalu tampil. Pemain 2 masuk dengan menekan TOUCHPAD (di gamepad: Back/Select) di layar pilih karakter.</string>
+    <string name="ingame_two_player_touch_about">Gamepad memainkan pemain lainnya (satu gamepad saja: yang ditekan lebih dulu).</string>
+    <string name="ingame_two_player_saved">Tersimpan; berlaku saat game dimulai berikutnya (versi game ini belum bisa mengubahnya saat main).</string>
     <string name="ingame_layout_title">Edit layout tombol</string>
     <string name="ingame_layout_about">Pindahkan, ubah ukuran atau sembunyikan tombol sentuh; game tetap dijeda dan layout baru langsung dipakai.</string>
     <string name="ingame_layout_changed">%1$d tombol sudah diubah.</string>

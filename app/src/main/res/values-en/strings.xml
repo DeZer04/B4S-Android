@@ -769,7 +769,7 @@
     <!-- set_ctrl: Settings › Controls -->
     <string name="set_ctrl_group_touch">Touch controls</string>
     <string name="set_ctrl_touch_title">On-screen touch controls</string>
-    <string name="set_ctrl_touch_about">Hidden automatically while a gamepad is in use.</string>
+    <string name="set_ctrl_touch_about">Hidden automatically while a gamepad is in use, except in 2 players: touch + gamepad.</string>
     <string name="set_ctrl_swap_title">Swap ○ and ×</string>
     <string name="set_ctrl_swap_about">The on-screen × button confirms (the Japanese game uses ○).</string>
     <string name="set_ctrl_opacity_title">Button opacity</string>
@@ -790,6 +790,16 @@
     <string name="set_ctrl_pad_no_access">Needs file access.</string>
     <string name="set_ctrl_player2_title">Player 2</string>
     <string name="set_ctrl_player2_about">Player 2: connect a second gamepad and press Back/Select on the character select screen (Back/Select = the PS4 TOUCHPAD). The screen is split top and bottom; it is heavy for the phone, so lower the preset.</string>
+    <!-- B4S, 2026-12-11 (owner): "2 pemain: sentuh + gamepad" (AppFiles.TWO_PLAYER_KEY; runtime_pad.c touch_port) -->
+    <string name="set_ctrl_two_player_title">2 players: touch + gamepad</string>
+    <string name="set_ctrl_two_player_about">One player uses the on-screen touch controls, the other a gamepad, on a split screen. The touch controls always stay on screen and the gamepad never takes over the touch player. Player 2 joins in the game by pressing TOUCHPAD (Back/Select on a gamepad) on the character select or battle preparation screen. Can be changed while playing: ≡ MENU › Controls.</string>
+    <string name="set_ctrl_two_player_touch_title">Touch controls play</string>
+    <string name="set_ctrl_two_player_touch_about">The gamepad plays the other player. One gamepad only: the one pressed first; a second gamepad is not used.</string>
+    <string name="set_ctrl_two_player_sheet">The player who uses the on-screen touch controls. The gamepad plays the other one.</string>
+    <string name="set_ctrl_two_player_p1_about">The touch player has the menus; the gamepad player joins as Player 2.</string>
+    <string name="set_ctrl_two_player_p2_about">The gamepad player has the menus; the touch player joins as Player 2.</string>
+    <string name="two_player_p1">Player 1</string>
+    <string name="two_player_p2">Player 2</string>
 
     <!-- set_drv: Settings › GPU driver -->
     <string name="set_drv_download">Download drivers…</string>
@@ -1405,6 +1415,8 @@
     <!-- B4S, 2026-12-10 (agent GAMEPAD): a gamepad plugged in or taken away while playing (GameActivity.watchPads) -->
     <string name="game_pad_connected">Gamepad connected: %1$s</string>
     <string name="game_pad_disconnected">Gamepad disconnected: %1$s</string>
+    <string name="game_pad_player">Gamepad = Player %1$d</string>
+    <string name="game_pad_player_one">Gamepad = Player %1$d (one gamepad only: the one pressed first)</string>
     <string name="game_cap_lowered_auto">the automatic limit (B4S_FPS_AUTO) or a hot phone</string>
     <string name="game_cap_lowered_heat">a hot phone</string>
     <string name="game_driver_system">Phone\'s own driver</string>
@@ -1444,6 +1456,9 @@
     <string name="ingame_player2_title">Player 2</string>
     <string name="ingame_player2_about">Connect a second gamepad and press Back/Select on the character select screen (Back/Select = TOUCHPAD). Gamepad buttons are set in the launcher: Settings › Controls › Gamepad buttons.</string>
     <string name="ingame_touch_off">Touch controls are off (launcher: Settings › Controls › On-screen touch controls).</string>
+    <string name="ingame_two_player_about">Applies at once and is saved. The touch controls always stay on screen. Player 2 joins by pressing TOUCHPAD (Back/Select on a gamepad) on the character select screen.</string>
+    <string name="ingame_two_player_touch_about">The gamepad plays the other player (one gamepad only: the one pressed first).</string>
+    <string name="ingame_two_player_saved">Saved; applies the next time the game starts (this game version cannot change it while playing).</string>
     <string name="ingame_layout_title">Edit button layout</string>
     <string name="ingame_layout_about">Move, resize or hide the touch buttons; the game stays paused and the new layout is used right away.</string>
     <string name="ingame_layout_changed">Buttons changed: %1$d.</string>

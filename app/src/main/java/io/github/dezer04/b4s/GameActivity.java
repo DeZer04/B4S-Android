@@ -34,6 +34,8 @@ import java.util.Map;
  * B4S, 2026-12-08 (docs/research/fitur-tambahan-2026-12-08.md): the save is backed up before the runtime starts
  * (SaveData.startBackup), GameSessionService keeps the process in memory while the game runs, and the touch controls take
  * the player's opacity, size and buzz (TouchLayout), changed live from the menu's Kontrol.
+ * B4S, 2026-12-11 (owner): "2 pemain: sentuh + gamepad" (touchPort): the on-screen controls play one player and a gamepad
+ * the other (runtime/pcport/runtime_pad.c touch_port), the controls staying on screen while the pad is used.
  */
 public final class GameActivity extends SDLActivity implements TouchControlsView.Listener {
     private static final String TAG = "B4S";
@@ -61,6 +63,9 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
     static native boolean nativeHudOn();
     static native void nativeSetHud(boolean on);
     static native void nativeRescanPads();
+    // B4S, 2026-12-11 (owner): "2 pemain: sentuh + gamepad" while playing (runtime_pad.c touch_port): 0 off, 1 or 2 the user the
+    // on-screen controls play (the gamepad plays the other one).
+    static native void nativeSetTouchPort(int user);
     // B4S, 2026-12-09 (custom FPS lock, FpsLock): the frame cap in force (-1 without a renderer) and a new lock while
     // playing, with the surface frame rate to ask the panel for (> 0), to withdraw (0) or to leave (< 0).
     static native int nativeFrameCap();
@@ -100,6 +105,18 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
     private int autoCeiling;
     /** The player's lock in force: B4S_FRAME_CAP as the game started (env.txt's line included), then the in-game menu's. */
     private int lockInForce = FpsLock.DEFAULT;
+    /**
+     * B4S, 2026-12-11 (owner): "2 pemain: sentuh + gamepad" in force (AppFiles.touchPort, env.txt's B4S_TOUCH_PORT, then the
+     * in-game menu's): 0 off; 1 or 2, the player the on-screen controls play, the gamepad playing the other one. While on, a
+     * gamepad never hides the on-screen controls (gamepadUsed).
+     */
+    private int touchPort;
+    /** B4S, 2026-12-11: env.txt's B4S_TOUCH_PORT set this start's (a launcher change is then not taken in onResume). */
+    private boolean touchPortFromEnv;
+    /** B4S, 2026-12-11: the "Gamepad = Pemain N" notice shown for a pad present at the start (once). */
+    private boolean startPadNotice;
+    /** B4S, 2026-12-11: libmain has nativeSetTouchPort (false after an older one refused it once). */
+    private boolean touchPortSwitch = true;
     /** B4S, 2026-12-10 (env.txt B4S_SHADER_PREPARE=1): the recipe's state at this start and the driver's cache folder. */
     private String shaderRecipe;
     private File shaderGpuDir;
@@ -369,6 +386,12 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
             shaderRecipe = ShaderPrepare.applyEnv(this, new File(userDir), GameActivity::setenv);
             shaderGpuDir = gpuDir;
         }
+        // B4S, 2026-12-11 (owner): "2 pemain: sentuh + gamepad" (AppFiles.touchPort; runtime/pcport/runtime_pad.c touch_port),
+        // always as 0, 1 or 2. env.txt's line wins, and this activity follows it too (touchPort).
+        setenv("B4S_TOUCH_PORT", String.valueOf(AppFiles.touchPort(this)));
+        final int envTouchPort = AppFiles.touchPortFromEnv();
+        touchPortFromEnv = envTouchPort >= 0;
+        touchPort = touchPortFromEnv ? envTouchPort : AppFiles.touchPort(this);
         setenv("B4S_DEVICE_INFO", deviceInfo());
         for (Map.Entry<String, String> e : AppFiles.readEnvFile().entrySet()) {
             Log.i(TAG, "env.txt: " + e.getKey() + "=" + e.getValue());
@@ -481,6 +504,8 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
                 .append(AppFiles.potato(this) ? "; Kentang: BB_TBR_UPLOAD_ONCE=1" + (mali() ? ", BB_TBR_PREPASS=1" : "")
                         + ", B4S_SELECT_MEMO=1, BB_PREP_WORKERS=0" : "")
                 .append("; image sharpener (Snapdragon GSR): ").append(AppFiles.imageSharpener(this) ? "on" : "off")
+                .append("; 2 players (touch + gamepad): ") // B4S, 2026-12-11 (owner)
+                .append(AppFiles.twoPlayerDescription(touchPort, touchPortFromEnv))
                 .append("; low latency mode: ").append(lowLatencyInForce() ? "on" : "off")
                 .append(lowLatencyInForce() && !lowLatencyPartsOff().isEmpty() ? " (without its " + lowLatencyPartsOff() + " part)" : "")
                 .append(mali() ? " (Mali: FIFO, pixel shaders without subgroups, PanVK present thread)" : "")
@@ -546,18 +571,23 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
             Log.i(TAG, "sustained performance mode requested");
         }
         applyDisplayResolution();
-        if (mLayout != null && AppFiles.touchControls(this)) {
-            touch = new TouchControlsView(this, this);
-            touch.setSwapConfirm(AppFiles.swapConfirm(this));
-            // B4S, 2026-12-07: the player's layout (Pengaturan › Kontrol › Edit layout tombol); none: every control as before.
-            touch.setLayout(TouchLayout.load(this));
-            // B4S, 2026-12-10: moves at once, not once a display frame (env.txt B4S_TOUCH_UNBUFFERED=0: as before).
-            touch.setUnbufferedDispatch(!"0".equals(AppFiles.readEnvFile().get("B4S_TOUCH_UNBUFFERED")));
-            applyTouchComfort();
-            mLayout.addView(touch, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT));
-        }
+        // B4S, 2026-12-11 (owner): "2 pemain: sentuh + gamepad" has the on-screen controls whatever "Tombol sentuh di layar" says.
+        if (AppFiles.touchControls(this) || touchPort > 0) addTouchControls();
         watchPads();
+    }
+
+    /** The on-screen controls over the game (B4S, 2026-12-11: from onCreate, or when the in-game menu turns "2 pemain" on). */
+    private void addTouchControls() {
+        if (mLayout == null || touch != null) return;
+        touch = new TouchControlsView(this, this);
+        touch.setSwapConfirm(AppFiles.swapConfirm(this));
+        // B4S, 2026-12-07: the player's layout (Pengaturan › Kontrol › Edit layout tombol); none: every control as before.
+        touch.setLayout(TouchLayout.load(this));
+        // B4S, 2026-12-10: moves at once, not once a display frame (env.txt B4S_TOUCH_UNBUFFERED=0: as before).
+        touch.setUnbufferedDispatch(!"0".equals(AppFiles.readEnvFile().get("B4S_TOUCH_UNBUFFERED")));
+        applyTouchComfort();
+        mLayout.addView(touch, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
     }
 
     // --- B4S, 2026-12-10 (agent GAMEPAD, docs/research/gamepad-otg-2026-12-10.md): gamepads connecting -----------------
@@ -610,10 +640,24 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
     private void padAdded(InputDevice d, boolean whilePlaying) {
         if (d == null || d.isVirtual() || !fromGamepad(d.getSources()) || pads.containsKey(d.getId())) return;
         pads.put(d.getId(), new Object[] {d.getName(), d.getVendorId(), d.getProductId()});
-        org.libsdl.app.SDLSurface.b4sLog("gamepad " + (whilePlaying ? "connected: " : "present at the start: ") + describePad(d));
-        if (whilePlaying && d.isExternal() && !leaving && !isFinishing()) {
+        org.libsdl.app.SDLSurface.b4sLog("gamepad " + (whilePlaying ? "connected: " : "present at the start: ") + describePad(d)
+                + (touchPort > 0 ? "; " + twoPlayerLine() : ""));
+        if (!d.isExternal() || leaving || isFinishing()) return;
+        if (touchPort > 0 && (whilePlaying || !startPadNotice)) {
+            // B4S, 2026-12-11 (owner): "2 pemain": which player the pad plays, for one connected now or the first at the start.
+            // With other pads known, the one pressed first plays (runtime_pad.c current_gamepad).
+            startPadNotice = true;
+            Toast.makeText(this, Lang.t(pads.size() > 1 ? R.string.game_pad_player_one : R.string.game_pad_player,
+                    3 - touchPort), Toast.LENGTH_SHORT).show();
+        } else if (whilePlaying) {
             Toast.makeText(this, Lang.t(R.string.game_pad_connected, d.getName()), Toast.LENGTH_SHORT).show();
         }
+    }
+
+    /** B4S, 2026-12-11 (owner): "2 pemain" in game.log: the user of each input (the runtime's line names the pad it took). */
+    private String twoPlayerLine() {
+        return "2 players (touch + gamepad): " + AppFiles.twoPlayerDescription(touchPort, false)
+                + (pads.size() > 1 ? "; " + pads.size() + " pads known: one plays, the one pressed first" : "");
     }
 
     /** A USB device with this vendor and product is attached (UsbManager's list needs no permission). */
@@ -1107,6 +1151,45 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         }
     }
 
+    /** B4S, 2026-12-11 (owner): "2 pemain: sentuh + gamepad" in force in this game: 0 off, else the touch player (1 or 2). */
+    int touchPort() {
+        return touchPort;
+    }
+
+    /**
+     * B4S, 2026-12-11 (owner): "2 pemain: sentuh + gamepad" from the in-game menu (or the launcher's change taken in onResume):
+     * saved for the next start, and at once in this game: the runtime's routing (nativeSetTouchPort, from the game's next pad
+     * read), the on-screen controls kept on screen (made if "Tombol sentuh di layar" is off; taken away again when the mode
+     * goes off). False when this libmain has no such switch: only saved then, this game keeps what it started with.
+     */
+    boolean setTwoPlayer(boolean on, int touchPlayer) {
+        final int player = touchPlayer == 2 ? 2 : 1;
+        AppFiles.freshPrefs(this).edit().putBoolean(AppFiles.TWO_PLAYER_KEY, on).putInt(AppFiles.TWO_PLAYER_TOUCH_KEY, player)
+                .commit();
+        final int port = on ? player : 0;
+        if (port == touchPort) return true;
+        if (!nativeReady || !touchPortSwitch) return false;
+        try {
+            nativeSetTouchPort(port);
+        } catch (UnsatisfiedLinkError e) {
+            touchPortSwitch = false;
+            Log.w(TAG, "nativeSetTouchPort missing from libmain.so: 2 players (touch + gamepad) applies at the next start", e);
+            return false;
+        }
+        touchPort = port;
+        org.libsdl.app.SDLSurface.b4sLog("2 players (touch + gamepad) changed while playing: "
+                + AppFiles.twoPlayerDescription(port, false));
+        if (port > 0) {
+            addTouchControls();
+            if (touch != null) touch.setVisibility(View.VISIBLE);
+        } else if (touch != null && !AppFiles.touchControls(this) && mLayout != null) {
+            touch.releaseAll();
+            mLayout.removeView(touch);
+            touch = null;
+        }
+        return true;
+    }
+
     void rescanPads() {
         if (!nativeReady) return;
         try {
@@ -1216,8 +1299,12 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         return false;
     }
 
-    /** A gamepad in use hides the on-screen controls; touching the screen brings them back. */
+    /**
+     * A gamepad in use hides the on-screen controls; touching the screen brings them back. B4S, 2026-12-11 (owner): not in
+     * "2 pemain: sentuh + gamepad" (touchPort), where the touch player keeps them while the other player uses the pad.
+     */
     private void gamepadUsed() {
+        if (touchPort > 0) return;
         if (touch != null && touch.getVisibility() == View.VISIBLE) {
             touch.releaseAll();
             touch.setVisibility(View.INVISIBLE);
@@ -1340,6 +1427,12 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         if (touch != null) {
             AppFiles.freshPrefs(this);
             applyTouchComfort();
+        }
+        // B4S, 2026-12-11 (owner): "2 pemain: sentuh + gamepad" changed in the launcher's Pengaturan meanwhile: taken at once,
+        // as from the in-game menu (not while env.txt's B4S_TOUCH_PORT decides this game's).
+        if (!touchPortFromEnv) {
+            AppFiles.freshPrefs(this);
+            if (AppFiles.touchPort(this) != touchPort) setTwoPlayer(AppFiles.twoPlayer(this), AppFiles.twoPlayerTouch(this));
         }
         // B4S, 2026-12-07: L3+R3 / Insert polled for the menu; a hold the menu left behind (none open, no editor) let go.
         if (!editingLayout && (pauseMenu == null || !pauseMenu.isShowing()) && menuPaused) setMenuPause(false);
