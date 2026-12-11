@@ -87,6 +87,13 @@ public final class PkgTest {
             case "prepare":
                 System.exit(prepare(new File(r[0]), r[1], java.util.Arrays.copyOfRange(r, 2, r.length)) ? 0 : 1);
                 break;
+            case "prepare-mixed": // B4S, 2026-12-11 (mixed source)
+                System.exit(prepareMixed(new File(r[0]), new File(r[1]), new File(r[2]), java.util.Arrays.copyOfRange(r, 3, r.length))
+                        ? 0 : 1);
+                break;
+            case "mixed-selftest": // B4S, 2026-12-11 (mixed source)
+                System.exit(io.github.dezer04.b4s.pkg.MixedTest.selftest(new File(r[0])) ? 0 : 1);
+                break;
             case "index":
                 System.exit(index(new File(r[0]), java.util.Arrays.copyOfRange(r, 1, r.length)) ? 0 : 1);
                 break;
@@ -131,6 +138,8 @@ public final class PkgTest {
                 "  index <out.idx> <base.pkg> [update.pkg]  the native reader's index (PkgIndex); its Java reader vs PkgFileSystem",
                 "  check <pkg>...                         GamePreparer.check: what each file is, the player's message",
                 "  prepare <outDir> read|extract <base.pkg> <update.pkg> [dlc.pkg...]   GamePreparer.prepare (the launcher's step)",
+                "  prepare-mixed <outDir> <base.pkg|base folder> <update.pkg|update folder> [dlc.pkg...]   GamePreparer.prepareLayered",
+                "  mixed-selftest <dir>                   a .pkg with an extracted folder, layered (made-up data), and mixed_test.c's files",
                 "  dlc-import <outDir> <zip|folder|pkg>...   Tambah DLC (DlcImport) into outDir/dlc, profile outDir/boot/content-dlc.bin",
                 "  dlc-compare <dlcDir> <referenceDir>    every add-on folder of the reference (by label) vs dlcDir, sha256 per file",
                 "  dlc-same <outDirA> <outDirB>            same labels and the same content-dlc.bin",
@@ -210,6 +219,67 @@ public final class PkgTest {
     }
 
     /** GamePreparer.prepare as the launcher runs it, into outDir/{boot,small,game,dlc,tmp} (game data: not in the repo). */
+    /**
+     * B4S, 2026-12-11 (mixed source): GamePreparer.prepareLayered on the PC: each side a .pkg or an extracted folder (a
+     * folder is read in place, nothing is written there), into outDir as {@link #prepare} does.
+     */
+    static boolean prepareMixed(File out, File base, File update, String[] dlc) throws Exception {
+        final io.github.dezer04.b4s.pkg.GamePreparer.Paths p = new io.github.dezer04.b4s.pkg.GamePreparer.Paths();
+        p.bootDir = new File(out, "boot");
+        p.indexFile = new File(out, "game.idx");
+        p.smallDir = new File(out, "small");
+        p.gameDir = new File(out, "game");
+        p.dlcDir = new File(out, "dlc");
+        p.tempDir = new File(out, "tmp");
+        final File nodlc = new File("app/src/main/assets/boot/content-nodlc.bin");
+        p.noDlcProfile = nodlc.isFile() ? nodlc : new File("F:/basara_work/B4S-Android/app/src/main/assets/boot/content-nodlc.bin");
+        p.dlcProfile = new File(p.bootDir, "content-dlc.bin");
+        final List<FileChannel> open = new ArrayList<>();
+        final io.github.dezer04.b4s.pkg.GamePreparer.Side[] sides = new io.github.dezer04.b4s.pkg.GamePreparer.Side[2];
+        final File[] in = {base, update};
+        final List<io.github.dezer04.b4s.pkg.GamePreparer.Input> addons = new ArrayList<>();
+        try {
+            for (int i = 0; i < 2; i++) {
+                if (in[i].isDirectory()) {
+                    sides[i] = io.github.dezer04.b4s.pkg.GamePreparer.Side.folder(in[i]);
+                    continue;
+                }
+                final FileChannel ch = new java.io.RandomAccessFile(in[i], "r").getChannel();
+                open.add(ch);
+                sides[i] = io.github.dezer04.b4s.pkg.GamePreparer.Side.pkg(new io.github.dezer04.b4s.pkg.GamePreparer.Input(ch, in[i].getName()));
+            }
+            for (String f : dlc) {
+                final FileChannel ch = new java.io.RandomAccessFile(f, "r").getChannel();
+                open.add(ch);
+                addons.add(new io.github.dezer04.b4s.pkg.GamePreparer.Input(ch, new File(f).getName()));
+            }
+            final long t0 = System.nanoTime();
+            final io.github.dezer04.b4s.pkg.GamePreparer.Result res = io.github.dezer04.b4s.pkg.GamePreparer.prepareLayered(sides[0], sides[1],
+                    addons, p, new io.github.dezer04.b4s.pkg.GamePreparer.Listener() {
+                        String last = "";
+
+                        @Override
+                        public void step(String step, int percent) {
+                            if (!step.equals(last)) System.out.println("  [" + percent + "%] " + step);
+                            last = step;
+                        }
+
+                        @Override
+                        public void log(String line) {
+                            System.out.println("  log: " + line);
+                        }
+                    }, null);
+            System.out.printf("PREPARED: boot %s, %s, %d ms (%.0f ms with the JVM's warm-up)%n", res.bootSha256, res.index, res.millis,
+                    (System.nanoTime() - t0) / 1e6);
+            return true;
+        } catch (io.github.dezer04.b4s.pkg.GamePreparer.Problem e) {
+            System.out.println("PROBLEM [" + e.kind + "] " + e.getMessage() + (e.detail != null ? "\n  detail: " + e.detail : ""));
+            return false;
+        } finally {
+            for (FileChannel ch : open) ch.close();
+        }
+    }
+
     static boolean prepare(File out, String mode, String[] pkgs) throws Exception {
         final io.github.dezer04.b4s.pkg.GamePreparer.Paths p = new io.github.dezer04.b4s.pkg.GamePreparer.Paths();
         p.bootDir = new File(out, "boot");

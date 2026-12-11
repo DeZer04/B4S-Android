@@ -32,6 +32,12 @@ import io.github.dezer04.b4s.boot.BootLinker;
  * Add-ons (DLC) are unpacked either way, with a content profile that declares them. Messages for the player
  * are in Indonesian ({@link Problem#getMessage()}); the log lines ({@link Listener#log}) are English.
  * See docs/research/launcher-pkg.md.
+ *
+ * <p>B4S, 2026-12-11 (mixed source, docs/research/mixed-source-2026-12-11.md): {@link #prepareLayered} takes either side as
+ * an extracted folder ({@link Side}): the player's base game folder (any version) with the update .pkg over it, the base
+ * game .pkg with an extracted update folder over it, or both folders. The same checks (title, update exactly 01.02, the
+ * packages' fake-signed check, the tested boot-linked.bin) and the read mode's index, with the folder as a layer the
+ * native reader reads by path: nothing is copied out of the folder and nothing is written into it.
  */
 public final class GamePreparer {
     public static final String TITLE_ID = BootLinker.TITLE_ID;
@@ -58,6 +64,32 @@ public final class GamePreparer {
         public Input(FileChannel channel, String name) {
             this.channel = channel;
             this.name = name;
+        }
+    }
+
+    /**
+     * B4S, 2026-12-11 (mixed source): one side of the game, the base game or the update: a chosen package or an extracted
+     * folder (read in place, never written).
+     */
+    public static final class Side {
+        public final Input pkg;
+        public final File folder;
+
+        private Side(Input pkg, File folder) {
+            this.pkg = pkg;
+            this.folder = folder;
+        }
+
+        public static Side pkg(Input in) {
+            return new Side(in, null);
+        }
+
+        public static Side folder(File dir) {
+            return new Side(null, dir);
+        }
+
+        String name() {
+            return pkg != null ? pkg.name : folder.getPath();
         }
     }
 
@@ -161,6 +193,58 @@ public final class GamePreparer {
         return classify(info, name);
     }
 
+    /**
+     * B4S, 2026-12-11 (mixed source): whether an extracted folder can be the base game ({@link #ROLE_BASE}) or the update
+     * ({@link #ROLE_UPDATE}) of a layered game, from its sce_sys/param.sfo, with the packages' checks ({@link #checkUnpacked}:
+     * title CUSA01159, its CONTENT_ID; an update exactly 01.02) and the role's: a base game folder (CATEGORY gd, any
+     * version, or one merged with an older update) with its eboot.bin; an update folder (CATEGORY gp, APP_VER 01.02). The
+     * message (for the player) does not name the folder: the caller puts its path in front.
+     */
+    public static Checked checkFolder(File dir, String role) {
+        final String name = dir.getName();
+        final File sfoFile = new File(dir, OverlayFs.PARAM_SFO);
+        if (!sfoFile.isFile()) {
+            return new Checked(name, null, null, PkgText.t("pkg_folder_no_sfo", "Tidak ada sce_sys/param.sfo di folder ini. Pilih "
+                    + "folder hasil ekstrak yang benar (isinya sce_sys, eboot.bin ...)."), Problem.Kind.MISSING);
+        }
+        final Sfo sfo;
+        try {
+            sfo = Sfo.parse(Files.readAllBytes(sfoFile.toPath()));
+        } catch (IOException e) {
+            return new Checked(name, null, null, PkgText.t("pkg_folder_bad_sfo", "sce_sys/param.sfo di folder ini tidak bisa dibaca "
+                    + "(%1$s).", e.getMessage()), Problem.Kind.CORRUPT);
+        }
+        final Checked c = checkUnpacked(sfo, name);
+        if (ROLE_BASE.equals(role)) {
+            // a folder merged with an older update (gp, not 01.02) is a base game here too: the 01.02 update goes over it
+            final boolean olderUpdate = c.kind == Problem.Kind.WRONG_VERSION && c.info != null && c.info.isPatch();
+            if (c.problem != null && !olderUpdate) return c;
+            if (ROLE_DLC.equals(c.role)) {
+                return new Checked(name, c.info, null, PkgText.t("pkg_folder_dlc_not_base", "Folder ini berisi DLC, bukan game "
+                        + "dasar."), Problem.Kind.WRONG_TYPE);
+            }
+            if (ROLE_UPDATE.equals(c.role)) {
+                return new Checked(name, c.info, null, PkgText.t("pkg_folder_update_not_base", "Folder ini update %1$s, bukan game "
+                        + "dasar. Pilih folder ini sebagai folder update.", APP_VER), Problem.Kind.WRONG_TYPE);
+            }
+            if (!new File(dir, "eboot.bin").isFile()) {
+                return new Checked(name, c.info, null, PkgText.t("pkg_folder_no_eboot", "Folder ini tidak berisi eboot.bin: bukan "
+                        + "folder game dasar yang lengkap."), Problem.Kind.MISSING);
+            }
+            return new Checked(name, c.info, ROLE_BASE, null, null);
+        }
+        if (c.problem != null) return c;
+        if (ROLE_UPDATE.equals(role) && ROLE_BASE.equals(c.role)) {
+            return new Checked(name, c.info, null, PkgText.t("pkg_folder_base_not_update", "Folder ini game dasar (versi %1$s), "
+                    + "bukan update %2$s.", c.info.appVersion != null ? c.info.appVersion : "?", APP_VER), Problem.Kind.WRONG_TYPE);
+        }
+        if (ROLE_UPDATE.equals(role) && ROLE_DLC.equals(c.role)) {
+            return new Checked(name, c.info, null, PkgText.t("pkg_folder_dlc_not_update", "Folder ini berisi DLC, bukan update "
+                    + "%1$s.", APP_VER), Problem.Kind.WRONG_TYPE);
+        }
+        return c;
+    }
+
     /** What a package (or an unpacked folder's param.sfo) is: the role it can take, or why it does not fit. */
     private static Checked classify(PkgInfo info, String name) {
         final String title = info.title != null ? info.title : "";
@@ -259,59 +343,15 @@ public final class GamePreparer {
                 l.step(PkgText.t("pkg_step_boot", "Membuat boot-linked.bin"), 86);
                 boot = BootLinker.build(p.gameDir, linked, bootProgress(l, 86, 8));
             } else {
-                final File src = new File(p.tempDir, "boot-input");
-                deleteTree(src);
-                for (String f : new String[] {"eboot.bin", "sce_module/libc.prx", "sce_module/libSceFios2.prx", "sce_sys/param.sfo"}) {
-                    copyOut(game, f, new File(src, f), true);
-                }
-                l.step(PkgText.t("pkg_step_boot", "Membuat boot-linked.bin"), 10);
-                try {
-                    boot = BootLinker.build(src, linked, bootProgress(l, 10, 40));
-                } finally {
-                    deleteTree(src);
-                }
+                boot = bootFromGame(game, p, l, linked);
             }
-            r.bootSha256 = boot.sha256;
-            l.log("boot-linked.bin: " + boot.size + " bytes, sha256 " + boot.sha256 + (boot.verified ? " (the tested v1.02 file)" : "")
-                    + ", " + boot.timings);
-            if (!boot.verified) {
-                for (String n : boot.notes) l.log("boot: " + n);
-                throw new Problem(Problem.Kind.BOOT_MISMATCH, PkgText.t("pkg_problem_boot_mismatch", "boot-linked.bin yang dibuat "
-                        + "dari game ini tidak sama dengan file versi %1$s yang sudah diuji (SHA-256 %2$s…). Biasanya eboot.bin di "
-                        + "update-nya sudah diubah (mod) atau rusak. Pakai update %1$s yang asli (fPKG).", APP_VER,
-                        boot.sha256.substring(0, 16)), String.join("; ", boot.notes));
-            }
+            checkBoot(boot, r, l);
             cancelled(stop);
 
-            if (mode == MODE_READ) {
-                l.step(PkgText.t("pkg_step_index", "Membuat indeks file game"), 55);
-                final List<PkgFileSystem> layers = Arrays.asList(b, u);
-                r.index = PkgIndex.write(game, layers, p.indexFile);
-                l.log("index: " + r.index);
-                deleteTree(p.smallDir);
-                for (String f : SMALL_FILES) copyOut(game, f, new File(p.smallDir, f), false);
-            }
+            if (mode == MODE_READ) writeIndex(game, Arrays.asList(b, u), p, l, r);
             cancelled(stop);
 
-            // Add-ons: unpacked whatever the mode (small next to the game), declared in a content profile.
-            mkdirs(p.dlcDir);
-            for (int i = 0; dlc != null && i < dlc.size(); i++) {
-                final Input d = dlc.get(i);
-                l.step(PkgText.t("pkg_step_dlc", "Menyiapkan DLC %1$d dari %2$d", i + 1, dlc.size()), 70 + 20 * i / dlc.size());
-                try (PkgFileSystem fs = open(d)) {
-                    expect(fs.info(), ROLE_DLC, d.name);
-                    final String id = fs.info().contentId;
-                    final File out = new File(p.dlcDir, id);
-                    final PkgExtractor.Options o = new PkgExtractor.Options();
-                    o.resume = true;
-                    final long bytes = PkgExtractor.extract(fs, out, null, stop, o);
-                    r.dlcLabels.add(id.length() >= 36 ? id.substring(20, 36) : id);
-                    l.log("dlc: " + fs.info() + " -> " + out + " (" + bytes + " bytes)");
-                }
-            }
-            // B4S, 2026-12-08: the profile declares every add-on unpacked in dlcDir, the ones a .zip brought in
-            // (LauncherActivity.importDlcZips) too, not only this preparation's packages.
-            writeDlcProfile(p, installedDlcLabels(p.dlcDir), l);
+            unpackDlc(dlc, p, l, r, stop);
 
             // Hook: a shader prewarm step goes here (docs/research/launcher-pkg.md, "Later: shader prewarm").
             // TODO: build the pipeline cache from a seed list before the first start; nothing is done yet.
@@ -329,6 +369,146 @@ public final class GamePreparer {
             closeQuietly(b);
             closeQuietly(u);
         }
+    }
+
+    /**
+     * B4S, 2026-12-11 (mixed source): {@link #prepare}'s read mode with either side an extracted folder (see the class
+     * comment): the base game ({@code base}: a base .pkg or a base game folder) with the update ({@code update}: the 01.02
+     * .pkg or an extracted 01.02 update folder) laid over it as {@link OverlayFs} lays two packages; boot-linked.bin from
+     * the merged eboot.bin, checked against the tested file; the native reader's index with the folder as a layer and the
+     * small files next to it; the add-ons as always. Nothing is unpacked from the game and nothing is written into a folder.
+     */
+    public static Result prepareLayered(Side base, Side update, List<Input> dlc, Paths p, Listener l, AtomicBoolean cancel)
+            throws Problem {
+        final long t0 = System.nanoTime();
+        final Result r = new Result();
+        final AtomicBoolean stop = cancel != null ? cancel : new AtomicBoolean();
+        if (base == null) {
+            throw new Problem(Problem.Kind.MISSING, PkgText.t("pkg_prepare_no_base", "File game dasar (base game, %1$s) belum dipilih.",
+                    TITLE_ID), null);
+        }
+        if (update == null) {
+            throw new Problem(Problem.Kind.MISSING, PkgText.t("pkg_prepare_no_update", "File update %1$s belum dipilih. Update ini "
+                    + "wajib: kode native dan patch game dibuat untuk versi %1$s.", APP_VER), null);
+        }
+        l.step(PkgText.t("pkg_step_checking_layers", "Memeriksa game dasar dan update"), 0);
+        PkgFs b = null, u = null;
+        try {
+            b = openSide(base, ROLE_BASE, l);
+            u = openSide(update, ROLE_UPDATE, l);
+            l.log("game source: " + side(base, b, ROLE_BASE) + " + " + side(update, u, ROLE_UPDATE) + ", layered");
+            final OverlayFs game = new OverlayFs(b, u, false);
+            cancelled(stop);
+            final File linked = new File(p.bootDir, BootLinker.OUTPUT_NAME);
+            mkdirs(p.bootDir);
+            checkBoot(bootFromGame(game, p, l, linked), r, l);
+            cancelled(stop);
+            writeIndex(game, Arrays.asList(b, u), p, l, r);
+            cancelled(stop);
+            unpackDlc(dlc, p, l, r, stop);
+            l.step(PkgText.t("pkg_step_done", "Selesai"), 100);
+            r.millis = (System.nanoTime() - t0) / 1000000;
+            l.log("prepared in " + r.millis + " ms");
+            return r;
+        } catch (BootException e) {
+            l.log("boot: " + e.kind + ": " + e.getMessage());
+            throw bootProblem(e);
+        } catch (IOException e) {
+            l.log("failed: " + e);
+            throw problem(e, null);
+        } finally {
+            closeQuietly(b);
+            closeQuietly(u);
+        }
+    }
+
+    /** B4S, 2026-12-11: one side opened and checked for its role: a package (fake-signed, title, version) or a folder. */
+    private static PkgFs openSide(Side s, String role, Listener l) throws IOException {
+        if (s.pkg != null) {
+            final PkgFileSystem fs = open(s.pkg);
+            try {
+                expect(fs.info(), role, s.pkg.name);
+            } catch (Problem e) {
+                closeQuietly(fs);
+                throw e;
+            }
+            l.log(role + ": " + fs.info());
+            for (String n : fs.notes()) l.log(role + " layout: " + n);
+            return fs;
+        }
+        final Checked c = checkFolder(s.folder, role);
+        if (c.problem != null) throw new Problem(c.kind, s.folder.getPath() + ": " + c.problem, null);
+        final DirFs fs = DirFs.open(s.folder, s.folder.getName());
+        l.log(role + ": " + fs);
+        return fs;
+    }
+
+    /** B4S, 2026-12-11: "folder base 01.00", "base .pkg 01.00", "update .pkg 01.02", "update folder 01.02" (prepare.log). */
+    private static String side(Side s, PkgFs fs, String role) {
+        final PkgInfo i = fs instanceof PkgFileSystem ? ((PkgFileSystem) fs).info() : fs instanceof DirFs ? ((DirFs) fs).info() : null;
+        final String v = i != null && i.appVersion != null ? i.appVersion : "?";
+        if (s.pkg != null) return role + " .pkg " + v;
+        return ROLE_BASE.equals(role) ? "folder base " + v : "update folder " + v;
+    }
+
+    /** The read mode's boot-linked.bin: eboot.bin, the two modules and param.sfo of the merged game, linked in tempDir. */
+    private static BootLinker.Result bootFromGame(PkgFs game, Paths p, Listener l, File linked) throws IOException, BootException {
+        final File src = new File(p.tempDir, "boot-input");
+        deleteTree(src);
+        for (String f : new String[] {"eboot.bin", "sce_module/libc.prx", "sce_module/libSceFios2.prx", "sce_sys/param.sfo"}) {
+            copyOut(game, f, new File(src, f), true);
+        }
+        l.step(PkgText.t("pkg_step_boot", "Membuat boot-linked.bin"), 10);
+        try {
+            return BootLinker.build(src, linked, bootProgress(l, 10, 40));
+        } finally {
+            deleteTree(src);
+        }
+    }
+
+    /** boot-linked.bin in the result and the log; not the tested file: the preparation stops. */
+    private static void checkBoot(BootLinker.Result boot, Result r, Listener l) throws Problem {
+        r.bootSha256 = boot.sha256;
+        l.log("boot-linked.bin: " + boot.size + " bytes, sha256 " + boot.sha256 + (boot.verified ? " (the tested v1.02 file)" : "")
+                + ", " + boot.timings);
+        if (!boot.verified) {
+            for (String n : boot.notes) l.log("boot: " + n);
+            throw new Problem(Problem.Kind.BOOT_MISMATCH, PkgText.t("pkg_problem_boot_mismatch", "boot-linked.bin yang dibuat "
+                    + "dari game ini tidak sama dengan file versi %1$s yang sudah diuji (SHA-256 %2$s…). Biasanya eboot.bin di "
+                    + "update-nya sudah diubah (mod) atau rusak. Pakai update %1$s yang asli (fPKG).", APP_VER,
+                    boot.sha256.substring(0, 16)), String.join("; ", boot.notes));
+        }
+    }
+
+    /** The read mode's index of the layers (packages, B4S, 2026-12-11: or folders) and the small files next to it. */
+    private static void writeIndex(PkgFs game, List<? extends PkgFs> layers, Paths p, Listener l, Result r) throws IOException {
+        l.step(PkgText.t("pkg_step_index", "Membuat indeks file game"), 55);
+        r.index = PkgIndex.write(game, layers, p.indexFile);
+        l.log("index: " + r.index);
+        deleteTree(p.smallDir);
+        for (String f : SMALL_FILES) copyOut(game, f, new File(p.smallDir, f), false);
+    }
+
+    /** Add-ons: unpacked whatever the mode (small next to the game), declared in a content profile. */
+    private static void unpackDlc(List<Input> dlc, Paths p, Listener l, Result r, AtomicBoolean stop) throws IOException {
+        mkdirs(p.dlcDir);
+        for (int i = 0; dlc != null && i < dlc.size(); i++) {
+            final Input d = dlc.get(i);
+            l.step(PkgText.t("pkg_step_dlc", "Menyiapkan DLC %1$d dari %2$d", i + 1, dlc.size()), 70 + 20 * i / dlc.size());
+            try (PkgFileSystem fs = open(d)) {
+                expect(fs.info(), ROLE_DLC, d.name);
+                final String id = fs.info().contentId;
+                final File out = new File(p.dlcDir, id);
+                final PkgExtractor.Options o = new PkgExtractor.Options();
+                o.resume = true;
+                final long bytes = PkgExtractor.extract(fs, out, null, stop, o);
+                r.dlcLabels.add(id.length() >= 36 ? id.substring(20, 36) : id);
+                l.log("dlc: " + fs.info() + " -> " + out + " (" + bytes + " bytes)");
+            }
+        }
+        // B4S, 2026-12-08: the profile declares every add-on unpacked in dlcDir, the ones a .zip brought in
+        // (LauncherActivity.importDlcZips) too, not only this preparation's packages.
+        writeDlcProfile(p, installedDlcLabels(p.dlcDir), l);
     }
 
     private static PkgFileSystem open(Input in) throws IOException {
@@ -532,7 +712,7 @@ public final class GamePreparer {
         f.delete();
     }
 
-    private static void closeQuietly(PkgFileSystem fs) {
+    private static void closeQuietly(PkgFs fs) {
         if (fs == null) return;
         try {
             fs.close();

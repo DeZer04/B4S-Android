@@ -45,11 +45,11 @@ final class ResetClean {
     /**
      * Kept through Reset setelan: the chosen game files and their preparation (GameSource, LauncherActivity), what was
      * learnt of the phone (the GPU's name, the bundled files' stamp, the crash already reported, the Lossless.dll's check)
-     * and the notices already shown once.
+     * and the notices already shown once. B4S, 2026-12-11 (mixed source): the chosen update folder too (a chosen game file).
      */
     private static final Set<String> KEEP = new HashSet<>(Arrays.asList("source_pkgs", "source_mode", "prepared_sig", "gpu_name",
             "bundled_stamp", "crash_seen_ms", "framegen_dll_sha256", "framegen_dll_sets", "soulexit_warned", "gpu_warned",
-            TextPage.NOTES_SEEN_KEY, LauncherActivity.NOTIFICATIONS_ASKED_KEY, Lang.KEY));
+            TextPage.NOTES_SEEN_KEY, LauncherActivity.NOTIFICATIONS_ASKED_KEY, Lang.KEY, GameSource.UPDATE_FOLDER_KEY));
 
     private ResetClean() {
     }

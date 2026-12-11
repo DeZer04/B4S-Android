@@ -21,11 +21,21 @@ typedef struct B4sPkgNode B4sPkgNode;
 
 /* Opens the index (B4S_PKG_INDEX) and the packages: `sources` lists one per index layer, comma-separated,
  * each a file descriptor number (the app's, from the system file picker) or a path. Checks each package's
- * size and the index's sample files (CRC-32). 0, or -1 with the reason printed. */
+ * size and the index's sample files (CRC-32). 0, or -1 with the reason printed.
+ * B4S, 2026-12-11 (mixed source, docs/research/mixed-source-2026-12-11.md): an index of version 2 may have folder
+ * layers, the player's extracted base game or update folder under or over a package; such a layer's source is the
+ * folder's absolute path, with ',' written %2C and '%' written %25. */
 int b4s_pkgfs_init(const char *index_path, const char *sources);
-/* Both from the environment (B4S_PKG_INDEX, B4S_PKG_FDS); 0 when unset, -1 when set and failing. */
+/* Both from the environment (B4S_PKG_INDEX, B4S_PKG_FDS); 0 when unset, -1 when set and failing. B4S, 2026-12-11: it
+ * first prints B4S_GAME_SOURCE (the launcher's one line naming the source layout) for game.log, set or not the index. */
 int b4s_pkgfs_init_from_env(void);
 int b4s_pkgfs_active(void);
+
+/* B4S, 2026-12-11 (mixed source): whether `node` is a file of a folder layer, and its host path "<folder>/<path>" (the
+ * file itself: pcport/runtime_file.c opens it as a host file, as a game folder's). 0 for package files, folders and
+ * NULL; 0 also when `out` is too small. */
+int b4s_pkgfs_in_folder(const B4sPkgNode *node);
+int b4s_pkgfs_host_path(const B4sPkgNode *node, char *out, size_t size);
 
 /* A path inside the game folder ("nativePS4/rom/a.arc", '/' separated, case ignored), or NULL. */
 const B4sPkgNode *b4s_pkgfs_lookup(const char *path);

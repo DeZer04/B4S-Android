@@ -341,8 +341,10 @@ final class SettingsPage {
     private void gameCacheRows() {
         group(Lang.t(R.string.cache_title));
         final GameSource source = GameSource.load(a);
+        // B4S, 2026-12-11 (mixed source): a layered game's .pkg side is cached as the read mode's packages
         final boolean readMode = source.kind() == GameSource.Kind.PACKAGES
-                && source.mode == io.github.dezer04.b4s.pkg.GamePreparer.MODE_READ;
+                && source.mode == io.github.dezer04.b4s.pkg.GamePreparer.MODE_READ
+                || source.kind() == GameSource.Kind.MIXED && (source.base() != null || source.update() != null);
         final int selected = GameCacheSetting.choice(a);
         final String about = GameCacheSetting.about(a, readMode);
         final String[] names = GameCacheSetting.names();

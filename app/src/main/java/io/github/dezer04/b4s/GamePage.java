@@ -14,6 +14,9 @@ import io.github.dezer04.b4s.pkg.GamePreparer;
  * Pengaturan > Data game (the Game tab up to 0.1.3): the chosen .pkg files (base game, update 01.02, DLC) with
  * their title, version and size, how the game is loaded (read in place or unpacked), and the buttons to choose
  * files and the way they are loaded. Preparing again is the section's own row under it (SettingsPage).
+ * B4S, 2026-12-11 (mixed source, docs/research/mixed-source-2026-12-11.md): either side may be an extracted folder (a base
+ * game folder that is not 01.02, an update folder): its row shows the folder, and a base game without its update offers
+ * "Tambah Update .pkg" and "Pilih Folder Update" side by side.
  */
 final class GamePage {
     private final LauncherActivity a;
@@ -48,14 +51,25 @@ final class GamePage {
         actions.removeAllViews();
         final GameSource s = GameSource.load(a);
         final GameSource.Kind kind = s.kind();
-        if (kind == GameSource.Kind.FOLDER) {
+        if (kind == GameSource.Kind.FOLDER && !s.folderNeedsUpdate()) { // B4S, 2026-12-11: a base game folder is the base row
             final boolean picked = !AppFiles.folderDir(a).equals(AppFiles.gameDir());
             rows.addView(row(Lang.t(R.string.gamepage_folder_label), AppFiles.folderDir(a).getPath(), picked
                     ? Lang.t(R.string.gamepage_folder_picked) : Lang.t(R.string.gamepage_folder_default, AppFiles.TITLE_ID,
                     AppFiles.dataDir()), Ui.SUCCESS));
         }
-        rows.addView(pkgRow(Lang.t(R.string.gamepage_base_label), s.base(), Lang.t(R.string.gamepage_base_missing)));
-        rows.addView(pkgRow(Lang.t(R.string.gamepage_update_label), s.update(), Lang.t(R.string.gamepage_update_missing)));
+        // B4S, 2026-12-11 (mixed source): a side may be a folder (the game folder as the base game, an update folder)
+        if (s.base() == null && s.baseFolderInUse()) {
+            rows.addView(row(Lang.t(R.string.gamepage_base_label), s.folder.getPath(), Lang.t(R.string.gamepage_base_folder,
+                    AppFiles.TITLE_ID, s.folderVersion()), Ui.SUCCESS));
+        } else {
+            rows.addView(pkgRow(Lang.t(R.string.gamepage_base_label), s.base(), Lang.t(R.string.gamepage_base_missing)));
+        }
+        if (s.update() == null && s.updateFolder != null) {
+            rows.addView(row(Lang.t(R.string.gamepage_update_label), s.updateFolder.getPath(), Lang.t(R.string.gamepage_update_folder,
+                    AppFiles.TITLE_ID, String.valueOf(GameSource.appVersion(s.updateFolder))), Ui.SUCCESS));
+        } else {
+            rows.addView(pkgRow(Lang.t(R.string.gamepage_update_label), s.update(), Lang.t(R.string.gamepage_update_missing)));
+        }
         // B4S, 2026-12-08: add-ons a .zip brought in (LauncherActivity.importDlc): DLC folders no chosen package names.
         // B4S, 2026-12-09: and the ones from a DLC folder, and in folder mode every add-on (no package is kept there).
         final java.util.Set<String> fromPkgs = new java.util.HashSet<>();
@@ -63,13 +77,15 @@ final class GamePage {
         final File[] dlcFolders = AppFiles.hasFileAccess() ? AppFiles.dlcDir().listFiles(File::isDirectory) : null;
         int fromZip = 0;
         if (dlcFolders != null) for (File f : dlcFolders) if (!fromPkgs.contains(f.getName())) fromZip++;
+        // B4S, 2026-12-11: a layered game keeps its DLC packages as the .pkg mode does
+        final boolean keepsPkgs = kind == GameSource.Kind.PACKAGES || kind == GameSource.Kind.MIXED;
         if (fromZip > 0) {
-            final View r = row("DLC", Lang.t(R.string.gamepage_dlc_installed, fromZip), Lang.t(kind == GameSource.Kind.PACKAGES
+            final View r = row("DLC", Lang.t(R.string.gamepage_dlc_installed, fromZip), Lang.t(keepsPkgs
                     ? R.string.gamepage_dlc_from_zip : R.string.gamepage_dlc_from_any), Ui.SUCCESS);
             final int count = fromZip;
             r.setOnClickListener(v -> {
                 if (a.busy()) return;
-                new Sheet(a, Lang.t(R.string.gamepage_dlc_remove_all_title), Lang.t(kind == GameSource.Kind.PACKAGES
+                new Sheet(a, Lang.t(R.string.gamepage_dlc_remove_all_title), Lang.t(keepsPkgs
                         ? R.string.gamepage_dlc_remove_all_zip : R.string.gamepage_dlc_remove_all_any, count, AppFiles.dlcDir()))
                         .action(Lang.t(R.string.common_delete), null, false, true, a::removeZipDlc)
                         .action(Lang.t(R.string.common_cancel), null, false, false, null).show();
@@ -97,11 +113,22 @@ final class GamePage {
             rows.addView(row(Lang.t(R.string.gamepage_load_label), s.mode == GamePreparer.MODE_READ ? Lang.t(R.string.gamepage_load_read)
                     : Lang.t(R.string.gamepage_load_extract, AppFiles.gameDir()),
                     Lang.t(prepared ? R.string.gamepage_prepared : R.string.gamepage_not_prepared), prepared ? Ui.SUCCESS : Ui.PENDING));
+        } else if (kind == GameSource.Kind.MIXED) {
+            // B4S, 2026-12-11 (mixed source): which combination, read in place, layered
+            final boolean prepared = s.prepared(a);
+            rows.addView(row(Lang.t(R.string.gamepage_load_label), Lang.t(R.string.gamepage_load_layered, s.layoutLabel()),
+                    Lang.t(prepared ? R.string.gamepage_prepared : R.string.gamepage_not_prepared), prepared ? Ui.SUCCESS : Ui.PENDING));
         }
 
+        // B4S, 2026-12-11 (mixed source): a base game (.pkg or folder) without its update: the update as a .pkg or a folder
+        final boolean needUpdate = s.hasBase() && !s.hasUpdate();
+        if (needUpdate) {
+            actions.addView(button(R.drawable.ic_file, Lang.t(R.string.launch_update_offer_pkg), Ui.PRIMARY, a::pickPackages));
+            actions.addView(button(R.drawable.ic_folder, Lang.t(R.string.launch_update_offer_folder), Ui.PLAIN, a::pickUpdateFolder));
+        }
         final boolean any = !s.pkgs.isEmpty();
         actions.addView(button(R.drawable.ic_folder, Lang.t(any ? R.string.gamepage_pick_pkg_again : R.string.gamepage_pick_pkg),
-                any ? Ui.PLAIN : Ui.PRIMARY, a::pickPackages));
+                any || needUpdate ? Ui.PLAIN : Ui.PRIMARY, a::pickPackages));
         // B4S, 2026-12-08: a dump already unpacked (a .zip holding CUSA01159/eboot.bin, sce_sys, nativePS4...), wherever it is.
         actions.addView(button(R.drawable.ic_folder, Lang.t(kind == GameSource.Kind.FOLDER ? R.string.gamepage_pick_folder_other
                 : R.string.gamepage_pick_folder), Ui.PLAIN, a::pickGameFolder));
@@ -111,15 +138,25 @@ final class GamePage {
                     .action(Lang.t(R.string.gamepage_forget), null, false, true, a::forgetGameFolder)
                     .action(Lang.t(R.string.common_cancel), null, false, false, null).show()));
         }
+        // B4S, 2026-12-11 (mixed source): the chosen update folder: another one, or forget it (the folder is not touched)
+        if (s.updateFolder != null) {
+            actions.addView(button(R.drawable.ic_folder, Lang.t(R.string.gamepage_pick_update_folder_other), Ui.PLAIN, a::pickUpdateFolder));
+            actions.addView(button(Lang.t(R.string.gamepage_forget_update_folder), Ui.DANGER, () -> new Sheet(a,
+                    Lang.t(R.string.gamepage_forget_update_folder_title), Lang.t(R.string.gamepage_forget_folder_sheet, s.updateFolder))
+                    .action(Lang.t(R.string.gamepage_forget), null, false, true, a::forgetUpdateFolder)
+                    .action(Lang.t(R.string.common_cancel), null, false, false, null).show()));
+        }
         // B4S, 2026-12-08: add-ons on their own, after the base game and the update (only DLC packages are taken).
         // B4S, 2026-12-09: also for a game played from a folder; .zip of packages or unpacked DLC folders, or a DLC folder.
-        if (kind == GameSource.Kind.PACKAGES && s.base() != null && s.update() != null || kind == GameSource.Kind.FOLDER) {
+        // B4S, 2026-12-11: and for a layered game (MIXED).
+        if (kind == GameSource.Kind.PACKAGES && s.base() != null && s.update() != null || kind == GameSource.Kind.FOLDER
+                || kind == GameSource.Kind.MIXED) {
             actions.addView(button(R.drawable.ic_folder, Lang.t(R.string.gamepage_add_dlc), Ui.PLAIN, a::pickDlc));
         }
         if (kind == GameSource.Kind.PACKAGES && s.base() != null && s.update() != null) {
             actions.addView(button(Lang.t(R.string.gamepage_change_load), Ui.PLAIN, () -> a.prepare(false)));
         }
-        if (any) {
+        if (any || s.updateFolder != null) {
             actions.addView(button(Lang.t(R.string.gamepage_clear_files), Ui.DANGER, () -> new Sheet(a,
                     Lang.t(R.string.gamepage_clear_files_title), Lang.t(R.string.gamepage_clear_files_sheet))
                     .action(Lang.t(R.string.common_delete), null, false, true, a::clearPackages)

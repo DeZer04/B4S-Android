@@ -73,6 +73,7 @@ public final class LauncherActivity extends Activity {
     private static final int REQUEST_DLC = 8; // B4S, 2026-12-08: Tambah DLC, add-on packages only
     private static final int REQUEST_GAME_FOLDER = 9; // B4S, 2026-12-08: Pilih Folder Game, an unpacked dump anywhere
     private static final int REQUEST_DLC_FOLDER = 10; // B4S, 2026-12-09: Tambah DLC › Pilih Folder DLC, unpacked add-ons
+    private static final int REQUEST_UPDATE_FOLDER = 11; // B4S, 2026-12-11 (mixed source): Pilih Folder Update, an unpacked 01.02 update
     /** The pages: the bar at the top in portrait, the rail on the left in landscape. */
     static final int TAB_HOME = 0, TAB_SETTINGS = 1, TAB_ABOUT = 2;
     private static final int[] TAB_NAMES = {R.string.nav_tab_home, R.string.nav_tab_settings, R.string.nav_tab_about};
@@ -406,7 +407,12 @@ public final class LauncherActivity extends Activity {
                 if (s.base() == null || s.update() == null) return State.NO_GAME;
                 return s.prepared(this) && BootFiles.status(AppFiles.gameDir(), AppFiles.bootDir()).missingBundled.isEmpty()
                         ? State.READY : State.NEEDS_PREPARE;
+            case MIXED: // B4S, 2026-12-11 (mixed source): one side a .pkg, the other a folder (or both folders), layered
+                return s.prepared(this) && BootFiles.status(AppFiles.gameDir(), AppFiles.bootDir()).missingBundled.isEmpty()
+                        ? State.READY : State.NEEDS_PREPARE;
             case FOLDER:
+                // B4S, 2026-12-11 (mixed source): a base game folder (not 01.02) waits for its update (.pkg or folder)
+                if (s.folderNeedsUpdate()) return State.NO_GAME;
                 return BootFiles.status(AppFiles.folderDir(this), AppFiles.bootDir()).ready() ? State.READY : State.NEEDS_PREPARE;
             default:
                 return State.NO_GAME;
@@ -428,16 +434,26 @@ public final class LauncherActivity extends Activity {
                 button = Lang.t(R.string.launch_button_allow_access);
                 break;
             case NO_GAME:
-                line = Lang.t(s.base() == null ? R.string.launch_state_no_game : R.string.launch_state_no_update);
-                button = Lang.t(R.string.launch_button_pick_game);
+                // B4S, 2026-12-11 (mixed source): a base game (.pkg or folder) without its update offers both kinds of update
+                if (s.folderNeedsUpdate()) {
+                    line = Lang.t(R.string.launch_state_folder_needs_update, s.folderVersion());
+                    button = Lang.t(R.string.launch_button_add_update);
+                } else if (s.hasBase() && !s.hasUpdate()) {
+                    line = Lang.t(R.string.launch_state_no_update);
+                    button = Lang.t(R.string.launch_button_add_update);
+                } else {
+                    line = Lang.t(s.base() == null ? R.string.launch_state_no_game : R.string.launch_state_no_update);
+                    button = Lang.t(R.string.launch_button_pick_game);
+                }
                 break;
             case NEEDS_PREPARE:
-                line = Lang.t(s.kind() == GameSource.Kind.FOLDER ? R.string.launch_state_prepare_folder
-                        : R.string.launch_state_prepare_pkg);
+                line = s.kind() == GameSource.Kind.MIXED ? Lang.t(R.string.launch_state_prepare_mixed, s.layoutLabel())
+                        : Lang.t(s.kind() == GameSource.Kind.FOLDER ? R.string.launch_state_prepare_folder : R.string.launch_state_prepare_pkg);
                 button = Lang.t(R.string.launch_button_prepare);
                 break;
             default:
-                line = Lang.t(s.kind() == GameSource.Kind.FOLDER ? R.string.launch_state_ready_folder
+                line = s.kind() == GameSource.Kind.MIXED ? Lang.t(R.string.launch_state_ready_mixed, s.layoutLabel())
+                        : Lang.t(s.kind() == GameSource.Kind.FOLDER ? R.string.launch_state_ready_folder
                         : s.mode == GamePreparer.MODE_READ ? R.string.launch_state_ready_read : R.string.launch_state_ready_extracted);
                 if (AppFiles.safeMode(this)) line = Lang.t(R.string.launch_state_ready_safe_mode, line);
                 button = Lang.t(R.string.launch_button_play);
@@ -480,9 +496,13 @@ public final class LauncherActivity extends Activity {
             case NO_ACCESS:
                 requireAccess();
                 break;
-            case NO_GAME:
-                pickPackages();
+            case NO_GAME: {
+                // B4S, 2026-12-11 (mixed source): a base game already chosen: its update as a .pkg or a folder
+                final GameSource s = GameSource.load(this);
+                if (s.hasBase() && !s.hasUpdate()) offerUpdate();
+                else pickPackages();
                 break;
+            }
             case NEEDS_PREPARE:
                 prepare(false);
                 break;
@@ -1063,6 +1083,10 @@ public final class LauncherActivity extends Activity {
             if (resultCode == RESULT_OK && data != null && data.getData() != null) dlcFolderPicked(data.getData());
             return;
         }
+        if (requestCode == REQUEST_UPDATE_FOLDER) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) updateFolderPicked(data.getData());
+            return;
+        }
         if ((requestCode != REQUEST_PKGS && requestCode != REQUEST_DLC) || resultCode != RESULT_OK || data == null) return;
         final List<Uri> uris = new ArrayList<>();
         if (data.getClipData() != null) {
@@ -1078,8 +1102,10 @@ public final class LauncherActivity extends Activity {
             else rest.add(u);
         }
         // B4S, 2026-12-09: a game played from a folder keeps no chosen packages (one would make it the .pkg mode,
-        // GameSource.kind): its DLC packages are unpacked at once, like the ones in a zip.
-        if (requestCode == REQUEST_DLC && GameSource.load(this).kind() != GameSource.Kind.PACKAGES) {
+        // GameSource.kind): its DLC packages are unpacked at once, like the ones in a zip. B4S, 2026-12-11: a layered game
+        // (MIXED) keeps its packages as the .pkg mode does (unpacked when it is prepared).
+        final GameSource.Kind kindNow = GameSource.load(this).kind();
+        if (requestCode == REQUEST_DLC && kindNow != GameSource.Kind.PACKAGES && kindNow != GameSource.Kind.MIXED) {
             importDlc(zips, rest, null, new ArrayList<>());
         } else if (!zips.isEmpty()) {
             importDlc(zips, new ArrayList<>(), null, rest);
@@ -1317,6 +1343,11 @@ public final class LauncherActivity extends Activity {
                 }
                 source.put(new GameSource.Pkg(u.toString(), name, checked.role, checked.info.titleId,
                         checked.info.appVersion != null ? checked.info.appVersion : "?", checked.info.contentId, title, size));
+                // B4S, 2026-12-11 (mixed source): an update .pkg takes the place of a chosen update folder
+                if (GamePreparer.ROLE_UPDATE.equals(checked.role)) {
+                    AppFiles.prefs(this).edit().remove(GameSource.UPDATE_FOLDER_KEY).apply();
+                    source.updateFolder = null;
+                }
                 final int what = GamePreparer.ROLE_BASE.equals(checked.role) ? R.string.launch_check_ok_base
                         : GamePreparer.ROLE_UPDATE.equals(checked.role) ? R.string.launch_check_ok_update : R.string.launch_check_ok_dlc;
                 lines.add(new String[] {name, Lang.t(what, checked.info.titleId, checked.info.appVersion, GameSource.gb(size)), "1"});
@@ -1348,17 +1379,24 @@ public final class LauncherActivity extends Activity {
     }
 
     private void showPickResult(List<String[]> lines, GameSource source) {
-        final boolean complete = source.base() != null && source.update() != null;
+        // B4S, 2026-12-11 (mixed source): a base game folder or an update folder completes the packages too
+        final boolean complete = source.complete();
         final Sheet s = new Sheet(this, Lang.t(R.string.launch_pick_result_title), null);
         for (String[] l : lines) {
             if ("1".equals(l[2])) s.step("✓", l[0], l[1]);
             else s.warning(l[0], l[1]);
         }
-        if (source.base() == null) s.paragraph(Lang.t(R.string.launch_pick_result_need_base));
-        if (source.update() == null) s.paragraph(Lang.t(R.string.launch_pick_result_need_update));
+        if (!source.hasBase()) s.paragraph(Lang.t(R.string.launch_pick_result_need_base));
+        if (!source.hasUpdate()) s.paragraph(Lang.t(R.string.launch_pick_result_need_update));
         if (complete) {
+            if (source.kind() == GameSource.Kind.MIXED) s.paragraph(Lang.t(R.string.launch_pick_result_layered, source.layoutLabel()));
             s.action(Lang.t(R.string.launch_button_prepare_now), null, true, false, () -> prepare(false));
             s.action(Lang.t(R.string.common_later), null, false, false, null);
+        } else if (source.hasBase()) {
+            s.action(Lang.t(R.string.launch_update_offer_pkg), null, true, false, this::pickPackages);
+            s.action(Lang.t(R.string.launch_update_offer_folder), Lang.t(R.string.launch_update_offer_folder_about), false, false,
+                    this::pickUpdateFolder);
+            s.action(Lang.t(R.string.common_close), null, false, false, null);
         } else {
             s.action(Lang.t(R.string.launch_button_pick_again), null, true, false, this::pickPackages);
             s.action(Lang.t(R.string.common_close), null, false, false, null);
@@ -1430,12 +1468,138 @@ public final class LauncherActivity extends Activity {
                     .action(Lang.t(R.string.common_close), null, false, false, null).show();
             return;
         }
-        AppFiles.prefs(this).edit().putString("game_folder", game.getPath()).apply();
+        // B4S, 2026-12-11 (mixed source): a base game folder (its param.sfo not 01.02) becomes the base side: the update
+        // .pkg or update folder chosen stays (or is asked for), a base .pkg goes. Checked first (title, a base game).
+        final String version = GameSource.appVersion(game);
+        if (io.github.dezer04.b4s.pkg.SourceLayout.folderIsBase(version)) {
+            final GamePreparer.Checked c = GamePreparer.checkFolder(game, GamePreparer.ROLE_BASE);
+            if (c.problem != null) {
+                new Sheet(this, Lang.t(R.string.launch_folder_wrong_title), Lang.t(R.string.launch_folder_wrong_text, game, c.problem))
+                        .action(Lang.t(R.string.common_close), null, false, false, null).show();
+                return;
+            }
+            AppFiles.prefs(this).edit().putString("game_folder", game.getPath()).apply();
+            ArtStore.delete(this);
+            final GameSource s = GameSource.load(this);
+            final GameSource.Pkg oldBase = s.base();
+            if (oldBase != null) {
+                try {
+                    getContentResolver().releasePersistableUriPermission(Uri.parse(oldBase.uri), Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                } catch (RuntimeException ignored) {
+                    // already gone
+                }
+                s.pkgs.remove(oldBase);
+                s.save(this);
+            }
+            GameSource.clearPrepared(this);
+            refresh();
+            if (GameSource.load(this).complete()) prepare(false);
+            else offerUpdate();
+            return;
+        }
+        AppFiles.prefs(this).edit().putString("game_folder", game.getPath()).remove(GameSource.UPDATE_FOLDER_KEY).apply();
         ArtStore.delete(this); // B4S, 2026-12-10: the art made from the old source goes (made again from this folder)
         if (!GameSource.load(this).pkgs.isEmpty()) clearPackages();
         GameSource.clearPrepared(this);
         refresh();
         prepare(false);
+    }
+
+    /**
+     * B4S, 2026-12-11 (mixed source, docs/research/mixed-source-2026-12-11.md): a base game is chosen (a .pkg, or a game
+     * folder that is not 01.02) and its update is not: the update as a .pkg (the file picker) or as an extracted folder.
+     */
+    void offerUpdate() {
+        if (busy) return;
+        final GameSource s = GameSource.load(this);
+        final String base = s.base() != null ? Lang.t(R.string.source_base_pkg, s.base().version)
+                : Lang.t(R.string.source_base_folder, s.folderVersion(), s.folder);
+        new Sheet(this, Lang.t(R.string.launch_update_offer_title), Lang.t(R.string.launch_update_offer_text, base))
+                .action(Lang.t(R.string.launch_update_offer_pkg), Lang.t(R.string.launch_update_offer_pkg_about), true, false,
+                        this::pickPackages)
+                .action(Lang.t(R.string.launch_update_offer_folder), Lang.t(R.string.launch_update_offer_folder_about), false, false,
+                        this::pickUpdateFolder)
+                .action(Lang.t(R.string.common_cancel), null, false, false, null)
+                .show();
+    }
+
+    /** B4S, 2026-12-11 (mixed source): "Pilih Folder Update": the system folder picker; the folder is read by path. */
+    void pickUpdateFolder() {
+        if (busy) return;
+        if (!AppFiles.hasFileAccess()) {
+            requireAccess();
+            return;
+        }
+        final Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        i.putExtra("android.content.extra.SHOW_ADVANCED", true);
+        try {
+            startActivityForResult(i, REQUEST_UPDATE_FOLDER);
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, Lang.t(R.string.common_no_folder_picker), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /**
+     * B4S, 2026-12-11 (mixed source): the picked tree as an extracted 01.02 update folder: the picked folder, or its
+     * CUSA01159-patch or CUSA01159 child, with sce_sys/param.sfo; checked (title, an update, exactly 01.02) before it is
+     * kept. It takes the place of an update .pkg. Nothing in it is written.
+     */
+    private void updateFolderPicked(Uri tree) {
+        final File dir = treePath(tree);
+        File upd = null;
+        if (dir != null) {
+            for (File d : new File[] {dir, new File(dir, AppFiles.TITLE_ID + "-patch"), new File(dir, AppFiles.TITLE_ID)}) {
+                if (new File(d, "sce_sys/param.sfo").isFile()) {
+                    upd = d;
+                    break;
+                }
+            }
+        }
+        if (upd == null) {
+            new Sheet(this, Lang.t(R.string.launch_not_update_folder_title), Lang.t(R.string.launch_not_update_folder_text,
+                    dir != null ? dir : tree, AppFiles.TITLE_ID))
+                    .action(Lang.t(R.string.common_close), null, false, false, null).show();
+            return;
+        }
+        final GamePreparer.Checked c = GamePreparer.checkFolder(upd, GamePreparer.ROLE_UPDATE);
+        if (c.problem != null) {
+            new Sheet(this, Lang.t(R.string.launch_update_folder_wrong_title), Lang.t(R.string.launch_folder_wrong_text, upd, c.problem))
+                    .action(Lang.t(R.string.launch_update_offer_folder), null, true, false, this::pickUpdateFolder)
+                    .action(Lang.t(R.string.common_close), null, false, false, null).show();
+            return;
+        }
+        AppFiles.prefs(this).edit().putString(GameSource.UPDATE_FOLDER_KEY, upd.getPath()).apply();
+        final GameSource s = GameSource.load(this);
+        final GameSource.Pkg oldUpdate = s.update();
+        if (oldUpdate != null) {
+            try {
+                getContentResolver().releasePersistableUriPermission(Uri.parse(oldUpdate.uri), Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (RuntimeException ignored) {
+                // already gone
+            }
+            s.pkgs.remove(oldUpdate);
+            s.save(this);
+        }
+        GameSource.clearPrepared(this);
+        refresh();
+        final GameSource now = GameSource.load(this);
+        if (now.complete()) {
+            prepare(false);
+        } else {
+            new Sheet(this, Lang.t(R.string.launch_pick_result_title), null)
+                    .step("✓", upd.getPath(), Lang.t(R.string.launch_update_folder_ok, c.info != null ? c.info.appVersion : "?"))
+                    .paragraph(Lang.t(R.string.launch_pick_result_need_base))
+                    .action(Lang.t(R.string.launch_button_pick_file), null, true, false, this::pickPackages)
+                    .action(Lang.t(R.string.gamepage_pick_folder), null, false, false, this::pickGameFolder)
+                    .action(Lang.t(R.string.common_close), null, false, false, null).show();
+        }
+    }
+
+    /** B4S, 2026-12-11 (mixed source): "Lupakan Folder Update": the folder is no longer used (nothing in it is touched). */
+    void forgetUpdateFolder() {
+        AppFiles.prefs(this).edit().remove(GameSource.UPDATE_FOLDER_KEY).apply();
+        GameSource.clearPrepared(this);
+        refresh();
     }
 
     /**
@@ -1476,6 +1640,8 @@ public final class LauncherActivity extends Activity {
         }
         s.pkgs.clear();
         s.save(this);
+        // B4S, 2026-12-11 (mixed source): a chosen update folder is forgotten with the files (the folder stays as it is)
+        AppFiles.prefs(this).edit().remove(GameSource.UPDATE_FOLDER_KEY).apply();
         GameSource.clearPrepared(this);
         ArtStore.delete(this); // B4S, 2026-12-10 (agent LAUNCHER2-ART): the pictures from the game go with its source
         refresh();
@@ -1496,11 +1662,22 @@ public final class LauncherActivity extends Activity {
         }
         final GameSource source = GameSource.load(this);
         if (source.kind() == GameSource.Kind.FOLDER) {
+            // B4S, 2026-12-11 (mixed source): a base game folder (not 01.02) asks for its update instead of failing
+            if (source.folderNeedsUpdate()) {
+                offerUpdate();
+                return;
+            }
             run(Lang.t(R.string.launch_prepare_title), null);
             return;
         }
+        if (source.kind() == GameSource.Kind.MIXED) {
+            // B4S, 2026-12-11 (mixed source): layered, read in place (no unpacking: a folder side is already a folder)
+            run(Lang.t(R.string.launch_prepare_title), source);
+            return;
+        }
         if (source.base() == null || source.update() == null) {
-            pickPackages();
+            if (source.hasBase()) offerUpdate(); // B4S, 2026-12-11: the update as a .pkg or a folder
+            else pickPackages();
             return;
         }
         if (again) {
@@ -1604,11 +1781,14 @@ public final class LauncherActivity extends Activity {
                 try {
                     listener.step(Lang.t(R.string.launch_prepare_step_bundled), 1);
                     log.println("bundled boot files written: " + BootFiles.installBundled(this, AppFiles.bootDir()));
+                    // B4S, 2026-12-11 (mixed source): one line naming the source layout
+                    log.println("game source: " + (source != null ? source : GameSource.load(this)).layoutForLog());
                     if (source == null) {
                         prepareFolder(listener);
                     } else {
                         log.println("source: " + source.describeForLog(this));
-                        preparePackages(source, listener, cancel);
+                        if (source.kind() == GameSource.Kind.MIXED) prepareMixed(source, listener, cancel);
+                        else preparePackages(source, listener, cancel);
                         source.markPrepared(this);
                     }
                     prepareArt(listener, cancel);
@@ -1714,6 +1894,39 @@ public final class LauncherActivity extends Activity {
     }
 
     /**
+     * B4S, 2026-12-11 (mixed source, docs/research/mixed-source-2026-12-11.md): a layered game (GameSource MIXED): the base
+     * game (its .pkg, else the game folder) and the update (its .pkg, else the update folder) to GamePreparer.prepareLayered,
+     * the read mode's paths; the add-on packages as always. The folders are read in place, nothing is written there.
+     */
+    private void prepareMixed(GameSource source, GamePreparer.Listener listener, AtomicBoolean cancel) throws IOException {
+        final List<FileInputStream> streams = new ArrayList<>();
+        try {
+            final GamePreparer.Side base = source.base() != null ? GamePreparer.Side.pkg(input(source.base(), streams))
+                    : GamePreparer.Side.folder(source.folder);
+            final GamePreparer.Side update = source.update() != null ? GamePreparer.Side.pkg(input(source.update(), streams))
+                    : GamePreparer.Side.folder(source.updateFolder);
+            final List<GamePreparer.Input> dlc = new ArrayList<>();
+            for (GameSource.Pkg p : source.dlc()) dlc.add(input(p, streams));
+            final GamePreparer.Paths paths = new GamePreparer.Paths();
+            paths.bootDir = AppFiles.bootDir();
+            paths.indexFile = AppFiles.pkgIndex(this);
+            paths.smallDir = AppFiles.smallDir(this);
+            paths.gameDir = AppFiles.gameDir();
+            paths.dlcDir = AppFiles.dlcDir();
+            paths.noDlcProfile = new File(AppFiles.bootDir(), "content-nodlc.bin");
+            paths.dlcProfile = AppFiles.dlcProfile();
+            paths.tempDir = new File(getCacheDir(), "prepare");
+            if (!AppFiles.pkgDir(this).isDirectory() && !AppFiles.pkgDir(this).mkdirs()) throw new IOException("no " + AppFiles.pkgDir(this));
+            GameSource.clearPrepared(this);
+            GamePreparer.prepareLayered(base, update, dlc, paths, listener, cancel);
+            final File icon = new File(paths.smallDir, "sce_sys/icon0.png");
+            if (icon.isFile() && ArtStore.enabled(this)) copy(icon, AppFiles.iconFile(this));
+        } finally {
+            for (FileInputStream s : streams) closeQuietly(s);
+        }
+    }
+
+    /**
      * A picked file as a stream (and its channel, for positional reads) that owns the descriptor: closing it
      * closes the ParcelFileDescriptor once (closing both would close the fd twice, which fdsan reports).
      */
@@ -1799,14 +2012,22 @@ public final class LauncherActivity extends Activity {
             // B4S, 2026-12-09: the profile always names what the DLC folder holds now (an add-on removed or copied by hand).
             if (AppFiles.hasFileAccess()) syncDlcProfile();
             String missing = null;
-            if (s.kind() == GameSource.Kind.PACKAGES && s.mode == GamePreparer.MODE_READ) {
+            final boolean layered = s.kind() == GameSource.Kind.MIXED; // B4S, 2026-12-11 (mixed source)
+            if (s.kind() == GameSource.Kind.PACKAGES && s.mode == GamePreparer.MODE_READ || layered) {
                 for (GameSource.Pkg p : new GameSource.Pkg[] {s.base(), s.update()}) {
+                    if (p == null) continue; // a layered game's folder side (below)
                     try (ParcelFileDescriptor pfd = p.open(this)) {
                         if (pfd.getStatSize() != p.size) missing = Lang.t(R.string.launch_error_size_changed_prepared, p.name);
                     } catch (IOException e) {
                         missing = p.name + ": " + e.getMessage();
                     }
                     if (missing != null) break;
+                }
+                // B4S, 2026-12-11 (mixed source): a folder side still there (moved, renamed, or the card taken out)
+                for (File f : new File[] {s.baseLayerFolder(), s.updateLayerFolder()}) {
+                    if (missing == null && f != null && !new File(f, "sce_sys/param.sfo").isFile()) {
+                        missing = Lang.t(R.string.launch_error_folder_gone, f);
+                    }
                 }
             }
             final String gpu = DeviceInfo.gpuName(this);

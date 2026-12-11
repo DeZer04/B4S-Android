@@ -37,6 +37,8 @@ import javax.crypto.spec.SecretKeySpec;
  *     (raw, zlib, raw and zlib before an alignment gap, a short last block, an unencrypted image, PKG entry
  *     files), its index, and the expected CRC-32 of each file: what pkgfs_test.c on Linux must print.</li>
  * </ul>
+ * B4S, 2026-12-11 (mixed source): the Reader also reads an index's folder layers (version 2), and each made-up package is
+ * also a file system of its own ({@link SynPkg}) for MixedTest to lay folders with.
  */
 public final class IndexCheck {
     private IndexCheck() {}
@@ -47,7 +49,10 @@ public final class IndexCheck {
     public static final class Reader implements AutoCloseable {
         final List<PkgIndex.Layer> layers = new ArrayList<>();
         final List<FileChannel> channels = new ArrayList<>();
+        /** B4S, 2026-12-11: a folder layer's folder (null for a package). */
+        final List<File> folders = new ArrayList<>();
         public final List<String> paths = new ArrayList<>();
+        public int version;
         final List<long[]> nodes = new ArrayList<>(); // {parent, type, layer, size, firstBlock, entryOffset}
         public final List<long[]> checks = new ArrayList<>(); // {node, crc}
 
@@ -55,21 +60,28 @@ public final class IndexCheck {
             final ByteBuffer b = ByteBuffer.wrap(Files.readAllBytes(index.toPath())).order(ByteOrder.LITTLE_ENDIAN);
             final byte[] magic = new byte[8];
             b.get(magic);
-            if (!PkgIndex.MAGIC.equals(new String(magic, StandardCharsets.US_ASCII)) || b.getInt() != PkgIndex.VERSION) {
+            version = b.getInt();
+            if (!PkgIndex.MAGIC.equals(new String(magic, StandardCharsets.US_ASCII))
+                    || version != PkgIndex.VERSION && version != PkgIndex.VERSION_FOLDERS) {
                 throw new IOException("not an index");
             }
             final int nl = b.getInt(), nn = b.getInt(), nc = b.getInt();
             final long names = b.getLong();
             for (int i = 0; i < nl; i++) {
                 final long pkgSize = b.getLong(), pfsOff = b.getLong(), pfscOff = b.getLong(), image = b.getLong();
-                final int bs = b.getInt(), blocks = b.getInt(), enc = b.getInt();
-                b.getInt();
+                final int bs = b.getInt(), blocks = b.getInt(), enc = b.getInt(), kind = b.getInt();
                 final byte[] dk = new byte[16], tk = new byte[16];
                 b.get(dk);
                 b.get(tk);
                 final long[] map = new long[blocks + 1];
                 for (int k = 0; k <= blocks; k++) map[k] = b.getLong();
-                layers.add(new PkgIndex.Layer(pkgSize, pfsOff, pfscOff, image, bs, enc != 0, dk, tk, map));
+                if (kind == 1 && version == PkgIndex.VERSION_FOLDERS) {
+                    layers.add(PkgIndex.Layer.folder());
+                } else if (kind == 0) {
+                    layers.add(new PkgIndex.Layer(pkgSize, pfsOff, pfscOff, image, bs, enc != 0, dk, tk, map));
+                } else {
+                    throw new IOException("layer kind " + kind + " in an index of version " + version);
+                }
             }
             final int[] off = new int[nn], len = new int[nn];
             for (int i = 0; i < nn; i++) {
@@ -87,8 +99,15 @@ public final class IndexCheck {
             for (int i = 0; i < nn; i++) paths.add(new String(strings, off[i], len[i], StandardCharsets.UTF_8));
             if (packages.size() != nl) throw new IOException(nl + " packages in the index, " + packages.size() + " given");
             for (int i = 0; i < nl; i++) {
+                if (layers.get(i).folder) {
+                    if (!packages.get(i).isDirectory()) throw new IOException(packages.get(i) + ": a folder layer needs a folder");
+                    channels.add(null);
+                    folders.add(packages.get(i));
+                    continue;
+                }
                 final FileChannel ch = new RandomAccessFile(packages.get(i), "r").getChannel();
                 channels.add(ch);
+                folders.add(null);
                 if (ch.size() != layers.get(i).pkgSize) throw new IOException(packages.get(i) + ": size differs from the index");
             }
         }
@@ -99,6 +118,21 @@ public final class IndexCheck {
 
         public boolean isFile(int i) {
             return nodes.get(i).length > 0 && nodes.get(i)[1] == 1;
+        }
+
+        /** B4S, 2026-12-11: the node's parent (-1 for the root). */
+        public int parent(int i) {
+            return (int) nodes.get(i)[0];
+        }
+
+        /** B4S, 2026-12-11: the file's layer is a folder. */
+        public boolean inFolder(int i) {
+            return isFile(i) && layers.get((int) nodes.get(i)[2]).folder;
+        }
+
+        /** B4S, 2026-12-11: the file's layer number. */
+        public int layer(int i) {
+            return (int) nodes.get(i)[2];
         }
 
         public long size(int i) {
@@ -113,6 +147,15 @@ public final class IndexCheck {
             final int total = (int) Math.min(len, size - pos);
             final PkgIndex.Layer l = layers.get((int) n[2]);
             final FileChannel ch = channels.get((int) n[2]);
+            if (l.folder) {
+                // B4S, 2026-12-11: "<folder>/<path>", as pkgfs.c reads a folder layer's file
+                if (n[4] >= 0 || n[5] >= 0) throw new IOException(paths.get(i) + ": a folder's file with a block or an entry");
+                try (RandomAccessFile f = new RandomAccessFile(new File(folders.get((int) n[2]), paths.get(i)), "r")) {
+                    f.seek(pos);
+                    f.readFully(dst, dstOff, total);
+                }
+                return total;
+            }
             if (n[5] >= 0) {
                 readFully(ch, n[5] + pos, dst, dstOff, total);
                 return total;
@@ -198,7 +241,7 @@ public final class IndexCheck {
 
         @Override
         public void close() throws IOException {
-            for (FileChannel c : channels) c.close();
+            for (FileChannel c : channels) if (c != null) c.close();
         }
     }
 
@@ -213,11 +256,14 @@ public final class IndexCheck {
     // =====================================================================================
     // a synthetic package pair
 
-    /** Writes base.pkg, update.pkg, game.idx and expected.txt ("crc32 path" per file) into {@code dir}. */
-    public static void synthetic(File dir, long seed) throws Exception {
+    /**
+     * Writes base.pkg, update.pkg, game.idx and expected.txt ("crc32 path" per file) into {@code dir}. B4S, 2026-12-11: the
+     * pair, each package a file system of its own (MixedTest).
+     */
+    public static SynPkg[] synthetic(File dir, long seed) throws Exception {
         if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("cannot create " + dir);
         final Random r = new Random(seed);
-        final PkgFs base = new Dummy(), update = new Dummy();
+        final SynPkg base = new SynPkg(new File(dir, "base.pkg")), update = new SynPkg(new File(dir, "update.pkg"));
         final Map<PkgFs, Integer> layerOf = new IdentityHashMap<>();
         layerOf.put(base, 0);
         layerOf.put(update, 1);
@@ -232,13 +278,13 @@ public final class IndexCheck {
         final int[] baseSizes = {3 * 65536 + 17, 65536, 200000, 5, 1234567, 600000, 0, 70000};
         final int[] baseKinds = {0, 1, 2, 0, 1, 0, 2, 0};
         for (int i = 0; i < baseNames.length; i++) baseFiles.add(data(r, baseSizes[i], baseKinds[i]));
-        layers.add(buildLayer(new File(dir, "base.pkg"), r, true, 0x10000, baseNames, baseFiles, 0, content, placement));
+        layers.add(base.layer = buildLayer(base.file, r, true, 0x10000, baseNames, baseFiles, 0, content, placement, base));
         // update: not encrypted, 32 KiB blocks, replaces two files and adds one
         final String[] updNames = {"eboot.bin", "nativePS4/rom/B.ARC", "nativePS4/patch/p.arc"};
         final List<byte[]> updFiles = new ArrayList<>();
         final int[] updSizes = {2 * 32768 + 100, 40000, 32768 * 5};
         for (int i = 0; i < updNames.length; i++) updFiles.add(data(r, updSizes[i], (i + 1) % 3));
-        layers.add(buildLayer(new File(dir, "update.pkg"), r, false, 0x8000, updNames, updFiles, 1, content, placement));
+        layers.add(update.layer = buildLayer(update.file, r, false, 0x8000, updNames, updFiles, 1, content, placement, update));
 
         // the merged tree, breadth-first as PkgIndex.write lays it out
         final PkgNode root = PkgNode.newDir(null, "", "", 0);
@@ -289,6 +335,74 @@ public final class IndexCheck {
         try (OutputStream o = new FileOutputStream(new File(dir, "game.idx"))) {
             System.out.println("index: " + PkgIndex.write(o, layers, nodes, parents, layerOf, checks));
         }
+        return new SynPkg[] {base, update};
+    }
+
+    /**
+     * B4S, 2026-12-11 (mixed source): one made-up package as a file system: its own files (at their blocks, its param.sfo
+     * at its entry offset), read from the bytes it was made of; its index layer.
+     */
+    public static final class SynPkg implements PkgFs {
+        public final File file;
+        PkgIndex.Layer layer;
+        final TreeMap<String, byte[]> content = new TreeMap<>();
+        final TreeMap<String, long[]> placement = new TreeMap<>();
+        private PkgNode root;
+
+        SynPkg(File file) {
+            this.file = file;
+        }
+
+        @Override
+        public synchronized PkgNode root() {
+            if (root != null) return root;
+            root = PkgNode.newDir(this, "", "", 0);
+            final Map<String, PkgNode> dirs = new TreeMap<>();
+            dirs.put("", root);
+            for (Map.Entry<String, byte[]> e : content.entrySet()) {
+                final String path = e.getKey();
+                final long[] pl = placement.get(path);
+                PkgNode parent = root;
+                String at = "";
+                final String[] parts = path.split("/");
+                for (int k = 0; k < parts.length - 1; k++) {
+                    at = at.isEmpty() ? parts[k] : at + "/" + parts[k];
+                    PkgNode d = dirs.get(at);
+                    if (d == null) {
+                        d = PkgNode.newDir(this, parts[k], at, 0);
+                        dirs.put(at, d);
+                        parent.put(d);
+                    }
+                    parent = d;
+                }
+                parent.put(new PkgNode(this, parts[parts.length - 1], path, false, e.getValue().length, 1600000000L, pl[1], null,
+                        pl[2], pl[2] >= 0 ? 0x1000 : 0));
+            }
+            return root;
+        }
+
+        @Override
+        public int read(PkgNode f, long pos, byte[] buf, int off, int len) {
+            byte[] d = content.get(f.path);
+            if (d == null && f.entryOffset >= 0) {
+                // an entry under another name (an overlay's param.base.sfo): by its offset
+                for (Map.Entry<String, long[]> e : placement.entrySet()) if (e.getValue()[2] == f.entryOffset) d = content.get(e.getKey());
+            }
+            if (len == 0) return 0;
+            if (pos >= d.length) return -1;
+            final int n = (int) Math.min(len, d.length - pos);
+            System.arraycopy(d, (int) pos, buf, off, n);
+            return n;
+        }
+
+        /** The bytes of one of its files (null if it has none at that path). */
+        public byte[] bytes(String path) {
+            return content.get(path);
+        }
+
+        @Override
+        public void close() {
+        }
     }
 
     /** Random data: kind 0 incompressible, 1 compressible text, 2 runs and zeros. */
@@ -311,7 +425,7 @@ public final class IndexCheck {
      * block after block in the inner image; each block is stored raw or zlib, some followed by a gap.
      */
     private static PkgIndex.Layer buildLayer(File out, Random r, boolean encrypted, int bs, String[] names, List<byte[]> files,
-                                             int layer, Map<String, byte[]> content, Map<String, long[]> placement)
+                                             int layer, Map<String, byte[]> content, Map<String, long[]> placement, SynPkg own)
             throws Exception {
         // the inner image: the files one after another, each from a block boundary
         final ByteArrayOutputStream inner = new ByteArrayOutputStream();
@@ -386,9 +500,13 @@ public final class IndexCheck {
         for (int i = 0; i < names.length; i++) {
             content.put(names[i], files.get(i));
             placement.put(names[i], new long[] {layer, first[i], -1});
+            own.content.put(names[i], files.get(i));
+            own.placement.put(names[i], new long[] {layer, first[i], -1});
         }
         content.put("sce_sys/param.sfo", sfo);
         placement.put("sce_sys/param.sfo", new long[] {layer, -1, entryOff});
+        own.content.put("sce_sys/param.sfo", sfo);
+        own.placement.put("sce_sys/param.sfo", new long[] {layer, -1, entryOff});
         System.out.printf(Locale.ROOT, "%s: %d blocks of 0x%x (%d zlib, %d with a gap after), image %d bytes, %s%n",
                 out.getName(), blocks, bs, zlibs, gaps, img.length, encrypted ? "encrypted" : "plain");
         return new PkgIndex.Layer(out.length(), pfsOff, pfscOff, img.length, bs, encrypted, dk, tk, map);
@@ -418,23 +536,6 @@ public final class IndexCheck {
                 }
                 if (carry != 0) et[0] ^= (byte) 0x87;
             }
-        }
-    }
-
-    /** A layer that only owns nodes (the index writer maps owners to package numbers). */
-    private static final class Dummy implements PkgFs {
-        @Override
-        public PkgNode root() {
-            return null;
-        }
-
-        @Override
-        public int read(PkgNode file, long pos, byte[] buf, int off, int len) {
-            throw new UnsupportedOperationException();
-        }
-
-        @Override
-        public void close() {
         }
     }
 

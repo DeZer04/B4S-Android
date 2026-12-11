@@ -452,6 +452,7 @@ final class AppFiles {
     static File app0Dir(Context c) {
         final GameSource s = GameSource.load(c);
         if (s.kind() == GameSource.Kind.FOLDER) return folderDir(c);
+        if (s.kind() == GameSource.Kind.MIXED) return smallDir(c); // B4S, 2026-12-11 (mixed source): read mode's small files
         return s.kind() == GameSource.Kind.PACKAGES && s.mode == io.github.dezer04.b4s.pkg.GamePreparer.MODE_READ
                 ? smallDir(c) : gameDir();
     }

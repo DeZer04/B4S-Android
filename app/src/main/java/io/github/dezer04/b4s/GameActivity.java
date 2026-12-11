@@ -450,10 +450,25 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
      */
     private void openPackages() {
         final GameSource source = GameSource.load(this);
-        if (source.kind() != GameSource.Kind.PACKAGES || source.mode != io.github.dezer04.b4s.pkg.GamePreparer.MODE_READ) return;
+        // B4S, 2026-12-11 (mixed source): game.log's line naming the source layout (b4s/pkgfs.c prints it), in every mode.
+        setenv("B4S_GAME_SOURCE", source.layoutForLog());
+        final boolean mixed = source.kind() == GameSource.Kind.MIXED;
+        if (!mixed && (source.kind() != GameSource.Kind.PACKAGES || source.mode != io.github.dezer04.b4s.pkg.GamePreparer.MODE_READ)) {
+            return;
+        }
         final StringBuilder fds = new StringBuilder();
-        for (GameSource.Pkg p : new GameSource.Pkg[] {source.base(), source.update()}) {
-            if (p == null) continue;
+        // B4S, 2026-12-11 (mixed source): a side that is an extracted folder goes in as its path (the index's folder layer).
+        final File[] folders = {source.baseLayerFolder(), source.updateLayerFolder()};
+        final GameSource.Pkg[] pkgs = {source.base(), source.update()};
+        for (int i = 0; i < 2; i++) {
+            final GameSource.Pkg p = pkgs[i];
+            if (p == null) {
+                if (mixed && folders[i] != null) {
+                    if (fds.length() > 0) fds.append(',');
+                    fds.append(GameSource.sourcePath(folders[i]));
+                }
+                continue;
+            }
             try {
                 final android.os.ParcelFileDescriptor pfd = p.open(this);
                 if (fds.length() > 0) fds.append(',');

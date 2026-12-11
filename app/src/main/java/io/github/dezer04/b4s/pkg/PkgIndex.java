@@ -10,6 +10,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -37,10 +38,18 @@ import java.util.zip.CRC32;
  * A file's block i is inner block first + i of its layer; the block is stored at PFSC offset + map[b] for
  * map[b + 1] - map[b] bytes: exactly the block size is raw, less is zlib, more is raw or zlib followed by an
  * alignment gap (the same rules as {@link PkgFileSystem}).
+ *
+ * <p>B4S, 2026-12-11 (mixed source, docs/research/mixed-source-2026-12-11.md): version 2 adds folder layers, an extracted
+ * folder ({@link DirFs}: the player's base game folder under an update .pkg, or an update folder over the base game .pkg).
+ * The layer's u32 after "encrypted" (0 before) is its kind, 1 for a folder; a folder layer has every other value 0 and a
+ * one-entry map; its files have no block and no entry offset and are read from "&lt;folder&gt;/&lt;path&gt;" (the folder's
+ * path is the layer's source in B4S_PKG_FDS). An index of packages alone is written as version 1, byte for byte as before.
  */
 public final class PkgIndex {
     public static final String MAGIC = "B4SPKIX1";
     public static final int VERSION = 1;
+    /** B4S, 2026-12-11 (mixed source): an index with a folder layer. */
+    public static final int VERSION_FOLDERS = 2;
     static final int NODE_SIZE = 48;
     static final int LAYER_HEAD = 8 * 4 + 4 * 4 + 32;
 
@@ -57,9 +66,16 @@ public final class PkgIndex {
         final byte[] dataKey;
         final byte[] tweakKey;
         final long[] map;
+        /** B4S, 2026-12-11 (mixed source): an extracted folder (kind 1), read by path. */
+        final boolean folder;
 
         Layer(long pkgSize, long pfsOffset, long pfscOffset, long imageSize, int blockSize, boolean encrypted,
               byte[] dataKey, byte[] tweakKey, long[] map) {
+            this(pkgSize, pfsOffset, pfscOffset, imageSize, blockSize, encrypted, dataKey, tweakKey, map, false);
+        }
+
+        private Layer(long pkgSize, long pfsOffset, long pfscOffset, long imageSize, int blockSize, boolean encrypted,
+                      byte[] dataKey, byte[] tweakKey, long[] map, boolean folder) {
             this.pkgSize = pkgSize;
             this.pfsOffset = pfsOffset;
             this.pfscOffset = pfscOffset;
@@ -69,6 +85,19 @@ public final class PkgIndex {
             this.dataKey = dataKey != null ? dataKey : new byte[16];
             this.tweakKey = tweakKey != null ? tweakKey : new byte[16];
             this.map = map;
+            this.folder = folder;
+        }
+
+        /** B4S, 2026-12-11: a folder layer (no keys, no blocks). */
+        static Layer folder() {
+            return new Layer(0, 0, 0, 0, 0, false, null, null, new long[] {0}, true);
+        }
+
+        /** B4S, 2026-12-11: the layer of one of the game's file systems: a package's decoding values, or a folder. */
+        static Layer of(PkgFs fs) throws PkgException {
+            if (fs instanceof PkgFileSystem) return ((PkgFileSystem) fs).indexLayer();
+            if (fs instanceof DirFs) return folder();
+            throw new PkgException(PkgException.Kind.UNSUPPORTED, fs + ": neither a package nor a folder");
         }
 
         int blocks() {
@@ -80,8 +109,15 @@ public final class PkgIndex {
     public static final class Summary {
         public final int layers, nodes, files, checks;
         public final long bytes, fileBytes;
+        /** B4S, 2026-12-11 (mixed source): of the layers, the folders. */
+        public final int folders;
 
         Summary(int layers, int nodes, int files, int checks, long bytes, long fileBytes) {
+            this(layers, nodes, files, checks, bytes, fileBytes, 0);
+        }
+
+        Summary(int layers, int nodes, int files, int checks, long bytes, long fileBytes, int folders) {
+            this.folders = folders;
             this.layers = layers;
             this.nodes = nodes;
             this.files = files;
@@ -92,17 +128,19 @@ public final class PkgIndex {
 
         @Override
         public String toString() {
-            return layers + " packages, " + files + " files (" + fileBytes + " bytes), " + nodes + " entries, "
-                    + checks + " checked files; index " + bytes + " bytes";
+            return (folders == 0 ? layers + " packages, " : (layers - folders) + " packages and " + folders + " folders (layered), ")
+                    + files + " files (" + fileBytes + " bytes), " + nodes + " entries, " + checks + " checked files; index " + bytes
+                    + " bytes";
         }
     }
 
     /**
      * Writes the index of {@code game} (a {@link PkgFileSystem}, or an {@link OverlayFs} of them) to {@code out}
      * (via out.tmp and a rename). {@code layers} are the packages in the order the native reader gets their
-     * file descriptors (B4S_PKG_FDS): base first, then the update.
+     * file descriptors (B4S_PKG_FDS): base first, then the update. B4S, 2026-12-11 (mixed source): a layer may also be a
+     * folder ({@link DirFs}), whose source in B4S_PKG_FDS is its path.
      */
-    public static Summary write(PkgFs game, List<PkgFileSystem> layers, File out) throws IOException {
+    public static Summary write(PkgFs game, List<? extends PkgFs> layers, File out) throws IOException {
         final File tmp = new File(out.getPath() + ".tmp");
         final Summary s;
         try (OutputStream o = new BufferedOutputStream(new FileOutputStream(tmp), 1 << 16)) {
@@ -113,13 +151,19 @@ public final class PkgIndex {
         return s;
     }
 
-    public static Summary write(PkgFs game, List<PkgFileSystem> layers, OutputStream o) throws IOException {
+    public static Summary write(PkgFs game, List<? extends PkgFs> layers, OutputStream o) throws IOException {
         final List<Layer> ls = new ArrayList<>();
+        for (PkgFs fs : layers) ls.add(Layer.of(fs));
+        return write(game, layers, ls, o);
+    }
+
+    /**
+     * B4S, 2026-12-11 (mixed source): the same with each file system's layer given (also the PC test's made-up packages):
+     * a {@link PkgFileSystem} gets {@link #pickChecks}, a {@link DirFs} {@link #pickFolderChecks}, any other none.
+     */
+    static Summary write(PkgFs game, List<? extends PkgFs> layers, List<Layer> ls, OutputStream o) throws IOException {
         final Map<PkgFs, Integer> layerOf = new IdentityHashMap<>();
-        for (PkgFileSystem fs : layers) {
-            layerOf.put(fs, ls.size());
-            ls.add(fs.indexLayer());
-        }
+        for (PkgFs fs : layers) layerOf.put(fs, layerOf.size());
         // Breadth-first: a folder's entry comes before its children; each folder's children by name.
         final List<PkgNode> nodes = new ArrayList<>();
         final List<Integer> parents = new ArrayList<>();
@@ -133,7 +177,10 @@ public final class PkgIndex {
         }
         final List<int[]> checks = new ArrayList<>();
         for (int layer = 0; layer < layers.size(); layer++) {
-            for (int node : pickChecks(nodes, layers.get(layer))) {
+            final PkgFs fs = layers.get(layer);
+            final List<Integer> picked = fs instanceof PkgFileSystem ? pickChecks(nodes, (PkgFileSystem) fs)
+                    : fs instanceof DirFs ? pickFolderChecks(nodes, fs) : Collections.<Integer>emptyList();
+            for (int node : picked) {
                 final PkgNode n = nodes.get(node);
                 checks.add(new int[] {node, (int) crc32(game, n)});
             }
@@ -153,14 +200,16 @@ public final class PkgIndex {
             names.add(p);
         }
         long written = 0;
+        int folders = 0;
+        for (Layer l : ls) if (l.folder) folders++;
         final ByteBuffer h = le(32);
-        h.put(MAGIC.getBytes(StandardCharsets.US_ASCII)).putInt(VERSION).putInt(ls.size()).putInt(nodes.size())
-                .putInt(checks.size()).putLong(names.size());
+        h.put(MAGIC.getBytes(StandardCharsets.US_ASCII)).putInt(folders > 0 ? VERSION_FOLDERS : VERSION).putInt(ls.size())
+                .putInt(nodes.size()).putInt(checks.size()).putLong(names.size());
         written += put(o, h);
         for (Layer l : ls) {
             final ByteBuffer b = le(LAYER_HEAD);
             b.putLong(l.pkgSize).putLong(l.pfsOffset).putLong(l.pfscOffset).putLong(l.imageSize)
-                    .putInt(l.blockSize).putInt(l.blocks()).putInt(l.encrypted ? 1 : 0).putInt(0)
+                    .putInt(l.blockSize).putInt(l.blocks()).putInt(l.encrypted ? 1 : 0).putInt(l.folder ? 1 : 0)
                     .put(l.dataKey, 0, 16).put(l.tweakKey, 0, 16);
             written += put(o, b);
             final ByteBuffer m = le(8 * 8192);
@@ -181,6 +230,9 @@ public final class PkgIndex {
                 if (l == null) throw new PkgException(PkgException.Kind.UNSUPPORTED, n.path + ": not from one of the packages");
                 layer = l;
                 if (n.blockList != null) throw new PkgException(PkgException.Kind.UNSUPPORTED, n.path + " is fragmented");
+                if (n.owner instanceof DirFs && !((DirFs) n.owner).owns(n)) {
+                    throw new PkgException(PkgException.Kind.UNSUPPORTED, n.path + ": a folder's file under another name");
+                }
                 files++;
                 fileBytes += n.size;
             }
@@ -196,7 +248,7 @@ public final class PkgIndex {
         written += put(o, cb);
         o.write(names.bytes(), 0, names.size());
         written += names.size();
-        return new Summary(ls.size(), nodes.size(), files, checks.size(), written, fileBytes);
+        return new Summary(ls.size(), nodes.size(), files, checks.size(), written, fileBytes, folders);
     }
 
     /**
@@ -223,6 +275,25 @@ public final class PkgIndex {
         }
         final List<Integer> out = new ArrayList<>();
         for (int i : new int[] {zlib, raw, entry}) if (i >= 0) out.add(i);
+        return out;
+    }
+
+    /**
+     * B4S, 2026-12-11 (mixed source): the files of a folder layer the native reader checks as it starts: its param.sfo (it
+     * says which dump the folder is) and its smallest and largest file up to 1 MB, so a folder changed or swapped since the
+     * game was prepared is caught at little cost.
+     */
+    static List<Integer> pickFolderChecks(List<PkgNode> nodes, PkgFs layer) {
+        int sfo = -1, small = -1, large = -1;
+        for (int i = 0; i < nodes.size(); i++) {
+            final PkgNode n = nodes.get(i);
+            if (n.dir || n.owner != layer || n.size == 0 || n.size > (1L << 20)) continue;
+            if (n.path.equals(OverlayFs.PARAM_SFO)) sfo = i;
+            if (small < 0 || n.size < nodes.get(small).size) small = i;
+            if (large < 0 || n.size > nodes.get(large).size) large = i;
+        }
+        final List<Integer> out = new ArrayList<>();
+        for (int i : new int[] {sfo, small, large}) if (i >= 0 && !out.contains(i)) out.add(i);
         return out;
     }
 

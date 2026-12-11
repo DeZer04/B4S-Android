@@ -255,7 +255,7 @@ final class HomePage {
         final boolean gameOk = st == LauncherActivity.State.READY;
         final int gameValue = gameOk ? R.string.home_chip_game_ready : st == LauncherActivity.State.NO_ACCESS ? R.string.home_chip_game_access
                 : st == LauncherActivity.State.NEEDS_PREPARE ? R.string.home_chip_game_prepare
-                : s.base() != null && s.update() == null ? R.string.home_chip_game_update : R.string.home_chip_game_none;
+                : s.hasBase() && !s.hasUpdate() ? R.string.home_chip_game_update : R.string.home_chip_game_none; // B4S, 2026-12-11
         addChip(Lang.t(R.string.home_chip_game), Lang.t(gameValue), gameOk ? 1 : 0, () -> {
             if (st == LauncherActivity.State.NO_ACCESS || st == LauncherActivity.State.NO_GAME) a.onPrimary();
             else a.openSettings(SettingsMenu.DATA);

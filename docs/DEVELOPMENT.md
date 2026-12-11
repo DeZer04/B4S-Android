@@ -215,6 +215,13 @@ and is reported as "different").
 (`tools/phone/push_game.sh`, set its `GAME` path; ~28 GB, USB is much faster than wireless adb). The launcher
 shows "Folder game: Dipasang lewat adb" and makes the boot files from it.
 
+**Mixed, a .pkg and an extracted folder (2026-12-11):** a base game folder that is not 01.02 (Pilih Folder Game) with
+the update 01.02 `.pkg`, or the base game `.pkg` with an extracted 01.02 update folder (Pilih Folder Update, e.g.
+`CUSA01159-patch`), or both folders. The launcher checks each side (title, role, the update exactly 01.02, the packages'
+fPKG check, the tested `boot-linked.bin`) and reads them in place, the update laid over the base game as two packages are
+(index version 2 with a folder layer; nothing is copied, nothing is written into the folders). Design and tests:
+[mixed-source-2026-12-11.md](research/mixed-source-2026-12-11.md) (`PkgTest mixed-selftest`, `tools/app/pkgtest/mixed_run.sh`).
+
 What is in `/sdcard/B4S`:
 
 | Path | What |
@@ -463,6 +470,7 @@ Plan, census and status: [static-recomp-plan.md](research/static-recomp-plan.md)
 | [research/turnip-gen8-sparse-2026-12-10.md](research/turnip-gen8-sparse-2026-12-10.md) | Turnip on an Adreno 8xx: device losses with sparse binding, dense arenas by default (`B4S_NO_SPARSE`), cost, test plan |
 | [research/gamepad-otg-2026-12-10.md](research/gamepad-otg-2026-12-10.md) | USB/OTG gamepads: why generic pads did not work (no SDL mapping), B4S's mappings (`B4S_PAD_AUTOMAP`), the connect log lines, a Java event bridge compared, test plan |
 | [research/phase5-app.md](research/phase5-app.md), [research/launcher-pkg.md](research/launcher-pkg.md), [research/boot-on-device.md](research/boot-on-device.md) | the app, the .pkg launcher, boot files on the phone |
+| [research/mixed-source-2026-12-11.md](research/mixed-source-2026-12-11.md) | a .pkg with an extracted folder (base folder + update .pkg, base .pkg + update folder): the layered read, index version 2, the launcher's choices, tests |
 | [research/recomp-bridge.md](research/recomp-bridge.md), [research/static-recomp-plan.md](research/static-recomp-plan.md) | the static recompilation |
 | [research/thermal-hyperos.md](research/thermal-hyperos.md), [research/big-core-placement.md](research/big-core-placement.md) | thermal limits and thread placement on the Poco X6 |
 | [research/shader-offline.md](research/shader-offline.md) | offline shader translation |

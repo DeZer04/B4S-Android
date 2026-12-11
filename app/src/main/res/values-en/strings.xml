@@ -81,14 +81,17 @@
     <string name="wizard_files_pick">Pick .pkg files</string>
     <string name="wizard_files_pick_update">Pick update 01.02</string>
     <string name="wizard_files_folder">Already have an extracted folder?</string>
-    <string name="wizard_files_folder_about">Use a complete CUSA01159 folder (with sce_module).</string>
+    <string name="wizard_files_folder_about">A complete CUSA01159 folder at 01.02 (with sce_module), or a base game folder and then update 01.02 (a .pkg or a folder).</string>
     <string name="wizard_files_folder_in_use">Folder: %1$s</string>
+    <string name="wizard_files_folder_side">Folder · version %1$s\n%2$s</string>
     <string name="wizard_files_note">Use a full dump of your own copy of the game (base game + update 01.02). Reduced or modified packages are not supported. Files on Google Drive or an SD card are slow: copy them to the phone (Download) first.</string>
     <string name="wizard_prepare_title">Prepare the game</string>
     <string name="wizard_prepare_lead">Once, before the first game.</string>
     <string name="wizard_prepare_read">Read in place (recommended)</string>
     <string name="wizard_prepare_extract">Extract</string>
     <string name="wizard_prepare_extract_about">Needs about 32 GB; slow (tens of minutes). Afterwards the .pkg may be moved.</string>
+    <string name="wizard_prepare_layered">Layered: %1$s</string>
+    <string name="wizard_prepare_layered_about">The update is read over the base game, straight from where they are. Nothing is copied and your folders are not changed. A few seconds.</string>
     <string name="wizard_prepare_go">Prepare</string>
     <string name="wizard_prepare_done">The game is prepared.</string>
     <string name="wizard_verify">Check the .pkg\'s contents</string>
@@ -267,15 +270,19 @@
     <string name="launch_state_no_access">Allow file access first: logs, saves and boot files are kept in the %1$s folder.</string>
     <string name="launch_state_no_game">Choose your game\'s .pkg files: the base game CUSA01159 and update 01.02.</string>
     <string name="launch_state_no_update">Update 01.02 is not chosen yet. This update is required.</string>
+    <string name="launch_state_folder_needs_update">A base game folder, version %1$s, is chosen. Add update 01.02 (a .pkg or an extracted folder).</string>
     <string name="launch_state_prepare_folder">Game from the CUSA01159 folder: boot-linked.bin has to be made.</string>
     <string name="launch_state_prepare_pkg">The game files are chosen. Prepare them once before playing (a few seconds).</string>
     <string name="launch_state_ready_folder">Ready to play (CUSA01159 folder)</string>
     <string name="launch_state_ready_read">Ready to play (read directly from the .pkg)</string>
     <string name="launch_state_ready_extracted">Ready to play (extracted)</string>
+    <string name="launch_state_prepare_mixed">%1$s chosen. Prepare once before playing (a few seconds).</string>
+    <string name="launch_state_ready_mixed">Ready to play (%1$s, layered)</string>
     <string name="launch_state_ready_safe_mode">%1$s · Safe mode</string>
     <string name="launch_state_running">The game is still running in the background.</string>
     <string name="launch_button_allow_access">Allow File Access</string>
     <string name="launch_button_pick_game">Choose Game Files</string>
+    <string name="launch_button_add_update">Add Update</string>
     <string name="launch_button_prepare">Prepare Game</string>
     <string name="launch_button_play">Play</string>
     <string name="launch_button_resume">Resume Game</string>
@@ -342,8 +349,26 @@
     <string name="launch_pick_result_title">Chosen files</string>
     <string name="launch_pick_result_need_base">Still needed: the base game CUSA01159.</string>
     <string name="launch_pick_result_need_update">Still needed: update 01.02 (required).</string>
+    <string name="launch_pick_result_layered">Read layered: %1$s. Nothing is copied.</string>
+    <string name="launch_update_offer_title">Add update 01.02</string>
+    <string name="launch_update_offer_text">%1$s is chosen. The game needs update 01.02: choose its .pkg file, or an extracted update folder. The update is read over the base game; your files and folders are not changed.</string>
+    <string name="launch_update_offer_pkg">Add Update .pkg</string>
+    <string name="launch_update_offer_pkg_about">The 01.02 update file (fake-signed, fPKG)</string>
+    <string name="launch_update_offer_folder">Choose Update Folder</string>
+    <string name="launch_update_offer_folder_about">An extracted 01.02 update, e.g. a CUSA01159-patch folder (with sce_sys/param.sfo, eboot.bin...)</string>
+    <string name="source_base_pkg">The base game .pkg (version %1$s)</string>
+    <string name="source_base_folder">The base game folder, version %1$s (%2$s)</string>
+    <string name="source_layout_folder_pkg">base game folder + update .pkg</string>
+    <string name="source_layout_pkg_folder">base game .pkg + update folder</string>
+    <string name="source_layout_folder_folder">base game folder + update folder</string>
     <string name="launch_not_game_folder_title">Not a game folder</string>
     <string name="launch_not_game_folder_text">The folder %1$s has no eboot.bin and sce_sys/param.sfo. Choose the extracted %2$s folder (with eboot.bin, sce_sys, sce_module, nativePS4...). A .zip file has to be extracted first, e.g. with ZArchiver.</string>
+    <string name="launch_folder_wrong_title">Folder does not fit</string>
+    <string name="launch_folder_wrong_text">%1$s\n\n%2$s</string>
+    <string name="launch_not_update_folder_title">Not an update folder</string>
+    <string name="launch_not_update_folder_text">The folder %1$s has no sce_sys/param.sfo. Choose the extracted 01.02 update folder (e.g. %2$s-patch, with sce_sys, eboot.bin...).</string>
+    <string name="launch_update_folder_wrong_title">Not update 01.02</string>
+    <string name="launch_update_folder_ok">Update folder, version %1$s</string>
     <string name="launch_restart_what_layout">Button layout</string>
 
     <!-- preparing the game -->
@@ -371,6 +396,7 @@
     <string name="launch_prepare_done">The game is ready to play.</string>
     <string name="launch_error_size_changed_picked">%1$s has changed size since it was chosen. Choose the file again.</string>
     <string name="launch_error_size_changed_prepared">%1$s has changed size since it was prepared.</string>
+    <string name="launch_error_folder_gone">The folder %1$s is no longer found (moved, renamed, or the SD card removed?).</string>
     <string name="launch_error_folder_incomplete">The game folder %1$s is incomplete: %2$s</string>
     <string name="launch_error_boot_mismatch">The boot-linked.bin made from the game folder is not the tested version 01.02 file. Make sure the folder holds an unmodified 01.02 game.</string>
     <string name="launch_error_boot_failed">boot-linked.bin cannot be made: %1$s</string>
@@ -937,6 +963,8 @@
     <string name="gamepage_base_missing">Not chosen (CUSA01159, category gd)</string>
     <string name="gamepage_update_label">Update 01.02</string>
     <string name="gamepage_update_missing">Not chosen: required, version 01.02</string>
+    <string name="gamepage_base_folder">Extracted folder · %1$s · v%2$s</string>
+    <string name="gamepage_update_folder">Extracted update folder · %1$s · v%2$s</string>
     <string name="gamepage_dlc_installed">%1$d DLC installed</string>
     <string name="gamepage_dlc_from_zip">From .zip/folder · tap to remove</string>
     <string name="gamepage_dlc_from_any">From .pkg, .zip or folder · tap to remove</string>
@@ -950,6 +978,7 @@
     <string name="gamepage_load_label">Loading</string>
     <string name="gamepage_load_read">Read directly from the .pkg</string>
     <string name="gamepage_load_extract">Extract to %1$s</string>
+    <string name="gamepage_load_layered">Layered, read in place: %1$s</string>
     <string name="gamepage_prepared">Prepared</string>
     <string name="gamepage_not_prepared">Not prepared yet</string>
     <string name="gamepage_pick_pkg_again">Choose .pkg Files Again</string>
@@ -960,15 +989,18 @@
     <string name="gamepage_forget_folder_title">Forget the game folder?</string>
     <string name="gamepage_forget_folder_sheet">The app stops using %1$s. The folder and its contents are not deleted.</string>
     <string name="gamepage_forget">Forget</string>
+    <string name="gamepage_pick_update_folder_other">Choose Another Update Folder</string>
+    <string name="gamepage_forget_update_folder">Forget Update Folder</string>
+    <string name="gamepage_forget_update_folder_title">Forget the update folder?</string>
     <string name="gamepage_add_dlc">Add DLC (.pkg / .zip / folder)</string>
     <string name="gamepage_change_load">Change Loading Method</string>
     <string name="gamepage_clear_files">Clear Chosen Files</string>
     <string name="gamepage_clear_files_title">Clear the chosen files?</string>
-    <string name="gamepage_clear_files_sheet">The app forgets the chosen .pkg files. The files themselves are not deleted.</string>
+    <string name="gamepage_clear_files_sheet">The app forgets the chosen .pkg files and update folder. The files and folders themselves are not deleted.</string>
     <string name="gamepage_delete_extracted">Delete Extracted Folder</string>
     <string name="gamepage_delete_extracted_title">Delete the extracted folder?</string>
     <string name="gamepage_delete_extracted_sheet">%1$s (~30 GB) is not used while the game is read directly from the .pkg. Saves are not deleted.</string>
-    <string name="gamepage_note">A game in a .zip (a CUSA01159 folder with eboot.bin, sce_sys, nativePS4...): extract it first, e.g. with ZArchiver, then use Choose Game Folder and pick its CUSA01159 folder. It must be version 01.02. Read directly: no extra space needed, the .pkg files stay where they are. Extract: ~30 GB, only once. Retail PKGs (PSN-encrypted) cannot be used. DLC is installed to %1$s; tap a DLC row to remove it. Add DLC takes DLC .pkg files, .zip files holding DLC .pkg files or extracted DLC folders (each folder with sce_sys/param.sfo; the zip is read directly, one at a time), or Choose DLC Folder for DLC folders that are already extracted. This also works when the game is loaded from a folder.</string>
+    <string name="gamepage_note">A game in a .zip (a CUSA01159 folder with eboot.bin, sce_sys, nativePS4...): extract it first, e.g. with ZArchiver, then use Choose Game Folder and pick its CUSA01159 folder. A 01.02 folder is used as it is; a base game folder (e.g. 01.00) is used with update 01.02, a .pkg file or an extracted update folder (Choose Update Folder), read layered without copying. Read directly: no extra space needed, the .pkg files stay where they are. Extract: ~30 GB, only once. Retail PKGs (PSN-encrypted) cannot be used. DLC is installed to %1$s; tap a DLC row to remove it. Add DLC takes DLC .pkg files, .zip files holding DLC .pkg files or extracted DLC folders (each folder with sce_sys/param.sfo; the zip is read directly, one at a time), or Choose DLC Folder for DLC folders that are already extracted. This also works when the game is loaded from a folder.</string>
 
     <!-- framegen: FrameGenSetting (Lossless.dll, the GPU hint) -->
     <string name="framegen_hint_blocked">Not available on this phone (%1$s): on testers\' phones with a GPU of this class, the GPU hung from the start (Adreno 618) or battle FPS dropped by half (Mali-G76).</string>
@@ -1025,11 +1057,19 @@
     <string name="pkg_check_other_game_titled">This is another game: %1$s (%2$s). The Japanese Sengoku Basara 4 Sumeragi is needed, %3$s.</string>
     <string name="pkg_check_wrong_update">This is update version %1$s. Update %2$s is needed: the native code and the game patches are made for version %2$s.</string>
     <string name="pkg_check_unknown_type">Unknown package type (category %1$s).</string>
+    <string name="pkg_folder_no_sfo">This folder has no sce_sys/param.sfo. Choose the right extracted folder (with sce_sys, eboot.bin ...).</string>
+    <string name="pkg_folder_bad_sfo">The sce_sys/param.sfo in this folder cannot be read (%1$s).</string>
+    <string name="pkg_folder_dlc_not_base">This folder holds DLC, not the base game.</string>
+    <string name="pkg_folder_update_not_base">This folder is update %1$s, not the base game. Choose it as the update folder.</string>
+    <string name="pkg_folder_no_eboot">This folder has no eboot.bin: it is not a complete base game folder.</string>
+    <string name="pkg_folder_base_not_update">This folder is the base game (version %1$s), not update %2$s.</string>
+    <string name="pkg_folder_dlc_not_update">This folder holds DLC, not update %1$s.</string>
 
     <!-- pkg: preparing the game (GamePreparer.prepare): its steps and problems -->
     <string name="pkg_prepare_no_base">The base game file (%1$s) has not been chosen yet.</string>
     <string name="pkg_prepare_no_update">The update %1$s file has not been chosen yet. This update is required: the native code and the game patches are made for version %1$s.</string>
     <string name="pkg_step_checking">Checking the .pkg files</string>
+    <string name="pkg_step_checking_layers">Checking the base game and the update</string>
     <string name="pkg_step_extracting">Extracting the game: %1$.1f of %2$.1f GB</string>
     <string name="pkg_step_boot">Making boot-linked.bin</string>
     <string name="pkg_step_index">Making the game file index</string>

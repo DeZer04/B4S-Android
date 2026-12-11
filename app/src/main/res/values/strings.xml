@@ -89,14 +89,17 @@
     <string name="wizard_files_pick">Pilih file .pkg</string>
     <string name="wizard_files_pick_update">Pilih update 01.02</string>
     <string name="wizard_files_folder">Sudah punya folder hasil ekstrak?</string>
-    <string name="wizard_files_folder_about">Pakai folder CUSA01159 yang sudah lengkap (dengan sce_module).</string>
+    <string name="wizard_files_folder_about">Folder CUSA01159 versi 01.02 yang lengkap (dengan sce_module), atau folder game dasar lalu tambahkan update 01.02 (.pkg atau folder).</string>
     <string name="wizard_files_folder_in_use">Folder: %1$s</string>
+    <string name="wizard_files_folder_side">Folder · versi %1$s\n%2$s</string>
     <string name="wizard_files_note">Pakai dump lengkap dari salinan game milikmu sendiri (game dasar + update 01.02). Paket yang sudah dikurangi atau diubah tidak didukung. File di Google Drive atau kartu SD lambat: salin ke memori HP (Download) dulu.</string>
     <string name="wizard_prepare_title">Siapkan game</string>
     <string name="wizard_prepare_lead">Sekali saja, sebelum main pertama.</string>
     <string name="wizard_prepare_read">Baca langsung (disarankan)</string>
     <string name="wizard_prepare_extract">Ekstrak</string>
     <string name="wizard_prepare_extract_about">Butuh sekitar 32 GB; lama (puluhan menit). Setelahnya file .pkg boleh dipindah.</string>
+    <string name="wizard_prepare_layered">Berlapis: %1$s</string>
+    <string name="wizard_prepare_layered_about">Update dibaca di atas game dasar, langsung dari tempatnya. Tidak ada yang disalin dan folder-mu tidak diubah. Beberapa detik.</string>
     <string name="wizard_prepare_go">Siapkan</string>
     <string name="wizard_prepare_done">Game sudah disiapkan.</string>
     <string name="wizard_verify">Periksa isi file .pkg</string>
@@ -287,15 +290,19 @@
     <string name="launch_state_no_access">Izinkan akses file dulu: log, save dan file boot disimpan di folder %1$s.</string>
     <string name="launch_state_no_game">Pilih file .pkg game milikmu: game dasar CUSA01159 dan update 01.02.</string>
     <string name="launch_state_no_update">Update 01.02 belum dipilih. Update ini wajib.</string>
+    <string name="launch_state_folder_needs_update">Folder game dasar versi %1$s dipilih. Tambahkan update 01.02 (.pkg atau folder hasil ekstrak).</string>
     <string name="launch_state_prepare_folder">Game dari folder CUSA01159: boot-linked.bin perlu dibuat.</string>
     <string name="launch_state_prepare_pkg">File game sudah dipilih. Siapkan sekali sebelum main (beberapa detik).</string>
     <string name="launch_state_ready_folder">Siap dimainkan (folder CUSA01159)</string>
     <string name="launch_state_ready_read">Siap dimainkan (dibaca langsung dari .pkg)</string>
     <string name="launch_state_ready_extracted">Siap dimainkan (hasil ekstrak)</string>
+    <string name="launch_state_prepare_mixed">%1$s dipilih. Siapkan sekali sebelum main (beberapa detik).</string>
+    <string name="launch_state_ready_mixed">Siap dimainkan (%1$s, berlapis)</string>
     <string name="launch_state_ready_safe_mode">%1$s · Mode aman</string>
     <string name="launch_state_running">Game masih berjalan di latar belakang.</string>
     <string name="launch_button_allow_access">Izinkan Akses File</string>
     <string name="launch_button_pick_game">Pilih File Game</string>
+    <string name="launch_button_add_update">Tambah Update</string>
     <string name="launch_button_prepare">Siapkan Game</string>
     <string name="launch_button_play">Main</string>
     <string name="launch_button_resume">Lanjutkan Game</string>
@@ -362,8 +369,26 @@
     <string name="launch_pick_result_title">File dipilih</string>
     <string name="launch_pick_result_need_base">Masih perlu: game dasar (base game) CUSA01159.</string>
     <string name="launch_pick_result_need_update">Masih perlu: update 01.02 (wajib).</string>
+    <string name="launch_pick_result_layered">Dibaca berlapis: %1$s. Tidak ada yang disalin.</string>
+    <string name="launch_update_offer_title">Tambah update 01.02</string>
+    <string name="launch_update_offer_text">%1$s sudah dipilih. Game ini butuh update 01.02: pilih file .pkg update-nya, atau folder update hasil ekstrak. Update dibaca di atas game dasar; file dan folder-mu tidak diubah.</string>
+    <string name="launch_update_offer_pkg">Tambah Update .pkg</string>
+    <string name="launch_update_offer_pkg_about">File update 01.02 (fake-signed, fPKG)</string>
+    <string name="launch_update_offer_folder">Pilih Folder Update</string>
+    <string name="launch_update_offer_folder_about">Update 01.02 yang sudah diekstrak, misalnya folder CUSA01159-patch (isinya sce_sys/param.sfo, eboot.bin...)</string>
+    <string name="source_base_pkg">Game dasar .pkg (versi %1$s)</string>
+    <string name="source_base_folder">Folder game dasar versi %1$s (%2$s)</string>
+    <string name="source_layout_folder_pkg">folder game dasar + update .pkg</string>
+    <string name="source_layout_pkg_folder">game dasar .pkg + folder update</string>
+    <string name="source_layout_folder_folder">folder game dasar + folder update</string>
     <string name="launch_not_game_folder_title">Bukan folder game</string>
     <string name="launch_not_game_folder_text">Folder %1$s tidak berisi eboot.bin dan sce_sys/param.sfo. Pilih folder %2$s hasil ekstrak (isinya eboot.bin, sce_sys, sce_module, nativePS4...). File .zip harus diekstrak dulu, misalnya dengan ZArchiver.</string>
+    <string name="launch_folder_wrong_title">Folder tidak cocok</string>
+    <string name="launch_folder_wrong_text">%1$s\n\n%2$s</string>
+    <string name="launch_not_update_folder_title">Bukan folder update</string>
+    <string name="launch_not_update_folder_text">Folder %1$s tidak berisi sce_sys/param.sfo. Pilih folder update 01.02 hasil ekstrak (misalnya %2$s-patch, isinya sce_sys, eboot.bin...).</string>
+    <string name="launch_update_folder_wrong_title">Bukan update 01.02</string>
+    <string name="launch_update_folder_ok">Folder update versi %1$s</string>
     <string name="launch_restart_what_layout">Layout tombol</string>
 
     <!-- preparing the game -->
@@ -391,6 +416,7 @@
     <string name="launch_prepare_done">Game siap dimainkan.</string>
     <string name="launch_error_size_changed_picked">%1$s berubah ukuran sejak dipilih. Pilih file-nya lagi.</string>
     <string name="launch_error_size_changed_prepared">%1$s berubah ukuran sejak disiapkan.</string>
+    <string name="launch_error_folder_gone">Folder %1$s tidak ditemukan lagi (dipindah, diganti nama, atau kartu SD dilepas?).</string>
     <string name="launch_error_folder_incomplete">Folder game %1$s tidak lengkap: %2$s</string>
     <string name="launch_error_boot_mismatch">boot-linked.bin dari folder game tidak sama dengan file versi 01.02 yang sudah diuji. Pastikan folder berisi game 01.02 yang tidak dimodifikasi.</string>
     <string name="launch_error_boot_failed">boot-linked.bin tidak bisa dibuat: %1$s</string>
@@ -957,6 +983,8 @@
     <string name="gamepage_base_missing">Belum dipilih (CUSA01159, kategori gd)</string>
     <string name="gamepage_update_label">Update 01.02</string>
     <string name="gamepage_update_missing">Belum dipilih: wajib, versi 01.02</string>
+    <string name="gamepage_base_folder">Folder hasil ekstrak · %1$s · v%2$s</string>
+    <string name="gamepage_update_folder">Folder update hasil ekstrak · %1$s · v%2$s</string>
     <string name="gamepage_dlc_installed">%1$d DLC terpasang</string>
     <string name="gamepage_dlc_from_zip">Dari .zip/folder · ketuk untuk menghapus</string>
     <string name="gamepage_dlc_from_any">Dari .pkg, .zip atau folder · ketuk untuk menghapus</string>
@@ -970,6 +998,7 @@
     <string name="gamepage_load_label">Cara memuat</string>
     <string name="gamepage_load_read">Baca langsung dari .pkg</string>
     <string name="gamepage_load_extract">Ekstrak ke %1$s</string>
+    <string name="gamepage_load_layered">Berlapis, dibaca langsung: %1$s</string>
     <string name="gamepage_prepared">Sudah disiapkan</string>
     <string name="gamepage_not_prepared">Belum disiapkan</string>
     <string name="gamepage_pick_pkg_again">Pilih File .pkg Lagi</string>
@@ -980,15 +1009,18 @@
     <string name="gamepage_forget_folder_title">Lupakan folder game?</string>
     <string name="gamepage_forget_folder_sheet">Aplikasi berhenti memakai %1$s. Folder dan isinya tidak dihapus.</string>
     <string name="gamepage_forget">Lupakan</string>
+    <string name="gamepage_pick_update_folder_other">Pilih Folder Update Lain</string>
+    <string name="gamepage_forget_update_folder">Lupakan Folder Update</string>
+    <string name="gamepage_forget_update_folder_title">Lupakan folder update?</string>
     <string name="gamepage_add_dlc">Tambah DLC (.pkg / .zip / folder)</string>
     <string name="gamepage_change_load">Ganti Cara Memuat</string>
     <string name="gamepage_clear_files">Hapus Pilihan File</string>
     <string name="gamepage_clear_files_title">Hapus pilihan file?</string>
-    <string name="gamepage_clear_files_sheet">Aplikasi lupa file .pkg yang dipilih. File-nya sendiri tidak dihapus.</string>
+    <string name="gamepage_clear_files_sheet">Aplikasi lupa file .pkg dan folder update yang dipilih. File dan folder-nya sendiri tidak dihapus.</string>
     <string name="gamepage_delete_extracted">Hapus Folder Hasil Ekstrak</string>
     <string name="gamepage_delete_extracted_title">Hapus folder hasil ekstrak?</string>
     <string name="gamepage_delete_extracted_sheet">%1$s (~30 GB) tidak dipakai saat game dibaca langsung dari .pkg. Save tidak ikut terhapus.</string>
-    <string name="gamepage_note">Game dalam .zip (folder CUSA01159 berisi eboot.bin, sce_sys, nativePS4...): ekstrak dulu, misalnya dengan ZArchiver, lalu Pilih Folder Game dan pilih folder CUSA01159-nya. Harus versi 01.02. Baca langsung: tidak perlu ruang tambahan, file .pkg tetap di tempatnya. Ekstrak: ~30 GB, sekali saja. PKG retail (terenkripsi PSN) tidak bisa dipakai. DLC dipasang ke %1$s; ketuk baris DLC untuk menghapusnya. Tambah DLC menerima file .pkg DLC, file .zip berisi file .pkg DLC atau folder DLC hasil ekstrak (tiap folder berisi sce_sys/param.sfo; zip dibaca langsung, satu per satu), atau Pilih Folder DLC untuk folder DLC yang sudah diekstrak. Bisa juga saat game dimuat dari folder.</string>
+    <string name="gamepage_note">Game dalam .zip (folder CUSA01159 berisi eboot.bin, sce_sys, nativePS4...): ekstrak dulu, misalnya dengan ZArchiver, lalu Pilih Folder Game dan pilih folder CUSA01159-nya. Folder 01.02 dipakai langsung; folder game dasar (misalnya 01.00) dipakai bersama update 01.02, file .pkg atau folder update hasil ekstrak (Pilih Folder Update), dibaca berlapis tanpa disalin. Baca langsung: tidak perlu ruang tambahan, file .pkg tetap di tempatnya. Ekstrak: ~30 GB, sekali saja. PKG retail (terenkripsi PSN) tidak bisa dipakai. DLC dipasang ke %1$s; ketuk baris DLC untuk menghapusnya. Tambah DLC menerima file .pkg DLC, file .zip berisi file .pkg DLC atau folder DLC hasil ekstrak (tiap folder berisi sce_sys/param.sfo; zip dibaca langsung, satu per satu), atau Pilih Folder DLC untuk folder DLC yang sudah diekstrak. Bisa juga saat game dimuat dari folder.</string>
 
     <!-- framegen: FrameGenSetting (Lossless.dll, the GPU hint) -->
     <string name="framegen_hint_blocked">Tidak tersedia di HP ini (%1$s): di HP tester dengan GPU sekelas ini GPU macet sejak awal (Adreno 618) atau FPS battle turun separuh (Mali-G76).</string>
@@ -1045,11 +1077,19 @@
     <string name="pkg_check_other_game_titled">Ini game lain: %1$s (%2$s). Yang dibutuhkan Sengoku Basara 4 Sumeragi versi Jepang, %3$s.</string>
     <string name="pkg_check_wrong_update">Ini update versi %1$s. Yang dibutuhkan update %2$s: kode native dan patch game dibuat untuk versi %2$s.</string>
     <string name="pkg_check_unknown_type">Jenis paket tidak dikenal (kategori %1$s).</string>
+    <string name="pkg_folder_no_sfo">Tidak ada sce_sys/param.sfo di folder ini. Pilih folder hasil ekstrak yang benar (isinya sce_sys, eboot.bin ...).</string>
+    <string name="pkg_folder_bad_sfo">sce_sys/param.sfo di folder ini tidak bisa dibaca (%1$s).</string>
+    <string name="pkg_folder_dlc_not_base">Folder ini berisi DLC, bukan game dasar.</string>
+    <string name="pkg_folder_update_not_base">Folder ini update %1$s, bukan game dasar. Pilih folder ini sebagai folder update.</string>
+    <string name="pkg_folder_no_eboot">Folder ini tidak berisi eboot.bin: bukan folder game dasar yang lengkap.</string>
+    <string name="pkg_folder_base_not_update">Folder ini game dasar (versi %1$s), bukan update %2$s.</string>
+    <string name="pkg_folder_dlc_not_update">Folder ini berisi DLC, bukan update %1$s.</string>
 
     <!-- pkg: preparing the game (GamePreparer.prepare): its steps and problems -->
     <string name="pkg_prepare_no_base">File game dasar (base game, %1$s) belum dipilih.</string>
     <string name="pkg_prepare_no_update">File update %1$s belum dipilih. Update ini wajib: kode native dan patch game dibuat untuk versi %1$s.</string>
     <string name="pkg_step_checking">Memeriksa file .pkg</string>
+    <string name="pkg_step_checking_layers">Memeriksa game dasar dan update</string>
     <string name="pkg_step_extracting">Mengekstrak game: %1$.1f dari %2$.1f GB</string>
     <string name="pkg_step_boot">Membuat boot-linked.bin</string>
     <string name="pkg_step_index">Membuat indeks file game</string>

@@ -14,6 +14,11 @@ import java.io.IOException;
  * </ul>
  * With no base ({@link #updateOnly}), the view holds just what an update writes over an installed game.
  * Thread-safe; reads go to the layer that owns each file.
+ *
+ * <p>B4S, 2026-12-11 (mixed source, docs/research/mixed-source-2026-12-11.md): either layer may be an extracted folder
+ * ({@link DirFs}) and the same rules hold: an update folder's sce_sys files are taken as its PKG entries (only its
+ * param.sfo goes over the base's), and a base folder's own param.sfo is not kept as param.base.sfo (a folder's file is
+ * read by its own path; nothing reads param.base.sfo).
  */
 public final class OverlayFs implements PkgFs {
     static final String PARAM_SFO = "sce_sys/param.sfo";
@@ -47,9 +52,17 @@ public final class OverlayFs implements PkgFs {
         return d;
     }
 
+    /**
+     * B4S, 2026-12-11 (mixed source): a file the package would have in its PKG entry table: the entries themselves, and an
+     * extracted folder's sce_sys files (an extractor writes the entries there).
+     */
+    private static boolean entryFile(PkgNode x) {
+        return x.isPkgEntry() || x.owner instanceof DirFs && x.path.startsWith("sce_sys/");
+    }
+
     private void merge(PkgNode into, PkgNode src) {
         for (PkgNode x : src.children()) {
-            if (!x.dir && x.isPkgEntry() && !x.path.equals(PARAM_SFO)) continue;
+            if (!x.dir && entryFile(x) && !x.path.equals(PARAM_SFO)) continue;
             final PkgNode have = into.kidMap().get(x.name);
             if (x.dir) {
                 if (have != null && have.dir) {
@@ -62,7 +75,8 @@ public final class OverlayFs implements PkgFs {
                 }
                 continue;
             }
-            if (x.path.equals(PARAM_SFO) && have != null && !have.dir && !into.kidMap().containsKey(PARAM_BASE_SFO)) {
+            if (x.path.equals(PARAM_SFO) && have != null && !have.dir && !into.kidMap().containsKey(PARAM_BASE_SFO)
+                    && !(have.owner instanceof DirFs)) {
                 into.put(have.renamed(PARAM_BASE_SFO, "sce_sys/" + PARAM_BASE_SFO));
             }
             into.put(x);

@@ -34,7 +34,13 @@
  *  - B4S_PKG_DISK_CACHE=<folder> with B4S_PKG_DISK_CACHE_MB=N (the launcher's "Cache data game", app-private
  *    storage): decoded blocks are kept in one sparse file per package with a CRC-32 per block; the next load
  *    reads them from there (no AES, no inflate, no /sdcard). Least recently used blocks are punched out above
- *    the limit; the whole cache is dropped when a package's size, time, first 64 KiB or block table differ. */
+ *    the limit; the whole cache is dropped when a package's size, time, first 64 KiB or block table differ.
+ *
+ * B4S, 2026-12-11 (mixed source, docs/research/mixed-source-2026-12-11.md): an index of version 2 may also have folder
+ * layers (layer kind 1, no blocks): the player's extracted base game folder under an update .pkg, or an extracted update
+ * folder over the base game .pkg (or both folders). The merged tree is the launcher's (OverlayFs: the update's files
+ * win, folders merged once); a folder layer's file is read from "<folder>/<path>" (b4s_pkgfs_read: openat + pread; the
+ * game's own opens go to the host file itself, pcport/runtime_file.c). Nothing is ever written there. */
 #define _GNU_SOURCE
 #include "pkgfs.h"
 
@@ -85,6 +91,10 @@ typedef struct {
     uint8_t data_dk[176];  /* data key: equivalent inverse cipher schedule (ARMv8 AESD) */
     uint8_t tweak_ek[176];
     const uint8_t *map;    /* (blocks + 1) little-endian u64, inside the index */
+    /* B4S, 2026-12-11 (mixed source, docs/research/mixed-source-2026-12-11.md): a folder layer (index version 2, kind 1),
+     * the player's extracted base game or update folder; fd is the folder (files opened with openat), root its path. */
+    int folder;
+    char *root;
 } Layer;
 
 struct B4sPkgNode {
@@ -969,6 +979,7 @@ static void dc_flush(void) {
     for (uint32_t li = 0; li < layer_count; ++li) {
         const Layer *l = &layers[li];
         DiskLayer *d = &dc[li];
+        if (l->folder) continue; /* B4S, 2026-12-11: a folder layer is read as it is, never cached */
         const size_t bits = ((size_t)l->blocks + 7) / 8, body = dc_body_size(l);
         uint8_t *buf = calloc(1, DC_HEAD + body);
         if (!buf) return;
@@ -1171,6 +1182,7 @@ static void dc_init(void) {
     for (uint32_t li = 0; li < layer_count; ++li) dc[li].fd = -1;
     dc_on = 1; /* dc_present is read by dc_open_layer's callers only after this */
     for (uint32_t li = 0; li < layer_count; ++li) {
+        if (layers[li].folder) continue; /* B4S, 2026-12-11 (mixed source): only packages are cached */
         if (dc_open_layer(li)) {
             printf("pkgfs: the disk cache in %s cannot be used (%s)\n", cfg.dc_dir, strerror(errno));
             A_ST(dc_on, 0);
@@ -1439,6 +1451,25 @@ static void read_ahead(const B4sPkgNode *n, const Layer *l, uint64_t offset, uin
 
 /* ------------------------------------------------------------------------------------------ reads */
 
+/* B4S, 2026-12-11 (mixed source): a file of a folder layer, opened by its path below the folder for this read alone (the
+ * game's own opens are host files, runtime_file.c; this serves the index checks, shader_prepare.c and the tests). A file
+ * shorter now than when the game was prepared fails with EIO, as a package that shrank. */
+static int64_t read_folder_file(const B4sPkgNode *n, const Layer *l, uint8_t *out, uint64_t size, uint64_t offset) {
+    char rel[1024];
+    if (n->path_len >= sizeof rel) return -ENAMETOOLONG;
+    memcpy(rel, n->path, n->path_len);
+    rel[n->path_len] = 0;
+    const uint64_t t = tic();
+    const int fd = openat(l->fd, rel, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -errno;
+    const int r = pread_full(fd, out, (size_t)size, offset);
+    close(fd);
+    ST_TIME(io_ns, t);
+    ST_ADD(io_calls, 1);
+    ST_ADD(io_bytes, size);
+    return r ? r : (int64_t)size;
+}
+
 static int64_t read_node(const B4sPkgNode *n, void *buffer, uint64_t size, uint64_t offset) {
     if (!active || !n) return -EBADF;
     if (n->type != 1) return -EISDIR;
@@ -1447,6 +1478,7 @@ static int64_t read_node(const B4sPkgNode *n, void *buffer, uint64_t size, uint6
     const Layer *l = &layers[n->layer];
     const uint32_t li = n->layer;
     uint8_t *out = buffer;
+    if (l->folder) return read_folder_file(n, l, out, size, offset);
     if (n->entry_offset >= 0) {
         const uint64_t t = tic();
         const int r = pread_pkg(l->fd, out, (size_t)size, (uint64_t)n->entry_offset + offset);
@@ -1774,12 +1806,32 @@ const char *b4s_pkgfs_name(const B4sPkgNode *n, size_t *length) {
     if (length) *length = n->path_len - n->name_off;
     return n->path + n->name_off;
 }
+int b4s_pkgfs_in_folder(const B4sPkgNode *n) { return active && n && n->type == 1 && layers[n->layer].folder; }
+int b4s_pkgfs_host_path(const B4sPkgNode *n, char *out, size_t size) {
+    if (!b4s_pkgfs_in_folder(n) || !out) return 0;
+    const Layer *l = &layers[n->layer];
+    const int k = snprintf(out, size, "%s/%.*s", l->root, (int)n->path_len, n->path);
+    return k > 0 && (size_t)k < size;
+}
 
 /* ------------------------------------------------------------------------------------------------ setup */
 
 static int fail(const char *what) {
     printf("pkgfs: %s\n", what);
     return -1;
+}
+
+/* B4S, 2026-12-11 (mixed source): a folder layer's file path: relative, no empty, "." or ".." part, no NUL. */
+static int folder_path_ok(const char *p, uint32_t n) {
+    if (!n || p[0] == '/' || p[n - 1] == '/') return 0;
+    for (uint32_t i = 0, start = 0; i <= n; ++i) {
+        if (i < n && p[i] == 0) return 0;
+        if (i < n && p[i] != '/') continue;
+        const uint32_t k = i - start;
+        if (!k || (k == 1 && p[start] == '.') || (k == 2 && p[start] == '.' && p[start + 1] == '.')) return 0;
+        start = i + 1;
+    }
+    return 1;
 }
 
 static int load_index(const char *path) {
@@ -1795,7 +1847,10 @@ static int load_index(const char *path) {
     close(fd);
     if (r) return fail("cannot read the index");
     const uint8_t *d = index_data, *end = index_data + st.st_size;
-    if (memcmp(d, "B4SPKIX1", 8) || le32(d + 8) != 1) return fail("index is from another app version (prepare the game again)");
+    /* B4S, 2026-12-11 (mixed source): version 2 may have folder layers (version 1: packages only, as before). */
+    const uint32_t version = le32(d + 8);
+    if (memcmp(d, "B4SPKIX1", 8) || (version != 1 && version != 2))
+        return fail("index is from another app version (prepare the game again)");
     layer_count = le32(d + 12);
     node_count = le32(d + 16);
     const uint32_t checks = le32(d + 20);
@@ -1816,6 +1871,18 @@ static int load_index(const char *path) {
         l->bs = le32(p + 32);
         l->blocks = le32(p + 36);
         l->encrypted = le32(p + 40) != 0;
+        const uint32_t kind = le32(p + 44); /* B4S, 2026-12-11: 0 a package, 1 a folder (version 2 only) */
+        if (kind > 1 || (kind && version < 2)) return fail("index: unknown kind of layer (prepare the game again)");
+        if (kind == 1) {
+            /* a folder: no keys and no blocks, a one-entry block table (the layout stays that of a package) */
+            l->folder = 1;
+            if (l->blocks || l->pkg_size) return fail("index: a folder layer with blocks");
+            p += 80;
+            if (end - p < 8) return fail("index truncated (block table)");
+            l->map = p;
+            p += 8;
+            continue;
+        }
         if (l->bs < 0x1000 || l->bs > MAX_BLOCK || (l->bs & (l->bs - 1)) || !l->blocks) return fail("index: unsupported block layout");
         aes_expand(p + 48, l->data_ek);
         aes_dec_schedule(l->data_ek, l->data_dk);
@@ -1855,7 +1922,11 @@ static int load_index(const char *path) {
         if (x->type == 1) {
             if (x->layer >= layer_count) return fail("index: file of an unknown package");
             const Layer *l = &layers[x->layer];
-            if (x->entry_offset >= 0) {
+            if (l->folder) {
+                /* B4S, 2026-12-11: a folder's file is "<folder>/<path>": a plain relative path that stays inside it */
+                if (x->first_block >= 0 || x->entry_offset >= 0 || !folder_path_ok(x->path, len))
+                    return fail("index: bad file of a folder layer");
+            } else if (x->entry_offset >= 0) {
                 if ((uint64_t)x->entry_offset + x->size > l->pkg_size) return fail("index: entry file outside its package");
             } else if (x->size && (x->first_block < 0 || (uint64_t)x->first_block + (x->size + l->bs - 1) / l->bs > l->blocks)) {
                 return fail("index: file outside its image");
@@ -1884,6 +1955,23 @@ static int load_index(const char *path) {
     return (int)checks;
 }
 
+/* B4S, 2026-12-11 (mixed source): %XX in a folder's path, in place; -1 for a bad escape or a NUL. */
+static int unescape_path(char *s) {
+    char *o = s;
+    for (const char *i = s; *i; ++i) {
+        if (*i != '%') {
+            *o++ = *i;
+            continue;
+        }
+        unsigned v;
+        if (!i[1] || !i[2] || sscanf(i + 1, "%2x", &v) != 1 || !v) return -1;
+        *o++ = (char)v;
+        i += 2;
+    }
+    *o = 0;
+    return 0;
+}
+
 static int open_sources(const char *sources) {
     const char *p = sources ? sources : "";
     for (uint32_t i = 0; i < layer_count; ++i) {
@@ -1897,6 +1985,21 @@ static int open_sources(const char *sources) {
         item[len] = 0;
         p += len;
         int fd;
+        if (layers[i].folder) {
+            /* B4S, 2026-12-11 (mixed source): the folder's path, ',' and '%' written %2C and %25 */
+            if (item[0] != '/' || unescape_path(item)) return fail("a folder layer needs its absolute path in B4S_PKG_FDS");
+            size_t n = strlen(item);
+            while (n > 1 && item[n - 1] == '/') item[--n] = 0;
+            fd = open(item, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+            if (fd < 0) {
+                printf("pkgfs: cannot open the folder %s: %s (choose it again in the launcher)\n", item, strerror(errno));
+                return -1;
+            }
+            layers[i].fd = fd;
+            layers[i].root = strdup(item);
+            if (!layers[i].root) return fail("out of memory");
+            continue;
+        }
         if (item[0] == '/') {
             fd = open(item, O_RDONLY | O_CLOEXEC);
             if (fd < 0) {
@@ -2014,9 +2117,23 @@ int b4s_pkgfs_init(const char *index_path, const char *sources) {
     clock_gettime(CLOCK_MONOTONIC, &t1);
     uint64_t files = 0, bytes = 0;
     for (uint32_t i = 0; i < node_count; ++i) if (nodes[i].type == 1) ++files, bytes += nodes[i].size;
-    printf("pkgfs: the game is read from %u package(s): %llu files, %.2f GB; %d files checked; AES %s; %.0f ms\n",
-           layer_count, (unsigned long long)files, bytes / 1e9, checks, use_ce ? "CPU instructions" : "portable",
-           (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6);
+    uint32_t folders = 0;
+    for (uint32_t i = 0; i < layer_count; ++i) folders += layers[i].folder != 0;
+    if (folders) {
+        /* B4S, 2026-12-11 (mixed source): which layer is a folder, bottom (the base game) first */
+        char kinds[64] = "";
+        for (uint32_t i = 0, at = 0; i < layer_count && at < sizeof kinds - 10; ++i)
+            at += (uint32_t)snprintf(kinds + at, sizeof kinds - at, "%s%s", i ? " + " : "", layers[i].folder ? "folder" : "package");
+        printf("pkgfs: the game is read from %u package(s) and %u folder(s), layered (%s): %llu files, %.2f GB; %d files "
+               "checked; AES %s; %.0f ms\n", layer_count - folders, folders, kinds, (unsigned long long)files, bytes / 1e9, checks,
+               use_ce ? "CPU instructions" : "portable", (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6);
+        for (uint32_t i = 0; i < layer_count; ++i)
+            if (layers[i].folder) printf("pkgfs: layer %u: folder %s (read in place, nothing written there)\n", i, layers[i].root);
+    } else {
+        printf("pkgfs: the game is read from %u package(s): %llu files, %.2f GB; %d files checked; AES %s; %.0f ms\n",
+               layer_count, (unsigned long long)files, bytes / 1e9, checks, use_ce ? "CPU instructions" : "portable",
+               (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6);
+    }
     /* PKGFAST (docs/research/pkg-fast-read.md): the loading-speed parts, as the environment asks. */
     if (cfg.dc_dir[0]) dc_init();
     if (cfg.stats) node_bytes = calloc(node_count, sizeof *node_bytes);
@@ -2054,6 +2171,9 @@ int b4s_pkgfs_init(const char *index_path, const char *sources) {
 }
 
 int b4s_pkgfs_init_from_env(void) {
+    /* B4S, 2026-12-11 (mixed source): the launcher's one line naming where the game comes from (GameSource.layoutForLog) */
+    const char *source = getenv("B4S_GAME_SOURCE");
+    if (source && *source && !active) printf("B4S: game source: %s\n", source);
     const char *index_path = getenv("B4S_PKG_INDEX");
     if (!index_path || !*index_path) return 0;
     return b4s_pkgfs_init(index_path, getenv("B4S_PKG_FDS"));

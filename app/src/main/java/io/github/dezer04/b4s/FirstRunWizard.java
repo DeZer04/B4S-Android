@@ -273,19 +273,27 @@ final class FirstRunWizard {
 
     private String[] filesStep(LinearLayout body, LinearLayout foot) {
         final GameSource s = GameSource.load(a);
-        if (s.kind() == GameSource.Kind.FOLDER) {
+        final boolean wholeFolder = s.kind() == GameSource.Kind.FOLDER && !s.folderNeedsUpdate();
+        if (wholeFolder) {
             check(body, 1, Lang.t(R.string.wizard_files_folder_in_use, AppFiles.folderDir(a)), null, null);
         } else {
             final GameSource.Pkg base = s.base(), update = s.update();
-            check(body, base != null ? 1 : -1, Lang.t(R.string.wizard_files_base), base != null
+            // B4S, 2026-12-11 (mixed source): either side may be an extracted folder
+            final boolean baseFolder = base == null && s.baseFolderInUse(), updateFolder = update == null && s.updateFolder != null;
+            check(body, base != null || baseFolder ? 1 : -1, Lang.t(R.string.wizard_files_base), base != null
                     ? base.titleId + " · v" + base.version + " · " + GameSource.gb(base.size) + "\n" + base.name
+                    : baseFolder ? Lang.t(R.string.wizard_files_folder_side, s.folderVersion(), s.folder)
                     : Lang.t(R.string.wizard_files_none), null);
-            check(body, update != null ? 1 : -1, Lang.t(R.string.wizard_files_update), update != null
+            check(body, update != null || updateFolder ? 1 : -1, Lang.t(R.string.wizard_files_update), update != null
                     ? update.titleId + " · v" + update.version + " · " + GameSource.gb(update.size) + "\n" + update.name
+                    : updateFolder ? Lang.t(R.string.wizard_files_folder_side, GameSource.appVersion(s.updateFolder), s.updateFolder)
                     : Lang.t(R.string.wizard_files_update_missing), null);
-            if (base != null && update == null) {
+            if (s.hasBase() && !s.hasUpdate()) {
+                // B4S, 2026-12-11 (mixed source): the update as a .pkg, or as an extracted folder
                 body.addView(Ui.button(a, R.drawable.ic_file, Lang.t(R.string.wizard_files_pick_update), Ui.PRIMARY, v -> a.pickPackages()),
                         Ui.matchWidth(a.dp(6)));
+                body.addView(Ui.button(a, R.drawable.ic_folder, Lang.t(R.string.launch_update_offer_folder), Ui.PLAIN,
+                        v -> a.pickUpdateFolder()), Ui.matchWidth(a.dp(6)));
             }
             final int dlc = s.dlc().size();
             check(body, -3, Lang.t(R.string.wizard_files_dlc), dlc > 0 ? Lang.t(R.string.wizard_files_dlc_some, dlc)
@@ -304,7 +312,7 @@ final class FirstRunWizard {
         folder.setOnClickListener(v -> a.pickGameFolder());
         body.addView(folder, Ui.matchWidth(a.dp(9)));
         note(body, Lang.t(R.string.wizard_files_note));
-        final boolean complete = s.kind() == GameSource.Kind.FOLDER || s.base() != null && s.update() != null;
+        final boolean complete = wholeFolder || s.complete();
         buttons(foot, Lang.t(R.string.wizard_back), () -> go(STEP_DEVICE), Lang.t(complete ? R.string.wizard_next : R.string.wizard_files_pick),
                 complete ? () -> go(STEP_PREPARE) : a::pickPackages);
         return new String[] {Lang.t(R.string.wizard_files_title), Lang.t(R.string.wizard_files_lead)};
@@ -317,11 +325,14 @@ final class FirstRunWizard {
         final GameSource s = GameSource.load(a);
         if (st == LauncherActivity.State.READY) {
             body.addView(bar(Lang.t(R.string.wizard_prepare_done), Prechecks.OK), Ui.matchWidth(a.dp(4)));
+        } else if (s.kind() == GameSource.Kind.MIXED) {
+            // B4S, 2026-12-11 (mixed source): one way only: layered, read in place
+            check(body, -3, Lang.t(R.string.wizard_prepare_layered, s.layoutLabel()), Lang.t(R.string.wizard_prepare_layered_about), null);
         } else if (s.kind() != GameSource.Kind.FOLDER) {
             check(body, -3, Lang.t(R.string.wizard_prepare_read), Lang.t(R.string.launch_mode_read_about), null);
             check(body, -3, Lang.t(R.string.wizard_prepare_extract), Lang.t(R.string.wizard_prepare_extract_about), null);
         }
-        if (s.kind() == GameSource.Kind.PACKAGES && s.base() != null) {
+        if ((s.kind() == GameSource.Kind.PACKAGES || s.kind() == GameSource.Kind.MIXED) && s.base() != null) {
             final LinearLayout verify = new LinearLayout(a);
             verify.setOrientation(LinearLayout.VERTICAL);
             verify.setPadding(a.dp(14), a.dp(11), a.dp(14), a.dp(11));

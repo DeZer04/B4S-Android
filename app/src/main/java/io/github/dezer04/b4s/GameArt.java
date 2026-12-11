@@ -87,6 +87,8 @@ final class GameArt {
                 for (String p : FOLDER_SIGNED) sb.append('|').append(new File(s.folder, p).length());
                 return sb.toString();
             }
+            case MIXED: // B4S, 2026-12-11 (mixed source): the layered game's sides (packages and folders)
+                return "mixed|" + s.signature();
             default:
                 return null;
         }
@@ -98,6 +100,8 @@ final class GameArt {
         switch (s.kind()) {
             case PACKAGES:
                 return s.base() != null && s.update() != null && s.prepared(c);
+            case MIXED:
+                return s.prepared(c); // B4S, 2026-12-11
             case FOLDER:
                 return true;
             default:
@@ -116,6 +120,8 @@ final class GameArt {
                 return ArtSource.folder(s.folder);
             case PACKAGES:
                 break;
+            case MIXED:
+                return openLayered(c, s);
             default:
                 return null;
         }
@@ -137,6 +143,37 @@ final class GameArt {
             for (Closeable x : new Closeable[] {u, ui, b, bi}) closeQuietly(x);
             throw e;
         }
+    }
+
+    /**
+     * B4S, 2026-12-11 (mixed source): a layered game's files: the update (its .pkg or folder) over the base game (its .pkg or
+     * the game folder), as the game reads them; the sce_sys pictures from the base game. Folders are only read.
+     */
+    private static ArtSource openLayered(Context c, GameSource s) throws IOException {
+        final java.util.List<Closeable> owned = new java.util.ArrayList<>();
+        try {
+            final PkgFs b = side(c, s.base(), s.folder, 16, owned), u = side(c, s.update(), s.updateFolder, 4, owned);
+            return ArtSource.packages(new OverlayFs(b, u, false), b, s.base() != null ? s.base().name : s.folder.getName(),
+                    owned.toArray(new Closeable[0]));
+        } catch (IOException | RuntimeException e) {
+            for (int i = owned.size() - 1; i >= 0; i--) closeQuietly(owned.get(i));
+            throw e;
+        }
+    }
+
+    /** One side: the chosen package, else the folder (io.github.dezer04.b4s.pkg.DirFs); what is opened goes in `owned`. */
+    private static PkgFs side(Context c, GameSource.Pkg pkg, File folder, int cacheBlocks, java.util.List<Closeable> owned)
+            throws IOException {
+        if (pkg == null) {
+            final PkgFs fs = io.github.dezer04.b4s.pkg.DirFs.open(folder, folder.getName());
+            owned.add(fs);
+            return fs;
+        }
+        final FileInputStream in = LauncherActivity.stream(pkg.open(c));
+        owned.add(in);
+        final PkgFileSystem fs = PkgFileSystem.open(in.getChannel(), pkg.name, cacheBlocks);
+        owned.add(fs);
+        return fs;
     }
 
     // --- the copies next to the index (files/pkg) -------------------------------------------------------

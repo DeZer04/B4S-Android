@@ -201,6 +201,17 @@ static int translate_mod(const char *guest,char *out,size_t size,int *from_mod) 
         }
     }
     if (result==ENOENT) fprintf(stderr,"Runtime: no mount for guest path %s\n",guest);
+#ifdef B4S_ANDROID
+    /* B4S, 2026-12-11 (mixed source, docs/research/mixed-source-2026-12-11.md): a game file the index places in a folder
+     * layer (the player's extracted base game or update folder, laid with the other side's .pkg) is that folder's file,
+     * opened, stat'ed and played (AvPlayer) as a game folder's. Folders stay the index's (one merged listing); a
+     * BB_MODS_DIR file below still wins. */
+    if (!result && b4s_pkgfs_active() && (!strncmp(buffer,"/app0/",6) || !strncmp(buffer,"/hostapp/",9))) {
+        char host[1024];
+        if (b4s_pkgfs_host_path(b4s_pkgfs_lookup_guest(buffer),host,sizeof(host)) &&
+            (size_t)snprintf(out,size,"%s",host)>=size) result=ENAMETOOLONG;
+    }
+#endif
     /* B4S: BB_MODS_DIR=<dir> as a read-only overlay of /app0 (the PC port links mod files into
      * the game folder instead): <dir>/nativePS4/movie/RenderTargetTexture_ps4.rtex replaces that
      * file. Files only; one stat per lookup while it is set. */
@@ -354,7 +365,8 @@ static int mod_file(const char *guest) {
 static const B4sPkgNode *pkg_node(const char *guest) {
     if (!b4s_pkgfs_active() || !guest || !*guest) return NULL;
     const B4sPkgNode *n=b4s_pkgfs_lookup_guest(guest);
-    return n && !mod_file(guest) ? n : NULL;
+    /* B4S, 2026-12-11 (mixed source): a file of a folder layer is the host file itself (translate_mod gives its path) */
+    return n && !mod_file(guest) && !b4s_pkgfs_in_folder(n) ? n : NULL;
 }
 static void pkg_stat(const B4sPkgNode *n,GuestStat *g) {
     memset(g,0,sizeof(*g));
