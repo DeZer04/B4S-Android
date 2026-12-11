@@ -12,7 +12,7 @@ import java.util.Locale;
  * Lainnya) each write one numbered line into game.log, right after the native side's "Menu: open (the game waits)", so the
  * developer finds the moment a tester means in a long log without asking for minutes and stage names:
  *
- *   B4S UI: TESTER MARK #2: picture; the menu opened at 21:14:05, 8 min 41 s into this game
+ *   B4S UI: TESTER MARK #2: picture; the menu opened at 23:18:39 (22 s ago), 3 min 19 s into this game
  *
  * The line is English whatever the launcher's language (the logs are read by the developer). Nothing else changes: the
  * game stays held by the menu as always. Off by default.
