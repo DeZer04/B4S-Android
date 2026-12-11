@@ -1,4 +1,4 @@
-# The download page (site/) on GitHub Pages: https://dezer04.github.io/B4S-Android/
+# The download page (site/) on GitHub Pages: https://potatorecomp.github.io/B4S-Android/
 # One-time setup by the owner: Settings › Pages › Source: GitHub Actions. Until then this workflow's deploy job fails.
 # The page is static (no build step): site/ is uploaded as it is. It reads the latest release from the GitHub API in
 # the visitor's browser, so a new release shows without a deploy: it runs only when site/ changes, or by hand.

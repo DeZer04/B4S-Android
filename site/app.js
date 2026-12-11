@@ -11,9 +11,9 @@
   // --- settings ---------------------------------------------------------------------------------------------------
   const CONFIG = {
     /** The GitHub owners tried in order for releases/latest (the first that answers with APKs wins). */
-    OWNERS: ['DeZer04', 'PotatoRecomp'],
+    OWNERS: ['PotatoRecomp', 'DeZer04'],
     REPO: 'B4S-Android',
-    PAGE_URL: 'https://dezer04.github.io/B4S-Android/',
+    PAGE_URL: 'https://potatorecomp.github.io/B4S-Android/',
     /** sessionStorage: the release JSON (only the fields used) for this long. */
     CACHE_KEY: 'b4s-release-v1',
     CACHE_MS: 30 * 60 * 1000,
@@ -143,7 +143,7 @@
       step3: 'Pilih file <code>.pkg</code> game dasar dan update 01.02 dari game milikmu sendiri, atau folder <code>CUSA01159</code> hasil ekstrak.',
       step4: 'Di <b>Beranda › Rekomendasi</b>, ketuk <b>Terapkan</b>: driver GPU dan setelan yang teruji untuk GPU-mu. Lalu <b>Main</b>.',
       updateNote: '<b>Update:</b> pasang APK baru di atas yang lama; save dan setelan tetap. Aplikasi juga mengecek sendiri (Tentang › Cek Update). APK ARMv8.0 dan APK biasa dari edisi yang sama saling menimpa; Lite adalah aplikasi terpisah.',
-      readmeNote: 'Panduan lengkap, HP yang sudah dicoba tester dan FAQ: <a href="https://github.com/DeZer04/B4S-Android/blob/static-recomp/README.id.md">README di GitHub</a>.',
+      readmeNote: 'Panduan lengkap, HP yang sudah dicoba tester dan FAQ: <a href="https://github.com/PotatoRecomp/B4S-Android/blob/static-recomp/README.id.md">README di GitHub</a>.',
       linkSource: 'Kode sumber (GPL-2.0-or-later)',
       linkReleases: 'Semua rilis',
       linkIssues: 'Lapor masalah',
@@ -254,7 +254,7 @@
       step3: 'Pick the base game and update 01.02 <code>.pkg</code> files from your own copy, or an extracted <code>CUSA01159</code> folder.',
       step4: 'On <b>Home › Recommended</b>, tap <b>Apply</b>: the GPU driver and settings tested for your GPU. Then <b>Play</b>.',
       updateNote: '<b>Updates:</b> install the new APK over the old one; saves and settings stay. The app also checks by itself (About › Check for Updates). The ARMv8.0 and normal APKs of the same edition install over each other; Lite is a separate app.',
-      readmeNote: 'Full guide, phones testers have tried and the FAQ: <a href="https://github.com/DeZer04/B4S-Android/blob/static-recomp/README.md">README on GitHub</a>.',
+      readmeNote: 'Full guide, phones testers have tried and the FAQ: <a href="https://github.com/PotatoRecomp/B4S-Android/blob/static-recomp/README.md">README on GitHub</a>.',
       linkSource: 'Source code (GPL-2.0-or-later)',
       linkReleases: 'All releases',
       linkIssues: 'Report a problem',
