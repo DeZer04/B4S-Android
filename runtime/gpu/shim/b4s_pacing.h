@@ -50,7 +50,8 @@ bool LowLatencyHold();
 bool InputStats();
 /// B4S, 2026-12-10: B4S_INPUT_JIT's GPU watch. The swap thread names the game frame it presents (driver.cpp, 0 after
 /// it); the presenter hands over that frame's GPU work (its ready semaphore and tick, vk_presenter.cpp), and a thread of
-/// its own waits for it and notes when it finished (b4s_lat_note_gpu_done). Nothing runs without B4S_INPUT_JIT.
+/// its own waits for it and notes when it finished (b4s_lat_note_gpu_done). Nothing runs without B4S_INPUT_JIT; B4S,
+/// 2026-12-11: and only while the cap binds (b4s_lat_jit_watch_gpu).
 void SetPresenting(uint32_t seq);
 void WatchGpu(void* device, uint64_t semaphore, uint64_t tick, bool game_frame);
 /// The "Latency:" line: BB_FRAME_STATS=1, B4S_LOW_LATENCY=1 or B4S_PACE_VSYNC=1.

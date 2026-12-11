@@ -574,6 +574,41 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         // B4S, 2026-12-11 (owner): "2 pemain: sentuh + gamepad" has the on-screen controls whatever "Tombol sentuh di layar" says.
         if (AppFiles.touchControls(this) || touchPort > 0) addTouchControls();
         watchPads();
+        padUnbufferedStart();
+    }
+
+    // --- B4S, 2026-12-11 (docs/research/input-latency-2026-12-11.md): a gamepad's moves at once -------------------------
+
+    private boolean padUnbuffered;
+
+    /**
+     * A gamepad's sticks, analog triggers and hat (the D-pad of most Bluetooth and USB pads) reach the app as MotionEvent
+     * moves of the joystick source, which Android batches like a finger's moves: ViewRootImpl hands them over at the next
+     * display frame's input callback, up to one refresh (16.7 ms at 60 Hz, 8.3 ms at 120 Hz) after they arrived.
+     * Unbuffered dispatch for the joystick source class (View.requestUnbufferedDispatch(int), API 30, the app's minimum)
+     * on the view with the focus (SDL's surface, where those moves go; Android takes a non-pointer class from the focused
+     * chain) and on the window's root: every move goes through SDL into the pad state the game reads as it arrives. Buttons
+     * are key events, never batched: no change there. Again whenever the focus moves (a dialog's return). env.txt
+     * B4S_PAD_UNBUFFERED=0: batched as before.
+     */
+    private void padUnbufferedStart() {
+        padUnbuffered = !"0".equals(AppFiles.readEnvFile().get("B4S_PAD_UNBUFFERED"));
+        org.libsdl.app.SDLSurface.b4sLog("gamepad moves: " + (padUnbuffered
+                ? "unbuffered (each stick, trigger and hat move at once; env.txt B4S_PAD_UNBUFFERED=0: batched)"
+                : "batched to the display frame (B4S_PAD_UNBUFFERED=0)"));
+        if (!padUnbuffered) return;
+        final View root = getWindow().getDecorView();
+        root.getViewTreeObserver().addOnGlobalFocusChangeListener((oldFocus, newFocus) -> padUnbufferedApply());
+        padUnbufferedApply();
+    }
+
+    private void padUnbufferedApply() {
+        if (!padUnbuffered) return;
+        final View root = getWindow().getDecorView();
+        final View focus = root.findFocus();
+        if (mSurface != null) mSurface.requestUnbufferedDispatch(InputDevice.SOURCE_CLASS_JOYSTICK);
+        if (focus != null && focus != mSurface) focus.requestUnbufferedDispatch(InputDevice.SOURCE_CLASS_JOYSTICK);
+        root.requestUnbufferedDispatch(InputDevice.SOURCE_CLASS_JOYSTICK);
     }
 
     /** The on-screen controls over the game (B4S, 2026-12-11: from onCreate, or when the in-game menu turns "2 pemain" on). */
@@ -1486,6 +1521,7 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
         org.libsdl.app.SDLSurface.b4sLog("window focus " + hasFocus);
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) hideSystemBars();
+        if (hasFocus) padUnbufferedApply(); // B4S, 2026-12-11: SDL may have moved the focus to its surface meanwhile
     }
 
     /**

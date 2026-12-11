@@ -57,6 +57,15 @@ controls, an Auto FPS limit and a lighter CPU load; the background music no long
 - **More responsive controls:** Low latency mode is on for every GPU (on a Mali older than the G720 MC6 without its
   swapchain part), and stick and touch moves reach the game at once
   ([input-latency-2026-12-10.md](docs/research/input-latency-2026-12-10.md)).
+- **Controls respond sooner where the phone has time to spare at its FPS limit:** `B4S_INPUT_JIT` is on by default as a
+  part of Low latency mode. The game's pad read waits until its frame can just make the cap's slot, so the ~2 frames
+  that used to queue behind it (45-90 ms measured at a held 30 cap in the 1.1.1-dev13..dev16 tester logs) are gone:
+  read -> shown 164 -> 82 ms at a 30 cap in the host model, 229 -> 149 ms at the heat governor's 20, the same fps; no
+  change where the phone is below its cap. A guard rests it for 30 s when frames come late after its waits and turns
+  it off for the session the third time; the GPU watch runs only while the cap binds. Gamepad sticks, triggers and the
+  D-pad (hat) are no longer batched to the next display frame (up to 16.7 ms at 60 Hz). Frame generation's text says
+  it adds about a frame of input lag. `B4S_INPUT_JIT=0`, `B4S_PAD_UNBUFFERED=0` give the old behaviour
+  ([input-latency-2026-12-11.md](docs/research/input-latency-2026-12-11.md)).
 - **FPS no longer bounces 30 ↔ 20 on a warm phone** ("stuck at 20" on the POCO X3 NFC and others): the heat governor
   steps down only when the CPU is held back in 2 of 3 ten-second windows, and waits twice as long before stepping
   up again after a quick step back down.

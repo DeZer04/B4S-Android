@@ -734,7 +734,7 @@
     <string name="set_gfx_tex_mem_sheet">Berlaku saat game dimulai berikutnya. Rendah: memori lebih hemat dan lebih lancar di HP Mali / RAM kecil; tekstur sedikit lebih buram dari dekat.</string>
     <string name="set_gfx_group_framegen">Frame generation</string>
     <string name="set_gfx_framegen_title">Frame generation (eksperimen)</string>
-    <string name="set_gfx_framegen_about">Menyisipkan frame buatan di antara frame game: battle 30 FPS tampil ~60 FPS (Lossless Scaling Frame Generation). Hanya untuk HP kuat (Snapdragon 8 Gen 2 / 8 Elite ke atas); di HP lain FPS game justru turun. Gerakan lebih halus, input lag sedikit bertambah, kadang ada artefak di tepi objek atau HUD.</string>
+    <string name="set_gfx_framegen_about">Menyisipkan frame buatan di antara frame game: battle 30 FPS tampil ~60 FPS (Lossless Scaling Frame Generation). Hanya untuk HP kuat (Snapdragon 8 Gen 2 / 8 Elite ke atas); di HP lain FPS game justru turun. Gerakan lebih halus, tapi input lag bertambah (sekitar satu frame, ±30 ms di 30 FPS) dan Mode latensi rendah tidak bisa mengatur waktu baca kontrol; kadang ada artefak di tepi objek atau HUD.</string>
     <string name="set_gfx_framegen_no_dll">Belum aktif: impor Lossless.dll dulu.</string>
     <string name="set_gfx_framegen_no_library">APK ini tidak membawa libbloodframe.so: tidak tersedia.</string>
     <string name="set_gfx_framegen_unavailable">Tidak tersedia di HP ini</string>
@@ -754,7 +754,7 @@
     <string name="set_perf_fps30_title">Mode 30 fps bawaan game</string>
     <string name="set_perf_fps30_about">Lebih halus kalau HP selalu kuat 30 fps, tapi game jadi lambat (slow-mo) kalau fps turun di bawah 30 (juga saat HP panas). Otomatis mengunci tampilan ke 30 FPS: Batas FPS lain (termasuk di bawah 30) tidak dipakai selama mode ini menyala. Biarkan mati kalau ragu.</string>
     <string name="set_perf_low_latency_title">Mode latensi rendah</string>
-    <string name="set_perf_low_latency_about">Aktif secara bawaan. Tombol terasa lebih cepat: paling banyak satu frame antre antara game dan layar (Poco X6: delay 112 -> ~50 ms). Matikan hanya kalau fps turun di HP Anda. Mali di bawah G720 (6+ core): aktif tanpa bagian swapchain (jumlah gambar minimum) yang dulu membuat GPU-nya macet.</string>
+    <string name="set_perf_low_latency_about">Aktif secara bawaan. Tombol terasa lebih cepat: paling banyak satu frame antre antara game dan layar (Poco X6: delay 112 -> ~50 ms), dan kalau HP masih punya sisa waktu di batas FPS, game membaca kontrol sesaat sebelum frame-nya harus siap, bukan beberapa frame lebih awal. Matikan hanya kalau fps turun di HP Anda. Mali di bawah G720 (6+ core): aktif tanpa bagian swapchain (jumlah gambar minimum) yang dulu membuat GPU-nya macet.</string>
     <string name="set_perf_overlay_title">Overlay performa</string>
     <string name="set_perf_overlay_about">Bar di tengah atas layar saat main: FPS, kecepatan game, CPU, GPU (kalau HP mengizinkan), RAM dan suhu baterai. Dengan frame generation: fps asli/fps tampil (contoh 30/60, FG x2). Diperbarui sekali per detik, sangat ringan.</string>
     <string name="set_perf_group_heat">Panas dan memori</string>

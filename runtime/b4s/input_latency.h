@@ -54,8 +54,11 @@ int64_t b4s_lat_take_event_time(int64_t now_ns);
 
 /* VideoOut PresentThread, every 5 s: the "Input latency:" line (frames went through). */
 void b4s_lat_report(double seconds);
-/* B4S_INPUT_JIT=1 (and not with frame generation). */
+/* B4S_INPUT_JIT in force (B4S, 2026-12-11: by default with low latency mode; never with frame generation). */
 int b4s_lat_jit_enabled(void);
+/* B4S, 2026-12-11: the GPU watch is wanted now: the JIT is in force, the cap binds and the guard has not turned it off
+ * (b4s_pacing.cpp WatchGpu). */
+int b4s_lat_jit_watch_gpu(void);
 /* The runtime's exit report. */
 void b4s_lat_exit_report(void);
 

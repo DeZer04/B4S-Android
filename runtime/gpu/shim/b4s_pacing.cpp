@@ -595,7 +595,8 @@ void SetPresenting(uint32_t seq) {
 
 void WatchGpu(void* device, uint64_t semaphore, uint64_t tick, bool game_frame) {
     const uint32_t seq = g_presenting.load(std::memory_order_relaxed);
-    if (!game_frame || !seq || !device || !semaphore || !b4s_lat_jit_enabled()) {
+    // B4S, 2026-12-11: only while the cap binds (b4s_lat_jit_watch_gpu): a phone slower than its cap never starts it
+    if (!game_frame || !seq || !device || !semaphore || !b4s_lat_jit_watch_gpu()) {
         return;
     }
     {

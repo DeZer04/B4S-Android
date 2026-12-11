@@ -57,7 +57,16 @@ static double field(const char *after) {
 
 #define MS 1000000LL
 
-int main(void) {
+int main(int argc, char **argv) {
+    /* B4S, 2026-12-11: "default": print whether B4S_INPUT_JIT is in force with the environment given (the .sh runs it
+     * with each combination: on by default with low latency mode, off with B4S_LOW_LATENCY=0, B4S_LOW_LATENCY_OFF=jit,
+     * B4S_INPUT_JIT=0 or frame generation). */
+    if (argc > 1 && !strcmp(argv[1], "default")) {
+        const int on = b4s_lat_jit_enabled();
+        fflush(stdout);
+        fprintf(stderr, "jit=%d\n", on);
+        return 0;
+    }
     setenv("B4S_INPUT_JIT", "1", 1);
     /* A 30 fps cap with its slots 33 ms apart; the frames reach the cap 20 ms before their slot. */
     const int64_t period = 33 * MS;
@@ -138,6 +147,39 @@ int main(void) {
         b4s_lat_note_slot(now + 60 * MS, period);
         const int64_t r = b4s_lat_read_begin();
         check(r - now < 2 * MS, "frames late at the cap: no wait");
+    }
+    /* B4S, 2026-12-11: the guard (input_jit.h B4sJitGuard, docs/research/input-latency-2026-12-11.md). The cap binds again
+     * (frames on time, fresh leads), then frames reach the cap late after reads that waited: the 5 s window trips the
+     * guard, the waits rest. Frames late after a read that did not wait (the cap no longer binding) do not count. */
+    {
+        report(5.0); /* empties the window */
+        int waited = 0;
+        for (int i = 0; i < 68; ++i) {
+            const int late = i >= 60; /* 60 on time: the cap binds again and 16 fresh leads are measured */
+            const int64_t before = b4s_lat_now();
+            b4s_lat_note_slot(before + 60 * MS, period);
+            const int64_t r = b4s_lat_read_begin();
+            if (late && r - before > MS) ++waited;
+            b4s_lat_note_read(r, NULL, 0);
+            const uint32_t seq = b4s_lat_note_submit();
+            const int64_t s = b4s_lat_now();
+            b4s_lat_note_flip(seq, s + MS, s + 2 * MS);
+            b4s_lat_note_gpu_done(seq, s + 3 * MS);
+            b4s_lat_note_release(seq, s + 4 * MS, late);
+            b4s_lat_note_present(seq, s + 5 * MS, s + 6 * MS);
+        }
+        report(5.0);
+        printf("%s", line);
+        printf("guard: %d late frames after reads that waited\n", waited);
+        check(waited >= 4, "reads waited before late frames (the cap bound)");
+        check(strstr(line, "B4S_INPUT_JIT guard:") != NULL && strstr(line, "rest for 30 s") != NULL,
+              "frames late after reads that waited: the guard rests the waits");
+        check(strstr(line, "guard: resting") != NULL, "the line says the guard rests");
+        const int64_t before = b4s_lat_now();
+        b4s_lat_note_slot(before + 60 * MS, period);
+        const int64_t r = b4s_lat_read_begin();
+        check(r - before < 2 * MS, "while the guard rests: no wait");
+        b4s_lat_note_read(r, NULL, 0);
     }
     b4s_lat_exit_report();
     printf("input_latency_test: %d checks, %d failed\n", checks, failed);

@@ -114,4 +114,43 @@ static inline int b4s_jit_binding(const B4sJitBinding *b) {
     return b->count >= 16 && __builtin_popcount(b->late_bits) <= 4;
 }
 
+/* B4S, 2026-12-11 (docs/research/input-latency-2026-12-11.md): the guard that lets B4S_INPUT_JIT be on by default. The
+ * margin and the binding test answer single late frames; the guard answers a pattern: a 5 s window in which the reads
+ * waited (1 ms a read or more on average) and over 5 % of the frames (4 at least) reached the cap after their slot or
+ * finished on the GPU after their release although the read of the pass that submitted them waited is a trip (frames
+ * late after a read that did not wait are the work's own: a burst the phone cannot hold is late with or without the
+ * JIT). A trip pauses the waits for 30 s (the queue refills: the old
+ * latency, the old smoothness); the third trip within 10 minutes of the one before turns the JIT off for the session.
+ * Caught this way: a phone that hovers at the cap (the binding test would switch the waits on and off every few dozen
+ * frames), a driver whose GPU work the watch misreads (the lead too short: frames late however large the margin), a
+ * scheduler that oversleeps. */
+#define B4S_JIT_GUARD_REST_NS 30000000000LL   /* 30 s */
+#define B4S_JIT_GUARD_FORGET_NS 600000000000LL /* 10 min without a trip: the count starts over */
+#define B4S_JIT_GUARD_TRIPS 3
+typedef struct {
+    int64_t rest_until; /* no waits before this */
+    int64_t last_trip;
+    uint32_t trips;
+    int32_t off;        /* off for the session */
+} B4sJitGuard;
+
+/* One report window: `frames` presented, `late` of them late after a read that waited, `mean_wait` the reads' mean
+ * wait (ns). 0: nothing, 1: a trip (the waits rest), 2: the trip that turned the JIT off. */
+static inline int b4s_jit_guard_window(B4sJitGuard *g, int64_t now, uint32_t frames, uint32_t late, int64_t mean_wait) {
+    if (g->off || frames < 20 || mean_wait < 1000000) return 0;
+    if (late < 4 || (uint64_t)late * 20 <= frames) return 0;
+    if (g->trips && now - g->last_trip > B4S_JIT_GUARD_FORGET_NS) g->trips = 0;
+    g->last_trip = now;
+    if (++g->trips >= B4S_JIT_GUARD_TRIPS) {
+        g->off = 1;
+        return 2;
+    }
+    g->rest_until = now + B4S_JIT_GUARD_REST_NS;
+    return 1;
+}
+
+static inline int b4s_jit_guard_allows(const B4sJitGuard *g, int64_t now) {
+    return !g->off && now >= g->rest_until;
+}
+
 #endif

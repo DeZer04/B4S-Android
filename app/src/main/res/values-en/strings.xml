@@ -714,7 +714,7 @@
     <string name="set_gfx_tex_mem_sheet">Applies the next time the game starts. Low: uses less memory and runs smoother on Mali phones and phones with little RAM; textures look slightly blurrier up close.</string>
     <string name="set_gfx_group_framegen">Frame generation</string>
     <string name="set_gfx_framegen_title">Frame generation (experimental)</string>
-    <string name="set_gfx_framegen_about">Inserts generated frames between the game\'s frames: a 30 FPS battle shows at ~60 FPS (Lossless Scaling Frame Generation). Only for powerful phones (Snapdragon 8 Gen 2 / 8 Elite and up); on other phones the game\'s FPS drops instead. Smoother motion, slightly more input lag, sometimes artifacts at the edges of objects or the HUD.</string>
+    <string name="set_gfx_framegen_about">Inserts generated frames between the game\'s frames: a 30 FPS battle shows at ~60 FPS (Lossless Scaling Frame Generation). Only for powerful phones (Snapdragon 8 Gen 2 / 8 Elite and up); on other phones the game\'s FPS drops instead. Smoother motion, but more input lag (about one frame, ~30 ms at 30 FPS), and Low latency mode cannot time the reading of the controls; sometimes artifacts at the edges of objects or the HUD.</string>
     <string name="set_gfx_framegen_no_dll">Not active yet: import Lossless.dll first.</string>
     <string name="set_gfx_framegen_no_library">This APK does not include libbloodframe.so: not available.</string>
     <string name="set_gfx_framegen_unavailable">Not available on this phone</string>
@@ -734,7 +734,7 @@
     <string name="set_perf_fps30_title">Game\'s built-in 30 fps mode</string>
     <string name="set_perf_fps30_about">Smoother if the phone always holds 30 fps, but the game slows down (slow-mo) when fps drops below 30 (also when the phone is hot). Locks the display to 30 FPS automatically: other FPS limits (including those below 30) are not used while this mode is on. Leave it off if unsure.</string>
     <string name="set_perf_low_latency_title">Low latency mode</string>
-    <string name="set_perf_low_latency_about">On by default. Buttons feel more responsive: at most one frame waits between the game and the screen (Poco X6: delay 112 -> ~50 ms). Turn it off only if fps drops on your phone. Malis below the G720 (6+ cores): on without its swapchain part (the minimum image count), which once made their GPU hang.</string>
+    <string name="set_perf_low_latency_about">On by default. Buttons feel more responsive: at most one frame waits between the game and the screen (Poco X6: delay 112 -> ~50 ms), and when the phone has time to spare at its FPS limit, the game reads the controls just before its frame is due instead of frames early. Turn it off only if fps drops on your phone. Malis below the G720 (6+ cores): on without its swapchain part (the minimum image count), which once made their GPU hang.</string>
     <string name="set_perf_overlay_title">Performance overlay</string>
     <string name="set_perf_overlay_about">A bar at the top centre of the screen while playing: FPS, game speed, CPU, GPU (if the phone allows it), RAM and battery temperature. With frame generation: real fps/shown fps (e.g. 30/60, FG x2). Updated once a second, very light.</string>
     <string name="set_perf_group_heat">Heat and memory</string>

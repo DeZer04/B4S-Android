@@ -46,6 +46,15 @@ struct Scenario {
     int frames_ahead;   // BB_FRAMES_AHEAD
     Dur m1, m2, render, decode, gpu, present;
     bool expect_gain;   // the cap binds: the JIT must cut latency
+    // B4S, 2026-12-11: harder cases. Every `burst_every` frames, `burst_len` frames take `burst_x` times their pass and
+    // GPU work (a heavy effect, a crowd); every `kick_every` frames one pass `kick_ms` longer (a stream-in, a GC); the
+    // runtime's lead measured `lead_bias_ms` off (negative: a GPU watch that misses work). expect_off: the guard must
+    // turn the JIT off for the session.
+    int burst_every = 0, burst_len = 0;
+    double burst_x = 1.0;
+    int kick_every = 0;
+    double kick_ms = 0, lead_bias_ms = 0;
+    bool expect_off = false;
 };
 
 struct Rng {
@@ -69,6 +78,7 @@ struct Frame { // one guest frame (command buffers CB_j)
 struct Result {
     double latency_ms = 0, latency_p95 = 0, fps = 0, hitches_per_min = 0, wait_ms = 0, max_gap_ratio = 0;
     double flip_to_cap = 0, held = 0, gate_wait = 0, late_pct = 0;
+    int trips = 0, off = 0; // B4S, 2026-12-11: the guard
 };
 
 struct Durations { // drawn once per scenario so the off and on runs see the same work
@@ -85,6 +95,13 @@ Durations Draw(const Scenario& s, int n, uint64_t seed) {
         d.decode.push_back(r.take(s.decode));
         d.gpu.push_back(r.take(s.gpu));
         d.present.push_back(r.take(s.present));
+        // B4S, 2026-12-11: bursts and kicks, the same in the off and on runs
+        if (s.burst_every && i % s.burst_every < s.burst_len) {
+            d.m2.back() = int64_t(double(d.m2.back()) * s.burst_x);
+            d.gpu.back() = int64_t(double(d.gpu.back()) * s.burst_x);
+            d.decode.back() = int64_t(double(d.decode.back()) * s.burst_x);
+        }
+        if (s.kick_every && i % s.kick_every == s.kick_every / 2) d.m2.back() += int64_t(s.kick_ms * MS);
     }
     return d;
 }
@@ -106,6 +123,12 @@ Result Run(const Scenario& s, const Durations& d, bool jit, int n) {
     B4sJitMargin margin{b4s_jit_margin_floor(cap_period), 0};
     B4sJitBinding binding{};
     B4sJitWindow lead{};
+    // B4S, 2026-12-11: the guard on 5 s windows of the reads' time, as the runtime's report line
+    B4sJitGuard guard{};
+    bool watching = false;
+    int64_t win_end = int64_t(5000 * MS), win_wait = 0;
+    uint32_t win_frames = 0, win_late = 0, win_reads = 0;
+    int trips = 0;
     double gate_wait = 0, held = 0, flip_to_cap = 0;
     int gate_n = 0, held_n = 0, ftc_n = 0, late_n = 0, rel_n = 0;
     int jit_from_frame = 0; // decisions on the frames already in the model
@@ -139,13 +162,22 @@ Result Run(const Scenario& s, const Durations& d, bool jit, int n) {
                 } else if (pending < 0 && f[j].queued <= t0) {
                     pending = j;
                 }
+            }
+            // B4S, 2026-12-11: the GPU watch runs only while the cap binds (and the guard has not turned the JIT off);
+            // each time it starts again the leads are measured afresh (input_latency.c jit_watching).
+            const bool bind_now = b4s_jit_binding(&binding) && !guard.off;
+            if (bind_now && !watching) lead = B4sJitWindow{};
+            watching = bind_now;
+            for (int j = 0; j <= i - 2; ++j) {
                 // The runtime's GPU watch: the frame's GPU work done (and its release known): the lead and the margin.
                 if (!f[j].gpu_noted && f[j].gpu_done <= t0 && f[j].release <= t0 && j + 1 < n) {
                     f[j].gpu_noted = true;
+                    if (!watching) continue; // not watched: never measured
                     const int64_t prev_free = j ? f[j - 1].queued : 0;
                     const int64_t w1 = A[j + 1] - R[j + 1];
                     const int64_t w2 = std::max(f[j].queued, f[j].gpu_done) - std::max(A[j + 1], prev_free);
-                    b4s_jit_window_add(&lead, w1 + std::max<int64_t>(0, w2));
+                    b4s_jit_window_add(&lead, std::max<int64_t>(0, w1 + std::max<int64_t>(0, w2) +
+                                                                     int64_t(s.lead_bias_ms * MS)));
                     const bool late = f[j].late || f[j].gpu_done > f[j].release + int64_t(0.5 * MS);
                     b4s_jit_margin_note(&margin, late, cap_period);
                 }
@@ -162,7 +194,18 @@ Result Run(const Scenario& s, const Durations& d, bool jit, int n) {
             in.binding = b4s_jit_binding(&binding);
             in.stretch_pm = 60;
             in.max_wait = std::min<int64_t>(2 * cap_period, int64_t(50 * MS));
-            if (i >= jit_from_frame && in.lead > 0) wait = b4s_jit_wait_ns(&in);
+            if (i >= jit_from_frame && in.lead > 0 && lead.n >= 16 && b4s_jit_guard_allows(&guard, t0))
+                wait = b4s_jit_wait_ns(&in);
+            if (t0 >= win_end) { // a report window closed: the guard looks at it
+                const int r = b4s_jit_guard_window(&guard, t0, win_frames, win_late,
+                                                   win_reads ? win_wait / win_reads : 0);
+                trips += r != 0;
+                win_end += int64_t(5000 * MS);
+                win_frames = win_late = win_reads = 0;
+                win_wait = 0;
+            }
+            win_wait += wait;
+            ++win_reads;
         }
         waits.push_back(wait);
         R[i] = t0 + wait;
@@ -207,6 +250,9 @@ Result Run(const Scenario& s, const Durations& d, bool jit, int n) {
             if (next <= c.release) next = snap(c.release + cap_period);
         }
         c.next_after = next;
+        ++win_frames;
+        // late, and the read of the pass that submitted it waited (its wait made the frame late, not the work alone)
+        win_late += (c.late || c.gpu_done > c.release + int64_t(0.5 * MS)) && waits[i] > int64_t(0.5 * MS);
         flip_to_cap += double(c.release - c.queued);
         ++ftc_n;
         late_n += c.late;
@@ -245,14 +291,16 @@ Result Run(const Scenario& s, const Durations& d, bool jit, int n) {
     out.held = held_n ? held / held_n / MS : 0;
     out.gate_wait = gate_n ? gate_wait / n / MS : 0;
     out.late_pct = rel_n ? 100.0 * late_n / rel_n : 0;
+    out.trips = trips;
+    out.off = guard.off;
     return out;
 }
 
 void Print(const char* label, const Result& r) {
     std::printf("  %-4s read->shown %6.1f ms (p95 %6.1f)  %5.1f fps  hitches %5.1f/min  jit wait %5.1f ms  "
-                "max read gap %.2fx  flip->cap %5.1f  held %5.1f  SubmitDone wait %5.1f  late %4.1f%%\n",
+                "max read gap %.2fx  flip->cap %5.1f  held %5.1f  SubmitDone wait %5.1f  late %4.1f%%  guard %d%s\n",
                 label, r.latency_ms, r.latency_p95, r.fps, r.hitches_per_min, r.wait_ms, r.max_gap_ratio, r.flip_to_cap,
-                r.held, r.gate_wait, r.late_pct);
+                r.held, r.gate_wait, r.late_pct, r.trips, r.off ? " (off)" : "");
 }
 
 } // namespace
@@ -286,6 +334,26 @@ int main() {
         // No cap (the game at ~80 fps on a 120 Hz panel): the JIT stays out.
         {"no cap, 120 Hz", 0, 120, false, true, 1,
          {1.0, .3}, {11.0, .3}, {4.0, .3}, {5.0, .3}, {10.0, .3}, {1.0, .3}, false},
+        // B4S, 2026-12-11 (docs/research/input-latency-2026-12-11.md): the harder cases behind the default.
+        // The Poco X6 at its 30 cap with Ringan (dev14 log: GPU path 17.6 ms, hold 12.9, cap release 28.9, 30.0 fps).
+        {"Poco X6 class, battle, cap 30 @ 60 Hz", 30, 60, true, true, 1,
+         {2.0, .3}, {16.0, .3, .05, 10}, {9.0, .3}, {14.0, .3, .05, 8}, {22.0, .2}, {3.0, .3}, true},
+        // The thermal governor's 20 on a 60 Hz panel (Poco X3 NFC, Adreno 6xx: 50 ms slots, the deepest queue).
+        {"mid phone, governor's cap 20 @ 60 Hz", 20, 60, true, true, 1,
+         {2.0, .3}, {14.0, .3, .05, 10}, {8.0, .3}, {12.0, .3, .05, 8}, {20.0, .2}, {1.5, .3}, true},
+        // Bursts: 3 s of 1.6x the pass and GPU work every 20 s (an effect, a crowd), through the cap and back.
+        {"mid phone, bursts of 1.6x for 3 s every 20 s, cap 30 @ 60 Hz", 30, 60, true, true, 1,
+         {2.0, .3}, {14.0, .3}, {8.0, .3}, {12.0, .3}, {20.0, .2}, {1.5, .3}, true, 600, 90, 1.6},
+        // A pass 40 ms longer every 2 s (a stream-in, a collection): too rare for the lead's window to remember.
+        {"mid phone, a 40 ms pass every 2 s, cap 30 @ 60 Hz", 30, 60, true, true, 1,
+         {2.0, .3}, {14.0, .3}, {8.0, .3}, {12.0, .3}, {20.0, .2}, {1.5, .3}, false, 0, 0, 1.0, 60, 40.0},
+        // A GPU watch that misses 25 ms of each frame's work (a driver's timeline signalled early): frames late
+        // whatever the margin; the guard must turn the JIT off and the session continue as without it.
+        {"fast phone, lead 25 ms short (a broken GPU watch), cap 30 @ 60 Hz", 30, 60, true, true, 1,
+         {1.0, .3}, {3.0, .3}, {2.0, .3}, {3.0, .3}, {30.0, .1}, {1.0, .3}, false, 0, 0, 1.0, 0, 0.0, -25.0, true},
+        // A 60 cap at its limit (Xclipse 960 logs: read -> submit 18-29 ms, hold 0, 58-60 fps).
+        {"at the limit, cap 60 @ 120 Hz", 60, 120, true, true, 1,
+         {1.0, .3}, {12.0, .3, .05, 6}, {5.0, .3}, {5.0, .3}, {13.0, .2}, {1.3, .3}, false},
     };
     const int n = 6000;
     int failed = 0, checks = 0;
@@ -310,6 +378,10 @@ int main() {
         else check(on.latency_ms <= off.latency_ms + 2.0, "no latency added");
         check(on.hitches_per_min <= off.hitches_per_min + 6.0, "at most 6 hitches a minute more");
         if (s.cap_fps == 0) check(on.wait_ms == 0.0, "no cap: no wait");
+        // B4S, 2026-12-11: the guard turns off a JIT that keeps frames late, and only that one
+        if (s.expect_off) check(on.off == 1, "the guard turns the JIT off for the session");
+        else check(on.off == 0, "the guard leaves a JIT that works on");
+        check(off.trips == 0, "no trip without the JIT");
     }
     // The decision function on its own.
     {

@@ -1,5 +1,8 @@
 # Input latency: from the press to the screen (2026-12-10, agent INPUTLAT)
 
+> Update 2026-12-11: `B4S_INPUT_JIT` is on by default with low latency mode, behind a guard, and gamepad moves are
+> unbuffered: [input-latency-2026-12-11.md](input-latency-2026-12-11.md) (with the measured table of the dev13-dev16 logs).
+
 Base: static-recomp `306d590`, worktree `wt-inputlat`, branch `inputlat`. The owner's report: "controllnya delay semua
 user mengeluhkannya" (every user says the controls lag). Nothing here ran on a phone: the tester logs of today, the
 v1.02 eboot (disassembly), a host model of the frame path and host tests are the evidence.

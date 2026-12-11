@@ -5,7 +5,12 @@
  * thread of each stage (the game's main thread at its read and its SubmitAndFlip, the GPU path at the flip, the
  * VideoOut present thread at the cap, the swap thread at the present and at display timing, the GPU watch), sums
  * and maxima added when a frame completes a stage, one line every 5 s from the present thread. No lock on any of
- * those paths except B4S_INPUT_JIT's own (a few times a frame, never contended for long). */
+ * those paths except B4S_INPUT_JIT's own (a few times a frame, never contended for long).
+ *
+ * B4S, 2026-12-11 (docs/research/input-latency-2026-12-11.md): B4S_INPUT_JIT is on by default as a part of low latency
+ * mode (B4S_LOW_LATENCY; B4S_INPUT_JIT=0 or B4S_LOW_LATENCY_OFF=jit leaves it out), behind a guard (input_jit.h
+ * B4sJitGuard): 5 s windows with over 5 % of the frames late after a read that waited pause the waits for 30 s, the
+ * third such window within 10 minutes turns the JIT off for the session. B4S_INPUT_JIT_GUARD=0: no guard (A/B). */
 #define _GNU_SOURCE
 #include "input_latency.h"
 #include "input_jit.h"
@@ -28,6 +33,7 @@ typedef struct {
     _Atomic int64_t submit, ready, queued, release, present_start, present_end, gpu_done;
     _Atomic int32_t late;
     _Atomic int32_t noted; /* bit 0: the JIT's margin saw it */
+    _Atomic int32_t pass_waited; /* B4S, 2026-12-11: the read of the pass that submits it waited (the JIT's guard) */
 } FrameRec;
 
 static FrameRec ring[RING];
@@ -63,6 +69,7 @@ static FrameRec *claim(uint32_t seq) {
     ST(r->gpu_done, 0);
     ST(r->late, 0);
     ST(r->noted, 0);
+    ST(r->pass_waited, 0);
     atomic_store_explicit(&r->seq, seq, memory_order_release);
     return r;
 }
@@ -104,6 +111,7 @@ static Acc a_press_read, a_press_present, a_press_shown;
 /* B4S_INPUT_JIT. */
 static Acc a_wait;
 static _Atomic uint32_t c_reads, c_late, c_frames_jit;
+static _Atomic uint32_t c_late_waited; /* B4S, 2026-12-11: late frames whose pass's read waited (the guard) */
 
 static _Atomic uint32_t submits, released, presented, last_presented;
 static _Atomic int64_t next_slot, slot_period;
@@ -116,6 +124,7 @@ static _Atomic int64_t total_read_shown, total_read_present;
 
 static __thread uint32_t t_flip;
 static __thread int64_t t_event_ns;
+static __thread int32_t t_waited; /* B4S, 2026-12-11: this thread's last read waited (b4s_lat_read_begin) */
 
 /* B4S_INPUT_JIT ------------------------------------------------------------------------------------------------- */
 static pthread_once_t jit_once = PTHREAD_ONCE_INIT;
@@ -127,22 +136,62 @@ static _Atomic int64_t jit_lead[B4S_JIT_WINDOW];
 static _Atomic uint32_t jit_lead_n;
 static int64_t jit_prev_read; /* game's main thread only */
 static _Atomic int64_t jit_last_lead, jit_last_margin;
+static B4sJitGuard jit_guard; /* B4S, 2026-12-11: under jit_lock */
+static int jit_guard_on = 1;
+static int64_t jit_off_at;    /* under jit_lock: when the guard turned it off */
+static int64_t jit_start_ns;
+/* B4S, 2026-12-11: the cap binds now (and the guard has not turned the JIT off): only then does the GPU watch run
+ * (b4s_lat_jit_watch_gpu), so a phone slower than its cap never starts it; each time the cap starts to bind again the
+ * leads are measured afresh (a scene's leads are not carried into the next one), and no read waits before
+ * B4S_JIT_MIN_LEADS of them. */
+static _Atomic int jit_watching;
+#define B4S_JIT_MIN_LEADS 16u
 
+/* B4S, 2026-12-11: on by default with low latency mode (the launcher's "Mode latensi rendah", B4S_LOW_LATENCY), as its
+ * part "jit"; B4S_INPUT_JIT=0/1 decides on its own. Never with frame generation (its presents pace the frames). */
 static void jit_init(void) {
     const char *v = getenv("B4S_INPUT_JIT");
     const char *fg = getenv("B4S_FRAMEGEN");
-    const int want = v && v[0] == '1';
-    jit_on = want && !(fg && fg[0] == '1');
-    if (want || (v && *v))
-        printf("B4S: B4S_INPUT_JIT %s: %s\n", jit_on ? "on" : "off",
-               jit_on ? "with a frame cap that binds, the game's pad read waits until the frame submitted after it can "
-                        "still make its cap slot (the frames queued in front of it drain; \"Input latency:\" line)"
-                      : want ? "not with frame generation (its presents pace the frames)" : "(=1 turns it on)");
+    const char *ll = getenv("B4S_LOW_LATENCY");
+    const char *parts_off = getenv("B4S_LOW_LATENCY_OFF");
+    const int framegen = fg && fg[0] == '1';
+    const char *why;
+    int want;
+    if (v && *v) {
+        want = v[0] == '1';
+        why = want ? "B4S_INPUT_JIT=1" : "B4S_INPUT_JIT=0";
+    } else if (ll && ll[0] == '0') {
+        want = 0;
+        why = "low latency mode off, B4S_LOW_LATENCY=0";
+    } else if (parts_off && strstr(parts_off, "jit")) {
+        want = 0;
+        why = "B4S_LOW_LATENCY_OFF names jit";
+    } else {
+        want = 1;
+        why = "a part of low latency mode; B4S_INPUT_JIT=0 or B4S_LOW_LATENCY_OFF=jit leaves it out";
+    }
+    jit_on = want && !framegen;
+    const char *g = getenv("B4S_INPUT_JIT_GUARD");
+    jit_guard_on = !(g && g[0] == '0');
+    jit_start_ns = b4s_lat_now();
+    if (jit_on)
+        printf("B4S: B4S_INPUT_JIT on (%s): with a frame cap that binds, the game's pad read waits until the frame "
+               "submitted after it can still make its cap slot (the frames queued in front of it drain; \"Input "
+               "latency:\" line); guard %s\n", why,
+               jit_guard_on ? "on (5 s with over 5 % of the frames late after a waiting read: the waits rest 30 s; the "
+                              "third time within 10 min: off for the session; B4S_INPUT_JIT_GUARD=0 turns the guard off)"
+                            : "off (B4S_INPUT_JIT_GUARD=0)");
+    else
+        printf("B4S: B4S_INPUT_JIT off (%s)\n", want ? "not with frame generation: its presents pace the frames" : why);
 }
 
 int b4s_lat_jit_enabled(void) {
     pthread_once(&jit_once, jit_init);
     return jit_on;
+}
+
+int b4s_lat_jit_watch_gpu(void) {
+    return b4s_lat_jit_enabled() && LD(jit_watching);
 }
 
 static void jit_note_late(FrameRec *r) {
@@ -152,6 +201,7 @@ static void jit_note_late(FrameRec *r) {
     if (atomic_fetch_or_explicit(&r->noted, 1, memory_order_relaxed) & 1) return;
     const int late = LD(r->late) || gpu > release + 500000;
     if (late) atomic_fetch_add_explicit(&c_late, 1, memory_order_relaxed);
+    if (late && LD(r->pass_waited)) atomic_fetch_add_explicit(&c_late_waited, 1, memory_order_relaxed);
     pthread_mutex_lock(&jit_lock);
     b4s_jit_margin_note(&jit_margin, late, LD(slot_period));
     pthread_mutex_unlock(&jit_lock);
@@ -177,12 +227,14 @@ static int64_t jit_wait(int64_t now) {
     if (jit_margin.margin < b4s_jit_margin_floor(period)) jit_margin.margin = b4s_jit_margin_floor(period);
     in.margin = jit_margin.margin;
     in.binding = b4s_jit_binding(&jit_binding);
+    const int allowed = b4s_jit_guard_allows(&jit_guard, now); /* B4S, 2026-12-11: resting or off: no wait */
     pthread_mutex_unlock(&jit_lock);
+    if (!allowed) return 0;
     in.stretch_pm = 60;
     in.max_wait = period > 0 && 2 * period < 50000000 ? 2 * period : 50000000;
     ST(jit_last_lead, lead);
     ST(jit_last_margin, in.margin);
-    if (lead <= 0) return 0; /* no frame measured yet */
+    if (lead <= 0 || LD(jit_lead_n) < B4S_JIT_MIN_LEADS) return 0; /* not enough frames measured yet */
     return b4s_jit_wait_ns(&in);
 }
 
@@ -233,7 +285,10 @@ void b4s_lat_note_release(uint32_t seq, int64_t release_ns, int late) {
     if (b4s_lat_jit_enabled()) {
         pthread_mutex_lock(&jit_lock);
         b4s_jit_binding_note(&jit_binding, late);
+        const int watch = b4s_jit_binding(&jit_binding) && !jit_guard.off;
         pthread_mutex_unlock(&jit_lock);
+        if (watch && !LD(jit_watching)) ST(jit_lead_n, 0); /* B4S, 2026-12-11: the cap binds again: fresh leads */
+        ST(jit_watching, watch);
         jit_note_late(r);
     }
 }
@@ -319,6 +374,7 @@ int64_t b4s_lat_read_begin(void) {
             }
             now = b4s_lat_now();
         }
+        t_waited = wait > 500000;
         acc_add(&a_wait, wait);
         atomic_fetch_add_explicit(&c_frames_jit, 1, memory_order_relaxed);
         jit_prev_read = now;
@@ -331,6 +387,8 @@ void b4s_lat_note_read(int64_t read_ns, const int64_t *press_event_ns, int press
     const uint32_t c = LD(submits);
     FrameRec *pass = claim(c + 1); /* submitted at the end of this pass: the previous pass's read */
     ST(pass->pass_read, read_ns);
+    ST(pass->pass_waited, t_waited); /* B4S, 2026-12-11: this read's wait is what can make that frame late */
+    t_waited = 0;
     FrameRec *own = claim(c + 2); /* this read's frame */
     if (!LD(own->read)) ST(own->read, read_ns);
     int64_t earliest = 0;
@@ -367,10 +425,39 @@ void b4s_lat_report(double seconds) {
     const uint32_t reads = atomic_exchange_explicit(&c_reads, 0, memory_order_relaxed);
     const uint32_t late = atomic_exchange_explicit(&c_late, 0, memory_order_relaxed);
     const uint32_t jit_frames = atomic_exchange_explicit(&c_frames_jit, 0, memory_order_relaxed);
+    const uint32_t late_waited = atomic_exchange_explicit(&c_late_waited, 0, memory_order_relaxed);
     if (!tp.n || seconds <= 0) return;
+    /* B4S, 2026-12-11: the guard (input_jit.h B4sJitGuard) on this window */
+    char guard[96] = "";
+    if (b4s_lat_jit_enabled()) {
+        const int64_t now = b4s_lat_now();
+        int tripped = 0;
+        uint32_t trips = 0;
+        int64_t rest_s = 0;
+        int off = 0;
+        pthread_mutex_lock(&jit_lock);
+        if (jit_guard_on) {
+            tripped = b4s_jit_guard_window(&jit_guard, now, tp.n, late_waited, (int64_t)(wt.mean * 1e6));
+            if (tripped == 2) jit_off_at = now;
+        }
+        trips = jit_guard.trips;
+        off = jit_guard.off;
+        rest_s = jit_guard.rest_until > now ? (jit_guard.rest_until - now + 999999999) / 1000000000 : 0;
+        pthread_mutex_unlock(&jit_lock);
+        if (tripped == 1)
+            printf("B4S: B4S_INPUT_JIT guard: %u of %u frames late after a read that waited in %.1f s: the waits rest "
+                   "for 30 s (trip %u; the third within 10 minutes turns it off)\n", late_waited, tp.n, seconds, trips);
+        else if (tripped == 2)
+            printf("B4S: B4S_INPUT_JIT guard: %u of %u frames late after a read that waited in %.1f s, trip %u within 10 "
+                   "minutes: off for this session (%.0f s in); the frames queue as without it\n", late_waited, tp.n,
+                   seconds, trips, (double)(now - jit_start_ns) / 1e9);
+        if (off) snprintf(guard, sizeof guard, "; guard: off for the session");
+        else if (rest_s) snprintf(guard, sizeof guard, "; guard: resting %lld s more (trip %u)", (long long)rest_s, trips);
+        else if (!jit_guard_on) snprintf(guard, sizeof guard, "; guard off (B4S_INPUT_JIT_GUARD=0)");
+    }
     const double period_ms = (double)LD(slot_period) / 1e6;
     const double frame_ms = period_ms > 0 ? period_ms : seconds * 1000.0 / tp.n;
-    char shown[200], total[160], presses[220] = "", jit[240];
+    char shown[200], total[160], presses[220] = "", jit[360];
     if (ps.n) {
         snprintf(shown, sizeof shown, "%.1f (max %.1f; display timing, %u frames)", ps.mean, ps.max, ps.n);
         snprintf(total, sizeof total, "read -> shown %.1f ms (max %.1f) = %.2f frames of %.1f ms", ts.mean, ts.max,
@@ -385,8 +472,8 @@ void b4s_lat_report(double seconds) {
                  pr.n, pr.mean, pr.max, pz.n ? "shown" : "present", pz.n ? pz.mean : pp.mean, pz.n ? pz.max : pp.max);
     if (b4s_lat_jit_enabled())
         snprintf(jit, sizeof jit, "B4S_INPUT_JIT on: waited %.1f ms a read (max %.1f, %u reads), lead %.1f ms, margin %.1f "
-                 "ms, %u frames late (cap slot or GPU)", wt.mean, wt.max, jit_frames, (double)LD(jit_last_lead) / 1e6,
-                 (double)LD(jit_last_margin) / 1e6, late);
+                 "ms, %u frames late (cap slot or GPU), %u after a read that waited%s", wt.mean, wt.max, jit_frames,
+                 (double)LD(jit_last_lead) / 1e6, (double)LD(jit_last_margin) / 1e6, late, late_waited, guard);
     else
         snprintf(jit, sizeof jit, "B4S_INPUT_JIT off");
     printf("Input latency (%.1f s, %u frames): read -> game's submit %.1f ms (max %.1f) -> GPU path %.1f (max %.1f) -> "
@@ -400,6 +487,19 @@ void b4s_lat_report(double seconds) {
 
 void b4s_lat_exit_report(void) {
     const unsigned long long n = LD(total_frames), s = LD(total_shown);
+    if (b4s_lat_jit_enabled()) { /* B4S, 2026-12-11 */
+        pthread_mutex_lock(&jit_lock);
+        const uint32_t trips = jit_guard.trips;
+        const int off = jit_guard.off;
+        const int64_t off_at = jit_off_at;
+        pthread_mutex_unlock(&jit_lock);
+        if (off)
+            printf("Runtime: B4S_INPUT_JIT: turned off by its guard %.0f s into the session\n",
+                   (double)(off_at - jit_start_ns) / 1e9);
+        else
+            printf("Runtime: B4S_INPUT_JIT: on to the end, guard trips counted at the end %u (the count starts over "
+                   "after 10 minutes without one)\n", trips);
+    }
     if (!n) return;
     if (s)
         printf("Runtime: input latency over %llu frames: read -> present %.1f ms, read -> shown %.1f ms (%llu frames with "
