@@ -114,10 +114,19 @@ controls, an Auto FPS limit and a lighter CPU load; the background music no long
   1.1.1-dev14: "GPU macet" 7-15 s, then `Input dispatching timed out ... MotionEvent(action=MOVE)`): a touch redrew the
   on-screen controls, and the UI thread waited in `syncAndDrawFrame` for HWUI's RenderThread, stuck behind the GPU.
   `FrameGate` holds the controls' redraw while the RenderThread has not finished their last frame (frame commit
-  callback) or the window's frames are not on screen (FrameMetrics: two not shown, or one not shown after 100 ms), and
-  does it once when they are; ≡ MENU, L3+R3 and Back open their window then, and the controls are not hidden or shown
-  meanwhile. Input still reaches the game at once; normal play is unchanged (a frame is through in a few ms). game.log:
-  `B4S UI: overlay redraw held for N ms (the GPU did not finish the previous frame)` for a hold of 500 ms or more.
+  callback) or, while this window's FrameMetrics match the controls' frames, while the last one is not on screen 250 ms
+  after its draw (at most 2 s), and does it once when they are; ≡ MENU, L3+R3 and Back open their window then, and the
+  controls are not hidden or shown meanwhile. Input still reaches the game at once; normal play is unchanged (a frame is
+  through in a few ms). game.log: `B4S UI: frame gate: ...` lines (on or off, whether the metrics match) and
+  `B4S UI: overlay redraw held for N ms (... RenderThread ... | ... not on screen ...)` for a hold of 200 ms or more;
+  `B4S_FRAME_GATE=0` turns it off.
+- **On-screen controls frozen after switching apps (1.1.1-dev17, POCO X3 NFC, Android 12):** the first `FrameGate`
+  trusted FrameMetrics once any had come; after an app switch the window had a new surface and Android 12 sent no more
+  metrics for it, so every redraw after a pause waited for the 30 s give-up (`held for 30028 ms ... given up after
+  30 s`, the menu with it) while the game ran at 29 fps. The on-screen rule now holds only while the metrics are seen to
+  match the controls' own frames (counted again whenever the window is hidden or shown) and at most 2 s; the
+  RenderThread rule, the one behind the PowerVR / Mali-G52 fix, is unchanged (host test:
+  `python -I tools/app/check_frame_gate.py`).
 - The "damaged .pkg" message after the game closes points at Settings › Game data.
 - **Galaxy S26 (radv-xclipse) at 1-2 fps** in the battle against Yukimura and Naotora (four episodes of ~780-ms frames
   in a 1.1.1-dev14 log), and likely the black 1-2 fps cutscenes that 1.1.0's level clamp did not fix: the image at a

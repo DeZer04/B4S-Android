@@ -996,12 +996,16 @@ public final class GameActivity extends SDLActivity implements TouchControlsView
      * game window's draws wait while HWUI has not finished its last frame: the controls' redraws (TouchControlsView), the
      * in-game menu and the leave question (openMenu, confirmLeave), the controls hidden or shown (gamepadUsed,
      * dispatchTouchEvent). The touches still go to the game at once.
+     * B4S, 2026-12-11 (FrameGate 2): env.txt B4S_FRAME_GATE=0 turns it off (A/B); game.log's "frame gate:" lines say which
+     * rules are in force on this phone.
      */
     private FrameGate frameGate;
 
     @Override
     public FrameGate frameGate() {
-        if (frameGate == null) frameGate = new FrameGate(getWindow());
+        if (frameGate == null) {
+            frameGate = new FrameGate(getWindow(), !"0".equals(AppFiles.readEnvFile().get("B4S_FRAME_GATE")));
+        }
         return frameGate;
     }
 

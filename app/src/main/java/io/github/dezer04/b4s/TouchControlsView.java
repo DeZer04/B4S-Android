@@ -217,6 +217,18 @@ final class TouchControlsView extends View {
     }
 
     /**
+     * B4S, 2026-12-11 (FrameGate 2): the game window hidden or shown (an app switch: its surface goes, a new one comes): the
+     * frames in flight no longer count, and the window's FrameMetrics must match the controls' frames again (Android 12
+     * sent none for a new surface, and the old gate held the controls 30 s on a POCO X3 NFC).
+     */
+    @Override
+    protected void onWindowVisibilityChanged(int visibility) {
+        super.onWindowVisibilityChanged(visibility);
+        final FrameGate gate = gate();
+        if (gate != null) gate.windowShown(visibility == VISIBLE);
+    }
+
+    /**
      * B4S, 2026-12-10: a finger's moves at once (View.requestUnbufferedDispatch at its ACTION_DOWN) instead of batched to
      * the next display frame: up to a refresh (8-17 ms) sooner for the sticks, the d-pad and a thumb sliding onto another
      * button. Redraws stay once a frame (invalidate). env.txt B4S_TOUCH_UNBUFFERED=0 turns it off.
