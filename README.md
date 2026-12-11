@@ -42,6 +42,11 @@
 The APKs are on the **[Releases page](https://github.com/PotatoRecomp/B4S-Android/releases/latest)**, each with its
 SHA-256.
 
+**Download page:** [dezer04.github.io/B4S-Android](https://dezer04.github.io/B4S-Android/), opened on the phone you
+will play on, picks the right APK by itself (GPU and CPU) and links it from the latest release; it goes live once
+GitHub Pages is enabled (Settings › Pages › Source: GitHub Actions; the page is `site/`, deployed by
+`.github/workflows/pages.yml`).
+
 | APK | What it is |
 |---|---|
 | `b4s-<version>-android-arm64.apk` | **Basara 4 Sumeragi**, the normal app. Pick this one unless one of the rows below fits your phone better. |

@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- No trackers, no third-party scripts: the page's own files, and the latest release's data from api.github.com. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src https://api.github.com; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0C0A0B">
+<title>Basara 4 Sumeragi · Unduh APK</title>
+<meta name="description" content="Unduh APK Basara 4 Sumeragi yang cocok untuk HP Android-mu: port fan tidak resmi Sengoku Basara 4 Sumeragi (PS4) untuk Android arm64. File game tidak disertakan.">
+<link rel="icon" type="image/webp" href="b4s_emblem.webp">
+<link rel="preload" href="fonts/b4s_body.ttf" as="font" type="font/ttf" crossorigin>
+<style>
+/* The launcher's look, direction B "Zirah Emas" (app/src/main/java/io/github/dezer04/b4s/Ui.java tokens, Shapes.java,
+   docs/research/launcher-ux-2026-12-10.md §6-§10.8): lacquer black, blood red and gold; panels told apart by fill and
+   spacing only (no outlines), cut-corner plates for buttons, tags keep a line, a gold focus ring. */
+@font-face { font-family: 'B4S Body'; font-weight: 400; font-style: normal; font-display: swap; src: url('fonts/b4s_body.ttf') format('truetype'); }
+@font-face { font-family: 'B4S Body'; font-weight: 700; font-style: normal; font-display: swap; src: url('fonts/b4s_body_bold.ttf') format('truetype'); }
+@font-face { font-family: 'B4S Display'; font-weight: 800; font-style: normal; font-display: swap; src: url('fonts/b4s_display.ttf') format('truetype'); }
+:root {
+  --bg: #0C0A0B; --bg2: #141012; --panel-top: #1C1618; --panel-bottom: #151113; --card: #181315; --raised: #221A1C;
+  --hover: #2C2225; --border: #3A2D25; --border-strong: #4A3A2C;
+  --accent: #9E1B22; --accent-hi: #C4272E; --accent-deep: #6E1016;
+  --gold: #CFA954; --gold2: #ECD089; --on-accent: #F8ECD2;
+  --lite: #D9A62C; --lite-hi: #F0C24E; --lite-deep: #A87A17; --on-lite: #1E1406; --lite-gold: #F0CF7A;
+  --text: #F3EBDC; --secondary: #C9BBA8; --muted: #A99A8A;
+  --success: #8FBD7F; --pending: #E3A54C; --danger: #E2584F;
+  --success-bg: rgba(143, 189, 127, .12); --pending-bg: rgba(227, 165, 76, .14); --danger-bg: rgba(226, 88, 79, .14);
+  --glow: #2B0D11; --scale: #6B141A; --seam: #2A0A0D;
+  --logo-bg: #4E080A; --logo-bg-lite: #342002;
+  --font-body: 'B4S Body', 'M PLUS 2', system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans', Arial, sans-serif;
+  --font-display: 'B4S Display', 'Shippori Mincho B1', 'Noto Serif', Georgia, 'Times New Roman', serif;
+  --font-mono: ui-monospace, 'Roboto Mono', 'SFMono-Regular', Menlo, Consolas, monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; scroll-behavior: smooth; }
+body {
+  margin: 0; color: var(--text); font: 400 16px/1.55 var(--font-body); overflow-wrap: break-word;
+  background: radial-gradient(ellipse 140% 520px at 50% 0, var(--glow), var(--bg) 100%) no-repeat, var(--bg);
+}
+a { color: var(--gold2); text-underline-offset: 2px; }
+a:hover { color: #fff3d0; }
+:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+code, .mono { font-family: var(--font-mono); font-size: .86em; }
+.wrap { max-width: 760px; margin: 0 auto; padding: 0 16px; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* --- the header: kozane band, crest medallion, wordmark, red lace --- */
+.hero { position: relative; text-align: center; padding: 60px 16px 0; overflow: hidden; }
+.kozane {
+  position: absolute; left: 0; right: 0; top: 0; height: 168px; pointer-events: none; opacity: .9;
+  background:
+    radial-gradient(circle at 8px 9.8px, var(--gold) 1.3px, transparent 1.7px) 0 0 / 16px 14px,
+    linear-gradient(90deg, rgba(0, 0, 0, .55) 1px, transparent 1px) 0 0 / 16px 14px,
+    linear-gradient(var(--scale) 0 10px, var(--seam) 10px 12px, var(--gold) 12px 13px, var(--seam) 13px 14px) 0 0 / 100% 14px;
+  -webkit-mask-image: linear-gradient(#000 30%, transparent); mask-image: linear-gradient(#000 30%, transparent);
+}
+.lang { position: absolute; top: 10px; right: 12px; z-index: 2; display: flex; gap: 0; }
+.lang button {
+  min-width: 48px; min-height: 44px; padding: 0 12px; border: 1px solid var(--border-strong); background: rgba(12, 10, 11, .82);
+  color: var(--secondary); font: 700 14px/1 var(--font-body); letter-spacing: .06em; cursor: pointer;
+}
+.lang button:first-child { border-radius: 4px 0 0 4px; }
+.lang button:last-child { border-radius: 0 4px 4px 0; border-left: 0; }
+.lang button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); border-color: var(--accent-hi); }
+.medal {
+  position: relative; width: 128px; height: 128px; margin: 0 auto 16px; border-radius: 50%; display: grid; place-items: center;
+  background: radial-gradient(circle at 50% 38%, #6a0e12, var(--logo-bg) 72%);
+  box-shadow: 0 0 0 2px var(--gold), 0 0 0 6px rgba(12, 10, 11, .92), 0 0 0 7px rgba(207, 169, 84, .4), 0 12px 32px rgba(0, 0, 0, .65);
+}
+.medal img { width: 104px; height: 104px; display: block; }
+.wordmark { margin: 0; font-family: var(--font-display); font-weight: 800; line-height: 1; }
+.wordmark .w1 { display: block; font-size: clamp(36px, 11vw, 52px); letter-spacing: .04em; color: var(--text); text-shadow: 0 2px 0 rgba(0, 0, 0, .5); }
+.wordmark .w2 { display: block; margin-top: 10px; padding-left: .42em; font-size: clamp(14px, 4.4vw, 19px); letter-spacing: .42em; color: var(--gold); }
+.tagline { max-width: 34em; margin: 16px auto 0; color: var(--secondary); font-size: 15px; }
+.lace {
+  height: 8px; margin: 24px -16px 0;
+  background:
+    radial-gradient(circle at 6px 5.6px, var(--gold) 1.1px, transparent 1.5px) 0 0 / 12px 8px,
+    linear-gradient(90deg, rgba(0, 0, 0, .55) 1px, transparent 1px) 0 0 / 12px 8px,
+    linear-gradient(var(--accent), var(--accent-deep));
+}
+
+/* --- panels --- */
+.card { margin: 12px 0; padding: 18px 16px 20px; border-radius: 4px; background: linear-gradient(var(--panel-top), var(--panel-bottom)); }
+h2 { margin: 0 0 12px; font: 800 22px/1.25 var(--font-display); letter-spacing: .01em; }
+h2::after { content: ''; display: block; width: 36px; height: 2px; margin-top: 8px; background: var(--gold); }
+h3 { margin: 0; font: 700 17px/1.3 var(--font-body); }
+p { margin: 8px 0; }
+.muted { color: var(--muted); }
+.small { font-size: 14px; }
+.secondary { color: var(--secondary); }
+ul.why { margin: 12px 0 4px; padding: 0; list-style: none; }
+ul.why li { position: relative; margin: 8px 0; padding-left: 18px; color: var(--secondary); }
+ul.why li::before { content: '◆'; position: absolute; left: 0; top: .1em; font-size: 10px; color: var(--gold); }
+ul.why b { color: var(--text); }
+ol.steps { margin: 0; padding-left: 22px; }
+ol.steps li { margin: 8px 0; padding-left: 4px; color: var(--secondary); }
+ol.steps li::marker { color: var(--gold); font-weight: 700; }
+
+/* chips (status), tags (edition / CPU: they keep a line, §10.8) */
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; font-size: 14px; font-weight: 700; }
+.chip::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+.chip.ok { background: var(--success-bg); color: var(--success); }
+.chip.slow, .chip.untested { background: var(--pending-bg); color: var(--pending); }
+.chip.unsupported { background: var(--danger-bg); color: var(--danger); }
+.chip.unknown { background: var(--raised); color: var(--muted); }
+.tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.tag {
+  display: inline-block; padding: 3px 9px 2px; font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
+  color: var(--gold); background: rgba(207, 169, 84, .08); box-shadow: inset 0 0 0 1px rgba(207, 169, 84, .5); border-radius: 3px;
+}
+.tag.lite { color: var(--on-lite); background: var(--lite); box-shadow: none; }
+.tag.v80 { color: var(--text); background: var(--accent-deep); box-shadow: inset 0 0 0 1px var(--accent-hi); }
+
+/* notes: tinted fills, no outline */
+.note { margin: 12px 0; padding: 10px 12px; border-radius: 4px; color: var(--text); }
+.note p { margin: 4px 0; }
+.note.warn { background: var(--pending-bg); }
+.note.warn .lead { color: var(--pending); }
+.note.bad { background: var(--danger-bg); }
+.note.bad .lead { color: var(--danger); }
+.note.info { background: var(--raised); color: var(--secondary); }
+.note.good { background: var(--success-bg); }
+.lead { font-weight: 700; }
+
+/* cut-corner plates (Shapes.Plate): an octagon; primary = the red Main plate with its inner gold line */
+.plate {
+  --c: 7px; position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  width: 100%; min-height: 48px; margin: 0; padding: 10px 18px; border: 0; cursor: pointer; text-align: center; text-decoration: none;
+  color: var(--text); font: 700 16px/1.3 var(--font-body); background: var(--border-strong); -webkit-tap-highlight-color: transparent;
+  clip-path: polygon(var(--c) 0, calc(100% - var(--c)) 0, 100% var(--c), 100% calc(100% - var(--c)), calc(100% - var(--c)) 100%, var(--c) 100%, 0 calc(100% - var(--c)), 0 var(--c));
+}
+.plate::before, .plate::after { content: ''; position: absolute; z-index: 0; pointer-events: none; }
+.plate::before {
+  --d: calc(var(--c) - .6px); inset: 1px; background: linear-gradient(var(--hover), var(--raised));
+  clip-path: polygon(var(--d) 0, calc(100% - var(--d)) 0, 100% var(--d), 100% calc(100% - var(--d)), calc(100% - var(--d)) 100%, var(--d) 100%, 0 calc(100% - var(--d)), 0 var(--d));
+}
+.plate > * { position: relative; z-index: 1; }
+.plate:hover { color: #fff; filter: brightness(1.1); }
+.plate:active { filter: brightness(.9); }
+.plate:focus-visible { outline: none; background: var(--gold2); }
+.plate.primary { --c: 14px; min-height: 64px; color: var(--on-accent); background: linear-gradient(var(--accent-hi), var(--accent) 55%, var(--accent-deep)); }
+.plate.primary::before { --d: calc(var(--c) - 2.3px); inset: 4px; background: rgba(236, 208, 137, .85); }
+.plate.primary::after {
+  --e: calc(var(--c) - 2.9px); inset: 5px; background: linear-gradient(var(--accent-hi), var(--accent) 55%, var(--accent-deep));
+  clip-path: polygon(var(--e) 0, calc(100% - var(--e)) 0, 100% var(--e), 100% calc(100% - var(--e)), calc(100% - var(--e)) 100%, var(--e) 100%, 0 calc(100% - var(--e)), 0 var(--e));
+}
+.plate.primary.lite { color: var(--on-lite); background: linear-gradient(var(--lite-hi), var(--lite) 55%, var(--lite-deep)); }
+.plate.primary.lite::before { background: rgba(255, 248, 230, .8); }
+.plate.primary.lite::after { background: linear-gradient(var(--lite-hi), var(--lite) 55%, var(--lite-deep)); }
+.plate.primary:focus-visible { background: var(--gold2); }
+.plate.primary.lite:focus-visible { background: #fff; }
+.plate .pl-main { font-size: 18px; letter-spacing: .02em; }
+.plate .pl-sub { font-size: 13px; font-weight: 400; opacity: .9; }
+.plate.small { min-height: 44px; width: auto; padding: 6px 14px; font-size: 14px; }
+.plate.small .pl-sub { font-size: 12px; }
+.plate.wait { cursor: progress; opacity: .75; }
+
+/* the recommendation */
+.rec-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 2px 0 12px; }
+.pick { margin: 14px 0 6px; }
+.pick-title { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 10px; }
+.pick-title h3 { font-family: var(--font-display); font-weight: 800; font-size: 19px; }
+.file { margin: 8px 0 0; font-family: var(--font-mono); font-size: 13px; color: var(--secondary); word-break: break-all; }
+.sha { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 4px; font-size: 13px; color: var(--muted); }
+.sha code { color: var(--secondary); font-size: 13px; }
+.copy {
+  min-height: 44px; min-width: 64px; padding: 0 12px; border: 0; border-radius: 4px; cursor: pointer;
+  background: var(--raised); color: var(--gold2); font: 700 13px/1 var(--font-body); box-shadow: inset 0 0 0 1px var(--border);
+}
+.copy:hover { background: var(--hover); }
+.alt { margin-top: 14px; }
+.alt p { margin: 0 0 8px; font-size: 14px; color: var(--muted); }
+.detected { margin: 14px 0 0; padding-top: 12px; border-top: 1px solid rgba(74, 58, 44, .5); font-size: 14px; color: var(--muted); }
+.detected code { color: var(--secondary); }
+.next { margin-top: 12px; }
+.bigurl { display: block; margin: 10px 0; padding: 12px; border-radius: 4px; background: var(--raised); font: 700 clamp(15px, 4.6vw, 18px)/1.4 var(--font-mono); color: var(--gold2); text-align: center; overflow-wrap: anywhere; }
+
+/* all APKs */
+.release { margin: 0 0 12px; font-size: 14px; color: var(--muted); }
+.guide { margin: 4px 0 14px; padding: 0; list-style: none; }
+.guide li { margin: 6px 0; padding: 10px 12px; border-radius: 4px; background: var(--card); color: var(--secondary); font-size: 15px; }
+.guide b { color: var(--text); }
+.apks { display: grid; grid-template-columns: 1fr; gap: 10px; }
+.apk { padding: 14px 14px 16px; border-radius: 4px; background: var(--raised); display: flex; flex-direction: column; }
+.apk.is-rec { box-shadow: inset 3px 0 0 var(--gold); }
+.apk .tags { margin-bottom: 8px; }
+.apk .who { flex: 1; margin: 6px 0 12px; font-size: 14px; color: var(--secondary); }
+.apk .missing { margin: 6px 0 0; font-size: 14px; color: var(--muted); }
+.rec-badge { color: var(--gold2); font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+.req { margin-top: 14px; font-size: 14px; color: var(--secondary); }
+@media (min-width: 720px) {
+  .apks { grid-template-columns: 1fr 1fr; }
+  .card { padding: 22px 24px 24px; }
+}
+
+/* footer */
+footer { padding: 8px 0 40px; font-size: 13px; color: var(--muted); }
+footer .disc { margin: 10px 0; padding: 12px; border-radius: 4px; background: var(--card); }
+footer .disc p { margin: 4px 0; }
+footer .disc b { color: var(--secondary); }
+footer nav { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 12px 0; }
+footer nav a { display: inline-block; padding: 10px 0; }
+</style>
+</head>
+<body>
+<header class="hero">
+  <div class="kozane" aria-hidden="true"></div>
+  <div class="lang" role="group" aria-label="Bahasa / Language">
+    <button type="button" data-lang="id" aria-pressed="true" lang="id">ID</button>
+    <button type="button" data-lang="en" aria-pressed="false" lang="en">EN</button>
+  </div>
+  <div class="medal"><img src="b4s_emblem.webp" alt="" width="104" height="104"></div>
+  <h1 class="wordmark"><span class="w1">BASARA 4</span><span class="w2">SUMERAGI</span><span class="sr"> · Android</span></h1>
+  <p class="tagline" data-t="tagline">Port fan tidak resmi Sengoku Basara 4 Sumeragi (PS4) untuk HP Android arm64. Halaman ini memilihkan APK yang cocok untuk HP-mu.</p>
+  <div class="lace" aria-hidden="true"></div>
+</header>
+
+<main class="wrap">
+  <section class="card" id="unduh" aria-labelledby="rec-title">
+    <h2 id="rec-title" data-t="recTitle">APK untuk HP ini</h2>
+    <div id="rec" aria-live="polite">
+      <p class="muted" data-t="checking">Memeriksa HP ini…</p>
+      <noscript>
+        <p>JavaScript mati: pilih APK sendiri dari <a href="#semua">daftar semua APK</a>.</p>
+        <p lang="en">JavaScript is off: pick the APK yourself from <a href="#semua">the list of all APKs</a>.</p>
+      </noscript>
+    </div>
+  </section>
+
+  <section class="card" id="semua" aria-labelledby="all-title">
+    <h2 id="all-title" data-t="allTitle">Semua APK</h2>
+    <p class="release" id="release" data-t="releaseLoading">Memuat rilis terbaru dari GitHub…</p>
+    <p class="secondary small" data-t="allIntro">Pilih sendiri kalau deteksi di atas salah atau kamu mengunduh di PC. Dua pertanyaan:</p>
+    <ul class="guide">
+      <li data-th="guideCpu"><b>CPU:</b> APK <b>arm64</b> untuk hampir semua HP. APK <b>ARMv8.0</b> hanya untuk CPU lama tanpa instruksi baru: Snapdragon 460/662/665/680/685 (GPU Adreno 610) dan Samsung Exynos 9820/9825/990 (Galaxy S10, Note10, S20). Aplikasi memberi tahu kalau HP-mu butuh APK ARMv8.0.</li>
+      <li data-th="guideEdition"><b>Edisi:</b> <b>Biasa</b> untuk kebanyakan HP. <b>Lite</b> untuk GPU lemah (Mali-G52, Mali-G76, Mali-G57 MC2, Adreno 610-620, PowerVR): aplikasi terpisah dengan folder sendiri, HUD minimal dan setelan lebih ringan. Data game sama; keduanya bisa dipasang bersamaan.</li>
+    </ul>
+    <div class="apks" id="apks">
+      <article class="apk" data-ed="normal" data-cpu="arm64">
+        <div class="tags"><span class="tag" data-t="tagNormal">Biasa</span><span class="tag">arm64</span></div>
+        <h3>Basara 4 Sumeragi</h3>
+        <p class="who" data-t="whoNormal64">Untuk kebanyakan HP: Snapdragon, Dimensity, Helio, Exynos baru. Pilih ini kalau ragu.</p>
+        <div class="slot"><a class="plate small" href="https://github.com/DeZer04/B4S-Android/releases/latest"><span data-t="releasesPage">Halaman rilis</span></a></div>
+      </article>
+      <article class="apk" data-ed="lite" data-cpu="arm64">
+        <div class="tags"><span class="tag lite">Lite</span><span class="tag">arm64</span></div>
+        <h3>Basara 4 Sumeragi Lite</h3>
+        <p class="who" data-th="whoLite64">Untuk GPU lemah: Mali-G52, Mali-G76, Mali-G57 MC2, Adreno 612-620, PowerVR BXM. Aplikasi terpisah (folder <code>/sdcard/B4S-Lite</code>), HUD minimal, setelan lebih ringan.</p>
+        <div class="slot"><a class="plate small" href="https://github.com/DeZer04/B4S-Android/releases/latest"><span data-t="releasesPage">Halaman rilis</span></a></div>
+      </article>
+      <article class="apk" data-ed="normal" data-cpu="armv80">
+        <div class="tags"><span class="tag" data-t="tagNormal">Biasa</span><span class="tag v80">ARMv8.0</span></div>
+        <h3>Basara 4 Sumeragi · ARMv8.0</h3>
+        <p class="who" data-t="whoNormal80">Untuk CPU ARMv8.0: Snapdragon 460/662/665/680/685 (Adreno 610), Exynos 9820/9825/990 (Galaxy S10, Note10, S20), Exynos 9610/9611 (Galaxy A50, A51). Terpasang di atas edisi biasa; save dan setelan tetap.</p>
+        <div class="slot"><a class="plate small" href="https://github.com/DeZer04/B4S-Android/releases/latest"><span data-t="releasesPage">Halaman rilis</span></a></div>
+      </article>
+      <article class="apk" data-ed="lite" data-cpu="armv80">
+        <div class="tags"><span class="tag lite">Lite</span><span class="tag v80">ARMv8.0</span></div>
+        <h3>Basara 4 Sumeragi Lite · ARMv8.0</h3>
+        <p class="who" data-t="whoLite80">Lite untuk CPU ARMv8.0, misalnya Snapdragon 680 (Adreno 610) atau Galaxy S10 (Mali-G76). Ada mulai versi 1.1.1.</p>
+        <div class="slot"><a class="plate small" href="https://github.com/DeZer04/B4S-Android/releases/latest"><span data-t="releasesPage">Halaman rilis</span></a></div>
+      </article>
+    </div>
+    <p class="req" data-th="requirements"><b>Syarat:</b> Android 11 atau lebih baru, HP arm64 (64-bit), GPU dengan driver Vulkan 1.3 (untuk kebanyakan GPU aplikasi bisa mengunduhnya), dan game milikmu sendiri: Sengoku Basara 4 Sumeragi PS4 Jepang (CUSA01159) dengan update 01.02.</p>
+  </section>
+
+  <section class="card" id="pasang" aria-labelledby="install-title">
+    <h2 id="install-title" data-t="installTitle">Cara pasang</h2>
+    <ol class="steps">
+      <li data-th="step1">Unduh APK-nya, buka file-nya dan pasang. Kalau diminta, izinkan pemasangan dari browser atau file manager.</li>
+      <li data-th="step2">Buka aplikasinya dan ikuti panduan awal: izinkan <b>akses semua file</b>.</li>
+      <li data-th="step3">Pilih file <code>.pkg</code> game dasar dan update 01.02 dari game milikmu sendiri, atau folder <code>CUSA01159</code> hasil ekstrak.</li>
+      <li data-th="step4">Di <b>Beranda › Rekomendasi</b>, ketuk <b>Terapkan</b>: driver GPU dan setelan yang teruji untuk GPU-mu. Lalu <b>Main</b>.</li>
+    </ol>
+    <p class="secondary small" data-th="updateNote"><b>Update:</b> pasang APK baru di atas yang lama; save dan setelan tetap. Aplikasi juga mengecek sendiri (Tentang › Cek Update). APK ARMv8.0 dan APK biasa dari edisi yang sama saling menimpa; Lite adalah aplikasi terpisah.</p>
+    <p class="secondary small" data-th="readmeNote">Panduan lengkap, HP yang sudah dicoba tester dan FAQ: <a href="https://github.com/DeZer04/B4S-Android/blob/static-recomp/README.id.md">README di GitHub</a>.</p>
+  </section>
+</main>
+
+<footer class="wrap">
+  <div class="disc" lang="id">
+    <p><b>Port fan tidak resmi.</b> Tidak berafiliasi dengan atau didukung oleh Capcom atau Sony Interactive Entertainment. “Sengoku BASARA” adalah merek dagang Capcom.</p>
+    <p><b>Tidak ada file game yang disertakan.</b> Kamu butuh dump milikmu sendiri dari CUSA01159 (PS4, Jepang) dengan update 01.02.</p>
+  </div>
+  <div class="disc" lang="en">
+    <p><b>Unofficial fan port.</b> Not affiliated with or endorsed by Capcom or Sony Interactive Entertainment. “Sengoku BASARA” is a trademark of Capcom.</p>
+    <p><b>No game files are included.</b> You need your own dump of CUSA01159 (PS4, Japan) with update 01.02.</p>
+  </div>
+  <nav aria-label="Links">
+    <a href="https://github.com/DeZer04/B4S-Android" data-t="linkSource">Kode sumber (GPL-2.0-or-later)</a>
+    <a href="https://github.com/DeZer04/B4S-Android/releases" data-t="linkReleases">Semua rilis</a>
+    <a href="https://github.com/DeZer04/B4S-Android/issues" data-t="linkIssues">Lapor masalah</a>
+  </nav>
+  <p data-th="footNote">Font: Shippori Mincho B1 (<a href="fonts/OFL-ShipporiMinchoB1.txt">SIL OFL 1.1</a>) dan M PLUS 2 (<a href="fonts/OFL-MPLUS2.txt">SIL OFL 1.1</a>). Halaman ini tanpa pelacak; yang diambil dari luar hanya data rilis terbaru dari api.github.com.</p>
+</footer>
+
+<script src="detect.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

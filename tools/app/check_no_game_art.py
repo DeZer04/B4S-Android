@@ -77,6 +77,10 @@ ALLOW = {
         'fa7ce9f6c871dd3c640ce0ad48c07d5cf0c15d7a511f2b7910027e01e776828a',
     'app/src/lite/res/drawable-xxxhdpi/b4s_emblem.webp':
         'bd3b92bd92917ecc542dbb92620ab70a4f63e99ce5d4cc12e64600ef0acb1a72',
+    # B4S, 2026-12-11 (agent PAGES): the download page's crest and favicon (site/, GitHub Pages), a byte-for-byte copy
+    # of the normal app's xxxhdpi emblem above.
+    'site/b4s_emblem.webp':
+        '422a006c9478f2a32bec92f0947d21e40387609948569abb8bfb8b211cc3523d',
 }
 
 EXTENSIONS = {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.dds', '.tga', '.ktx', '.ktx2', '.astc', '.heic', '.heif',

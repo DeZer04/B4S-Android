@@ -42,6 +42,11 @@
 APK ada di **[halaman Releases](https://github.com/PotatoRecomp/B4S-Android/releases/latest)**, masing-masing dengan
 SHA-256-nya.
 
+**Halaman unduh:** [dezer04.github.io/B4S-Android](https://dezer04.github.io/B4S-Android/), dibuka di HP yang akan
+dipakai main, memilih APK yang cocok sendiri (GPU dan CPU) dan menautkannya dari rilis terbaru; aktif setelah GitHub
+Pages dinyalakan (Settings › Pages › Source: GitHub Actions; halamannya `site/`, dipasang oleh
+`.github/workflows/pages.yml`).
+
 | APK | Apa itu |
 |---|---|
 | `b4s-<versi>-android-arm64.apk` | **Basara 4 Sumeragi**, aplikasi biasa. Pilih ini kecuali salah satu baris di bawah lebih cocok untuk HP-mu. |
