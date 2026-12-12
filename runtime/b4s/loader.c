@@ -45,10 +45,15 @@ static uint64_t import_count;
 static LinkedModule modules[16];
 static uint64_t module_count;
 
+/* B4S, 2026-12-12: _exit, not exit: the app's other threads (SDL's, the runtime's) are running by then, and exit's
+ * static destructors destroyed mutexes they still lock (an Infinix X6885 whose .pkg copy failed the dedup check:
+ * four "FORTIFY: pthread_mutex_lock called on a destroyed mutex" after this line). stdout and stderr are unbuffered
+ * in the app (b4s/app_android.c); the exit status stays 1. */
 static __attribute__((noreturn)) void fail(const char *message) {
     LOG_ERROR("loader", "%s", message);
     fprintf(stderr, "ERROR: %s\n", message);
-    exit(1);
+    fflush(NULL);
+    _exit(1);
 }
 static uint64_t read64(FILE *f) {
     unsigned char b[8];
