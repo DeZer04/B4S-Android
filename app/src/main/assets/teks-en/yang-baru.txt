@@ -1,11 +1,21 @@
 // B4S, 2026-12-10 (agent I18N): "What's new" in English (assets/teks/yang-baru.txt translated, line for line; TextPage reads
 // this file when the launcher is in English). Newest build first. Marks: TextPage's class comment.
 
+# 1.2.1
+> A fix for a crash while the game loads files (code 139), a floating left stick, and moment marks for testers.
+
+## Fixed
+* The game no longer closes by itself (code 139) while it loads files, e.g. at the start of a battle (seen on an OPPO CPH2603 and a vivo I2401, with .pkg files and with a folder): when the game asks for more bytes than the file has left, the memory after the game's buffer is no longer touched. Only as much as the file has is filled, as on the PS4; a buffer that ends even earlier gets a short read (noted in game.log) instead of a crash.
+* When the game fails to start, game.log no longer has "destroyed mutex" (FORTIFY) lines.
+
+## Added
++ Floating left stick (Settings › Controls, also ≡ MENU › Controls; off by default): a thumb landing on empty space in the lower left moves the stick there, and it goes back to its place when the thumb lifts.
++ Mark moments from the game menu, for testers (Settings › Diagnostics; off by default): ≡ MENU › General shows Stutter / Picture / Sound / Controls / Other buttons; each tap writes a numbered, timed mark into game.log.
+
 # 1.2.0
 > A new launcher (also in English), USB/OTG gamepads, more responsive controls, an Auto FPS limit, a lighter CPU load. Background music no longer disappears, and the sound no longer lags behind after switching apps or during long play.
 
 ## Fixed
-* The game no longer closes by itself (code 139) at the start of a battle (thread sSound::LoadThread, seen on an OPPO CPH2603 with Lite 1.2.0, the game read from its .pkg files): when the game asks for more bytes than the file has left, the memory after the game's buffer is no longer touched. Only as much as the file has is filled, as on the PS4; a buffer that ends even earlier gets a short read (noted in game.log) instead of a crash.
 * The game no longer closes by itself (code 139) after playing for a long time because of two crash sites in JobThread (seen on a realme RMX3867 and a Xiaomi 2511FPC34G with 1.1.0): the game read the data of a character in an unexpected state. Those reads now count as "no object", an answer the game does handle. The line B4S_JOB_GUARD=0 in env.txt turns this off.
 * Cheap USB/OTG gamepads (numbered buttons, not an Xbox/PS layout) now work. Before, their buttons were not read in the game, or were read as a keyboard so that Back opened the leave menu. Their buttons are now mapped like a PS gamepad by themselves: 1 △, 2 ○, 3 ×, 4 □, 5 L1, 6 R1, 7 L2, 8 R2, 9 TouchPad, 10 Options, 11 L3, 12 R3; they can still be changed in Settings › Controls › Gamepad. The touch controls hide as soon as a gamepad button is pressed, a notice shows when a gamepad connects or disconnects, and Player 1 follows the gamepad that was pressed. The line B4S_PAD_AUTOMAP=0 in env.txt turns the automatic mapping off.
 * More responsive controls: Low latency mode is now on for every GPU (on a Mali older than the G720 MC6 without its swapchain part), and stick and touch screen moves reach the game at once instead of being held back first.

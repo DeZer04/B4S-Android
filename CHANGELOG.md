@@ -13,7 +13,27 @@ noted they are for the Osaka free battle. The runs behind them are in
 [docs/research/poco-runs-2026-12-07.md](docs/research/poco-runs-2026-12-07.md), the notes in
 [docs/research/](docs/research/) and the commit messages.
 
-## 1.2.0 (versionCode 131), not released yet
+## 1.2.1 (versionCode 132), not released yet
+
+A crash fix for file reads, a floating left stick and moment marks for testers.
+
+### Fixed
+
+- **Code 139 while the game loads files** (thread sSound::LoadThread; an OPPO CPH2603 with Lite 1.2.0 and a vivo
+  I2401 with a full dump): a read that asks for more bytes than the file has left no longer touches the memory past
+  the game's buffer; .pkg and dedup reads fill only what the file has, as on the PS4, and a buffer that ends even
+  earlier gets a short read or EFAULT (logged with the thread and mapping) instead of a crash. dedup_read and
+  pkg_read read the descriptor's file once.
+- **A failed start** ends with `_exit` after flushing the logs, so other threads no longer hit destroyed mutexes
+  (FORTIFY lines on an Infinix X6885).
+
+### Added
+
+- **Floating left stick** (Settings › Controls and ≡ MENU › Controls; off by default).
+- **Moment marks for testers** (Settings › Diagnostics; off by default): five buttons in ≡ MENU › General write
+  numbered, timed marks into game.log ([next-features-2026-12-11.md](docs/research/next-features-2026-12-11.md)).
+
+## 1.2.0 (versionCode 131), 2026-12-11
 
 The release candidate is 1.1.1-dev18 (versionCode 130). A new launcher (also in English), USB/OTG gamepads, more
 responsive controls, an Auto FPS limit and a lighter CPU load; the background music no longer disappears.
@@ -47,10 +67,6 @@ responsive controls, an Auto FPS limit and a lighter CPU load; the background mu
 
 ### Fixed
 
-- **Code 139 at the start of a battle** (thread sSound::LoadThread; an OPPO CPH2603 with Lite 1.2.0, the game read
-  from its .pkg files): a read that asks for more bytes than the file has left no longer touches the memory past the
-  game's buffer; it fills only what the file has, as on the PS4, and a buffer that ends even earlier gets a short read
-  (logged) instead of a crash.
 - **Code 139 after long play:** the two crash sites in the game's JobThread seen with 1.1.0 (a realme RMX3867 and a
   Xiaomi 2511FPC34G) now read as "no object", which the game handles (`B4S_JOB_GUARD=0` turns this off;
   [jobcrash-2026-12-10.md](docs/research/jobcrash-2026-12-10.md)).
